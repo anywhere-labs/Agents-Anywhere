@@ -204,7 +204,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       <ScrollRootContext.Provider value={documentRoot}>
         <main
           data-embed-view="chat"
-          className="aa-mobile-embed-root mx-auto w-full max-w-3xl px-4"
+          className="aa-mobile-embed-page mx-auto w-full max-w-3xl"
         >
           {meta.stale && (
             <div

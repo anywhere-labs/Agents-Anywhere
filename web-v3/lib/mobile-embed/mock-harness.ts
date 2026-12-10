@@ -444,6 +444,15 @@ export function attachMockNativeHarness(
           },
         })
         return
+      case "aa.v3.Device/update_settings":
+        ok({
+          idle_sleep_seconds: 1800,
+          sort_mode: msg.payload.sort_mode === "manual" ? "manual" : "recent",
+          default_cwd: MOCK_CWD,
+          device_name: typeof msg.payload.device_name === "string" ? msg.payload.device_name : "MacBook Pro (Mock)",
+          device_color: typeof msg.payload.device_color === "string" ? msg.payload.device_color : "blue",
+        })
+        return
       case "aa.v3.Device/list_projects":
         ok({
           projects: [
@@ -705,6 +714,21 @@ export function attachMockNativeHarness(
               controller_connected: true,
               generation: 1,
               viewers: 1,
+            },
+          ],
+        })
+        return
+      case "aap.v1.Sessions/get_sessions":
+        ok({
+          sessions: [
+            buildMockAapSnapshot().session,
+            {
+              ...buildMockAapSnapshot().session,
+              id: "codex:ses_mock_2",
+              agent: { id: "codex", title: "Codex" },
+              title: "iOS 26 Liquid Glass Insets Audit",
+              updated_at: "2026-12-10T22:15:00Z",
+              ext: {},
             },
           ],
         })
@@ -1028,6 +1052,7 @@ function routeForKind(kind: BridgeRouteKind): BridgeRoute {
         device_id: MOCK_DEVICE_ID,
         tab: "overview",
         encrypted: true,
+        paired: true,
       }
     case "drive":
       return {

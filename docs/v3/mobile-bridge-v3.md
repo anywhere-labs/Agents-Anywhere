@@ -67,7 +67,7 @@ Web 端（`web-v3/lib/mobile-embed/bridge.ts`）按以下优先级自动探测�
 | `batch` | `messages: NativeToWebMessage[]` | 16ms 合批信封，Web 端按序展平处理 |
 | `chrome.theme` | `scheme: "light" \| "dark"`, `insets: { top, bottom, left, right }`, `font_scale: number`, `reduce_motion: boolean`, `high_contrast: boolean` | 同步明暗主题、原生顶栏/底栏/键盘遮挡安全区（映射 `--aa-inset-*` px）、系统字体缩放、减弱动态效果、增强对比度 |
 | `chrome.locale` | `locale: "zh-CN" \| "en"` | 同步界面语言并更新 `<html lang>` |
-| `chrome.route` | `kind: "chat" \| "device" \| "drive" \| "panel"`, `device_id?`, `session_id?`, `tab?`, `path?`, `slot_id?`, `terminal_id?`, `readonly?`, `encrypted?`, `me?` | 无白屏 SPA 视图切换。`panel` 的 `tab` 支持 `"files" \| "diff" \| "terminal" \| "file" \| "subagent" \| "blank"`；`device` 的 `tab` 支持 `"overview" \| "agents" \| "files" \| "terminals" \| "previews" \| "logs"`；`drive` 的 `path` 为云盘路径（默认 `"/"`），也支持 `tab: "files" \| "transfers"` |
+| `chrome.route` | `kind: "chat" \| "device" \| "drive" \| "panel"`, `device_id?`, `session_id?`, `tab?`, `path?`, `slot_id?`, `terminal_id?`, `readonly?`, `encrypted?`, `paired?`, `me?` | 无白屏 SPA 视图切换。`panel` 的 `tab` 支持 `"files" \| "diff" \| "terminal" \| "file" \| "subagent" \| "blank"`；`device` 的 `tab` 支持 `"overview" \| "conversations" \| "terminals" \| "files" \| "previews" \| "logs"`（`agents` 映射至 `overview`，`sessions` 映射至 `conversations`），`paired: false` 表示加密设备未配对；`drive` 的 `path` 为云盘路径（默认 `"/"`），也支持 `tab: "files" \| "transfers"` |
 | `chrome.action_trigger` | `action_id: string` | 用户点击原生液态玻璃顶栏按钮（由 Web 先前通过 `chrome.actions` 声明）时回发 |
 | `aap.snapshot` | `device_id: string`, `session_id: string`, `snapshot: AapSnapshot` | 透传 `aap.v1.Sessions/watch` 原始 AAP v0.1 `Snapshot`；Web 经 `timeline-adapter.ts` 归约渲染 |
 | `aap.event` | `device_id: string`, `session_id: string`, `event: AapWatchEvent` | 透传 `aap.v1.Sessions/watch` 原始 AAP v0.1 `WatchEvent`（`snapshot` / `session_upsert` / `load_upsert` / `turn_upsert` / `item_upsert` / `queued_upsert` / `interactions_upsert` / `slot_summary_upsert` / `slot_deleted` / `session_deleted`） |
@@ -101,6 +101,10 @@ Web 端（`web-v3/lib/mobile-embed/bridge.ts`）按以下优先级自动探测�
 | `nav.open_preview` | `url: string` | 打开端口预览 URL（iOS `SFSafariViewController` / Android Chrome Custom Tabs，隔离 `__Host-aa_preview` Cookie） |
 | `nav.open_link` | `url: string` | 打开外部 http(s) 链接（系统浏览器容器） |
 | `nav.open_drive` | `ref?: string`, `path?: string` | 跳转到原生云盘视图（`drive:/…` 引用传 `ref`，普通目录传 `path`；原生解析 `ref ?? path ?? "/"`） |
+| `nav.open_session` | `device_id: string`, `session_id: string` | 从设备页打开指定会话，原生切换至对应对话视图 |
+| `nav.open_new_session` | `device_id?: string`, `agent_id?: string`, `cwd?: string` | 从设备页或项目卡片唤起原生新建对话流程（可预填设备、Agent 与工作目录） |
+| `nav.open_device_settings` | `device_id: string`, `section?: "general" \| "permissions" \| "encryption"` | 唤起原生设备设置 Sheet（可定位至常规/权限/加密分区） |
+| `nav.pair_device` | `device_id: string` | 唤起原生端到端加密 SAS 配对流程 |
 | `ui.confirm` | `req_id: string`, `title: string`, `message?: string`, `confirm_label: string`, `cancel_label?: string`, `destructive: boolean` | 呼起原生确认弹窗（ActionSheet / AlertDialog） |
 | `ui.menu` | `req_id: string`, `title?: string`, `options: NativeMenuOption[]` | 呼起原生上下文/三点菜单 |
 | `ui.prompt` | `req_id: string`, `title: string`, `message?: string`, `placeholder?: string`, `initial_value?: string`, `confirm_label?: string` | 呼起原生单行文本输入弹窗（新建文件夹、重命名等） |

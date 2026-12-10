@@ -1,9 +1,9 @@
 "use client"
 
 // Embedded `drive` view (`chrome.route.kind === "drive"`):
-// Directly reuses `DriveBrowser` in `embedMode` (native Liquid Glass top bar receives
-// New Folder / Upload / Refresh via `chrome.actions`, confirmations/menus/renames delegate
-// to native `ui.confirm` / `ui.menu` / `ui.prompt` / `ui.toast`).
+// Directly reuses `DriveBrowser` in `embedMode` (keeps Web `<PageHeader>` with title, usage bar,
+// and actions in the page body while clearing native `chrome.actions` and delegating confirmations,
+// row menus, renames, clipboard copy, and downloads to native `ui.*` / `nav.*`).
 
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -76,14 +76,14 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
 
   if (resolvingRef) {
     return (
-      <main data-embed-view="drive" className="aa-mobile-embed-root flex min-h-dvh items-center justify-center">
+      <main data-embed-view="drive" className="aa-mobile-embed-page flex min-h-dvh items-center justify-center">
         <FullPageSpinner />
       </main>
     )
   }
 
   return (
-    <main data-embed-view="drive" className="aa-mobile-embed-root w-full">
+    <main data-embed-view="drive" className="aa-mobile-embed-page w-full">
       <DriveBrowser
         embedMode
         path={folderPath}

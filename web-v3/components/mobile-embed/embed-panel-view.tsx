@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 
 import type { OpenTarget, ThreadEnv } from "@/components/conversation/env"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
-import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { isNativeExternalDocumentPath } from "@/lib/mobile-embed/native-ui"
@@ -44,7 +43,6 @@ function buildInitialTab(route: BridgeRoute): PanelTabSpec {
 }
 
 function EmbedPanelContent({ route }: { route: BridgeRoute }) {
-  const { t } = useI18n()
   const { bridge, theme } = useMobileEmbed()
   const { tunnelManager } = useWorkbench()
 
@@ -298,18 +296,11 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     )
   }, [])
 
-  // Declare top-right actions for native Sheet navigation bar.
+  // Clear native chrome actions: `SidePanel` lives inside the native Sheet (system grabber only)
+  // and owns its own `[+ ×]` controls; clicking `×` calls `bridge.navOpenPanel({ tab: "close" })`.
   useEffect(() => {
-    bridge.setChromeActions({
-      title: t("panel.title"),
-      actions: [{ id: "panel.new_tab", label: t("panel.newTab"), symbol: "plus" }],
-    })
-    return bridge.on("chrome.action_trigger", (msg) => {
-      if (msg.action_id === "panel.new_tab") {
-        openNewTab()
-      }
-    })
-  }, [bridge, openNewTab, t])
+    bridge.setChromeActions({ actions: [] })
+  }, [bridge])
 
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
@@ -354,7 +345,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   return (
     <main
       data-embed-view="panel"
-      className="aa-mobile-embed-root flex h-dvh w-full flex-col"
+      className="aa-mobile-embed-sheet flex h-dvh w-full flex-col"
     >
       <SidePanel
         tunnelManager={tunnelManager}

@@ -30,6 +30,7 @@ import {
   MOBILE_EMBED_BUNDLE_VERSION,
   parseNativeMessage,
   validateBridgeRelativePath,
+  type DeviceSettingsSection,
   type HapticKind,
   type NativeBarAction,
   type NativeMenuOption,
@@ -103,6 +104,10 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_preview",
   "nav.open_link",
   "nav.open_drive",
+  "nav.open_session",
+  "nav.open_new_session",
+  "nav.open_device_settings",
+  "nav.pair_device",
 ] as const
 
 export function isMobileEmbedBuild(): boolean {
@@ -578,6 +583,38 @@ export class MobileBridge {
     } else {
       this.post({ type: "nav.open_drive", path: refOrPath })
     }
+  }
+
+  navOpenSession(deviceId: string, sessionId: string): void {
+    this.post({
+      type: "nav.open_session",
+      device_id: deviceId,
+      session_id: sessionId,
+    })
+  }
+
+  navOpenNewSession(opts: { deviceId?: string; agentId?: string; cwd?: string } = {}): void {
+    this.post({
+      type: "nav.open_new_session",
+      ...(opts.deviceId !== undefined ? { device_id: opts.deviceId } : {}),
+      ...(opts.agentId !== undefined ? { agent_id: opts.agentId } : {}),
+      ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+    })
+  }
+
+  navOpenDeviceSettings(deviceId: string, section?: DeviceSettingsSection): void {
+    this.post({
+      type: "nav.open_device_settings",
+      device_id: deviceId,
+      ...(section !== undefined ? { section } : {}),
+    })
+  }
+
+  navPairDevice(deviceId: string): void {
+    this.post({
+      type: "nav.pair_device",
+      device_id: deviceId,
+    })
   }
 
   // ── Channel 2: Whitelisted RPC Proxy ─────────────────────────────────────────────────────────────────────────

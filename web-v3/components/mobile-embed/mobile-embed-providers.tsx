@@ -275,6 +275,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         ...(msg.terminal_id !== undefined ? { terminal_id: msg.terminal_id } : {}),
         ...(msg.readonly !== undefined ? { readonly: msg.readonly } : {}),
         ...(msg.encrypted !== undefined ? { encrypted: msg.encrypted } : {}),
+        ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
         ...(msg.me !== undefined ? { me: msg.me } : {}),
       }
       if (nextRoute.kind === "chat" && nextRoute.device_id && nextRoute.session_id) {
@@ -362,6 +363,21 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     [deviceMap, route?.encrypted, tunnelManager]
   )
 
+  const deviceTrusts = useMemo<Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>>(() => {
+    if (route?.device_id && route.encrypted && route.paired !== false) {
+      return {
+        [route.device_id]: {
+          device_id: route.device_id,
+          device_pub: "native-keychain",
+          require_e2ee: true,
+          trust_tier: "verified_app",
+          paired_at: "1970-01-01T00:00:00Z",
+        },
+      }
+    }
+    return {}
+  }, [route])
+
   const workbenchValue = useMemo<WorkbenchContextValue>(
     () => ({
       ready: true,
@@ -374,7 +390,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       refreshDesktopState: async () => undefined,
       devices,
       devicesLoaded: true,
-      deviceTrusts: {},
+      deviceTrusts,
       encryptedMeshStates: {},
       activateEncryptedDevice: async () => undefined,
       retryEncryptedDevice: async () => undefined,
@@ -403,30 +419,50 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       prependLocalSession: () => undefined,
       refreshDeviceProjects,
       ensureDeviceProject: async (deviceId, cwd, name) => {
-        const dev = deviceMap[deviceId] ?? { id: deviceId, mode_hint: "normal" as const, presence: "online" as const }
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
         const created = await tunnelManager.ensureProject(dev, cwd, name)
         await refreshDeviceProjects(deviceId)
         return created
       },
       updateDeviceProject: async (deviceId, projectId, patch) => {
-        const dev = deviceMap[deviceId] ?? { id: deviceId, mode_hint: "normal" as const, presence: "online" as const }
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
         const updated = await tunnelManager.updateProject(dev, projectId, patch)
         await refreshDeviceProjects(deviceId)
         return updated
       },
       reorderDeviceProject: async (deviceId, projectId, prevId, nextId) => {
-        const dev = deviceMap[deviceId] ?? { id: deviceId, mode_hint: "normal" as const, presence: "online" as const }
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
         const updated = await tunnelManager.reorderProject(dev, projectId, prevId, nextId)
         await refreshDeviceProjects(deviceId)
         return updated
       },
       deleteDeviceProject: async (deviceId, projectId) => {
-        const dev = deviceMap[deviceId] ?? { id: deviceId, mode_hint: "normal" as const, presence: "online" as const }
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
         await tunnelManager.deleteProject(dev, projectId)
         await refreshDeviceProjects(deviceId)
       },
       reorderDeviceSession: async (deviceId, sessionId, prevId, nextId) => {
-        const dev = deviceMap[deviceId] ?? { id: deviceId, mode_hint: "normal" as const, presence: "online" as const }
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
         await tunnelManager.reorderSession(dev, sessionId, prevId, nextId)
       },
       startSasPairing: () => unsupportedMobileAction("startSasPairing"),
@@ -455,10 +491,12 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     [
       deviceMap,
       deviceProjectsMap,
+      deviceTrusts,
       devices,
       mergeState,
       preferences,
       refreshDeviceProjects,
+      route?.encrypted,
       tunnelManager,
       updateDeviceAppearance,
     ]

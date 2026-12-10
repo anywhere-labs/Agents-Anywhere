@@ -680,4 +680,43 @@ describe("MobileNativeUiAdapter (native overlays & nav takeover)", () => {
     expect(() => new StubMesh()).toThrow(/disabled in AA_MOBILE_EMBED/)
     expect(() => stubGenerateE2EKey()).toThrow(/disabled in AA_MOBILE_EMBED/)
   })
+
+  it("emits nav.open_session, nav.open_new_session, nav.open_device_settings, and nav.pair_device", () => {
+    const { bridge, sent } = makeTestBridge()
+    bridge.navOpenSession("dev_1", "claude:ses_42")
+    bridge.navOpenNewSession({ deviceId: "dev_1", agentId: "claude", cwd: "/Users/dev/app" })
+    bridge.navOpenDeviceSettings("dev_1", "encryption")
+    bridge.navOpenDeviceSettings("dev_1")
+    bridge.navPairDevice("dev_1")
+
+    expect(sent).toEqual([
+      { v: 3, type: "nav.open_session", device_id: "dev_1", session_id: "claude:ses_42" },
+      {
+        v: 3,
+        type: "nav.open_new_session",
+        device_id: "dev_1",
+        agent_id: "claude",
+        cwd: "/Users/dev/app",
+      },
+      { v: 3, type: "nav.open_device_settings", device_id: "dev_1", section: "encryption" },
+      { v: 3, type: "nav.open_device_settings", device_id: "dev_1" },
+      { v: 3, type: "nav.pair_device", device_id: "dev_1" },
+    ])
+
+    let receivedPaired: boolean | undefined
+    const off = bridge.on("chrome.route", (msg) => {
+      receivedPaired = msg.paired
+    })
+    bridge.receive({
+      v: 3,
+      type: "chrome.route",
+      kind: "device",
+      device_id: "dev_1",
+      encrypted: true,
+      paired: false,
+    })
+    expect(receivedPaired).toBe(false)
+    off()
+    bridge.dispose()
+  })
 })

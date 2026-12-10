@@ -1291,10 +1291,35 @@ html[data-mobile-embed="true"][data-high-contrast="true"] {
   --border: var(--border-strong);
 }
 
-.aa-mobile-embed-root {
-  min-height: 100%;
-  padding-top: var(--aa-inset-top, 0px);
-  padding-bottom: var(--aa-inset-bottom, 0px);
-  padding-left: var(--aa-inset-left, 0px);
-  padding-right: var(--aa-inset-right, 0px);
+/* Mobile embed safe-area containers live inside `@layer components` so Tailwind v4
+   `@layer utilities` (like `sm:*`, `px-*`, `py-*`) are never overridden by unlayered CSS.
+   - `.aa-mobile-embed-page` (chat, device, drive): 20px (1.25rem) horizontal gutters on phones
+     aligning with native Liquid Glass bar margins (24px / 1.5rem on tablets), plus generous
+     top (+0.75rem) and bottom (+1rem) breathing room past native floating chrome.
+   - `.aa-mobile-embed-sheet` (panel): flush to native Sheet insets (grabber only, no custom
+     native bar buttons) so SidePanel manages its own internal chrome cleanly. */
+@layer components {
+  .aa-mobile-embed-page {
+    min-height: 100%;
+    padding-top: calc(var(--aa-inset-top, 0px) + 0.75rem);
+    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
+    padding-left: calc(var(--aa-inset-left, 0px) + 1.25rem);
+    padding-right: calc(var(--aa-inset-right, 0px) + 1.25rem);
+  }
+
+  @media (min-width: 640px) {
+    .aa-mobile-embed-page {
+      padding-left: calc(var(--aa-inset-left, 0px) + 1.5rem);
+      padding-right: calc(var(--aa-inset-right, 0px) + 1.5rem);
+    }
+  }
+
+  .aa-mobile-embed-sheet,
+  .aa-mobile-embed-root {
+    min-height: 100%;
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: var(--aa-inset-bottom, 0px);
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
 }

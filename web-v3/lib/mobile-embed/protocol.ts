@@ -80,6 +80,8 @@ export interface BridgeTheme {
 
 export type BridgeRouteKind = "chat" | "device" | "drive" | "panel"
 
+export type DeviceSettingsSection = "general" | "permissions" | "encryption"
+
 export interface BridgeRoute {
   kind: BridgeRouteKind
   device_id?: string
@@ -90,6 +92,7 @@ export interface BridgeRoute {
   terminal_id?: string
   readonly?: boolean
   encrypted?: boolean
+  paired?: boolean
   me?: string
 }
 
@@ -361,6 +364,34 @@ export interface NavOpenDriveMessage {
   path?: string
 }
 
+export interface NavOpenSessionMessage {
+  v: 3
+  type: "nav.open_session"
+  device_id: string
+  session_id: string
+}
+
+export interface NavOpenNewSessionMessage {
+  v: 3
+  type: "nav.open_new_session"
+  device_id?: string
+  agent_id?: string
+  cwd?: string
+}
+
+export interface NavOpenDeviceSettingsMessage {
+  v: 3
+  type: "nav.open_device_settings"
+  device_id: string
+  section?: DeviceSettingsSection
+}
+
+export interface NavPairDeviceMessage {
+  v: 3
+  type: "nav.pair_device"
+  device_id: string
+}
+
 export interface UiConfirmMessage {
   v: 3
   type: "ui.confirm"
@@ -465,6 +496,10 @@ export type WebToNativeMessage =
   | NavOpenPreviewMessage
   | NavOpenLinkMessage
   | NavOpenDriveMessage
+  | NavOpenSessionMessage
+  | NavOpenNewSessionMessage
+  | NavOpenDeviceSettingsMessage
+  | NavPairDeviceMessage
   | UiConfirmMessage
   | UiMenuMessage
   | UiPromptMessage
