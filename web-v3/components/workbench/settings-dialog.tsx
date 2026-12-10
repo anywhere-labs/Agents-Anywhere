@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import {
+  BellIcon,
   CloudIcon,
   ExternalLinkIcon,
   HistoryIcon,
@@ -46,12 +47,22 @@ import { cn } from "@/lib/utils"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { ChangelogSection } from "@/components/workbench/changelog-section"
 import { DesktopThisComputer } from "@/components/desktop/this-computer"
+import { NotificationsSettingsSection } from "@/components/workbench/notifications-settings"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
 import { SplitDialog } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 
-export type SettingsSection = "general" | "local" | "orches" | "account" | "drive" | "apps" | "encryption" | "changelog"
+export type SettingsSection =
+  | "general"
+  | "notifications"
+  | "local"
+  | "orches"
+  | "account"
+  | "drive"
+  | "apps"
+  | "encryption"
+  | "changelog"
 
 export interface SettingsSectionMeta {
   id: SettingsSection
@@ -65,6 +76,7 @@ export interface SettingsSectionMeta {
 
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance blur header" },
+  { id: "notifications", label: "settings.nav.notifications", Icon: BellIcon, keywords: "notifications alerts sound chime web push badge approval" },
   {
     id: "local",
     label: "settings.nav.local",
@@ -108,6 +120,8 @@ export function visibleSettingsSections(opts: {
 /** Earlier anchors (`/settings#vault` …), still in old links. */
 const LEGACY_SECTIONS: Record<string, SettingsSection> = {
   appearance: "general",
+  alerts: "notifications",
+  push: "notifications",
   assistant: "orches",
   mcp: "apps",
   vault: "encryption",
@@ -525,6 +539,8 @@ function SettingsBody({
           )}
         </>
       )}
+
+      {section === "notifications" && <NotificationsSettingsSection active={active} />}
 
       {section === "local" && <DesktopThisComputer />}
 

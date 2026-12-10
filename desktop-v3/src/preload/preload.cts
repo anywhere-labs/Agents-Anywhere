@@ -13,6 +13,7 @@ import type {
   DesktopCliStatus,
   DesktopFileStat,
   DesktopLocalConnection,
+  DesktopNotificationPayload,
   DesktopSettings,
   DesktopStateSnapshot,
   DesktopUpdatePreferences,
@@ -126,6 +127,9 @@ const IPC = {
   cliInstallSkill: "aa:cli:install-skill",
 
   filesStatPath: "aa:files:stat-path",
+
+  notificationsShow: "aa:notifications:show",
+  notificationsSetBadge: "aa:notifications:set-badge",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -255,6 +259,10 @@ const bridge: DesktopBridge = {
       }
     },
     statPath: (filePath: string) => invoke<DesktopFileStat | null>(IPC.filesStatPath, filePath),
+  }),
+  notifications: Object.freeze({
+    show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
+    setBadge: (count: number) => invoke<void>(IPC.notificationsSetBadge, count),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   showContextMenu: (

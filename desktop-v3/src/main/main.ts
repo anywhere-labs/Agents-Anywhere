@@ -80,6 +80,11 @@ import {
 } from "./cli-installer.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import {
+  formatDockBadge,
+  sanitizeNotificationCount,
+  sanitizeNotificationPayload,
+} from "./notifications.js";
+import {
   applyOsLoginItem,
   hasSilentLaunchArg,
   readOsLoginItemState,
@@ -470,6 +475,11 @@ function createWindow(): BrowserWindow {
 
   win.on("resize", () => scheduleBoundsSave(win));
   win.on("move", () => scheduleBoundsSave(win));
+  win.on("focus", () => {
+    if (process.platform === "win32" && !win.isDestroyed()) {
+      win.flashFrame(false);
+    }
+  });
 
   win.on("close", (event) => {
     scheduleBoundsSave(win);
@@ -577,6 +587,21 @@ function openSettingsInWindow(): void {
 }
 
 // ── Notifications & Conflict Dialog ──────────────────────────────────────────────────────────────────────────────
+
+function applyBadgeCount(count: number): void {
+  try {
+    app.setBadgeCount?.(count);
+  } catch {
+    // Some Linux desktop environments do not support app badges.
+  }
+  if (process.platform === "darwin") {
+    try {
+      app.dock?.setBadge(formatDockBadge(count));
+    } catch {
+      // Ignore if dock badge is unavailable in accessory/headless state.
+    }
+  }
+}
 
 function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
   const needsNotification =
@@ -1160,6 +1185,7 @@ function installIpc(): void {
           applyTheme(defaults.theme);
           createMenu();
           refreshTray(undefined, true);
+          applyBadgeCount(0);
         },
         restartFresh: async () => {
           await supervisor.start();
@@ -1221,6 +1247,32 @@ function installIpc(): void {
     } catch {
       return { exists: false, isDirectory: false, isFile: false, size: 0 };
     }
+  });
+  handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
+    const payload = sanitizeNotificationPayload(rawPayload);
+    if (!payload || !Notification.isSupported()) return false;
+    const note = new Notification({
+      title: payload.title,
+      ...(payload.body ? { body: payload.body } : {}),
+      silent: payload.silent ?? false,
+      ...(process.platform === "darwin" ? {} : { icon: appIconPath() }),
+    });
+    note.on("click", () => {
+      showWindow(payload.route);
+    });
+    note.show();
+    const winUnfocused = !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+    if (winUnfocused) {
+      if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.flashFrame(true);
+      } else if (process.platform === "darwin" && payload.urgent) {
+        app.dock?.bounce("informational");
+      }
+    }
+    return true;
+  });
+  handleIpc(IPC.notificationsSetBadge, (rawCount): void => {
+    applyBadgeCount(sanitizeNotificationCount(rawCount));
   });
 
   // Push events from ConnectorSupervisor to tray & renderer windows

@@ -38,6 +38,20 @@ export interface WorkbenchLocalPrefs {
    * while navigating between views so Home Screen shortcuts and PWA reloads always start cleanly at `/`.
    */
   pinMobileAddressBar?: boolean
+  /** Master toggle for desktop/browser live notifications and unread badge updates (defaults to true). */
+  notificationsEnabled?: boolean
+  /** Notify when an Agent session or Orches run awaits approval / confirmation (defaults to true). */
+  notifyOnApproval?: boolean
+  /** Notify when a running turn finishes (defaults to true). */
+  notifyOnComplete?: boolean
+  /** Notify when an Agent session or Orches run fails with an error (defaults to true). */
+  notifyOnError?: boolean
+  /** Play a subtle Web Audio chime on notifications (defaults to true). */
+  notifySound?: boolean
+  /** Suppress notifications for a conversation that is currently open in a focused window (defaults to true). */
+  notifyOnlyWhenBackground?: boolean
+  /** Subscribe this browser / PWA to server-sent Web Push notifications (opt-in, defaults to false). */
+  webPushEnabled?: boolean
   expandedDevices?: string[]
   collapsedProjects?: string[]
   devicesSectionOpen?: boolean
