@@ -69,10 +69,11 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var terminalID: String?
     public var readonly: Bool?
     public var encrypted: Bool?
+    public var paired: Bool?
     public var me: String?
 
     enum CodingKeys: String, CodingKey {
-        case kind, tab, path, readonly, encrypted, me
+        case kind, tab, path, readonly, encrypted, paired, me
         case deviceID = "device_id"
         case sessionID = "session_id"
         case slotID = "slot_id"
@@ -89,6 +90,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         terminalID: String? = nil,
         readonly: Bool? = nil,
         encrypted: Bool? = nil,
+        paired: Bool? = nil,
         me: String? = nil
     ) {
         self.kind = kind
@@ -100,6 +102,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.terminalID = terminalID
         self.readonly = readonly
         self.encrypted = encrypted
+        self.paired = paired
         self.me = me
     }
 }
@@ -118,6 +121,20 @@ public struct NativeBarAction: Codable, Sendable, Hashable, Identifiable {
         self.symbol = symbol
         self.destructive = destructive
         self.disabled = disabled
+    }
+}
+
+public struct BridgeAnchorRect: Codable, Sendable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
     }
 }
 
@@ -188,6 +205,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.terminalID { obj["terminal_id"] = .string(v) }
             if let v = route.readonly { obj["readonly"] = .bool(v) }
             if let v = route.encrypted { obj["encrypted"] = .bool(v) }
+            if let v = route.paired { obj["paired"] = .bool(v) }
             if let v = route.me { obj["me"] = .string(v) }
 
         case .chromeActionTrigger(let actionID):
@@ -287,8 +305,12 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case navOpenPreview(url: String)
     case navOpenLink(url: String)
     case navOpenDrive(refOrPath: String)
-    case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool)
-    case uiMenu(reqID: String, title: String?, options: [NativeMenuOption])
+    case navOpenSession(deviceID: String, sessionID: String)
+    case navOpenNewSession(deviceID: String?, agentID: String?, cwd: String?)
+    case navOpenDeviceSettings(deviceID: String, section: String?)
+    case navPairDevice(deviceID: String)
+    case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool, anchor: BridgeAnchorRect? = nil)
+    case uiMenu(reqID: String, title: String?, options: [NativeMenuOption], anchor: BridgeAnchorRect? = nil)
     case uiPrompt(reqID: String, title: String, message: String?, placeholder: String?, initialValue: String?, confirmLabel: String?)
     case uiToast(message: String, tone: String)
     case uiImageViewer(title: String?, dataBase64: String?, path: String?, deviceID: String?)
@@ -384,6 +406,25 @@ public enum WebToNativeMessage: Sendable, Hashable {
         case "nav.open_drive":
             return .navOpenDrive(refOrPath: raw["ref"]?.stringValue ?? raw["path"]?.stringValue ?? "/")
 
+        case "nav.open_session":
+            guard let deviceID = raw["device_id"]?.stringValue, let sessionID = raw["session_id"]?.stringValue else { return nil }
+            return .navOpenSession(deviceID: deviceID, sessionID: sessionID)
+
+        case "nav.open_new_session":
+            return .navOpenNewSession(
+                deviceID: raw["device_id"]?.stringValue,
+                agentID: raw["agent_id"]?.stringValue,
+                cwd: raw["cwd"]?.stringValue
+            )
+
+        case "nav.open_device_settings":
+            guard let deviceID = raw["device_id"]?.stringValue else { return nil }
+            return .navOpenDeviceSettings(deviceID: deviceID, section: raw["section"]?.stringValue)
+
+        case "nav.pair_device":
+            guard let deviceID = raw["device_id"]?.stringValue else { return nil }
+            return .navPairDevice(deviceID: deviceID)
+
         case "ui.confirm":
             guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }
             return .uiConfirm(
@@ -392,14 +433,20 @@ public enum WebToNativeMessage: Sendable, Hashable {
                 message: raw["message"]?.stringValue,
                 confirmLabel: raw["confirm_label"]?.stringValue ?? "确认",
                 cancelLabel: raw["cancel_label"]?.stringValue,
-                destructive: raw["destructive"]?.boolValue ?? false
+                destructive: raw["destructive"]?.boolValue ?? false,
+                anchor: Self.parseAnchorRect(raw["anchor"])
             )
 
         case "ui.menu":
             guard let reqID = raw["req_id"]?.stringValue else { return nil }
             let optionsData = (try? raw["options"]?.jsonData()) ?? Data("[]".utf8)
             let options = (try? JSONDecoder().decode([NativeMenuOption].self, from: optionsData)) ?? []
-            return .uiMenu(reqID: reqID, title: raw["title"]?.stringValue, options: options)
+            return .uiMenu(
+                reqID: reqID,
+                title: raw["title"]?.stringValue,
+                options: options,
+                anchor: Self.parseAnchorRect(raw["anchor"])
+            )
 
         case "ui.prompt":
             guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }
@@ -463,6 +510,19 @@ public enum WebToNativeMessage: Sendable, Hashable {
             }
             return .unknown(type: type, raw: raw)
         }
+    }
+
+    private static func parseAnchorRect(_ value: JSONValue?) -> BridgeAnchorRect? {
+        guard let obj = value?.objectValue else { return nil }
+        func num(_ key: String) -> Double? {
+            if case .double(let d) = obj[key] { return d }
+            if case .int(let i) = obj[key] { return Double(i) }
+            return nil
+        }
+        guard let x = num("x"), let y = num("y"), let w = num("width"), let h = num("height"), w > 0, h > 0 else {
+            return nil
+        }
+        return BridgeAnchorRect(x: x, y: y, width: w, height: h)
     }
 }
 
@@ -528,6 +588,6 @@ public final class BridgeOutboundQueue: @unchecked Sendable {
         let safe = json
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        return "window.aa && window.aa.receive(\(safe));"
+        return "(window.aa && window.aa.receive(\(safe))), void 0;"
     }
 }

@@ -63,6 +63,11 @@ final class TerminalStreamBridge {
     }
 
     private var sessions: [String: Session] = [:]
+    var onActiveTerminalsChanged: ((Bool) -> Void)?
+
+    var hasActiveTerminals: Bool {
+        !sessions.isEmpty
+    }
 
     func handle(
         type: String,
@@ -117,6 +122,7 @@ final class TerminalStreamBridge {
     }
 
     func detach(terminalID: String) {
+        let wasActive = !sessions.isEmpty
         guard let session = sessions.removeValue(forKey: terminalID) else { return }
         session.detachedLocally = true
         session.pendingInputs.removeAll()
@@ -128,6 +134,9 @@ final class TerminalStreamBridge {
                 try? await duplex.closeSend()
                 await duplex.cancel()
             }
+        }
+        if wasActive && sessions.isEmpty {
+            onActiveTerminalsChanged?(false)
         }
     }
 
@@ -149,9 +158,25 @@ final class TerminalStreamBridge {
         tunnels: DeviceTunnelPool,
         send: @escaping (NativeToWebMessage) -> Void
     ) {
-        detach(terminalID: terminalID)
+        let wasActive = !sessions.isEmpty
+        if let existing = sessions.removeValue(forKey: terminalID) {
+            existing.detachedLocally = true
+            existing.pendingInputs.removeAll()
+            existing.task?.cancel()
+            let duplex = existing.duplex
+            existing.duplex = nil
+            if let duplex {
+                Task {
+                    try? await duplex.closeSend()
+                    await duplex.cancel()
+                }
+            }
+        }
         let session = Session(terminalID: terminalID)
         sessions[terminalID] = session
+        if !wasActive {
+            onActiveTerminalsChanged?(true)
+        }
 
         session.task = Task { [weak self] in
             do {
@@ -213,6 +238,9 @@ final class TerminalStreamBridge {
 
             if let self, self.sessions[terminalID] === session {
                 self.sessions.removeValue(forKey: terminalID)
+                if self.sessions.isEmpty {
+                    self.onActiveTerminalsChanged?(false)
+                }
             }
         }
     }

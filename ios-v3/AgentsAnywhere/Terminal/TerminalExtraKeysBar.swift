@@ -1,12 +1,11 @@
 // Native Liquid Glass terminal extra-keys bar emitting `term.key` frames to xterm.js over `aa.native/3`.
 
 import SwiftUI
+import UIKit
 
 struct TerminalExtraKeysBar: View {
     @Binding var ctrlLatched: Bool
     let onKey: (_ key: String, _ ctrl: Bool) -> Void
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private let keys: [(label: String, key: String)] = [
         ("Esc", "escape"),
@@ -31,13 +30,13 @@ struct TerminalExtraKeysBar: View {
                 } label: {
                     Text("Ctrl")
                         .font(.caption.weight(.semibold).monospaced())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
                         .background(
-                            ctrlLatched ? Color.accentColor : Color(uiColor: .secondarySystemFill),
+                            ctrlLatched ? Color.primary : Color(uiColor: .secondarySystemFill),
                             in: Capsule()
                         )
-                        .foregroundStyle(ctrlLatched ? .white : .primary)
+                        .foregroundStyle(ctrlLatched ? Color(uiColor: .systemBackground) : .primary)
                 }
                 .buttonStyle(.plain)
 
@@ -48,8 +47,8 @@ struct TerminalExtraKeysBar: View {
                 } label: {
                     Text("^C")
                         .font(.caption.weight(.semibold).monospaced())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
                         .background(Color(uiColor: .secondarySystemFill), in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -62,17 +61,28 @@ struct TerminalExtraKeysBar: View {
                     } label: {
                         Text(item.label)
                             .font(.caption.weight(.medium).monospaced())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .padding(.horizontal, 11)
+                            .frame(height: 30)
                             .background(Color(uiColor: .secondarySystemFill), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
         }
-        .modifier(GlassSurfaceModifier(cornerRadius: 18, reduceTransparency: reduceTransparency))
+        .clipShape(Capsule())
+        .mask(
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 8)
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+            }
+        )
+        .padding(.horizontal, 6)
+        .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }

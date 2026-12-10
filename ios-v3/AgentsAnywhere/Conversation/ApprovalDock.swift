@@ -1,57 +1,84 @@
-// Native Liquid Glass Approval Dock pinned above the Composer, wired directly to AAP v0.1 `AAPInteraction`.
-// Supports tool permission buttons, free-text feedback, structured multi-field Q&A forms, and OAuth open_url flows.
+// Native Liquid Glass Approval Dock (`v3poc/ios` styling) wired directly to AAP v0.1 `AAPInteraction`.
+// Supports tool permission buttons, free-text feedback, structured multi-field Q&A forms, and OAuth `open_url`.
 
 import AAClientCore
 import MeshCall
 import SwiftUI
+import UIKit
 
 struct ApprovalDock: View {
     let interaction: AAPInteraction
+    let agentLabel: String
     let totalCount: Int
     var enabled: Bool = true
     let onInteract: (_ interactionID: String, _ actionID: String, _ input: JSONValue?) -> Void
     let onOpenURL: (_ url: URL) -> Void
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .subheadline) private var lineHeight: CGFloat = 20
     @State private var textInputs: [String: String] = [:]
     @State private var formSingleValues: [String: String] = [:]
     @State private var formMultiValues: [String: Set<String>] = [:]
     @State private var formTextValues: [String: String] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                Image(systemName: roleIcon)
+                AppSymbol(roleSymbol, size: 18)
+                Text(headerTitle)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(roleColor)
-                Text(interaction.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if totalCount > 1 {
                     Text("1/\(totalCount)")
-                        .font(.caption.monospacedDigit())
+                        .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }
+            .frame(minHeight: 28)
 
-            if let summary = interaction.summary, !summary.isEmpty {
-                Text(summary)
-                    .font(.system(.footnote, design: .monospaced))
+            if let detail = detailText, !detail.isEmpty {
+                Text(detail)
+                    .font(.system(.subheadline, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: lineHeight * 2, alignment: .topLeading)
                     .textSelection(.enabled)
             }
 
             actionsBody
+                .font(.subheadline)
                 .disabled(!enabled)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(GlassSurfaceModifier(cornerRadius: 24, interactive: false, reduceTransparency: reduceTransparency))
-        .padding(.horizontal, 18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 24)
         .accessibilityElement(children: .contain)
+    }
+
+    private var headerTitle: String {
+        if let summary = interaction.summary, !summary.isEmpty {
+            return interaction.title
+        }
+        return "\(agentLabel) 请求确认"
+    }
+
+    private var detailText: String? {
+        if let summary = interaction.summary, !summary.isEmpty {
+            return summary
+        }
+        return interaction.title
+    }
+
+    private var roleSymbol: String {
+        switch interaction.role {
+        case "permission", "approval": "checkmark.shield"
+        case "auth": "key"
+        case "question": "hand.raised"
+        default: "checkmark.shield"
+        }
     }
 
     @ViewBuilder
@@ -69,7 +96,7 @@ struct ApprovalDock: View {
                         formActionView(action)
                     case "open_url":
                         if let raw = action.url, let url = URL(string: raw) {
-                            AppGlassButton(action.label, systemImage: "safari", style: .prominent) {
+                            AppGlassButton(action.label, systemImage: "globe", style: .prominent) {
                                 onOpenURL(url)
                                 onInteract(interaction.id, action.id, nil)
                             }
@@ -86,25 +113,42 @@ struct ApprovalDock: View {
         if !buttons.isEmpty {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    buttonRow(buttons)
+                    buttonItems(buttons)
                 }
-                VStack(spacing: 8) {
-                    buttonRow(buttons)
+                HStack(spacing: 8) {
+                    let primarySet = Array(buttons.prefix(2))
+                    let overflowSet = Array(buttons.dropFirst(2))
+                    buttonItems(primarySet)
+                    if !overflowSet.isEmpty {
+                        Menu {
+                            ForEach(overflowSet) { opt in
+                                Button(opt.label, role: opt.tone == "danger" ? .destructive : nil) {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    onInteract(interaction.id, opt.id, nil)
+                                }
+                            }
+                        } label: {
+                            Label("更多", appSymbol: "ellipsis")
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.large)
+                    }
                 }
             }
-            .font(.subheadline)
         }
     }
 
     @ViewBuilder
-    private func buttonRow(_ buttons: [AAPInteractionAction]) -> some View {
-        ForEach(buttons) { action in
+    private func buttonItems(_ actions: [AAPInteractionAction]) -> some View {
+        ForEach(actions) { action in
             let isDanger = action.tone == "danger"
-            let isPrimary = action.tone == "accent" || action.tone == "primary" || action.tone == "success"
+            let isProminent = action.tone == "accent" || action.tone == "primary" || action.tone == "success"
             AppGlassButton(
                 action.label,
                 role: isDanger ? .destructive : nil,
-                style: isPrimary ? .prominent : .regular,
+                style: isProminent ? .prominent : .regular,
                 maxWidth: .infinity
             ) {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -122,8 +166,7 @@ struct ApprovalDock: View {
             TextField(action.placeholder ?? action.label, text: binding)
                 .textFieldStyle(.roundedBorder)
             AppGlassButton(action.submitLabel ?? "提交", style: .prominent, maxWidth: nil) {
-                let value = binding.wrappedValue
-                onInteract(interaction.id, action.id, .string(value))
+                onInteract(interaction.id, action.id, .string(binding.wrappedValue))
             }
         }
     }
@@ -149,8 +192,8 @@ struct ApprovalDock: View {
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Capsule())
-                                    .foregroundStyle(selected ? .white : .primary)
+                                    .background(selected ? Color.primary : Color(uiColor: .secondarySystemFill), in: Capsule())
+                                    .foregroundStyle(selected ? Color(uiColor: .systemBackground) : .primary)
                                     .buttonStyle(.plain)
                                 }
                             }
@@ -170,8 +213,8 @@ struct ApprovalDock: View {
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Capsule())
-                                    .foregroundStyle(selected ? .white : .primary)
+                                    .background(selected ? Color.primary : Color(uiColor: .secondarySystemFill), in: Capsule())
+                                    .foregroundStyle(selected ? Color(uiColor: .systemBackground) : .primary)
                                     .buttonStyle(.plain)
                                 }
                             }
@@ -202,24 +245,6 @@ struct ApprovalDock: View {
                 }
                 onInteract(interaction.id, action.id, .object(payload))
             }
-        }
-    }
-
-    private var roleIcon: String {
-        switch interaction.role {
-        case "permission": return "checkmark.shield"
-        case "question": return "questionmark.circle"
-        case "plan_review": return "doc.text.magnifyingglass"
-        default: return "bell.badge"
-        }
-    }
-
-    private var roleColor: Color {
-        switch interaction.role {
-        case "permission": return .orange
-        case "question": return .blue
-        case "plan_review": return .purple
-        default: return .primary
         }
     }
 }

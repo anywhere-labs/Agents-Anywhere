@@ -1,220 +1,1486 @@
+// `web-v3`-aligned `SidebarView` (`workbench-sidebar.tsx` + `ui/sidebar.tsx` + `device-status.tsx`),
+// retaining V2's iconic bottom Liquid Glass `[新对话] + [Avatar]` bar while matching Web's full
+// hierarchy:
+// - Top `+ 新对话` outlined capsule + `云盘` capsule row (no search button in sidebar header)
+// - Capsule pill selection (`Capsule()`, `sidebar-accent` fill, medium weight when active)
+// - 8-color semantic `DeviceStatusIconView` + 2-pane horizontal slide drill-down for encrypted devices
+// - Collapsible `工作设备`, `置顶` (`showAge = false`), `项目` (with `ListFilter` device/agent filter + `+`),
+//   and `最近` (day-bucketed `今天 / 昨天 / 过去 7 天 / 更早` + mark-all-read, `showAge = true`).
+
 import AAClientCore
 import SwiftUI
+import UIKit
 
-/// Native left sidebar drawer aligned with v2's iconic Liquid Glass aesthetics and v3's
-/// `web-v3` information architecture (device color dots, green lock, pinned, project → sessions, Drive & Settings).
+enum SidebarPreferences {
+    static let sessionListKey = "aa.v3.sidebar.sessionList"
+    static let compactSessionListKey = "aa.v3.sidebar.compactSessionList"
+    static let devicesExpandedKey = "aa.v3.sidebar.devicesExpanded"
+    static let pinnedExpandedKey = "aa.v3.sidebar.pinnedExpanded"
+    static let projectsExpandedKey = "aa.v3.sidebar.projectsExpanded"
+    static let recentExpandedKey = "aa.v3.sidebar.recentExpanded"
+}
+
+struct ChatSidebarHeaderView: View {
+    var body: some View {
+        AAWordmark(fontSize: 24)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 16)
+            .containerCornerOffset(.horizontal, sizeToFit: true)
+    }
+}
+
 struct SidebarView: View {
     @Bindable var model: AppModel
+    let safeAreaInsets: EdgeInsets
     let onSelectDestination: (MainDestination) -> Void
 
-    @State private var searchText = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var filteredSessions: [MergedSessionItem] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return model.mergedSessions }
-        return model.mergedSessions.filter {
-            $0.title.lowercased().contains(query) || $0.cwd.lowercased().contains(query) || $0.agent.lowercased().contains(query)
+    @AppStorage(SidebarPreferences.devicesExpandedKey) private var devicesExpanded = true
+    @AppStorage(SidebarPreferences.pinnedExpandedKey) private var pinnedExpanded = true
+    @AppStorage(SidebarPreferences.projectsExpandedKey) private var projectsExpanded = true
+    @AppStorage(SidebarPreferences.recentExpandedKey) private var recentExpanded = true
+
+    @State private var drillDeviceID: String?
+    @State private var retainedDrillDeviceID: String?
+
+    @State private var collapsedProjects: Set<String> = []
+    @State private var expandedSessionProjects: Set<String> = []
+    @State private var showsAllRecent = false
+
+    @State private var filterDeviceID: String = "all"
+    @State private var filterAgentID: String = "all"
+
+    @State private var createsProjectTargetDeviceID: String?
+    @State private var showsCreateProject = false
+
+    @State private var renamingItem: MergedSessionItem?
+    @State private var renameText = ""
+    @State private var deletingItem: MergedSessionItem?
+
+    @State private var renamingProject: SidebarProjectGroup?
+    @State private var projectRenameText = ""
+    @State private var deletingProject: SidebarProjectGroup?
+
+    private static let horizontalPadding: CGFloat = 10
+    private static let projectSessionPreviewLimit = 8
+    private static let recentSessionPreviewLimit = 20
+
+    private var isNewSessionSelected: Bool {
+        if case .newSession = model.destination { return true }
+        return false
+    }
+
+    private var isDriveSelected: Bool {
+        if case .drive = model.destination { return true }
+        return false
+    }
+
+    private var hasActiveFilter: Bool {
+        filterDeviceID != "all" || filterAgentID != "all"
+    }
+
+    /// Remote encrypted devices (`modeHint == "encrypted"`) live in their own slide-in Pane 2,
+    /// matching `web-v3` `workbench-sidebar.tsx`.
+    private var remoteEncryptedDeviceIDs: Set<String> {
+        Set(model.devices.filter { $0.modeHint == "encrypted" }.map(\.id))
+    }
+
+    private var homeNonEncryptedDevices: [ListDevicesResponseDeviceRecord] {
+        model.devices.filter { !remoteEncryptedDeviceIDs.contains($0.id) }
+    }
+
+    private var availableAgentsForFilter: [String] {
+        let agents = Set(model.mergedSessions
+            .filter { !remoteEncryptedDeviceIDs.contains($0.deviceID) }
+            .map(\.agent)
+            .filter { !$0.isEmpty })
+        return agents.sorted {
+            SessionAgentIcon.displayName(for: $0)
+                .localizedCaseInsensitiveCompare(SessionAgentIcon.displayName(for: $1)) == .orderedAscending
         }
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                headerRow
+        GeometryReader { geo in
+            let paneWidth = max(geo.size.width, 1)
+            let isDrilled = (drillDeviceID != nil)
 
-                searchField
+            HStack(spacing: 0) {
+                homePane
+                    .frame(width: paneWidth)
+                    .accessibilityHidden(isDrilled)
 
-                let pinned = filteredSessions.filter(\.pinned)
-                if !pinned.isEmpty {
-                    sectionHeader("已置顶")
-                    ForEach(pinned) { session in
-                        sessionRow(session)
-                    }
-                }
-
-                let recent = Array(filteredSessions.filter { !$0.pinned }.prefix(12))
-                if !recent.isEmpty {
-                    sectionHeader("最近对话")
-                    ForEach(recent) { session in
-                        sessionRow(session)
-                    }
-                }
-
-                sectionHeader("设备")
-                if model.devices.isEmpty {
-                    if model.devicesLoaded || model.devicesError != nil {
-                        Text(model.devicesError ?? "在工作电脑运行 Agents Anywhere 并登录同一账号后，设备会出现在这里。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                    } else {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                    }
-                } else {
-                    ForEach(model.devices, id: \.id) { device in
-                        deviceRow(device)
-                    }
-                }
-
-                sectionHeader("云端空间")
-                Button {
-                    onSelectDestination(.drive(path: "/"))
-                } label: {
-                    Label("云盘", systemImage: "folder")
-                        .font(.body)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 42)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                encryptedDevicePane
+                    .frame(width: paneWidth)
+                    .accessibilityHidden(!isDrilled)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 58)
-            .padding(.bottom, 100)
+            .offset(x: isDrilled ? -paneWidth : 0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0), value: isDrilled)
         }
-        .scrollIndicators(.hidden)
+        .clipped()
         .overlay(alignment: .bottom) {
-            bottomGlassBar
+            bottomFloatingBar
         }
+        .onAppear {
+            #if DEBUG
+            if let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
+               !debugDrill.isEmpty,
+               model.devices.contains(where: { $0.id == debugDrill }) {
+                openEncryptedDrill(deviceID: debugDrill)
+            }
+            #endif
+        }
+        .onChange(of: model.devices) { _, devices in
+            #if DEBUG
+            if drillDeviceID == nil,
+               let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
+               !debugDrill.isEmpty,
+               devices.contains(where: { $0.id == debugDrill }) {
+                openEncryptedDrill(deviceID: debugDrill)
+            }
+            #endif
+            if let activeDrill = drillDeviceID, !devices.contains(where: { $0.id == activeDrill }) {
+                closeEncryptedDrill()
+            }
+        }
+        .sheet(isPresented: $showsCreateProject) {
+            SidebarCreateProjectSheet(model: model, preferredDeviceID: createsProjectTargetDeviceID)
+        }
+        .alert("重命名对话", isPresented: Binding(
+            get: { renamingItem != nil },
+            set: { if !$0 { renamingItem = nil } }
+        )) {
+            TextField("输入新标题", text: $renameText)
+            Button("取消", role: .cancel) { renamingItem = nil }
+            Button("保存标题") {
+                if let item = renamingItem {
+                    let next = renameText
+                    renamingItem = nil
+                    Task { try? await model.renameSession(deviceID: item.deviceID, sessionID: item.sessionID, title: next) }
+                }
+            }
+        }
+        .confirmationDialog(
+            "删除「\(deletingItem?.title.isEmpty == false ? deletingItem!.title : "未命名对话")」？",
+            isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("删除对话", role: .destructive) {
+                if let item = deletingItem {
+                    deletingItem = nil
+                    Task { try? await model.deleteSession(deviceID: item.deviceID, sessionID: item.sessionID) }
+                }
+            }
+            Button("取消", role: .cancel) { deletingItem = nil }
+        } message: {
+            Text("该对话及其附件将从设备中永久删除，项目代码不会受影响。")
+        }
+        .alert("重命名项目", isPresented: Binding(
+            get: { renamingProject != nil },
+            set: { if !$0 { renamingProject = nil } }
+        )) {
+            TextField("项目显示名称", text: $projectRenameText)
+            Button("取消", role: .cancel) { renamingProject = nil }
+            Button("保存名称") {
+                if let proj = renamingProject, let projectID = proj.projectID {
+                    let trimmed = projectRenameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    renamingProject = nil
+                    if !trimmed.isEmpty {
+                        Task { try? await model.updateProject(deviceID: proj.deviceID, projectID: projectID, name: trimmed) }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            "移除项目「\(deletingProject?.name ?? "")」？",
+            isPresented: Binding(get: { deletingProject != nil }, set: { if !$0 { deletingProject = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("从列表移除项目", role: .destructive) {
+                if let proj = deletingProject, let projectID = proj.projectID {
+                    deletingProject = nil
+                    Task { try? await model.deleteProject(deviceID: proj.deviceID, projectID: projectID) }
+                }
+            }
+            Button("取消", role: .cancel) { deletingProject = nil }
+        } message: {
+            Text("仅从侧边栏移除该项目快捷入口，电脑上的本地文件夹与历史对话不会删除。")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .tint(.primary)
     }
 
-    private var headerRow: some View {
-        HStack {
-            Text("Agents Anywhere")
-                .font(.title3.weight(.semibold))
-            Spacer()
+    // MARK: - Pane 1: Home Workbench Pane
+
+    private var homePane: some View {
+        let excluded = remoteEncryptedDeviceIDs
+        let allHomeSessions = model.mergedSessions.filter { session in
+            guard !excluded.contains(session.deviceID) else { return false }
+            if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
+            if filterAgentID != "all" && session.agent != filterAgentID { return false }
+            return true
+        }
+        let allHomeProjects = model.sidebarProjectGroups.filter { proj in
+            guard !excluded.contains(proj.deviceID) else { return false }
+            if filterDeviceID != "all" && proj.deviceID != filterDeviceID { return false }
+            if filterAgentID != "all" {
+                return allHomeSessions.contains { $0.deviceID == proj.deviceID && $0.cwd == proj.cwd }
+            }
+            return true
+        }
+
+        let pinnedProjects = allHomeProjects.filter(\.pinned)
+        let regularProjects = allHomeProjects.filter { !$0.pinned }
+        let pinnedSessions = allHomeSessions.filter(\.pinned)
+        let unpinnedSessions = allHomeSessions.filter { !$0.pinned }
+        let hasPinned = !pinnedProjects.isEmpty || !pinnedSessions.isEmpty
+
+        let projectKeys = Set(allHomeProjects.map { "\($0.deviceID)::\($0.cwd)" })
+        let recentUnassigned = unpinnedSessions.filter { !projectKeys.contains("\($0.deviceID)::\($0.cwd)") }
+
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                // 1. Top Primary Group (`+ 新对话` outlined capsule + `云盘`)
+                SidebarNewConversationCapsule(isSelected: isNewSessionSelected) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectDestination(.newSession())
+                }
+                .padding(.top, 4)
+
+                SidebarCapsuleMenuRow(
+                    title: "云盘",
+                    symbol: "cloud",
+                    isSelected: isDriveSelected
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectDestination(.drive(path: "/"))
+                }
+
+                // 2. `工作设备` Section
+                SidebarCollapsibleSectionHeader(
+                    title: "工作设备",
+                    isExpanded: $devicesExpanded
+                ) {
+                    SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
+                        model.showingAddDevice = true
+                    }
+                }
+                .padding(.top, 12)
+
+                if devicesExpanded {
+                    if let err = model.devicesError, model.devices.isEmpty {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    } else if model.devices.isEmpty && !model.devicesLoaded {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.mini)
+                            Text("正在连接设备…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    } else if model.devices.isEmpty {
+                        Text("还没有已连接的工作设备")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(model.devices, id: \.id) { device in
+                            let isRemoteEnc = remoteEncryptedDeviceIDs.contains(device.id)
+                            let isSelected: Bool = {
+                                if case .device(let id) = model.destination { return id == device.id }
+                                return false
+                            }()
+                            SidebarDeviceCapsuleRow(
+                                device: device,
+                                isPaired: model.isDevicePaired(device.id),
+                                isDowngradeProblem: model.isDeviceDowngraded(device),
+                                showsDrillChevron: isRemoteEnc,
+                                isSelected: isSelected,
+                                onTap: {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    if isRemoteEnc {
+                                        openEncryptedDrill(deviceID: device.id)
+                                    } else {
+                                        onSelectDestination(.device(deviceID: device.id))
+                                    }
+                                },
+                                onOpenDevicePage: {
+                                    onSelectDestination(.device(deviceID: device.id))
+                                },
+                                onNewConversation: {
+                                    onSelectDestination(.newSession(deviceID: device.id))
+                                },
+                                onOpenSettings: {
+                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: .general)
+                                },
+                                onPair: {
+                                    model.pairingDeviceTarget = device
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 3. `置顶` Section (`showAge = false` matching `web-v3`)
+                if hasPinned {
+                    SidebarCollapsibleSectionHeader(
+                        title: "置顶",
+                        isExpanded: $pinnedExpanded
+                    ) {}
+                    .padding(.top, 12)
+
+                    if pinnedExpanded {
+                        ForEach(pinnedProjects) { project in
+                            projectBlock(
+                                project: project,
+                                allProjectsInScope: allHomeProjects,
+                                sessions: unpinnedSessions.filter { $0.deviceID == project.deviceID && $0.cwd == project.cwd },
+                                hideDeviceDisambiguation: false
+                            )
+                        }
+                        ForEach(pinnedSessions, id: \.compositeKey) { session in
+                            sessionRow(session, showAge: false, indented: false)
+                        }
+                    }
+                }
+
+                // 4. `项目` Section (with `ListFilter` beside title + `+` create project + collapse chevron)
+                SidebarCollapsibleSectionHeader(
+                    title: "项目",
+                    isExpanded: $projectsExpanded,
+                    leadingAccessory: {
+                        projectFilterMenu
+                    },
+                    trailingActions: {
+                        SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "创建项目") {
+                            createsProjectTargetDeviceID = (filterDeviceID != "all") ? filterDeviceID : nil
+                            showsCreateProject = true
+                        }
+                        .disabled(!model.devices.contains(where: { model.isDeviceAccessible($0) }))
+                    }
+                )
+                .padding(.top, 12)
+
+                if projectsExpanded {
+                    if regularProjects.isEmpty && recentUnassigned.isEmpty && !hasPinned {
+                        if hasActiveFilter {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("没有符合当前筛选条件的项目或对话")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Button("清除筛选条件") {
+                                    filterDeviceID = "all"
+                                    filterAgentID = "all"
+                                }
+                                .font(.footnote.weight(.medium))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                        } else {
+                            Text("暂无项目，点按上方「新对话」即可开始")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                        }
+                    } else {
+                        ForEach(regularProjects) { project in
+                            projectBlock(
+                                project: project,
+                                allProjectsInScope: allHomeProjects,
+                                sessions: unpinnedSessions.filter { $0.deviceID == project.deviceID && $0.cwd == project.cwd },
+                                hideDeviceDisambiguation: false
+                            )
+                        }
+                    }
+                }
+
+                // 5. `最近` Section (unassigned sessions grouped by calendar day + mark-all-read)
+                if !recentUnassigned.isEmpty {
+                    let hasUnread = recentUnassigned.contains(where: \.unread)
+                    SidebarCollapsibleSectionHeader(
+                        title: "最近",
+                        isExpanded: $recentExpanded
+                    ) {
+                        if hasUnread {
+                            SidebarHeaderIconButton(symbol: "checkmark.done", accessibilityLabel: "全部标为已读") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task { await model.markAllSessionsRead() }
+                            }
+                        }
+                    }
+                    .padding(.top, 12)
+
+                    if recentExpanded {
+                        recentDayBucketedList(recentUnassigned)
+                    }
+                }
+            }
+            .padding(.leading, safeAreaInsets.leading + Self.horizontalPadding)
+            .padding(.trailing, safeAreaInsets.trailing + Self.horizontalPadding)
+            .padding(.top, 6)
+            .padding(.bottom, safeAreaInsets.bottom + 88)
+        }
+        .scrollIndicators(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .refreshable {
+            model.refreshSessionLists()
+            for dev in model.devices where model.isDeviceAccessible(dev) {
+                await model.refreshDeviceProjects(deviceID: dev.id)
+            }
+        }
+    }
+
+    // MARK: - Pane 2: Encrypted Device Drill-Down Pane (`renderDeviceDetail` in `web-v3`)
+
+    @ViewBuilder
+    private var encryptedDevicePane: some View {
+        let targetID = drillDeviceID ?? retainedDrillDeviceID
+        let device = targetID.flatMap { id in model.devices.first(where: { $0.id == id }) }
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                SidebarCapsuleMenuRow(
+                    title: "返回工作台",
+                    symbol: "arrow.left",
+                    isSelected: false,
+                    muted: true
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    closeEncryptedDrill()
+                }
+                .padding(.top, 4)
+
+                if let device {
+                    let isPaired = model.isDevicePaired(device.id)
+                    let isOnline = (device.presence == "online")
+                    let isDevicePageActive: Bool = {
+                        if case .device(let id) = model.destination { return id == device.id }
+                        return false
+                    }()
+
+                    // Device detail header row
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelectDestination(.device(deviceID: device.id))
+                    } label: {
+                        HStack(spacing: 10) {
+                            DeviceStatusIconView(
+                                device: device,
+                                isPaired: isPaired,
+                                isDowngradeProblem: model.isDeviceDowngraded(device)
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.name)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(encryptedDeviceSubtitle(device: device, isPaired: isPaired))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Menu {
+                                Button {
+                                    onSelectDestination(.device(deviceID: device.id))
+                                } label: {
+                                    Label("打开设备页", systemImage: "desktopcomputer")
+                                }
+                                Button {
+                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: .encryption)
+                                } label: {
+                                    Label("设备设置", systemImage: "gearshape")
+                                }
+                                Divider()
+                                Button {
+                                    UIPasteboard.general.string = device.id
+                                } label: {
+                                    Label("复制设备 ID", systemImage: "doc.on.doc")
+                                }
+                            } label: {
+                                AppSymbol("ellipsis", size: 15)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background {
+                            if isDevicePageActive {
+                                Capsule().fill(AppTheme.sidebarSelectionFill(colorScheme))
+                            }
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if !isPaired {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if isOnline {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    model.pairingDeviceTarget = device
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        AppSymbol("checkmark.shield", size: 16)
+                                        Text("核对安全码并连接")
+                                            .font(.subheadline.weight(.medium))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .overlay(
+                                        Capsule().stroke(AppTheme.sidebarBorder(colorScheme), lineWidth: 1)
+                                    )
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    } else {
+                        let isNewOnDevice: Bool = {
+                            if case .newSession(let d, _, _) = model.destination { return d == device.id }
+                            return false
+                        }()
+                        SidebarNewConversationCapsule(isSelected: isNewOnDevice) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onSelectDestination(.newSession(deviceID: device.id))
+                        }
+                        .padding(.top, 2)
+
+                        let devSessions = model.mergedSessions.filter { $0.deviceID == device.id }
+                        let devProjects = model.sidebarProjectGroups.filter { $0.deviceID == device.id }
+                        let devPinnedProjects = devProjects.filter(\.pinned)
+                        let devRegularProjects = devProjects.filter { !$0.pinned }
+                        let devPinnedSessions = devSessions.filter(\.pinned)
+                        let devUnpinned = devSessions.filter { !$0.pinned }
+                        let devProjectKeys = Set(devProjects.map { "\($0.deviceID)::\($0.cwd)" })
+                        let devRecent = devUnpinned.filter { !devProjectKeys.contains("\($0.deviceID)::\($0.cwd)") }
+
+                        if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
+                            SidebarCollapsibleSectionHeader(title: "置顶", isExpanded: $pinnedExpanded) {}
+                                .padding(.top, 10)
+                            if pinnedExpanded {
+                                ForEach(devPinnedProjects) { proj in
+                                    projectBlock(
+                                        project: proj,
+                                        allProjectsInScope: devProjects,
+                                        sessions: devUnpinned.filter { $0.cwd == proj.cwd },
+                                        hideDeviceDisambiguation: true
+                                    )
+                                }
+                                ForEach(devPinnedSessions, id: \.compositeKey) { session in
+                                    sessionRow(session, showAge: false, indented: false)
+                                }
+                            }
+                        }
+
+                        SidebarCollapsibleSectionHeader(title: "项目", isExpanded: $projectsExpanded) {
+                            if isOnline {
+                                SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "在此设备创建项目") {
+                                    createsProjectTargetDeviceID = device.id
+                                    showsCreateProject = true
+                                }
+                            }
+                        }
+                        .padding(.top, 10)
+
+                        if projectsExpanded {
+                            if devRegularProjects.isEmpty && devRecent.isEmpty && devPinnedSessions.isEmpty {
+                                Text(isOnline ? "这台设备上还没有项目或对话" : "设备离线，上线后将同步加密对话列表")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                            } else {
+                                ForEach(devRegularProjects) { proj in
+                                    projectBlock(
+                                        project: proj,
+                                        allProjectsInScope: devProjects,
+                                        sessions: devUnpinned.filter { $0.cwd == proj.cwd },
+                                        hideDeviceDisambiguation: true
+                                    )
+                                }
+                            }
+                        }
+
+                        if !devRecent.isEmpty {
+                            SidebarCollapsibleSectionHeader(title: "最近", isExpanded: $recentExpanded) {}
+                                .padding(.top, 10)
+                            if recentExpanded {
+                                recentDayBucketedList(devRecent)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.leading, safeAreaInsets.leading + Self.horizontalPadding)
+            .padding(.trailing, safeAreaInsets.trailing + Self.horizontalPadding)
+            .padding(.top, 6)
+            .padding(.bottom, safeAreaInsets.bottom + 88)
+        }
+        .scrollIndicators(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+    }
+
+    // MARK: - Shared Project & Session Subtrees
+
+    @ViewBuilder
+    private func projectBlock(
+        project: SidebarProjectGroup,
+        allProjectsInScope: [SidebarProjectGroup],
+        sessions: [MergedSessionItem],
+        hideDeviceDisambiguation: Bool
+    ) -> some View {
+        let isExpanded = !collapsedProjects.contains(project.id)
+        let hasDuplicateName = !hideDeviceDisambiguation && allProjectsInScope.contains {
+            $0.id != project.id && $0.name.caseInsensitiveCompare(project.name) == .orderedSame
+        }
+        let deviceName = hasDuplicateName ? model.devices.first(where: { $0.id == project.deviceID })?.name : nil
+
+        let showAll = expandedSessionProjects.contains(project.id)
+        let partitioned = partitionProjectSessions(sessions, showAll: showAll)
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                        if isExpanded { collapsedProjects.insert(project.id) }
+                        else { collapsedProjects.remove(project.id) }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        AppSymbol(isExpanded ? "folder.fill" : "folder", size: 18)
+                            .foregroundStyle(.secondary)
+                        Text(project.name)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if let deviceName {
+                            Text("· \(deviceName)")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .frame(minHeight: 38)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectDestination(.newSession(deviceID: project.deviceID, agentID: nil, cwd: project.cwd))
+                } label: {
+                    AppSymbol("plus", size: 16)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("在 \(project.name) 中新建对话")
+            }
+            .contextMenu {
+                Button {
+                    onSelectDestination(.newSession(deviceID: project.deviceID, agentID: nil, cwd: project.cwd))
+                } label: {
+                    Label("在此项目新建对话", systemImage: "plus")
+                }
+                if let projectID = project.projectID {
+                    Button {
+                        Task {
+                            try? await model.updateProject(
+                                deviceID: project.deviceID,
+                                projectID: projectID,
+                                pinned: !project.pinned
+                            )
+                        }
+                    } label: {
+                        Label(project.pinned ? "取消置顶项目" : "置顶项目", systemImage: project.pinned ? "pin.slash" : "pin")
+                    }
+                    Button {
+                        projectRenameText = project.name
+                        renamingProject = project
+                    } label: {
+                        Label("重命名项目", systemImage: "pencil")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        deletingProject = project
+                    } label: {
+                        Label("从列表移除项目", systemImage: "trash")
+                    }
+                }
+            }
+
+            if isExpanded {
+                ForEach(partitioned.visible, id: \.compositeKey) { session in
+                    sessionRow(session, showAge: true, indented: true)
+                }
+
+                if partitioned.overflowCount > 0 || showAll && sessions.count > Self.projectSessionPreviewLimit {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                            if showAll { expandedSessionProjects.remove(project.id) }
+                            else { expandedSessionProjects.insert(project.id) }
+                        }
+                    } label: {
+                        Text(showAll ? "收起会话" : "展开其余 \(partitioned.overflowCount) 条会话")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 24)
+                            .padding(.trailing, 12)
+                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func partitionProjectSessions(
+        _ sessions: [MergedSessionItem],
+        showAll: Bool
+    ) -> (visible: [MergedSessionItem], overflowCount: Int) {
+        if showAll || sessions.count <= Self.projectSessionPreviewLimit {
+            return (sessions, 0)
+        }
+        var visible = Array(sessions.prefix(Self.projectSessionPreviewLimit))
+        if case .conversation(let activeDev, let activeSid) = model.destination,
+           !visible.contains(where: { $0.deviceID == activeDev && $0.sessionID == activeSid }),
+           let activeMatch = sessions.first(where: { $0.deviceID == activeDev && $0.sessionID == activeSid }) {
+            visible.append(activeMatch)
+        }
+        return (visible, max(0, sessions.count - visible.count))
+    }
+
+    @ViewBuilder
+    private func recentDayBucketedList(_ sessions: [MergedSessionItem]) -> some View {
+        let capped: [MergedSessionItem] = showsAllRecent
+            ? sessions
+            : Array(sessions.prefix(Self.recentSessionPreviewLimit))
+        let buckets = SidebarTimeFormatter.bucketByDay(capped)
+
+        ForEach(buckets, id: \.label) { bucket in
+            Text(bucket.label)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+
+            ForEach(bucket.items, id: \.compositeKey) { session in
+                sessionRow(session, showAge: true, indented: false)
+            }
+        }
+
+        if !showsAllRecent && sessions.count > Self.recentSessionPreviewLimit {
             Button {
-                model.refreshSessionLists()
+                showsAllRecent = true
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.subheadline.weight(.medium))
+                Text("展开其余 \(sessions.count - Self.recentSessionPreviewLimit) 条会话")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func sessionRow(_ session: MergedSessionItem, showAge: Bool, indented: Bool) -> some View {
+        let isSelected: Bool = {
+            if case .conversation(let d, let s) = model.destination {
+                return d == session.deviceID && s == session.sessionID
+            }
+            return false
+        }()
+        let dev = model.devices.first { $0.id == session.deviceID }
+        return SidebarSessionCapsuleRow(
+            session: session,
+            device: dev,
+            showAge: showAge,
+            indented: indented,
+            isSelected: isSelected,
+            onOpen: {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await model.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
+                onSelectDestination(.conversation(deviceID: session.deviceID, sessionID: session.sessionID))
+            },
+            onTogglePinned: {
+                Task { await model.toggleSessionPinned(session) }
+            },
+            onRename: {
+                renameText = session.title
+                renamingItem = session
+            },
+            onDelete: {
+                deletingItem = session
+            }
+        )
+    }
+
+    // MARK: - Project Filter Menu (`ListFilter` icon right next to `项目` label)
+
+    private var projectFilterMenu: some View {
+        Menu {
+            Section("按工作设备筛选") {
+                Picker("工作设备", selection: $filterDeviceID) {
+                    Text("全部设备").tag("all")
+                    ForEach(homeNonEncryptedDevices, id: \.id) { dev in
+                        Text(dev.name).tag(dev.id)
+                    }
+                }
+            }
+            if !availableAgentsForFilter.isEmpty {
+                Section("按 Agent 筛选") {
+                    Picker("Agent", selection: $filterAgentID) {
+                        Text("全部 Agent").tag("all")
+                        ForEach(availableAgentsForFilter, id: \.self) { agentID in
+                            Text(SessionAgentIcon.displayName(for: agentID)).tag(agentID)
+                        }
+                    }
+                }
+            }
+            Section("排序方式") {
+                Picker("排序方式", selection: $model.sortMode) {
+                    Text("最近活动").tag(SessionSortMode.recent)
+                    Text("手动排序").tag(SessionSortMode.manual)
+                }
+            }
+            if hasActiveFilter {
+                Divider()
+                Button("清除筛选") {
+                    filterDeviceID = "all"
+                    filterAgentID = "all"
+                }
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                AppSymbol("line.3.horizontal.decrease", size: 15)
+                    .foregroundStyle(hasActiveFilter ? .primary : .secondary)
+                    .frame(width: 28, height: 28)
+                if hasActiveFilter {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                        .offset(x: 1, y: 2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("筛选项目与对话")
+    }
+
+    // MARK: - Bottom Liquid Glass Bar (`[新对话]` + `[Avatar]`)
+
+    private var bottomFloatingBar: some View {
+        let targetDeviceID = drillDeviceID
+        return HStack(spacing: 10) {
+            AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onSelectDestination(.newSession(deviceID: targetDeviceID))
+            }
+            Spacer(minLength: 12)
+            Button {
+                model.showingSettings = true
+            } label: {
+                AccountAvatarView(
+                    displayName: model.currentUser?.label ?? "?",
+                    size: 38
+                )
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("账号与设置")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, safeAreaInsets.leading + 18)
+        .padding(.trailing, safeAreaInsets.trailing + 18)
+        .padding(.bottom, max(safeAreaInsets.bottom, 12))
+    }
+
+    // MARK: - Drill Helpers
+
+    private func openEncryptedDrill(deviceID: String) {
+        retainedDrillDeviceID = deviceID
+        drillDeviceID = deviceID
+        if let dev = model.devices.first(where: { $0.id == deviceID }),
+           dev.presence == "online",
+           model.isDevicePaired(deviceID) {
+            Task {
+                await model.refreshEncryptedDeviceSessions(deviceID: deviceID)
+                await model.refreshDeviceProjects(deviceID: deviceID)
+            }
+        }
+    }
+
+    private func closeEncryptedDrill() {
+        drillDeviceID = nil
+    }
+
+    private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool) -> String {
+        if device.presence != "online" { return "端到端加密 · 离线" }
+        return isPaired ? "端到端加密 · 已连接" : "端到端加密 · 未配对"
+    }
+}
+
+// MARK: - Web-Aligned Capsule Row Components
+
+private struct SidebarNewConversationCapsule: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                AppSymbol("plus", size: 18)
+                    .foregroundStyle(.primary)
+                Text("新对话")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 42)
+            .background {
+                Capsule()
+                    .fill(isSelected ? AppTheme.sidebarSelectionFill(colorScheme) : Color.clear)
+            }
+            .overlay {
+                Capsule()
+                    .stroke(AppTheme.sidebarBorder(colorScheme), lineWidth: 1)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct SidebarCapsuleMenuRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let symbol: String
+    let isSelected: Bool
+    var muted: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                AppSymbol(symbol, size: 18)
+                    .foregroundStyle(muted ? .secondary : .primary)
+                Text(title)
+                    .font(isSelected ? .body.weight(.medium) : .body)
+                    .foregroundStyle(muted ? .secondary : .primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(AppTheme.sidebarSelectionFill(colorScheme))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct SidebarCollapsibleSectionHeader<LeadingAccessory: View, TrailingActions: View>: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    @ViewBuilder var leadingAccessory: () -> LeadingAccessory
+    @ViewBuilder var trailingActions: () -> TrailingActions
+
+    init(
+        title: String,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder leadingAccessory: @escaping () -> LeadingAccessory = { EmptyView() },
+        @ViewBuilder trailingActions: @escaping () -> TrailingActions
+    ) {
+        self.title = title
+        self._isExpanded = isExpanded
+        self.leadingAccessory = leadingAccessory
+        self.trailingActions = trailingActions
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("刷新")
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 6)
-    }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .font(.footnote)
-            TextField("搜索对话或目录", text: $searchText)
-                .font(.subheadline)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            leadingAccessory()
+
+            Spacer(minLength: 4)
+
+            trailingActions()
+
+            SidebarHeaderIconButton(
+                symbol: isExpanded ? "chevron.down" : "chevron.right",
+                accessibilityLabel: isExpanded ? "收起\(title)" : "展开\(title)"
+            ) {
+                isExpanded.toggle()
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-        .padding(.bottom, 6)
+        .frame(minHeight: 32)
     }
+}
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.top, 14)
-            .padding(.bottom, 2)
+private struct SidebarHeaderIconButton: View {
+    let symbol: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            AppSymbol(symbol, size: 15)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
+}
 
-    private func deviceRow(_ device: ListDevicesResponseDeviceRecord) -> some View {
-        let online = device.presence == "online"
-        let badge = model.lockBadge(for: device)
-        let isEncrypted = device.modeHint == "encrypted"
-        let paired = model.isDevicePaired(device.id)
+private struct SidebarDeviceCapsuleRow: View {
+    @Environment(\.colorScheme) private var colorScheme
 
-        return Button {
-            if isEncrypted && !paired {
-                model.pairingDeviceTarget = device
-            } else {
-                onSelectDestination(.device(deviceID: device.id))
-            }
-        } label: {
+    let device: ListDevicesResponseDeviceRecord
+    let isPaired: Bool
+    let isDowngradeProblem: Bool
+    let showsDrillChevron: Bool
+    let isSelected: Bool
+    let onTap: () -> Void
+    let onOpenDevicePage: () -> Void
+    let onNewConversation: () -> Void
+    let onOpenSettings: () -> Void
+    let onPair: () -> Void
+
+    private var isOnline: Bool { device.presence == "online" }
+    private var needsPairing: Bool { device.modeHint == "encrypted" && !isPaired }
+
+    var body: some View {
+        Button(action: onTap) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(AppTheme.deviceDotColor(online: online, colorKey: device.color))
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name)
-                        .font(.body)
+                DeviceStatusIconView(
+                    device: device,
+                    isPaired: isPaired,
+                    isDowngradeProblem: isDowngradeProblem
+                )
+                Text(device.name)
+                    .font(isSelected ? .body.weight(.medium) : .body)
+                    .foregroundStyle(isOnline ? .primary : .secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if isDowngradeProblem {
+                    AppSymbol("exclamationmark.circle", size: 15)
+                        .foregroundStyle(.orange)
+                }
+                if showsDrillChevron {
+                    AppSymbol("chevron.right", size: 15)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(AppTheme.sidebarSelectionFill(colorScheme))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if needsPairing && isOnline {
+                Button(action: onPair) {
+                    Label("核对安全码并连接", systemImage: "checkmark.shield")
+                }
+            }
+            Button(action: onOpenDevicePage) {
+                Label("打开设备页", systemImage: "desktopcomputer")
+            }
+            if isOnline && !needsPairing && !isDowngradeProblem {
+                Button(action: onNewConversation) {
+                    Label("在此设备新建对话", systemImage: "square.and.pencil")
+                }
+            }
+            Button(action: onOpenSettings) {
+                Label("设备设置", systemImage: "gearshape")
+            }
+            Divider()
+            Button {
+                UIPasteboard.general.string = device.id
+            } label: {
+                Label("复制设备 ID", systemImage: "doc.on.doc")
+            }
+        }
+    }
+}
+
+private struct SidebarSessionCapsuleRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let session: MergedSessionItem
+    let device: ListDevicesResponseDeviceRecord?
+    let showAge: Bool
+    let indented: Bool
+    let isSelected: Bool
+    let onOpen: () -> Void
+    let onTogglePinned: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+
+    private var isActiveState: Bool {
+        switch session.state {
+        case "running", "waiting", "waiting_interaction", "error", "disconnected":
+            return true
+        default:
+            return session.unread
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    SessionAgentBadgedIcon(
+                        agent: session.agent,
+                        device: device,
+                        showsDeviceDot: showAge,
+                        size: 18
+                    )
+
+                    Text(session.title.isEmpty ? "未命名对话" : session.title)
+                        .font((isSelected || session.unread) ? .body.weight(.medium) : .body)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if isEncrypted && !paired {
-                        Text("需要配对（8 位核对码）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if isActiveState {
+                        SessionIndicator(state: session.state, unread: session.unread)
+                    } else if !isSelected, showAge {
+                        let rel = SidebarTimeFormatter.shortAgo(iso: session.updatedAt)
+                        if !rel.isEmpty {
+                            Text(rel)
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
                     }
                 }
-                Spacer(minLength: 6)
-                if badge == .green {
-                    Image(systemName: paired ? "lock.fill" : "lock.open")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(paired ? .green : .orange)
-                }
+                .padding(.leading, indented ? 22 : 12)
+                .padding(.trailing, isSelected ? 4 : 12)
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
+            .buttonStyle(.plain)
 
-    private func sessionRow(_ session: MergedSessionItem) -> some View {
-        let device = model.devices.first(where: { $0.id == session.deviceID })
-        return Button {
-            onSelectDestination(.conversation(deviceID: session.deviceID, sessionID: session.id))
-        } label: {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(AppTheme.deviceDotColor(online: device?.presence == "online", colorKey: device?.color))
-                    .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.title.isEmpty ? "未命名对话" : session.title)
-                        .font(.subheadline.weight(session.unread ? .semibold : .regular))
-                        .lineLimit(1)
-                    Text("\(session.agent) · \(URL(fileURLWithPath: session.cwd).lastPathComponent)")
-                        .font(.caption)
+            if isSelected {
+                Menu {
+                    sessionMenuItems
+                } label: {
+                    AppSymbol("ellipsis", size: 16)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .frame(width: 32, height: 38)
+                        .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
-                if session.state == "waiting" {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                } else if session.state == "running" {
-                    ProgressView()
-                        .scaleEffect(0.65)
-                }
+                .padding(.trailing, 6)
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .background {
+            if isSelected {
+                Capsule()
+                    .fill(AppTheme.sidebarSelectionFill(colorScheme))
+            }
+        }
+        .contextMenu {
+            sessionMenuItems
+        }
     }
 
-    private var bottomGlassBar: some View {
-        HStack(spacing: 10) {
-            AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
-                model.showingNewConversation = true
-            }
-            Spacer(minLength: 10)
-            AppGlassButton(systemImage: "gearshape") {
-                model.showingSettings = true
-            }
-            .accessibilityLabel("设置")
+    @ViewBuilder
+    private var sessionMenuItems: some View {
+        Button(action: onOpen) {
+            Label("打开对话", systemImage: "text.bubble")
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 22)
+        Button(action: onTogglePinned) {
+            Label(session.pinned ? "取消置顶" : "置顶", systemImage: session.pinned ? "pin.slash" : "pin")
+        }
+        Button(action: onRename) {
+            Label("重命名", systemImage: "pencil")
+        }
+        Divider()
+        Button {
+            UIPasteboard.general.string = session.sessionID
+        } label: {
+            Label("复制对话 ID", systemImage: "doc.on.doc")
+        }
+        Button(role: .destructive, action: onDelete) {
+            Label("删除对话", systemImage: "trash")
+        }
+    }
+}
+
+struct SessionIndicator: View {
+    let state: String
+    let unread: Bool
+
+    var body: some View {
+        switch state {
+        case "waiting", "waiting_interaction":
+            Text("待回应")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.mint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(.mint.opacity(0.16), in: .capsule)
+                .fixedSize()
+        case "running":
+            ProgressView()
+                .controlSize(.mini)
+                .tint(.secondary)
+                .frame(width: 14, height: 14)
+        case "error", "disconnected":
+            AppSymbol("exclamationmark.circle", size: 14)
+                .foregroundStyle(.red)
+        default:
+            if unread {
+                Circle()
+                    .fill(.green)
+                    .frame(width: 7, height: 7)
+            }
+        }
+    }
+}
+
+// MARK: - Relative Time & Calendar Day Bucketing (`web-v3/lib/workbench/time.ts`)
+
+private enum SidebarTimeFormatter {
+    struct DayBucket {
+        let label: String
+        let items: [MergedSessionItem]
+    }
+
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let monthDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        return f
+    }()
+
+    static func parseDate(_ iso: String) -> Date? {
+        guard !iso.isEmpty else { return nil }
+        return isoWithFractional.date(from: iso) ?? isoPlain.date(from: iso)
+    }
+
+    static func shortAgo(iso: String, now: Date = Date()) -> String {
+        guard let date = parseDate(iso) else { return "" }
+        let seconds = max(0, Int(now.timeIntervalSince(date).rounded()))
+        if seconds < 60 { return "刚刚" }
+        let minutes = Int((Double(seconds) / 60.0).rounded())
+        if minutes < 60 { return "\(minutes) 分钟" }
+        let hours = Int((Double(minutes) / 60.0).rounded())
+        if hours < 24 { return "\(hours) 小时" }
+        let days = Int((Double(hours) / 24.0).rounded())
+        if days < 7 { return "\(days) 天" }
+        let weeks = Int((Double(days) / 7.0).rounded())
+        if days < 35 { return "\(weeks) 周" }
+        return monthDayFormatter.string(from: date)
+    }
+
+    static func bucketByDay(_ sessions: [MergedSessionItem], now: Date = Date()) -> [DayBucket] {
+        let cal = Calendar.current
+        let startOfToday = cal.startOfDay(for: now)
+        let startOfYesterday = cal.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+        let startOfLast7Days = cal.date(byAdding: .day, value: -7, to: startOfToday) ?? startOfToday
+
+        var today: [MergedSessionItem] = []
+        var yesterday: [MergedSessionItem] = []
+        var week: [MergedSessionItem] = []
+        var older: [MergedSessionItem] = []
+
+        for item in sessions {
+            guard let d = parseDate(item.updatedAt) else {
+                older.append(item)
+                continue
+            }
+            if d >= startOfToday {
+                today.append(item)
+            } else if d >= startOfYesterday {
+                yesterday.append(item)
+            } else if d >= startOfLast7Days {
+                week.append(item)
+            } else {
+                older.append(item)
+            }
+        }
+
+        var result: [DayBucket] = []
+        if !today.isEmpty { result.append(DayBucket(label: "今天", items: today)) }
+        if !yesterday.isEmpty { result.append(DayBucket(label: "昨天", items: yesterday)) }
+        if !week.isEmpty { result.append(DayBucket(label: "过去 7 天", items: week)) }
+        if !older.isEmpty { result.append(DayBucket(label: "更早", items: older)) }
+        return result
+    }
+}
+
+// MARK: - Create Project Sheet
+
+private struct SidebarCreateProjectSheet: View {
+    @Bindable var model: AppModel
+    var preferredDeviceID: String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedDeviceID = ""
+    @State private var cwdText = ""
+    @State private var nameText = ""
+    @State private var showsFolderPicker = false
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private var accessibleDevices: [ListDevicesResponseDeviceRecord] {
+        model.devices.filter { model.isDeviceAccessible($0) }
+    }
+
+    private var selectedDevice: ListDevicesResponseDeviceRecord? {
+        accessibleDevices.first { $0.id == selectedDeviceID }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("目标工作设备") {
+                    ForEach(accessibleDevices, id: \.id) { dev in
+                        InlineSelectionButton(
+                            title: dev.name,
+                            detail: dev.presence == "online" ? "在线" : "离线",
+                            isSelected: selectedDeviceID == dev.id
+                        ) {
+                            selectedDeviceID = dev.id
+                        }
+                    }
+                }
+                Section("项目文件夹") {
+                    HStack {
+                        TextField("/Users/name/code/project", text: $cwdText)
+                            .font(.system(.body, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if selectedDevice != nil {
+                            Button("浏览…") {
+                                showsFolderPicker = true
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                    TextField("显示名称（留空则使用文件夹名）", text: $nameText)
+                        .autocorrectionDisabled()
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("添加项目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                SheetEditorToolbar(
+                    saveTitle: "添加项目",
+                    isWorking: isSaving,
+                    saveDisabled: selectedDeviceID.isEmpty || cwdText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    onCancel: { dismiss() },
+                    onSave: { Task { await save() } }
+                )
+            }
+            .sheet(isPresented: $showsFolderPicker) {
+                if let selectedDevice {
+                    DeviceDirectoryBrowserSheet(
+                        model: model,
+                        device: selectedDevice,
+                        initialPath: cwdText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "." : cwdText
+                    ) { picked in
+                        cwdText = picked
+                    }
+                }
+            }
+            .onAppear {
+                if let pref = preferredDeviceID, accessibleDevices.contains(where: { $0.id == pref }) {
+                    selectedDeviceID = pref
+                } else if selectedDeviceID.isEmpty, let first = accessibleDevices.first {
+                    selectedDeviceID = first.id
+                }
+            }
+        }
+        .appSheetPresentation(.compact)
+    }
+
+    private func save() async {
+        let cwd = cwdText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selectedDeviceID.isEmpty, !cwd.isEmpty else { return }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            let trimmedName = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try await model.createProject(
+                deviceID: selectedDeviceID,
+                cwd: cwd,
+                name: trimmedName.isEmpty ? nil : trimmedName
+            )
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

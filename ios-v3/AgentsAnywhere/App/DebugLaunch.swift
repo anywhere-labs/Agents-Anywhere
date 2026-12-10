@@ -3,9 +3,11 @@
 //
 // Supported environment variables (pass via `SIMCTL_CHILD_*` with `xcrun simctl launch`):
 // - `AA_DEBUG_SERVER_URL` + `AA_DEBUG_EMAIL` + `AA_DEBUG_PASSWORD`: perform real local login on launch
-// - `AA_DEBUG_ROUTE`: optional initial route (`drive`, `device:<id>`, `chat:<deviceID>:<sessionID>`)
+// - `AA_DEBUG_ROUTE`: optional initial route (`new`, `drive`, `device:<id>`, `chat:<deviceID>:<sessionID>`)
 // - `AA_DEBUG_OPEN_SIDEBAR=1`: open the slide-over sidebar drawer right after shell appears
-// - `AA_DEBUG_OPEN_SETTINGS=1`: present Settings sheet right after login
+// - `AA_DEBUG_OPEN_SETTINGS=1`: present AccountSettingsSheet right after login
+// - `AA_DEBUG_OPEN_PAIRING=<deviceID>`: present SASPairingView right after login
+// - `AA_DEBUG_APPEARANCE`: `light` | `dark` | `system`
 
 #if DEBUG
 import AAClientCore
@@ -19,12 +21,24 @@ enum DebugLaunch {
         env["AA_DEBUG_OPEN_SIDEBAR"] == "1"
     }
 
+    static var shouldOpenOptionsSheetOnLaunch: Bool {
+        env["AA_DEBUG_OPEN_OPTIONS"] == "1"
+    }
+
     static var shouldSkipPushPrompt: Bool {
         env["AA_DEBUG_SKIP_PUSH_PROMPT"] == "1" || env["AA_DEBUG_SERVER_URL"] != nil
     }
 
     /// Returns `true` if a debug launch flow handled authentication bootstrap.
     static func apply(to model: AppModel) async -> Bool {
+        if let rawAppearance = env["AA_DEBUG_APPEARANCE"],
+           let parsed = AppAppearance(rawValue: rawAppearance) {
+            model.appearance = parsed
+        }
+        if env["AA_DEBUG_SIGN_OUT"] == "1" {
+            await model.signOut()
+            return true
+        }
         if let server = env["AA_DEBUG_SERVER_URL"], !server.isEmpty,
            let email = env["AA_DEBUG_EMAIL"], !email.isEmpty,
            let password = env["AA_DEBUG_PASSWORD"], !password.isEmpty {
@@ -42,7 +56,9 @@ enum DebugLaunch {
 
     static func applyPostAuthOptions(to model: AppModel) {
         if let route = env["AA_DEBUG_ROUTE"], !route.isEmpty {
-            if route == "drive" {
+            if route == "new" {
+                model.destination = .newSession()
+            } else if route == "drive" {
                 model.destination = .drive(path: "/")
             } else if route.hasPrefix("device:") {
                 model.destination = .device(deviceID: String(route.dropFirst("device:".count)))
@@ -56,6 +72,17 @@ enum DebugLaunch {
         }
         if env["AA_DEBUG_OPEN_SETTINGS"] == "1" {
             model.showingSettings = true
+        }
+        if let devSettingsID = env["AA_DEBUG_OPEN_DEVICE_SETTINGS"], !devSettingsID.isEmpty {
+            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: devSettingsID, initialSection: .general)
+        }
+        if let pairID = env["AA_DEBUG_OPEN_PAIRING"], !pairID.isEmpty {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                if let dev = model.devices.first(where: { $0.id == pairID }) {
+                    model.pairingDeviceTarget = dev
+                }
+            }
         }
     }
 }

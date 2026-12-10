@@ -1,206 +1,325 @@
+// V2 `AuthWelcomeLayout` + `AuthBrandLockup` + `AuthScreen` + `UnderlinedTextField`,
+// wired to v3 `GET /auth/config` discovery, OIDC `ASWebAuthenticationSession`, and Local Password login.
+
 import AAClientCore
 import AuthenticationServices
 import SwiftUI
 
-/// Native sign-in view supporting both `local` email/password and `oidc` via `ASWebAuthenticationSession`.
+private enum SignInRoute: Hashable {
+    case selfHosted
+    case credentials(serverURL: String, config: AuthConfigResponse)
+}
+
 struct SignInView: View {
     @Bindable var model: AppModel
 
-    @State private var serverURL: String = ""
+    static let cloudServer = "https://web.agents-anywhere.com"
+
+    @State private var path: [SignInRoute] = []
+    @State private var serverInput: String = ""
     @State private var email: String = ""
     @State private var password: String = ""
-    @State private var authConfig: AuthConfigResponse?
     @State private var isProbing = false
     @State private var isSubmitting = false
     @State private var errorMessage: String?
-    @State private var oauthContext = WebAuthPresentationContext()
-
-    private let oauthRedirectURI = "agents-anywhere://auth/callback"
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.accentColor.gradient)
-                                .frame(width: 52, height: 52)
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Agents Anywhere")
-                                .font(.headline)
-                            Text("跨设备连接你的编码 Agent、文件与终端")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
-                }
-
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "server.rack")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        TextField("https://aa.example.com", text: $serverURL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    Button {
-                        Task { await probeServer() }
-                    } label: {
-                        HStack {
-                            Label(
-                                isProbing ? "正在检测登录方式…" : "检测服务器登录方式",
-                                systemImage: "network"
-                            )
-                            Spacer()
-                            if isProbing {
-                                ProgressView().controlSize(.small)
-                            } else if let mode = authConfig?.authMode {
-                                Text(mode.uppercased())
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .disabled(serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isProbing)
-                } header: {
-                    Text("服务器")
-                }
-
-                if authConfig?.oauthEnabled == true || authConfig?.authMode == "oidc" {
-                    Section("单点登录") {
-                        AppGlassButton(
-                            "使用 \(authConfig?.oauthProviderLabel ?? "SSO") 登录",
-                            systemImage: "person.badge.key",
-                            style: .prominent,
-                            isLoading: isSubmitting
-                        ) {
-                            Task { await startOAuthSignIn() }
-                        }
+        NavigationStack(path: $path) {
+            welcomePage
+                .navigationDestination(for: SignInRoute.self) { route in
+                    switch route {
+                    case .selfHosted:
+                        selfHostedPage
+                    case .credentials(let serverURL, let config):
+                        credentialsPage(serverURL: serverURL, config: config)
                     }
                 }
+        }
+        .onAppear {
+            if serverInput.isEmpty && !model.serverURLText.isEmpty {
+                serverInput = model.serverURLText
+            }
+        }
+    }
 
-                if authConfig == nil || authConfig?.authMode == "local" {
-                    Section("账号密码登录") {
-                        HStack(spacing: 10) {
-                            Image(systemName: "envelope")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20)
-                            TextField("邮箱", text: $email)
-                                .keyboardType(.emailAddress)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                        }
-                        HStack(spacing: 10) {
-                            Image(systemName: "key")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 20)
-                            SecureField("密码", text: $password)
-                        }
-                    }
+    // MARK: - 1. Welcome Page (`AAWordmark` + Liquid Glass Buttons)
 
-                    Section {
-                        AppGlassButton("登录", style: .prominent, isLoading: isSubmitting) {
-                            Task { await submitLocalLogin() }
-                        }
-                        .disabled(serverURL.isEmpty || email.isEmpty || password.isEmpty)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                    }
+    private var welcomePage: some View {
+        VStack(spacing: 28) {
+            Spacer()
+
+            VStack(spacing: 18) {
+                AAWordmark(fontSize: 42)
+                    .foregroundStyle(.primary)
+
+                Text("将这台设备连接到你的工作区。")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 12) {
+                AppGlassButton(
+                    "连接 Anywhere Cloud",
+                    systemImage: "cloud",
+                    style: .prominent,
+                    isLoading: isProbing && path.isEmpty,
+                    disabled: isProbing
+                ) {
+                    Task { await probeAndOpen(rawServer: Self.cloudServer) }
                 }
 
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                AppGlassButton(
+                    "连接自托管服务器",
+                    systemImage: "server.rack",
+                    disabled: isProbing
+                ) {
+                    errorMessage = nil
+                    path.append(.selfHosted)
+                }
+            }
+            .frame(maxWidth: 340)
+
+            if let errorMessage, path.isEmpty {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+        .navigationTitle("")
+    }
+
+    // MARK: - 2. Self-Hosted Server Address Page
+
+    private var selfHostedPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                Text("输入你的控制面地址，随后验证服务器支持的登录方式。")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 18) {
+                    UnderlinedTextField(
+                        placeholder: "https://aa.example.com",
+                        text: $serverInput,
+                        keyboardType: .URL,
+                        textContentType: .URL,
+                        submitLabel: .continue,
+                        onSubmit: {
+                            Task { await probeAndOpen(rawServer: serverInput) }
+                        }
+                    )
+                    .disabled(isProbing)
+
+                    AppGlassButton(
+                        "继续",
+                        systemImage: "arrow.right",
+                        style: .prominent,
+                        isLoading: isProbing,
+                        disabled: isProbing || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ) {
+                        Task { await probeAndOpen(rawServer: serverInput) }
+                    }
+
+                    if let errorMessage {
+                        Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
                 }
             }
-            .navigationTitle("登录")
-            .navigationBarTitleDisplayMode(.large)
-            .onAppear {
-                if serverURL.isEmpty {
-                    serverURL = model.serverURLText.isEmpty ? "http://127.0.0.1:8080" : model.serverURLText
-                }
-            }
+            .padding(.horizontal, 22)
+            .padding(.top, 22)
+            .padding(.bottom, 34)
+            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
+        .navigationTitle("服务器地址")
+        .navigationBarTitleDisplayMode(.large)
     }
 
-    private func probeServer() async {
+    // MARK: - 3. Credentials / OIDC Page
+
+    private func credentialsPage(serverURL: String, config: AuthConfigResponse) -> some View {
+        let supportsLocal = config.authMode != "oauth_only"
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(spacing: 8) {
+                    AppSymbol("server.rack", size: 16)
+                        .foregroundStyle(.secondary)
+                    Text(serverURL)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                if config.oauthEnabled {
+                    VStack(alignment: .leading, spacing: 10) {
+                        AppGlassButton(
+                            "使用 \(config.oauthProviderLabel ?? "单点登录") 登录",
+                            systemImage: "globe",
+                            style: .prominent,
+                            isLoading: isSubmitting,
+                            disabled: isSubmitting
+                        ) {
+                            Task { await startOIDCSignIn(serverURL: serverURL) }
+                        }
+                        Text("将在安全的系统网页会话中完成认证。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if config.oauthEnabled && supportsLocal {
+                    HStack(spacing: 12) {
+                        VStack { Divider() }
+                        Text("或使用账号密码")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        VStack { Divider() }
+                    }
+                }
+
+                if supportsLocal {
+                    VStack(alignment: .leading, spacing: 18) {
+                        UnderlinedTextField(
+                            placeholder: "邮箱",
+                            text: $email,
+                            keyboardType: .emailAddress,
+                            textContentType: .username,
+                            submitLabel: .next
+                        )
+                        .disabled(isSubmitting)
+
+                        UnderlinedTextField(
+                            placeholder: "密码",
+                            text: $password,
+                            isSecure: true,
+                            textContentType: .password,
+                            submitLabel: .go,
+                            onSubmit: {
+                                Task { await submitLocalLogin(serverURL: serverURL) }
+                            }
+                        )
+                        .disabled(isSubmitting)
+
+                        AppGlassButton(
+                            "登录",
+                            systemImage: "arrow.right",
+                            style: config.oauthEnabled ? .regular : .prominent,
+                            isLoading: isSubmitting,
+                            disabled: isSubmitting
+                                || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || password.isEmpty
+                        ) {
+                            Task { await submitLocalLogin(serverURL: serverURL) }
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 34)
+            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("登录")
+        .navigationBarTitleDisplayMode(.large)
+    }
+
+    // MARK: - Actions
+
+    private func probeAndOpen(rawServer: String) async {
         isProbing = true
         errorMessage = nil
         defer { isProbing = false }
         do {
-            let client = try ControlHTTPClient(serverURLString: serverURL)
-            authConfig = try await client.authConfig()
+            let trimmed = rawServer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
+                ? trimmed
+                : "https://\(trimmed)"
+            let client = try ControlHTTPClient(serverURLString: normalized)
+            let cfg = try await client.authConfig()
+            path.append(.credentials(serverURL: client.baseURL.absoluteString, config: cfg))
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func submitLocalLogin() async {
+    private func submitLocalLogin(serverURL: String) async {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty, !password.isEmpty else { return }
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            try await model.signInLocal(serverURL: serverURL, email: email, password: password)
+            try await model.signInLocal(serverURL: serverURL, email: trimmedEmail, password: password)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func startOAuthSignIn() async {
+    private func startOIDCSignIn(serverURL: String) async {
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
         do {
             let client = try ControlHTTPClient(serverURLString: serverURL)
-            let started = try await client.oauthStart(redirectURI: oauthRedirectURI)
-            guard let authorizeURL = URL(string: started.authorizeURL) else {
-                throw ControlHTTPError.invalidServerURL(started.authorizeURL)
+            let redirectURI = "agents-anywhere://auth/callback"
+            let start = try await client.oauthStart(redirectURI: redirectURI)
+            guard let authURL = URL(string: start.authorizeURL) else {
+                throw ControlHTTPError.invalidServerURL(start.authorizeURL)
             }
-            let callbackURL = try await runWebAuthSession(url: authorizeURL, scheme: "agents-anywhere")
-            guard let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems,
-                  let code = items.first(where: { $0.name == "code" })?.value
-            else {
-                throw ControlHTTPError.unauthorized("OAuth 回调缺少授权码")
-            }
-            let state = items.first(where: { $0.name == "state" })?.value ?? started.state
-            try await model.completeOAuth(serverURL: serverURL, code: code, redirectURI: oauthRedirectURI, state: state)
-        } catch {
-            if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
 
-    private func runWebAuthSession(url: URL, scheme: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { callbackURL, error in
-                if let callbackURL {
-                    continuation.resume(returning: callbackURL)
-                } else {
-                    continuation.resume(throwing: error ?? ControlHTTPError.unauthorized("登录已取消"))
-                }
+            let callbackURL = try await WebAuthCoordinator.authenticate(url: authURL, callbackScheme: "agents-anywhere")
+            let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let code = items.first(where: { $0.name == "code" })?.value else {
+                throw ControlHTTPError.serverError(status: 400, code: "missing_code", message: "授权回调缺少 code 参数")
             }
-            session.presentationContextProvider = oauthContext
-            session.prefersEphemeralWebBrowserSession = false
-            session.start()
+            let returnedState = items.first(where: { $0.name == "state" })?.value ?? start.state
+            try await model.completeOAuth(serverURL: client.baseURL.absoluteString, code: code, redirectURI: redirectURI, state: returnedState)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }
 
-private final class WebAuthPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+@MainActor
+private final class WebAuthCoordinator: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static func authenticate(url: URL, callbackScheme: String) async throws -> URL {
+        let coordinator = WebAuthCoordinator()
+        return try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { callbackURL, error in
+                _ = coordinator
+                if let callbackURL {
+                    continuation.resume(returning: callbackURL)
+                } else {
+                    continuation.resume(throwing: error ?? CancellationError())
+                }
+            }
+            session.prefersEphemeralWebBrowserSession = false
+            session.presentationContextProvider = coordinator
+            session.start()
+        }
+    }
+
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }

@@ -1,46 +1,81 @@
 import AAClientCore
 import MeshCall
+import Observation
+import QuartzCore
 import UIKit
 import WebKit
 
-/// Anti-WebView-Tell WKWebView host managing a single reusable WKWebView instance and its `aa.native/3` bridge:
-/// - Transparent background + `.atDocumentStart` theme/insets bootstrap (zero white flash).
-/// - Disables pinch zoom, back/forward swipe, tap highlights, callouts, and raw JS alert/confirm boxes.
-/// - Coalesces outbound bridge messages into ~16ms frame batches and buffers until `ready`.
-/// - Automatically recovers if iOS Jetsam terminates the WebContent process.
+/// Single long-lived `WKWebView` host for the main shell (`aa.native/3`), incorporating `v3poc/ios` scroll-edge
+/// polish, `CADisplayLink` frame-synced outbox backpressure, native KVO hysteresis for the `到底部` pill, and
+/// automatic Jetsam recovery — never recreated across route switches (`newSession` ↔ `chat` ↔ `device` ↔ `drive`).
+@MainActor
+@Observable
 final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     static let messageHandlerName = "aa"
 
-    private let outboundQueue = BridgeOutboundQueue()
-    private let schemeHandler: StaticBundleSchemeHandler
-    private var flushScheduled = false
-    private(set) var webView: WKWebView?
+    private enum EndButton {
+        static let showDistance: CGFloat = 160
+        static let hideDistance: CGFloat = 24
+    }
+
+    @ObservationIgnored private let outboundQueue = BridgeOutboundQueue()
+    @ObservationIgnored private let schemeHandler: StaticBundleSchemeHandler
+    /// When `true` (used by `ConversationPanelSheet`), the WebView renders Web's native opaque `--background`
+    /// (`#FFFFFF` light / `#000000` dark) instead of forcing transparency over iOS sheet material.
+    let opaqueBackground: Bool
+    @ObservationIgnored private var displayLink: CADisplayLink?
+    @ObservationIgnored private var inFlight = false
+    @ObservationIgnored private var pageEpoch = 0
+    @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
+
+    @ObservationIgnored private(set) var webView: WKWebView?
     private(set) var isReady = false
+    private(set) var webReportedAtBottom = true
+    private(set) var showsEndButton = false
 
-    private var lastTheme: BridgeTheme = BridgeTheme(scheme: "light")
-    private var lastLocale: String = "zh-CN"
-    private var lastRoute: BridgeRoute?
+    @ObservationIgnored private var lastTheme: BridgeTheme = BridgeTheme(scheme: "light")
+    @ObservationIgnored private var lastLocale: String = "zh-CN"
+    @ObservationIgnored private var lastRoute: BridgeRoute?
 
-    var onMessage: ((WebToNativeMessage) -> Void)?
-    var onReady: (() -> Void)?
-    var onProcessTerminated: (() -> Void)?
+    @ObservationIgnored var onMessage: ((WebToNativeMessage) -> Void)?
+    @ObservationIgnored var onReady: (() -> Void)?
+    @ObservationIgnored var onProcessTerminated: (() -> Void)?
 
-    init(bundleRoot: URL = StaticBundleSchemeHandler.defaultBundleRoot()) {
+    init(
+        bundleRoot: URL = StaticBundleSchemeHandler.defaultBundleRoot(),
+        opaqueBackground: Bool = false
+    ) {
         self.schemeHandler = StaticBundleSchemeHandler(bundleRoot: bundleRoot)
+        self.opaqueBackground = opaqueBackground
         super.init()
     }
 
-    /// Creates the WKWebView ONLY once the host view is attached to a window (prevents iOS touch delay bugs).
-    func ensureWebView(initialScheme: String, initialInsets: BridgeInsets) -> WKWebView {
+    /// Computes the Web `rem` font scale anchored on iOS's native 17pt `.body` typography reference
+    /// (`--reading-size: 0.9375rem` = 15px at scale 1.0 → `17px` at default Dynamic Type `17 / 15 = 1.133`),
+    /// scaling proportionally with `UITraitPreferredContentSizeCategory`.
+    static func bodyAnchoredWebFontScale(for traitCollection: UITraitCollection) -> Double {
+        let bodyPoints = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection)
+        return Double(((bodyPoints / 15.0) * 1000).rounded() / 1000)
+    }
+
+    /// Creates the single WKWebView ONLY once the host view is in a window (prevents UIKit delayed-touch crashes).
+    func ensureWebView(initialScheme: String, initialInsets: BridgeInsets, initialFontScale: Double = 1.133) -> WKWebView {
         if let existing = webView { return existing }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
+        config.dataDetectorTypes = []
+        config.suppressesIncrementalRendering = false
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
         config.setURLSchemeHandler(schemeHandler, forURLScheme: StaticBundleSchemeHandler.scheme)
 
-        // Inject initial theme + insets + anti-web-tell CSS BEFORE first paint so there is zero flash.
-        let bootstrapJS = Self.documentStartScript(scheme: initialScheme, insets: initialInsets)
+        let bootstrapJS = Self.documentStartScript(
+            scheme: initialScheme,
+            insets: initialInsets,
+            fontScale: initialFontScale,
+            opaqueBackground: opaqueBackground
+        )
         config.userContentController.addUserScript(
             WKUserScript(source: bootstrapJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -49,56 +84,152 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         config.userContentController.add(WeakScriptMessageProxy(target: self), name: "aaDebugLog")
         #endif
 
-        let wv = WKWebView(frame: .zero, configuration: config)
-        wv.isOpaque = false
-        wv.backgroundColor = .clear
-        wv.scrollView.backgroundColor = .clear
-        wv.underPageBackgroundColor = .systemBackground
-        wv.scrollView.contentInsetAdjustmentBehavior = .never
-        wv.scrollView.keyboardDismissMode = .interactive
-        wv.scrollView.scrollsToTop = true
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: config)
+        let webCanvasBg = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
+        wv.isOpaque = opaqueBackground
+        wv.backgroundColor = opaqueBackground ? webCanvasBg : .clear
+        wv.underPageBackgroundColor = opaqueBackground ? webCanvasBg : .systemBackground
+        wv.allowsLinkPreview = false
         wv.allowsBackForwardNavigationGestures = false
         wv.navigationDelegate = self
         wv.uiDelegate = self
         #if DEBUG
-        if #available(iOS 16.4, *) {
-            wv.isInspectable = true
-        }
+        wv.isInspectable = true
         #endif
 
+        let scrollView = wv.scrollView
+        scrollView.backgroundColor = opaqueBackground ? webCanvasBg : .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.scrollsToTop = true
+        scrollView.bouncesZoom = false
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 1
+        scrollView.topEdgeEffect.style = .soft
+        // Product decision (matching V2 / v3poc): no double blur behind ChatComposer & ApprovalDock, only their own glass.
+        scrollView.bottomEdgeEffect.isHidden = true
+        scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
+            top: initialInsets.top,
+            left: 0,
+            bottom: initialInsets.bottom,
+            right: 0
+        )
+
         self.webView = wv
+        scrollObservations = [
+            scrollView.observe(\.contentOffset) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateEndButton() }
+            },
+            scrollView.observe(\.contentSize) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateEndButton() }
+            },
+        ]
+
+        pageEpoch += 1
         wv.load(URLRequest(url: StaticBundleSchemeHandler.entryURL))
         return wv
     }
 
+    /// Explicitly tears down an auxiliary sheet WebView (e.g. `ConversationPanelSheet` on dismiss) so its
+    /// WebContent process and `CADisplayLink` release immediately. Never called on the shell's persistent WebView.
+    func teardownAuxiliaryWebView() {
+        displayLink?.invalidate()
+        displayLink = nil
+        scrollObservations.removeAll()
+        if let wv = webView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+            #if DEBUG
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "aaDebugLog")
+            #endif
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+            wv.removeFromSuperview()
+        }
+        webView = nil
+        isReady = false
+        inFlight = false
+        outboundQueue.reset()
+    }
+
     func send(_ message: NativeToWebMessage) {
         switch message {
-        case .chromeTheme(let theme): lastTheme = theme
-        case .chromeLocale(let locale): lastLocale = locale
-        case .chromeRoute(let route): lastRoute = route
-        default: break
+        case .chromeTheme(let theme):
+            lastTheme = theme
+            webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
+                top: theme.insets.top,
+                left: 0,
+                bottom: theme.insets.bottom,
+                right: 0
+            )
+        case .chromeLocale(let locale):
+            lastLocale = locale
+        case .chromeRoute(let route):
+            lastRoute = route
+            webReportedAtBottom = true
+            showsEndButton = false
+        default:
+            break
         }
         outboundQueue.enqueue(message)
-        scheduleFlush()
+        schedulePump()
     }
 
-    private func scheduleFlush() {
-        guard isReady, !flushScheduled else { return }
-        flushScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-            self?.flushNow()
+    private func schedulePump() {
+        guard isReady else { return }
+        if displayLink == nil {
+            let link = CADisplayLink(
+                target: DisplayLinkProxy { [weak self] in self?.pump() },
+                selector: #selector(DisplayLinkProxy.tick)
+            )
+            link.add(to: .main, forMode: .common)
+            displayLink = link
         }
+        displayLink?.isPaused = false
     }
 
-    private func flushNow() {
-        flushScheduled = false
-        guard let envelope = outboundQueue.flushIfReady() else { return }
+    private func pump() {
+        guard isReady, !inFlight else { return }
+        guard let envelope = outboundQueue.flushIfReady() else {
+            displayLink?.isPaused = true
+            return
+        }
         dispatch(envelope)
     }
 
     private func dispatch(_ envelope: JSONValue) {
         guard let webView, let js = try? BridgeOutboundQueue.javaScriptDispatchCall(for: envelope) else { return }
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        inFlight = true
+        let epoch = pageEpoch
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            #if DEBUG
+            if let error {
+                NSLog("[WebViewBridge] evaluateJavaScript error: %@", error.localizedDescription)
+            }
+            #endif
+            guard let self, self.pageEpoch == epoch else { return }
+            self.inFlight = false
+            self.pump()
+        }
+    }
+
+    // MARK: - Scroll-to-End Pill Hysteresis
+
+    private var distanceToEnd: CGFloat {
+        guard let scrollView = webView?.scrollView else { return 0 }
+        return scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
+            - scrollView.contentOffset.y - scrollView.bounds.height
+    }
+
+    private func updateEndButton() {
+        let distance = distanceToEnd
+        let next = showsEndButton
+            ? !(webReportedAtBottom || distance <= EndButton.hideDistance)
+            : (isReady && !webReportedAtBottom && distance > EndButton.showDistance)
+        if next != showsEndButton {
+            showsEndButton = next
+        }
     }
 
     // MARK: - WKScriptMessageHandler
@@ -116,21 +247,25 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
               let raw = try? JSONValue(json: data),
               let parsed = WebToNativeMessage.parse(raw)
         else {
-            #if DEBUG
-            NSLog("[WebViewBridge] Failed to parse message name=%@ body=%@", message.name, String(describing: message.body))
-            #endif
             return
         }
 
-        if case .ready = parsed {
+        switch parsed {
+        case .ready:
             #if DEBUG
             NSLog("[WebViewBridge] Received READY!")
             #endif
             isReady = true
+            inFlight = false
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
             }
             onReady?()
+        case .scrollState(let atBottom, _):
+            webReportedAtBottom = atBottom
+            updateEndButton()
+        default:
+            break
         }
         onMessage?(parsed)
     }
@@ -142,17 +277,36 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        // Only allow navigating inside our signed local `aa-app://` bundle; external links go through `nav.open_link`.
-        if navigationAction.request.url?.scheme == StaticBundleSchemeHandler.scheme {
+        if navigationAction.request.url?.scheme == StaticBundleSchemeHandler.scheme,
+           navigationAction.navigationType != .linkActivated {
+            decisionHandler(.allow)
+        } else if navigationAction.targetFrame?.isMainFrame == false {
             decisionHandler(.allow)
         } else {
+            if let url = navigationAction.request.url {
+                onMessage?(.navOpenLink(url: url.absoluteString))
+            }
             decisionHandler(.cancel)
         }
     }
 
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            onMessage?(.navOpenLink(url: url.absoluteString))
+        }
+        return nil
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // Seamless Jetsam recovery: reset bridge queue, reload static bundle, and re-enqueue last theme/locale/route.
         isReady = false
+        inFlight = false
+        showsEndButton = false
+        pageEpoch += 1
         outboundQueue.reset()
         outboundQueue.enqueue(.chromeTheme(lastTheme))
         outboundQueue.enqueue(.chromeLocale(lastLocale))
@@ -163,7 +317,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         onProcessTerminated?()
     }
 
-    // MARK: - WKUIDelegate (Block ugly browser JS alert/confirm/prompt boxes)
+    // MARK: - WKUIDelegate
 
     func webView(
         _ webView: WKWebView,
@@ -183,8 +337,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         completionHandler(false)
     }
 
-    private static func documentStartScript(scheme: String, insets: BridgeInsets) -> String {
+    private static func documentStartScript(
+        scheme: String,
+        insets: BridgeInsets,
+        fontScale: Double,
+        opaqueBackground: Bool
+    ) -> String {
         let isDark = scheme == "dark" ? "true" : "false"
+        let bgRule = opaqueBackground
+            ? "background: var(--background, \(scheme == "dark" ? "#000000" : "#ffffff")) !important;"
+            : "background: transparent !important;"
         return """
         (function() {
           const root = document.documentElement;
@@ -196,10 +358,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
           root.style.setProperty('--aa-inset-bottom', '\(insets.bottom)px');
           root.style.setProperty('--aa-inset-left', '\(insets.left)px');
           root.style.setProperty('--aa-inset-right', '\(insets.right)px');
+          root.style.setProperty('--aa-font-scale', '\(fontScale)');
           const style = document.createElement('style');
           style.textContent = `
             html, body {
-              background: transparent !important;
+              \(bgRule)
               -webkit-tap-highlight-color: transparent !important;
               -webkit-touch-callout: none !important;
               font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;
@@ -208,7 +371,6 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
               -webkit-user-select: none !important;
               user-select: none !important;
             }
-            input, textarea { font-size: max(16px, 1em) !important; }
           `;
           (document.head || root).appendChild(style);
           \(Self.debugLogBootstrapJS)
@@ -237,14 +399,15 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 }
 
-/// Breaks retain cycle between `WKUserContentController` and `NativeWebViewHost`.
+private final class DisplayLinkProxy: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func tick() { action() }
+}
+
 private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
     private weak var target: (any WKScriptMessageHandler)?
-
-    init(target: any WKScriptMessageHandler) {
-        self.target = target
-    }
-
+    init(target: any WKScriptMessageHandler) { self.target = target }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
     }

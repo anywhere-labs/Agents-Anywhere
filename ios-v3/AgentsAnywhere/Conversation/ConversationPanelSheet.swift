@@ -1,13 +1,57 @@
-// Native Liquid Glass Side Panel Sheet hosting the lazy auxiliary `WKWebView` (files, git diff,
-// xterm terminal, file preview, subagent/plan slots) without disturbing the underlying conversation
-// WebView's scroll position. Bridges `aa.v3.Terminals/attach` duplex streams, QuickLook for PDF/Office,
-// and native overlays (`ui.*`, `ui.image_viewer`, `SFSafariViewController`).
+// Sheet container hosting the lazy auxiliary `WKWebView` (`chrome.route.kind == "panel"`):
+// - Top-right uses a real native iOS 26 `UINavigationBar` Liquid Glass button group (`[+  ×]`) inside a
+//   `PassthroughNavigationBar` that passes all left/center touches straight through to Web's `<SidePanel>` tab strip.
+// - Synchronizes `--aa-inset-top`, `--aa-panel-tabbar-height`, and `--aa-panel-controls-clearance` with the measured
+//   native Liquid Glass pill frame so `<SidePanel>`'s `[data-slot="panel-tabbar"]` aligns pixel-for-pixel in height
+//   and vertical center with `[+  ×]`.
+// - Mounts native `TerminalExtraKeysBar` above `keyboardLayoutGuide` whenever a terminal tab is active, and tears down
+//   `auxHost.teardownAuxiliaryWebView()` immediately on dismiss.
 
 import AAClientCore
 import MeshCall
 import SwiftUI
 import UIKit
 import WebKit
+
+/// `UINavigationBar` subclass that only intercepts touches landing inside actual bar-button `UIControl`s
+/// (the top-right `[+  ×]` Liquid Glass pill), allowing touches on the left/center to pass straight through
+/// to Web's `<SidePanel>` tab strip on the exact same horizontal row.
+final class PassthroughNavigationBar: UINavigationBar {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event), hit !== self else {
+            return nil
+        }
+        var cursor: UIView? = hit
+        while let view = cursor, view !== self {
+            if view is UIControl {
+                return hit
+            }
+            cursor = view.superview
+        }
+        return nil
+    }
+
+    /// Union frame of all interactive bar-button controls converted to `targetView` coordinates.
+    func controlGroupFrame(in targetView: UIView) -> CGRect? {
+        var controls: [UIControl] = []
+        func collect(from root: UIView) {
+            if let control = root as? UIControl, !control.isHidden, control.alpha > 0.01, control.bounds.width > 0 {
+                controls.append(control)
+                return
+            }
+            for sub in root.subviews where !sub.isHidden && sub.alpha > 0.01 {
+                collect(from: sub)
+            }
+        }
+        collect(from: self)
+        guard let first = controls.first else { return nil }
+        var union = first.convert(first.bounds, to: targetView)
+        for ctrl in controls.dropFirst() {
+            union = union.union(ctrl.convert(ctrl.bounds, to: targetView))
+        }
+        return union
+    }
+}
 
 struct PanelSheetRequest: Identifiable, Hashable {
     let id = UUID()
@@ -24,7 +68,8 @@ struct PanelSheetRequest: Identifiable, Hashable {
 final class ConversationPanelViewController: UIViewController {
     private let model: AppModel
     private let request: PanelSheetRequest
-    private let auxHost = NativeWebViewHost()
+    private let auxHost: NativeWebViewHost
+    private let onReturnWarmHost: ((NativeWebViewHost) -> Void)?
     private let terminalBridge = TerminalStreamBridge()
     private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
 
@@ -36,17 +81,42 @@ final class ConversationPanelViewController: UIViewController {
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
     private var activeStreams: [String: Task<Void, Never>] = [:]
-    private var segmentedControl: UISegmentedControl?
+    private let inertTopScrollView = UIScrollView(frame: .zero)
+    private var lastSyncedPanelCSS: String = ""
 
-    private static let primaryTabs: [(key: String, label: String)] = [
-        ("files", "文件"),
-        ("diff", "变更"),
-        ("terminal", "终端"),
-    ]
+    /// Exact Web `--background` palette (`#FFFFFF` light / `#000000` dark) so the panel sheet
+    /// displays Web's native opaque background instead of translucent sheet glass.
+    static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
 
-    init(model: AppModel, request: PanelSheetRequest) {
+    static func makeSheetController(
+        model: AppModel,
+        request: PanelSheetRequest,
+        warmHost: NativeWebViewHost? = nil,
+        onReturnWarmHost: ((NativeWebViewHost) -> Void)? = nil
+    ) -> UINavigationController {
+        let panelVC = ConversationPanelViewController(
+            model: model,
+            request: request,
+            warmHost: warmHost,
+            onReturnWarmHost: onReturnWarmHost
+        )
+        let nav = UINavigationController(navigationBarClass: PassthroughNavigationBar.self, toolbarClass: nil)
+        nav.view.backgroundColor = webCanvasBackgroundColor
+        nav.setViewControllers([panelVC], animated: false)
+        nav.navigationBar.tintColor = .label
+        return nav
+    }
+
+    init(
+        model: AppModel,
+        request: PanelSheetRequest,
+        warmHost: NativeWebViewHost? = nil,
+        onReturnWarmHost: ((NativeWebViewHost) -> Void)? = nil
+    ) {
         self.model = model
         self.request = request
+        self.auxHost = warmHost ?? NativeWebViewHost(opaqueBackground: true)
+        self.onReturnWarmHost = onReturnWarmHost
         self.activeTab = Self.normalizeTab(request.initialTab)
         self.activePath = request.path
         self.activeSlotID = request.slotID
@@ -65,12 +135,47 @@ final class ConversationPanelViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        configureNavBar()
+        view.backgroundColor = Self.webCanvasBackgroundColor
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.hidesBackButton = true
+        navigationItem.titleView = nil
+        navigationItem.title = nil
+
+        // Prevent `UINavigationBar` from painting a scroll-edge blur across Web's tab strip.
+        inertTopScrollView.isHidden = true
+        inertTopScrollView.isUserInteractionEnabled = false
+        inertTopScrollView.topEdgeEffect.isHidden = true
+        view.addSubview(inertTopScrollView)
+        setContentScrollView(inertTopScrollView, for: .top)
+
+        let addTabItem = UIBarButtonItem(
+            image: AppSymbolImage.named("plus", pointSize: 20),
+            primaryAction: UIAction(title: "新建标签页") { [weak self] _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.auxHost.send(.chromeActionTrigger(actionID: "panel.new_tab"))
+            }
+        )
+        addTabItem.accessibilityLabel = "新建标签页"
+
+        let closeItem = UIBarButtonItem(
+            image: AppSymbolImage.named("xmark", pointSize: 19),
+            primaryAction: UIAction(title: "关闭面板") { [weak self] _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.dismiss(animated: true)
+            }
+        )
+        closeItem.accessibilityLabel = "关闭面板"
+        navigationItem.rightBarButtonItems = [closeItem, addTabItem]
+
+        terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
+            self?.updateExtraKeysVisibility()
+        }
         bindAuxBridge()
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
-            self.webView?.underPageBackgroundColor = .systemBackground
+            self.webView?.backgroundColor = Self.webCanvasBackgroundColor
+            self.webView?.scrollView.backgroundColor = Self.webCanvasBackgroundColor
+            self.webView?.underPageBackgroundColor = Self.webCanvasBackgroundColor
             self.pushThemeAndInsets()
         }
     }
@@ -82,10 +187,20 @@ final class ConversationPanelViewController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+        if isBeingDismissed || parent?.isBeingDismissed == true || navigationController?.isBeingDismissed == true {
             terminalBridge.detachAll()
             for task in activeStreams.values { task.cancel() }
             activeStreams.removeAll()
+            auxHost.onMessage = nil
+            auxHost.onReady = nil
+            if let onReturnWarmHost {
+                webView?.removeFromSuperview()
+                webView = nil
+                onReturnWarmHost(auxHost)
+            } else {
+                auxHost.teardownAuxiliaryWebView()
+                webView = nil
+            }
         }
     }
 
@@ -107,37 +222,8 @@ final class ConversationPanelViewController: UIViewController {
         }
     }
 
-    private func configureNavBar() {
-        let segmented = UISegmentedControl(items: Self.primaryTabs.map(\.label))
-        if let idx = Self.primaryTabs.firstIndex(where: { $0.key == activeTab }) {
-            segmented.selectedSegmentIndex = idx
-        } else if activeTab == "file" {
-            segmented.selectedSegmentIndex = 0
-        } else {
-            segmented.selectedSegmentIndex = UISegmentedControl.noSegment
-        }
-        segmented.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let idx = segmented.selectedSegmentIndex
-            guard Self.primaryTabs.indices.contains(idx) else { return }
-            self.switchTab(Self.primaryTabs[idx].key)
-        }, for: .valueChanged)
-        self.segmentedControl = segmented
-
-        navigationItem.titleView = segmented
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .close,
-            primaryAction: UIAction { [weak self] _ in
-                self?.dismiss(animated: true)
-            }
-        )
-    }
-
     private func switchTab(_ tab: String) {
         activeTab = Self.normalizeTab(tab)
-        if let idx = Self.primaryTabs.firstIndex(where: { $0.key == activeTab }) {
-            segmentedControl?.selectedSegmentIndex = idx
-        }
         updateExtraKeysVisibility()
         sendRoute()
     }
@@ -153,6 +239,7 @@ final class ConversationPanelViewController: UIViewController {
             slotID: activeSlotID,
             terminalID: activeTerminalID,
             encrypted: device?.modeHint == "encrypted",
+            paired: device?.modeHint == "encrypted" ? model.isDevicePaired(request.deviceID) : nil,
             me: model.currentUser?.label
         )))
     }
@@ -160,21 +247,34 @@ final class ConversationPanelViewController: UIViewController {
     private func attachAuxWebViewIfNeeded() {
         guard webView == nil, view.window != nil else { return }
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: currentInsets())
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: currentInsets(), initialFontScale: scale)
         wv.frame = view.bounds
         wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         wv.alpha = auxHost.isReady ? 1 : 0
-        view.insertSubview(wv, at: 0)
+        // Lock the outer sheet WebView scrollView so pulling down inside `<SidePanel>` never rubber-bands
+        // the Web tab strip away from the native `[+ ×]` Liquid Glass button group; inner panel views scroll
+        // within their own overflow containers while downward sheet pulls drive native sheet dismissal.
+        wv.scrollView.topEdgeEffect.isHidden = true
+        wv.scrollView.bounces = false
+        wv.scrollView.alwaysBounceVertical = false
+        wv.scrollView.alwaysBounceHorizontal = false
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.contentOffset = .zero
+        view.addSubview(wv)
         self.webView = wv
-        setContentScrollView(wv.scrollView, for: .top)
 
         sendRoute()
         updateExtraKeysVisibility()
         pushThemeAndInsets()
     }
 
+    private var showsTerminalExtraKeys: Bool {
+        activeTab == "terminal"
+    }
+
     private func updateExtraKeysVisibility() {
-        let show = (activeTab == "terminal")
+        let show = showsTerminalExtraKeys
         if show && extraKeysHost == nil {
             let bar = TerminalExtraKeysBar(
                 ctrlLatched: Binding(
@@ -199,22 +299,59 @@ final class ConversationPanelViewController: UIViewController {
             extraKeysHost = host
         }
         extraKeysHost?.view.isHidden = !show
+        if let hostView = extraKeysHost?.view {
+            view.bringSubviewToFront(hostView)
+        }
         pushThemeAndInsets()
     }
 
+    /// Returns `(topOffset, barHeight, rightClearance)` aligned pixel-for-pixel with the native top-right
+    /// `[+  ×]` Liquid Glass pill inside `PassthroughNavigationBar`.
+    private func measuredPanelHeaderMetrics() -> (top: Double, height: Double, clearance: Double) {
+        if let navBar = navigationController?.navigationBar as? PassthroughNavigationBar {
+            navBar.layoutIfNeeded()
+            let barFrame = navBar.convert(navBar.bounds, to: view)
+            if let pillFrame = navBar.controlGroupFrame(in: view), pillFrame.height >= 28 {
+                let height = Double(max(44.0, pillFrame.height.rounded()))
+                let top = max(0.0, Double((pillFrame.midY - CGFloat(height) / 2.0).rounded()))
+                let clearance = Double(max(108.0, ceil(view.bounds.width - pillFrame.minX + 12.0)))
+                return (top, height, clearance)
+            }
+            if barFrame.height >= 28 {
+                return (max(0.0, Double(barFrame.minY.rounded())), Double(barFrame.height.rounded()), 116.0)
+            }
+        }
+        return (20.0, 44.0, 116.0)
+    }
+
     private func currentInsets() -> BridgeInsets {
-        let extraBarHeight: CGFloat = (activeTab == "terminal") ? 54 : 0
+        let header = measuredPanelHeaderMetrics()
+        let extraBarHeight: Double = showsTerminalExtraKeys ? 54.0 : 0.0
         return BridgeInsets(
-            top: Double(view.safeAreaInsets.top),
-            bottom: Double(view.safeAreaInsets.bottom + extraBarHeight),
+            top: header.top,
+            bottom: Double(view.safeAreaInsets.bottom) + extraBarHeight,
             left: Double(view.safeAreaInsets.left),
             right: Double(view.safeAreaInsets.right)
         )
     }
 
+    private func syncPanelHeaderCSSVariables() {
+        guard let webView, auxHost.isReady else { return }
+        let header = measuredPanelHeaderMetrics()
+        let signature = "\(Int(header.top)):\(Int(header.height)):\(Int(header.clearance))"
+        guard signature != lastSyncedPanelCSS else { return }
+        lastSyncedPanelCSS = signature
+        let js = """
+        document.documentElement.style.setProperty('--aa-inset-top', '\(Int(header.top))px');
+        document.documentElement.style.setProperty('--aa-panel-tabbar-height', '\(Int(header.height))px');
+        document.documentElement.style.setProperty('--aa-panel-controls-clearance', '\(Int(header.clearance))px');
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     private func pushThemeAndInsets() {
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let scale = Double(UIFontMetrics.default.scaledValue(for: 16.0) / 16.0)
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
         auxHost.send(.chromeTheme(BridgeTheme(
             scheme: scheme,
             insets: currentInsets(),
@@ -224,11 +361,13 @@ final class ConversationPanelViewController: UIViewController {
         )))
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         auxHost.send(.chromeLocale(lang))
+        syncPanelHeaderCSSVariables()
     }
 
     private func bindAuxBridge() {
         auxHost.onReady = { [weak self] in
             guard let self else { return }
+            self.lastSyncedPanelCSS = ""
             UIView.animate(withDuration: 0.14) { self.webView?.alpha = 1 }
             self.pushThemeAndInsets()
         }
@@ -243,6 +382,15 @@ final class ConversationPanelViewController: UIViewController {
                 UIPasteboard.general.string = text
                 self.overlays.triggerHaptic("success")
 
+            case .chromeActions(_, let subtitle, _):
+                if let subtitle, !subtitle.isEmpty {
+                    let normalized = Self.normalizeTab(subtitle)
+                    if normalized != self.activeTab {
+                        self.activeTab = normalized
+                        self.updateExtraKeysVisibility()
+                    }
+                }
+
             case .navOpenFile(let deviceID, let path, _):
                 if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
                     self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
@@ -252,6 +400,11 @@ final class ConversationPanelViewController: UIViewController {
                 }
 
             case .navOpenPanel(let tab, let path, let slotID, let terminalID):
+                if tab == "close" {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self.dismiss(animated: true)
+                    return
+                }
                 if let path { self.activePath = path }
                 if let slotID { self.activeSlotID = slotID }
                 if let terminalID { self.activeTerminalID = terminalID }
@@ -260,7 +413,7 @@ final class ConversationPanelViewController: UIViewController {
             case .navOpenPreview(let urlString), .navOpenLink(let urlString):
                 self.overlays.presentSafari(urlString: urlString)
 
-            case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive):
+            case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive, let anchor):
                 self.overlays.presentConfirm(
                     reqID: reqID,
                     title: title,
@@ -268,11 +421,12 @@ final class ConversationPanelViewController: UIViewController {
                     confirmLabel: confirmLabel,
                     cancelLabel: cancelLabel,
                     destructive: destructive,
+                    anchor: anchor,
                     host: self.auxHost
                 )
 
-            case .uiMenu(let reqID, let title, let options):
-                self.overlays.presentMenu(reqID: reqID, title: title, options: options, host: self.auxHost)
+            case .uiMenu(let reqID, let title, let options, let anchor):
+                self.overlays.presentMenu(reqID: reqID, title: title, options: options, anchor: anchor, host: self.auxHost)
 
             case .uiPrompt(let reqID, let title, let msg, let placeholder, let initialValue, let confirmLabel):
                 self.overlays.presentPrompt(

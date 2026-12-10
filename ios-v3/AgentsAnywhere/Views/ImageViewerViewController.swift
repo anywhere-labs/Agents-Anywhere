@@ -121,14 +121,8 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
     }
 
     private func makeGlassIconButton(systemName: String, accessibilityLabel: String, action: @escaping () -> Void) -> UIButton {
-        var config: UIButton.Configuration
-        if #available(iOS 26.0, *) {
-            config = .glass()
-        } else {
-            config = .tinted()
-            config.baseBackgroundColor = UIColor.white.withAlphaComponent(0.18)
-        }
-        config.image = UIImage(systemName: systemName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        var config = UIButton.Configuration.glass()
+        config.image = AppSymbolImage.named(systemName, pointSize: 18)
         config.baseForegroundColor = .white
         config.cornerStyle = .capsule
         let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })

@@ -107,6 +107,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         confirmLabel: String,
         cancelLabel: String?,
         destructive: Bool,
+        anchor: BridgeAnchorRect? = nil,
         host: NativeWebViewHost
     ) {
         let style: UIAlertController.Style = destructive ? .actionSheet : .alert
@@ -117,7 +118,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         alert.addAction(UIAlertAction(title: cancelLabel ?? "取消", style: .cancel) { _ in
             host.send(.uiResult(reqID: reqID, result: .object(["confirmed": .bool(false)])))
         })
-        configurePopover(for: alert)
+        configurePopover(for: alert, anchor: anchor, host: host)
         presenter?.present(alert, animated: true)
     }
 
@@ -125,6 +126,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         reqID: String,
         title: String?,
         options: [NativeMenuOption],
+        anchor: BridgeAnchorRect? = nil,
         host: NativeWebViewHost
     ) {
         let sheet = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
@@ -136,7 +138,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                 host.send(.uiResult(reqID: reqID, result: .object(["selected_id": .string(option.id)])))
             }
             action.isEnabled = !(option.disabled ?? false)
-            if let symbol = option.symbol, let image = UIImage(systemName: symbol) {
+            if let symbol = option.symbol, let image = AppSymbolImage.named(symbol, pointSize: 18) {
                 action.setValue(image, forKey: "image")
             }
             sheet.addAction(action)
@@ -144,7 +146,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
             host.send(.uiResult(reqID: reqID, result: .object(["selected_id": .null])))
         })
-        configurePopover(for: sheet)
+        configurePopover(for: sheet, anchor: anchor, host: host)
         presenter?.present(sheet, animated: true)
     }
 
@@ -297,9 +299,29 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
-    private func configurePopover(for alert: UIAlertController) {
-        guard let pop = alert.popoverPresentationController, let view = presenter?.view else { return }
-        pop.sourceView = view
-        pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+    private func configurePopover(
+        for alert: UIAlertController,
+        anchor: BridgeAnchorRect? = nil,
+        host: NativeWebViewHost? = nil
+    ) {
+        guard let pop = alert.popoverPresentationController else { return }
+        if let anchor,
+           let wv = host?.webView,
+           wv.window != nil,
+           anchor.width > 0,
+           anchor.height > 0 {
+            pop.sourceView = wv
+            let bounds = wv.bounds
+            let clampedX = min(max(0, CGFloat(anchor.x)), max(0, bounds.width - 1))
+            let clampedY = min(max(0, CGFloat(anchor.y)), max(0, bounds.height - 1))
+            let w = min(max(1, CGFloat(anchor.width)), max(1, bounds.width - clampedX))
+            let h = min(max(1, CGFloat(anchor.height)), max(1, bounds.height - clampedY))
+            pop.sourceRect = CGRect(x: clampedX, y: clampedY, width: w, height: h)
+            return
+        }
+        if let view = presenter?.view {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
     }
 }

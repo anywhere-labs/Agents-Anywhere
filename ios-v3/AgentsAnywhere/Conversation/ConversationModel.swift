@@ -27,8 +27,12 @@ final class ComposerDraft {
     var isFocused: Bool = false
     var isValid: Bool = true
 
+    var isExpandedForTextLayout: Bool {
+        text.contains("\n") || text.count > 26
+    }
+
     var isExpanded: Bool {
-        text.contains("\n") || text.count > 26 || !attachments.isEmpty
+        isExpandedForTextLayout || !attachments.isEmpty
     }
 
     var canAttemptSend: Bool {
@@ -120,11 +124,14 @@ final class ConversationModel {
 
     private func runWatchLoop() async {
         // 1. Immediately hydrate offline cache so returning to a conversation paints in <16ms.
+        // Only mark `isStaleOffline` immediately if the device is already known offline; otherwise avoid
+        // flashing an offline notice while the live watch stream opens.
         if let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
             if let meta = cached.metadata {
                 applyMetadata(meta)
             }
-            isStaleOffline = true
+            let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
+            isStaleOffline = knownOffline
             lastRawSnapshot = cached.snapshot
             webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
         }
@@ -155,12 +162,17 @@ final class ConversationModel {
             }
         } catch {
             if !Task.isCancelled {
-                errorBanner = error.localizedDescription
-                if session == nil {
-                    loadState = AAPLoadState(
-                        state: "failed",
-                        error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
-                    )
+                if lastRawSnapshot != nil {
+                    isStaleOffline = true
+                    errorBanner = nil
+                } else {
+                    errorBanner = error.localizedDescription
+                    if session == nil {
+                        loadState = AAPLoadState(
+                            state: "failed",
+                            error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
+                        )
+                    }
                 }
             }
         }
@@ -318,8 +330,11 @@ final class ConversationModel {
 
     func rename(title: String) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            session = try await sessions.rename(sessionID: sessionID, title: title)
+            try await appModel.renameSession(deviceID: deviceID, sessionID: sessionID, title: title)
+            if var s = session {
+                s.title = title
+                session = s
+            }
         } catch {
             errorBanner = error.localizedDescription
         }

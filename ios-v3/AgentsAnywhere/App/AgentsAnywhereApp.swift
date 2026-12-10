@@ -6,9 +6,14 @@ struct AgentsAnywhereApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model = AppModel()
 
+    init() {
+        AppFontRegistry.registerBundledFonts()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootContainerView(model: model, appDelegate: appDelegate)
+                .preferredColorScheme(model.appearance.colorScheme)
                 .task {
                     appDelegate.appModel = model
                     await model.bootstrap()
@@ -39,34 +44,24 @@ private struct RootContainerView: View {
     var body: some View {
         Group {
             if model.isSignedIn {
-                ShellRepresentable(model: model)
-                    .ignoresSafeArea()
+                ShellView(model: model)
                     .sheet(isPresented: $model.showingSettings) {
-                        SettingsView(model: model, onRequestPushPermission: {
+                        AccountSettingsSheet(model: model, onRequestPushPermission: {
                             appDelegate.requestPushPermissionsAndRegister()
                         })
                     }
-                    .sheet(isPresented: $model.showingNewConversation) {
-                        NewConversationSheet(model: model)
+                    .sheet(isPresented: $model.showingAddDevice) {
+                        AddDeviceGuideSheet(model: model)
                     }
                     .sheet(item: $model.pairingDeviceTarget) { device in
                         SASPairingView(model: model, device: device)
+                    }
+                    .sheet(item: $model.deviceSettingsTarget) { req in
+                        DeviceSettingsSheet(model: model, request: req)
                     }
             } else {
                 SignInView(model: model)
             }
         }
-    }
-}
-
-private struct ShellRepresentable: UIViewControllerRepresentable {
-    let model: AppModel
-
-    func makeUIViewController(context: Context) -> ShellViewController {
-        ShellViewController(model: model)
-    }
-
-    func updateUIViewController(_ uiViewController: ShellViewController, context: Context) {
-        uiViewController.syncDestination()
     }
 }

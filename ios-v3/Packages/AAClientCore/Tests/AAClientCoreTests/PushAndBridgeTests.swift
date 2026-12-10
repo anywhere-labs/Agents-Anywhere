@@ -133,7 +133,7 @@ private actor FakePushRegistrar: PushTokenRegistrar {
         "confirm_label": .string("删除"),
         "destructive": .bool(true),
     ]))
-    if case .uiConfirm(let reqID, let title, _, let confirmLabel, _, let destructive) = confirmMsg {
+    if case .uiConfirm(let reqID, let title, _, let confirmLabel, _, let destructive, _) = confirmMsg {
         #expect(reqID == "req_1")
         #expect(title == "删除设备")
         #expect(confirmLabel == "删除")
@@ -222,4 +222,45 @@ private actor FakePushRegistrar: PushTokenRegistrar {
 
     let cancelled = BridgeErrorMapper.wireError(for: CancellationError())
     #expect(cancelled.code == "cancelled")
+}
+
+@Test func nativeWebBridgeParsesDeviceAndSessionNavigationMessages() {
+    let openSession = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_session"),
+        "device_id": .string("dev_1"),
+        "session_id": .string("claude:s1"),
+    ]))
+    #expect(openSession == .navOpenSession(deviceID: "dev_1", sessionID: "claude:s1"))
+
+    let openNew = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_new_session"),
+        "device_id": .string("dev_1"),
+        "cwd": .string("/work/repo"),
+    ]))
+    #expect(openNew == .navOpenNewSession(deviceID: "dev_1", agentID: nil, cwd: "/work/repo"))
+
+    let openDevSettings = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_device_settings"),
+        "device_id": .string("dev_1"),
+        "section": .string("encryption"),
+    ]))
+    #expect(openDevSettings == .navOpenDeviceSettings(deviceID: "dev_1", section: "encryption"))
+
+    let pairDev = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.pair_device"),
+        "device_id": .string("dev_enc"),
+    ]))
+    #expect(pairDev == .navPairDevice(deviceID: "dev_enc"))
+
+    let route = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "device",
+        deviceID: "dev_enc",
+        encrypted: true,
+        paired: false
+    )).toJSONValue()
+    #expect(route["paired"]?.boolValue == false)
 }

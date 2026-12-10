@@ -249,4 +249,98 @@ public actor AttachmentTransferService {
             sizeBytes: saved.sizeBytes
         )
     }
+
+    /// Uploads raw bytes directly into a user Cloud Drive folder (`POST /drive/uploads` → presigned `PUT` → `/complete`),
+    /// automatically cleaning up the reserved file record if the presigned upload or completion step fails.
+    public func uploadToDriveFolder(
+        filename: String,
+        mimeType: String?,
+        data: Data,
+        folder: String
+    ) async throws -> String {
+        struct CreateUploadBody: Encodable {
+            let purpose: String
+            let size_bytes: Int
+            let sha256: String
+            let filename: String
+            let mime_type: String?
+            let folder: String
+            let on_conflict: String
+            let encryption_mode: String
+        }
+        struct PresignedTarget: Decodable {
+            let url: String
+            let headers: [String: String]?
+        }
+        struct DriveFileItem: Decodable {
+            let id: String
+        }
+        struct CreateUploadResponse: Decodable {
+            let file: DriveFileItem
+            let upload: PresignedTarget
+        }
+        struct CompleteBody: Encodable {
+            let etag: String?
+        }
+
+        let normalizedFolder: String = {
+            let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("drive:") { return "/" }
+            return trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
+        }()
+
+        let createBody = try JSONEncoder().encode(CreateUploadBody(
+            purpose: "transfer",
+            size_bytes: data.count,
+            sha256: AttachmentCrypto.sha256Hex(data),
+            filename: filename,
+            mime_type: mimeType ?? "application/octet-stream",
+            folder: normalizedFolder,
+            on_conflict: "rename",
+            encryption_mode: "none"
+        ))
+        let createResp = try await auth.authenticatedProxyRequest(
+            method: "POST",
+            relativePath: "/drive/uploads",
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: createBody
+        )
+        guard (200..<300).contains(createResp.status) else {
+            throw ControlHTTPError.serverError(status: createResp.status, code: "drive_upload_init", message: "申请云盘上传地址失败")
+        }
+        let created = try JSONDecoder().decode(CreateUploadResponse.self, from: createResp.body)
+
+        do {
+            guard let putURL = URL(string: created.upload.url) else {
+                throw ControlHTTPError.invalidServerURL(created.upload.url)
+            }
+            var putReq = URLRequest(url: putURL)
+            putReq.httpMethod = "PUT"
+            for (k, v) in created.upload.headers ?? [:] {
+                putReq.setValue(v, forHTTPHeaderField: k)
+            }
+            let (_, putRawResp) = try await urlSession.upload(for: putReq, from: data)
+            guard let putHTTP = putRawResp as? HTTPURLResponse, (200..<300).contains(putHTTP.statusCode) else {
+                throw ControlHTTPError.network("云盘直传文件失败")
+            }
+            let etag = putHTTP.value(forHTTPHeaderField: "ETag")
+            let completeResp = try await auth.authenticatedProxyRequest(
+                method: "POST",
+                relativePath: "/drive/files/\(created.file.id)/complete",
+                headers: ["Content-Type": "application/json", "Accept": "application/json"],
+                body: try JSONEncoder().encode(CompleteBody(etag: etag))
+            )
+            guard (200..<300).contains(completeResp.status) else {
+                throw ControlHTTPError.serverError(status: completeResp.status, code: "drive_upload_complete", message: "确认云盘上传失败")
+            }
+            return created.file.id
+        } catch {
+            _ = try? await auth.authenticatedProxyRequest(
+                method: "DELETE",
+                relativePath: "/drive/files/\(created.file.id)",
+                headers: ["Accept": "application/json"]
+            )
+            throw error
+        }
+    }
 }

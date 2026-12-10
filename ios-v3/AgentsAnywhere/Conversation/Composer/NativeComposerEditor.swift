@@ -1,9 +1,9 @@
-// Persistent UIKit UITextView bridge inherited from v2 / v3poc.
-// IME-safe: never interrupts Chinese/Japanese marked text or hijacks Return from the IME candidate bar.
-
+import Observation
 import SwiftUI
 import UIKit
 
+/// Keep this controller and the underlying `UITextView` alive while the Liquid Glass
+/// container changes layout. Never derive submission from SwiftUI `.onSubmit`.
 @MainActor
 @Observable
 final class ComposerEditorController {
@@ -16,6 +16,8 @@ final class ComposerEditorController {
         synchronize()
     }
 
+    /// Check native marked text before ending editing. `unmarkText()` only removes
+    /// the mark; it cannot select the user's intended Chinese/Japanese IME candidate.
     func committedTextForSend() async -> String? {
         guard let textView else { return draft?.isComposing == false ? draft?.text : nil }
         guard textView.markedTextRange == nil else {
@@ -63,6 +65,7 @@ struct NativeComposerEditor: UIViewRepresentable {
     let controller: ComposerEditorController
     let maximumHeight: CGFloat
     let onCommandSend: () -> Void
+    var onTextChange: ((String, Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> ComposerTextView {
         let view = ComposerTextView()
@@ -80,11 +83,11 @@ struct NativeComposerEditor: UIViewRepresentable {
         view.isScrollEnabled = false
         view.showsVerticalScrollIndicator = true
         view.keyboardDismissMode = .none
-        // Status-bar tap belongs strictly to the WebView conversation thread scroller.
         view.scrollsToTop = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.accessibilityLabel = "消息输入框"
+        view.accessibilityLabel = "消息"
         view.accessibilityHint = "回车换行，Command 加回车发送。"
+        view.accessibilityIdentifier = "chat.composer.editor"
         controller.textView = view
         controller.draft = draft
         return view
@@ -96,10 +99,10 @@ struct NativeComposerEditor: UIViewRepresentable {
         controller.draft = draft
         view.commandSend = onCommandSend
         if view.markedTextRange == nil, view.text != draft.text {
-            let sel = view.selectedRange
+            let selection = view.selectedRange
             view.text = draft.text
             let end = (draft.text as NSString).length
-            view.selectedRange = NSRange(location: min(sel.location, end), length: 0)
+            view.selectedRange = NSRange(location: min(selection.location, end), length: 0)
         }
         if draft.isFocused, !view.isFirstResponder {
             view.becomeFirstResponder()
@@ -111,7 +114,7 @@ struct NativeComposerEditor: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let minimum = ceil(uiView.font?.lineHeight ?? 22)
+        let minimum = ceil(uiView.font?.lineHeight ?? 24)
         let height = min(maximumHeight, max(minimum, ceil(measured)))
         let shouldScroll = measured > maximumHeight + 1
         if uiView.isScrollEnabled != shouldScroll { uiView.isScrollEnabled = shouldScroll }
@@ -125,11 +128,20 @@ struct NativeComposerEditor: UIViewRepresentable {
         init(_ parent: NativeComposerEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
-            parent.controller.synchronize()
+            synchronize()
             textView.invalidateIntrinsicContentSize()
         }
-        func textViewDidChangeSelection(_ textView: UITextView) { parent.controller.synchronize() }
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.controller.synchronize() }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.controller.synchronize() }
+        func textViewDidChangeSelection(_ textView: UITextView) { synchronize() }
+        func textViewDidBeginEditing(_ textView: UITextView) { synchronize() }
+        func textViewDidEndEditing(_ textView: UITextView) { synchronize() }
+
+        private func synchronize() {
+            parent.controller.synchronize()
+            parent.onTextChange?(parent.draft.text, parent.draft.isComposing)
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            true
+        }
     }
 }
