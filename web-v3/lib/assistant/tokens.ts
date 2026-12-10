@@ -8,6 +8,8 @@ import {
   fetchAssistantTokens,
   putAssistantTokens,
 } from "@/lib/api/control-http"
+import { sha256HexOfBytes } from "@/lib/crypto/sha256"
+import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import { controlFetchUrl, desktopBridge, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { AssistantModelPref } from "@/lib/storage/idb"
 
@@ -167,16 +169,7 @@ function randomBase64Url(numBytes = 32): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-async function sha256Base64Url(input: string): Promise<string> {
-  if (!crypto.subtle) {
-    throw new Error("PKCE requires HTTPS or localhost")
-  }
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input))
-  let binary = ""
-  const bytes = new Uint8Array(digest)
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-}
+// Uses `sha256Base64Url` from `@/lib/crypto/webcrypto` so PKCE S256 works on insecure HTTP origins too.
 
 export function tokensCallbackUri(): string {
   if (isDesktopApp()) {
@@ -534,8 +527,7 @@ export async function disconnectAccountTokens(
 ) {
   let keyHash: string | undefined
   if (staleKey) {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(staleKey))
-    keyHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
+    keyHash = await sha256HexOfBytes(new TextEncoder().encode(staleKey))
   }
   return deleteAssistantTokens(serverUrl, userToken, keyHash)
 }

@@ -7,6 +7,7 @@ import type {
   PairingErrorCode,
   TrustTier,
 } from "@/lib/types/v3"
+import { sha256Bytes } from "@/lib/crypto/webcrypto"
 import { clientTrustTier } from "@/lib/platform/desktop"
 
 export const SAS_COMMIT_DOMAIN = "aa-v3/sas/commit"
@@ -90,8 +91,8 @@ export async function computeSasCommit(params: {
     toRaw32(params.clientPub, "client_pub"),
     toRaw32(params.nonceC, "nonce_c"),
   ])
-  const digest = await crypto.subtle.digest("SHA-256", framed)
-  return encodeBase64Url(new Uint8Array(digest))
+  const digest = await sha256Bytes(framed)
+  return encodeBase64Url(digest)
 }
 
 /**
@@ -143,8 +144,8 @@ export async function computeSasCode(params: {
     toRaw32(params.nonceC, "nonce_c"),
     toRaw32(params.nonceD, "nonce_d"),
   ])
-  const digest = await crypto.subtle.digest("SHA-256", framed)
-  return encodeSasFromDigest(new Uint8Array(digest))
+  const digest = await sha256Bytes(framed)
+  return encodeSasFromDigest(digest)
 }
 
 /** Generate a 128-bit random pairing ID encoded as unpadded base64url. */
@@ -183,8 +184,8 @@ export function formatCrockfordCode8(input: string): string | null {
  */
 export async function formatKeyFingerprint(publicKeyB64Url: string): Promise<string> {
   const bytes = decodeBase64UrlBytes(publicKeyB64Url)
-  const digest = await crypto.subtle.digest("SHA-256", bytes)
-  const hex = Array.from(new Uint8Array(digest).slice(0, 16), (b) =>
+  const digest = await sha256Bytes(bytes)
+  const hex = Array.from(digest.slice(0, 16), (b) =>
     b.toString(16).padStart(2, "0").toUpperCase()
   ).join("")
   return hex.match(/.{1,4}/g)?.join(" ") ?? hex

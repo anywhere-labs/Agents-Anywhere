@@ -6,6 +6,8 @@
 //   - Whole conversations (`{title, settings, messages}`) are encrypted with DEK + fresh 96-bit nonce
 //     + AAD `utf8("${userId}:${conversationId}")` to prevent server swap attacks.
 
+import { sha256HexOfBytes } from "@/lib/crypto/sha256"
+import { requireSubtleCrypto } from "@/lib/crypto/webcrypto"
 import type { AssistantKeyEnvelopeView } from "@/lib/types/v3"
 
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000
@@ -58,7 +60,8 @@ function randomSalt(): Uint8Array<ArrayBuffer> {
 }
 
 async function importAesKey(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"])
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
+  return subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"])
 }
 
 async function deriveKekPbkdf2(
@@ -66,14 +69,15 @@ async function deriveKekPbkdf2(
   salt: Uint8Array<ArrayBuffer>,
   iterations: number
 ): Promise<CryptoKey> {
-  const keyMaterial = await crypto.subtle.importKey(
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
+  const keyMaterial = await subtle.importKey(
     "raw",
     new TextEncoder().encode(password),
     "PBKDF2",
     false,
     ["deriveKey"]
   )
-  return crypto.subtle.deriveKey(
+  return subtle.deriveKey(
     {
       name: "PBKDF2",
       salt,
@@ -107,11 +111,12 @@ export async function wrapDekWithPassword(
   if (!password) {
     throw new Error("Password cannot be empty")
   }
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const salt = randomSalt()
   const nonce = randomNonce()
   const kek = await deriveKekPbkdf2(password, salt, iterations)
   const wrapped = new Uint8Array(
-    await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, kek, dek)
+    await subtle.encrypt({ name: "AES-GCM", iv: nonce }, kek, dek)
   )
   return {
     kdf: "pbkdf2-sha256",
@@ -155,7 +160,8 @@ export async function unwrapDekWithPassword(
     ciphertext = packed.slice(12)
   }
 
-  const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, kek, ciphertext)
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
+  const plainBuf = await subtle.decrypt({ name: "AES-GCM", iv: nonce }, kek, ciphertext)
   const dek = new Uint8Array(new ArrayBuffer(plainBuf.byteLength))
   dek.set(new Uint8Array(plainBuf))
   if (dek.byteLength !== 32) {
@@ -190,19 +196,20 @@ export async function encryptConversation(
   conversationId: string,
   payload: ConversationPlainPayload
 ): Promise<EncryptedConversationBundle> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const key = await importAesKey(dek)
   const aad = conversationAad(userId, conversationId)
 
   const nonce = randomNonce()
   const bodyPlain = new TextEncoder().encode(JSON.stringify(payload))
   const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, key, bodyPlain)
+    await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, key, bodyPlain)
   )
 
   const metaNonce = randomNonce()
   const metaPlain = new TextEncoder().encode(JSON.stringify({ title: payload.title }))
   const encryptedMeta = new Uint8Array(
-    await crypto.subtle.encrypt(
+    await subtle.encrypt(
       { name: "AES-GCM", iv: metaNonce, additionalData: aad },
       key,
       metaPlain
@@ -224,9 +231,10 @@ export async function decryptConversation(
   nonceB64: string,
   ciphertextB64: string
 ): Promise<ConversationPlainPayload> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const key = await importAesKey(dek)
   const aad = conversationAad(userId, conversationId)
-  const plainBuf = await crypto.subtle.decrypt(
+  const plainBuf = await subtle.decrypt(
     { name: "AES-GCM", iv: base64UrlToBytes(nonceB64), additionalData: aad },
     key,
     base64UrlToBytes(ciphertextB64)
@@ -241,9 +249,10 @@ export async function decryptConversationMeta(
   metaNonceB64: string,
   encryptedMetaB64: string
 ): Promise<{ title: string }> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const key = await importAesKey(dek)
   const aad = conversationAad(userId, conversationId)
-  const plainBuf = await crypto.subtle.decrypt(
+  const plainBuf = await subtle.decrypt(
     { name: "AES-GCM", iv: base64UrlToBytes(metaNonceB64), additionalData: aad },
     key,
     base64UrlToBytes(encryptedMetaB64)
@@ -273,10 +282,11 @@ export async function encryptVfsFile(
   nonce: string
   encryptedMeta: string
 }> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const key = await importAesKey(dek)
   const aad = vfsAad(userId, vfsPath)
   const nonce = randomNonce()
-  const encBuf = await crypto.subtle.encrypt(
+  const encBuf = await subtle.encrypt(
     { name: "AES-GCM", iv: nonce, additionalData: aad },
     key,
     plaintext
@@ -286,7 +296,7 @@ export async function encryptVfsFile(
 
   const metaNonce = randomNonce()
   const metaEnc = new Uint8Array(
-    await crypto.subtle.encrypt(
+    await subtle.encrypt(
       { name: "AES-GCM", iv: metaNonce, additionalData: aad },
       key,
       new TextEncoder().encode(JSON.stringify({ filename, path: vfsPath }))
@@ -310,9 +320,10 @@ export async function decryptVfsFile(
   nonceB64: string,
   ciphertext: Uint8Array<ArrayBuffer>
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const subtle = requireSubtleCrypto("Encrypted cloud sync")
   const key = await importAesKey(dek)
   const aad = vfsAad(userId, vfsPath)
-  const plainBuf = await crypto.subtle.decrypt(
+  const plainBuf = await subtle.decrypt(
     { name: "AES-GCM", iv: base64UrlToBytes(nonceB64), additionalData: aad },
     key,
     ciphertext
@@ -327,8 +338,7 @@ export async function decryptVfsFile(
 // ---------------------------------------------------------------------------
 
 export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes)
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
+  return sha256HexOfBytes(bytes)
 }
 
 export async function computeConversationHash(

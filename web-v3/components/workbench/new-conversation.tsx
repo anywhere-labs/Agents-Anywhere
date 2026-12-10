@@ -38,6 +38,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
+import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
@@ -274,7 +275,7 @@ function NewConversationInner() {
         ...(canSingleRpc
           ? {
               initial_send: {
-                client_msg_id: `msg_${crypto.randomUUID()}`,
+                client_msg_id: `msg_${randomUuid()}`,
                 content: command ? undefined : text || undefined,
                 ...(command ? { command } : {}),
                 file_refs: readyFileRefs.length ? readyFileRefs : undefined,
@@ -309,7 +310,7 @@ function NewConversationInner() {
         if (text || command || uploadedAttachments.length || fileRefs.length) {
           await tunnelManager.sendMessage(tunnelDevice, {
             id: session.id,
-            client_msg_id: `msg_${crypto.randomUUID()}`,
+            client_msg_id: `msg_${randomUuid()}`,
             content: command ? undefined : text || undefined,
             ...(command ? { command } : {}),
             delivery: "auto",

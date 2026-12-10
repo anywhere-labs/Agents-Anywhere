@@ -16,6 +16,7 @@
 // Limits are checked when the file is picked (planTransfer), not after a failed upload.
 
 import { sha256HexOfBlob, sha256HexOfBytes } from "@/lib/crypto/sha256"
+import { requireSubtleCrypto } from "@/lib/crypto/webcrypto"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import type { DriveQuotaView, DriveFileView, PresignedHttpTarget } from "@/lib/types/v3"
 
@@ -200,10 +201,11 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
  * `encryption_nonce`, the key only to the device through the E2EE tunnel; both base64url without padding.
  */
 async function encryptForDevice(plain: Uint8Array): Promise<{ data: Uint8Array; key: string; nonce: string }> {
+  const subtle = requireSubtleCrypto("Encrypted device file transfer")
   const raw = crypto.getRandomValues(new Uint8Array(32))
   const nonce = crypto.getRandomValues(new Uint8Array(12))
-  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"])
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, plain as BufferSource))
+  const key = await subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"])
+  const sealed = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, plain as BufferSource))
   return { data: sealed, key: bytesToBase64Url(raw), nonce: bytesToBase64Url(nonce) }
 }
 
@@ -265,6 +267,7 @@ export async function transferAttachment(
   let sha256: string
 
   if (opts.encrypted) {
+    requireSubtleCrypto("Encrypted device file transfer")
     const bytes = new Uint8Array(await file.arrayBuffer())
     check()
     sealed = await encryptForDevice(bytes)

@@ -117,12 +117,13 @@ import {
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
 import { canonicalFileTabPathKey, isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
+import { randomUuid } from "@/lib/crypto/webcrypto"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
 
 /** A fresh panel tab id: blank tabs and terminal tabs may be opened again and again. */
-const newPanelTabId = () => `tab:${crypto.randomUUID()}`
+const newPanelTabId = () => `tab:${randomUuid()}`
 
 const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
   <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>
@@ -1007,7 +1008,7 @@ export default function SessionWorkspacePage() {
       }
       const uploadedAttachments = refs.filter((r) => !r.isFileRef)
       const fileRefs = refs.filter((r) => r.isFileRef).map((r) => ({ path: r.path, label: r.name }))
-      const clientMsgId = `msg_${crypto.randomUUID()}`
+      const clientMsgId = `msg_${randomUuid()}`
       const sentIds = drafts.items.map((d) => d.id)
       const optimisticText = command ? formatCommandInvocationText(command) : text
       const parts: (ImagePart | FilePart | { type: "text"; text: string })[] = [
@@ -1166,7 +1167,7 @@ export default function SessionWorkspacePage() {
           name: cmdName,
           ...(instructions?.trim() ? { args: instructions.trim() } : {}),
         }
-        const clientMsgId = `msg_${crypto.randomUUID()}`
+        const clientMsgId = `msg_${randomUuid()}`
         store.addOutgoing({
           id: clientMsgId,
           seq: Number.MAX_SAFE_INTEGER,
