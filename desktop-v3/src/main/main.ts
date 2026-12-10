@@ -120,6 +120,7 @@ import {
   MachineStateStore,
   resolveDesktopExecutablePath,
 } from "./machine-state.js";
+import { MacKeychainNoticeGate } from "./keychain-notice.js";
 import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
@@ -169,6 +170,7 @@ const allowedWsHosts = new Set<string>();
 
 let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
+let keychainNoticeGate: MacKeychainNoticeGate;
 let secrets: SecureStore;
 let sideBrowser: SideBrowserManager;
 let updates: DesktopUpdateService | null = null;
@@ -501,6 +503,7 @@ function createWindow(): BrowserWindow {
   });
   win.on("closed", () => {
     sideBrowser?.disposeAll();
+    keychainNoticeGate?.cancel();
     if (mainWindow === win) {
       mainWindow = null;
       rendererReadyForDeepLinks = false;
@@ -510,6 +513,7 @@ function createWindow(): BrowserWindow {
     if (mainWindow === win) {
       rendererReadyForDeepLinks = false;
     }
+    keychainNoticeGate?.cancel();
     sideBrowser?.hideAll();
   });
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -518,6 +522,7 @@ function createWindow(): BrowserWindow {
     }
   });
   win.webContents.on("render-process-gone", () => {
+    keychainNoticeGate?.cancel();
     sideBrowser?.disposeAll();
   });
 
@@ -965,6 +970,8 @@ function installIpc(): void {
   handleIpc(IPC.secureGet, (key) => secrets.get(key as string));
   handleIpc(IPC.secureSet, (key, value) => secrets.set(key as string, value as string));
   handleIpc(IPC.secureDelete, (key) => secrets.delete(key as string));
+  handleIpc(IPC.secureKeychainNoticeState, () => keychainNoticeGate.getState());
+  handleIpc(IPC.secureKeychainNoticeAck, () => keychainNoticeGate.acknowledge());
 
   // Connector lifecycle & local tunnel (restart-only; never allow user to leave Desktop without a Connector)
   handleIpc(IPC.connectorGetState, () => supervisor.getState());
@@ -1184,6 +1191,7 @@ function installIpc(): void {
             boundsSaveTimer = null;
           }
           const defaults = settings.reset();
+          keychainNoticeGate?.reset();
           applyOsLoginItem(app, {
             platform: process.platform,
             isPackaged: app.isPackaged,
@@ -1438,9 +1446,47 @@ if (!app.requestSingleInstanceLock()) {
     applyTheme(settings.get().theme);
     nativeTheme.on("updated", () => syncWindowChromeTheme());
 
+    keychainNoticeGate = new MacKeychainNoticeGate({
+      platform: process.platform,
+      isPersistedAcknowledged: () => settings.get().keychainNoticeAcknowledged === true,
+      persistAcknowledged: () => {
+        try {
+          settings.update({ keychainNoticeAcknowledged: true });
+        } catch {
+          // Non-fatal if settings disk write fails transiently.
+        }
+      },
+      canPromptRenderer: () =>
+        Boolean(mainWindow && !mainWindow.isDestroyed() && isAppUrl(mainWindow.webContents.getURL())),
+      showNativeFallback: async () => {
+        await dialog.showMessageBox({
+          type: "info",
+          title: `${APP_NAME} — ${tr("访问系统加密钥匙链", "Access macOS Keychain")}`,
+          message: tr(
+            "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问您的钥匙链。",
+            "To protect your credentials, we store your keys in the macOS encrypted Keychain. Please always allow access to your Keychain.",
+          ),
+          detail: tr(
+            "在接下来的系统弹窗中，建议点击「始终允许」，避免每次启动重复确认。",
+            'Choose "Always Allow" in the upcoming macOS prompt so you will not be asked on every launch.',
+          ),
+          buttons: [tr("知道了，继续", "Got it, continue")],
+          defaultId: 0,
+        });
+      },
+      onStateChange: (state) => {
+        broadcast(IPC.secureKeychainNoticeEvent, state);
+        if (state === "prompting" && mainWindow && !mainWindow.isDestroyed()) {
+          if (!mainWindow.isVisible() && !mainWindow.webContents.isLoading()) {
+            showWindow();
+          }
+        }
+      },
+    });
     secrets = new SecureStore(
       path.join(app.getPath("userData"), "secure-store.json"),
       createElectronKeychainCipher(safeStorage),
+      keychainNoticeGate,
     );
     shellEnv = await loginShellEnv().catch(() => {
       const env = { ...process.env };
@@ -1575,6 +1621,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", (event) => {
     quitting = true;
+    keychainNoticeGate?.cancel();
     if (updates?.getState().status !== "installing") {
       updates?.dispose();
     }

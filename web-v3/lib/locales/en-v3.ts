@@ -91,6 +91,13 @@ export const enV3 = {
   "desktop.sasApproved": "Pairing confirmed.",
   "desktop.sasRejected": "Pairing rejected.",
 
+  // macOS pre-Keychain access notice dialog
+  "desktop.keychainNoticeTitle": "Access macOS Keychain",
+  "desktop.keychainNoticeBody": "To protect your credentials, we store your keys in the macOS encrypted Keychain. Please always allow us to access your Keychain.",
+  "desktop.keychainNoticeTip": 'In the upcoming macOS dialog, choose "Always Allow" so you won’t be prompted on every launch.',
+  "desktop.keychainNoticeContinue": "Got it, continue",
+  "desktop.keychainNoticeAuthorizing": 'Choose "Always Allow" in macOS…',
+
   // Cross-Device 4-Stage Commit-Reveal SAS Pairing
   "devices.sasPairDesc": "Pair this client with an encrypted device in two confirmations.",
   "devices.sasStartButton": "Request pairing",

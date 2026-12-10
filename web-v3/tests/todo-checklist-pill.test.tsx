@@ -208,6 +208,53 @@ describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () 
     expect(idleHtml).not.toContain('data-slot="todo-pill-trigger"')
     expect(idleHtml).toContain('data-test="scroll-btn"')
 
+    // When every step in the checklist is completed, hide the pill even while the session is still running.
+    const allDoneSlot: SlotSummary = {
+      ...slot,
+      status: "completed",
+      summary: "4/4",
+      ext: {
+        "aap/checklist_done": 4,
+        "aap/checklist_total": 4,
+      },
+    }
+    const allDoneHtml = renderToStaticMarkup(
+      <ConversationFloatingBottomRow
+        slots={[allDoneSlot]}
+        sessionRunning={true}
+        tunnelManager={null}
+        device={null}
+        sessionId="antigravity:s1"
+        scrollButton={<button type="button" data-test="scroll-btn">scroll</button>}
+      />
+    )
+    expect(allDoneHtml).not.toContain('data-slot="todo-pill-trigger"')
+    expect(allDoneHtml).toContain('data-test="scroll-btn"')
+
+    // If any step failed, keep the pill visible even when counters reach total.
+    const failedSlot: SlotSummary = {
+      ...slot,
+      status: "failed",
+      summary: "3/4",
+      ext: {
+        "aap/checklist_done": 3,
+        "aap/checklist_total": 4,
+        "aap/checklist_failed": true,
+      },
+    }
+    const failedHtml = renderToStaticMarkup(
+      <ConversationFloatingBottomRow
+        slots={[failedSlot]}
+        sessionRunning={true}
+        tunnelManager={null}
+        device={null}
+        sessionId="antigravity:s1"
+        scrollButton={<button type="button" data-test="scroll-btn">scroll</button>}
+      />
+    )
+    expect(failedHtml).toContain('data-slot="todo-pill-trigger"')
+    expect(failedHtml).toContain("待办 3/4")
+
     const entries: ChecklistEntry[] = [
       { id: "1", text: "Done step", status: "completed" },
       { id: "2", text: "Active step", status: "in_progress" },

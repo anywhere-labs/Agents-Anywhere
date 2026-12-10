@@ -15,6 +15,13 @@ export interface SecretCipher {
   decrypt(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt?: boolean }>;
 }
 
+export interface SecureStoreHooks {
+  /** Invoked right before a real OS keychain cipher read/write (`decrypt` or `encrypt`). */
+  beforeAccess?: () => Promise<void>;
+  /** Invoked right after a real OS keychain cipher read/write settles (`ok` = succeeded). */
+  afterAccess?: (ok: boolean) => void;
+}
+
 /** Subset of Electron's `safeStorage` API (works with both async Electron 45+ and sync Electron 35+). */
 export interface ElectronSafeStorageLike {
   isEncryptionAvailable(): boolean;
@@ -80,12 +87,14 @@ export function assertSecretKey(key: unknown): asserts key is string {
 export class SecureStore {
   readonly file: string;
   readonly #cipher: SecretCipher;
+  readonly #hooks?: SecureStoreHooks;
   #cache: Record<string, string> | undefined;
   #queue: Promise<unknown> = Promise.resolve();
 
-  constructor(file: string, cipher: SecretCipher) {
+  constructor(file: string, cipher: SecretCipher, hooks?: SecureStoreHooks) {
     this.file = file;
     this.#cipher = cipher;
+    this.#hooks = hooks;
   }
 
   async available(): Promise<boolean> {
@@ -103,14 +112,19 @@ export class SecureStore {
     if (!(await this.available())) {
       throw new SecureStoreError("the OS keychain is not available", "keychain_unavailable");
     }
+    await this.#hooks?.beforeAccess?.();
     let opened: { result: string; shouldReEncrypt?: boolean };
+    let ok = false;
     try {
       opened = await this.#cipher.decrypt(Buffer.from(sealed, "base64"));
+      ok = true;
     } catch (err) {
       throw new SecureStoreError(
         `failed to decrypt secret from OS keychain: ${err instanceof Error ? err.message : String(err)}`,
         "keychain_decrypt_failed",
       );
+    } finally {
+      this.#hooks?.afterAccess?.(ok);
     }
     if (opened.shouldReEncrypt) await this.set(key, opened.result).catch(() => undefined);
     return opened.result;
@@ -126,7 +140,15 @@ export class SecureStore {
       if (!(await this.available())) {
         throw new SecureStoreError("the OS keychain is not available", "keychain_unavailable");
       }
-      const sealed = (await this.#cipher.encrypt(value)).toString("base64");
+      await this.#hooks?.beforeAccess?.();
+      let ok = false;
+      let sealed: string;
+      try {
+        sealed = (await this.#cipher.encrypt(value)).toString("base64");
+        ok = true;
+      } finally {
+        this.#hooks?.afterAccess?.(ok);
+      }
       this.#save({ ...this.#load(), [key]: sealed });
     });
   }

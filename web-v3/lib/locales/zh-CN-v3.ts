@@ -93,6 +93,13 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "desktop.sasApproved": "配对已确认。",
   "desktop.sasRejected": "已拒绝配对。",
 
+  // macOS 钥匙链读取前置说明弹窗
+  "desktop.keychainNoticeTitle": "访问系统加密钥匙链",
+  "desktop.keychainNoticeBody": "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问您的钥匙链。",
+  "desktop.keychainNoticeTip": "在接下来的系统弹窗中，建议点击「始终允许」，避免每次启动重复确认。",
+  "desktop.keychainNoticeContinue": "知道了，继续",
+  "desktop.keychainNoticeAuthorizing": "请在系统弹窗中选择「始终允许」…",
+
   // 跨设备四阶段 Commit-Reveal SAS 配对
   "devices.sasPairDesc": "向加密设备发起配对请求，交换密钥后在两端核对验证码并分别确认。",
   "devices.sasStartButton": "请求配对",
