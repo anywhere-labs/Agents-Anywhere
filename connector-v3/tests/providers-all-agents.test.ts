@@ -733,6 +733,219 @@ test("Real CLI isolated verification: mcode, kimi, and opencode parse AA-generat
   }
 });
 
+test("Model Gateway: modelSpecs display names and reasoning effort write natively for all 7 capable agents", (t) => {
+  const tmpHome = makeTempDir(t, "aa-model-specs-");
+  const claudeDir = path.join(tmpHome, ".claude");
+  const codexHome = path.join(tmpHome, ".codex");
+  const piAgentDir = path.join(tmpHome, ".pi", "agent");
+  const opencodePath = path.join(tmpHome, ".config", "opencode", "opencode.json");
+  const kiloPath = path.join(tmpHome, ".config", "kilo", "kilo.json");
+  const minimaxPath = path.join(tmpHome, ".minimax", "config.yaml");
+  const qwenDir = path.join(tmpHome, ".qwen");
+
+  const store = new CcSwitchStore(path.join(tmpHome, ".cc-switch"), {
+    homeDir: tmpHome,
+    claudeDir,
+    codexHome,
+    piAgentDir,
+    opencodeConfigPath: opencodePath,
+    kiloConfigPath: kiloPath,
+    minimaxConfigPath: minimaxPath,
+    qwenDir,
+    tombstoneMs: 0,
+  });
+
+  // 1. Claude Code: effortLevel for high/minimal and MAX_THINKING_TOKENS="0" for off, cleared on official switch
+  const claudeHigh = store.save("claude", {
+    name: "Claude High",
+    baseUrl: "https://relay.example.com/anthropic",
+    apiKey: "sk-claude-1",
+    model: "claude-opus-4-6",
+    modelSpecs: [{ id: "claude-opus-4-6", name: "Opus 4.6", reasoning: "high" }],
+  });
+  store.switch("claude", claudeHigh.id);
+  let claudeLive = JSON.parse(readFileSync(path.join(claudeDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(claudeLive.effortLevel, "high");
+  assert.equal((claudeLive.env as Record<string, unknown>).MAX_THINKING_TOKENS, undefined);
+
+  store.save(
+    "claude",
+    {
+      name: "Claude Minimal",
+      baseUrl: "https://relay.example.com/anthropic",
+      model: "claude-sonnet-4-6",
+      modelSpecs: [{ id: "claude-sonnet-4-6", reasoning: "minimal" }],
+    },
+    claudeHigh.id,
+  );
+  claudeLive = JSON.parse(readFileSync(path.join(claudeDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(claudeLive.effortLevel, "low", "minimal maps to Claude effortLevel=low");
+
+  store.save(
+    "claude",
+    {
+      name: "Claude Off",
+      baseUrl: "https://relay.example.com/anthropic",
+      model: "claude-sonnet-4-6",
+      modelSpecs: [{ id: "claude-sonnet-4-6", reasoning: "off" }],
+    },
+    claudeHigh.id,
+  );
+  claudeLive = JSON.parse(readFileSync(path.join(claudeDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(claudeLive.effortLevel, undefined);
+  assert.equal((claudeLive.env as Record<string, unknown>).MAX_THINKING_TOKENS, "0");
+
+  store.switch("claude", null);
+  claudeLive = JSON.parse(readFileSync(path.join(claudeDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(claudeLive.effortLevel, undefined);
+  assert.equal((claudeLive.env as Record<string, unknown>)?.MAX_THINKING_TOKENS, undefined);
+
+  // 2. Codex: model_reasoning_effort written for minimal/low/medium/high, omitted for off, cleared on official switch
+  const codexP = store.save("codex", {
+    name: "Codex High",
+    baseUrl: "https://relay.example.com/v1",
+    apiKey: "sk-codex-1",
+    apiFormat: "openai-responses",
+    model: "gpt-5.4",
+    modelSpecs: [{ id: "gpt-5.4", reasoning: "high" }],
+  });
+  store.switch("codex", codexP.id);
+  let codexToml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  assert.match(codexToml, /model_reasoning_effort = "high"/);
+  assert.equal(store.get("codex", codexP.id)?.modelSpecs?.[0]?.reasoning, "high");
+
+  store.save(
+    "codex",
+    {
+      name: "Codex Off",
+      baseUrl: "https://relay.example.com/v1",
+      apiFormat: "openai-responses",
+      model: "gpt-5.4",
+      modelSpecs: [{ id: "gpt-5.4", reasoning: "off" }],
+    },
+    codexP.id,
+  );
+  codexToml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  assert.doesNotMatch(codexToml, /model_reasoning_effort/);
+
+  store.switch("codex", null);
+  codexToml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  assert.doesNotMatch(codexToml, /model_reasoning_effort/);
+
+  // 3. Pi: models[].name, models[].reasoning, and settings.json defaultThinkingLevel stashed/restored
+  mkdirSync(piAgentDir, { recursive: true });
+  writeFileSync(
+    path.join(piAgentDir, "settings.json"),
+    JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-orig", defaultThinkingLevel: "low" }, null, 2),
+  );
+  const piP = store.save("pi", {
+    name: "Pi Gateway",
+    baseUrl: "https://relay.example.com/v1",
+    apiKey: "sk-pi-1",
+    apiFormat: "openai-completions",
+    model: "m-reason",
+    models: ["m-reason", "m-fast"],
+    modelSpecs: [
+      { id: "m-reason", name: "Deep Thinker", reasoning: "high" },
+      { id: "m-fast", name: "Fast Model", reasoning: "off" },
+    ],
+  });
+  store.switch("pi", piP.id);
+  const piModelsLive = JSON.parse(readFileSync(path.join(piAgentDir, "models.json"), "utf8")) as {
+    providers: { "aa-active": { models: Array<{ id: string; name: string; reasoning?: boolean }> } };
+  };
+  assert.deepEqual(piModelsLive.providers["aa-active"].models, [
+    { id: "m-reason", name: "Deep Thinker", reasoning: true },
+    { id: "m-fast", name: "Fast Model", reasoning: false },
+  ]);
+  let piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(piSettingsLive.defaultThinkingLevel, "high");
+  store.switch("pi", null);
+  piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(piSettingsLive.defaultThinkingLevel, "low", "restores stashed defaultThinkingLevel");
+
+  // 4 & 5. OpenCode and Kilo: models[id].name, reasoning, options.reasoningEffort
+  for (const [app, cfgPath] of [
+    ["opencode", opencodePath],
+    ["kilo", kiloPath],
+  ] as const) {
+    const p = store.save(app, {
+      name: `${app} Gateway`,
+      baseUrl: "https://relay.example.com/v1",
+      apiKey: "sk-oc-1",
+      apiFormat: "openai-responses",
+      model: "o3-pro",
+      models: ["o3-pro", "gpt-4o-mini"],
+      modelSpecs: [
+        { id: "o3-pro", name: "O3 Pro", reasoning: "medium" },
+        { id: "gpt-4o-mini", name: "4o Mini", reasoning: "off" },
+      ],
+    });
+    store.switch(app, p.id);
+    const live = JSON.parse(readFileSync(cfgPath, "utf8")) as {
+      provider: { "aa-active": { models: Record<string, Record<string, unknown>> } };
+    };
+    assert.deepEqual(live.provider["aa-active"].models["o3-pro"], {
+      name: "O3 Pro",
+      reasoning: true,
+      options: { reasoningEffort: "medium" },
+    });
+    assert.deepEqual(live.provider["aa-active"].models["gpt-4o-mini"], {
+      name: "4o Mini",
+      reasoning: false,
+    });
+    assert.deepEqual(store.get(app, p.id)?.modelSpecs, [
+      { id: "o3-pro", name: "O3 Pro", reasoning: "medium" },
+      { id: "gpt-4o-mini", name: "4o Mini", reasoning: "off" },
+    ]);
+  }
+
+  // 6. MiniMax: reasoning false when off, true otherwise
+  const mmP = store.save("minimax", {
+    name: "MM Gateway",
+    baseUrl: "https://relay.example.com/anthropic",
+    apiKey: "sk-mm-1",
+    apiFormat: "anthropic-messages",
+    model: "mm-no-think",
+    models: ["mm-no-think", "mm-think"],
+    modelSpecs: [
+      { id: "mm-no-think", reasoning: "off" },
+      { id: "mm-think", reasoning: "high" },
+    ],
+  });
+  store.switch("minimax", mmP.id);
+  const mmYaml = readFileSync(minimaxPath, "utf8");
+  assert.match(mmYaml, /mm-no-think:\n\s+reasoning: false\n\s+thinking_config:\n\s+mode: switchable\n\s+default_value: "false"/);
+  assert.match(mmYaml, /mm-think:\n\s+reasoning: true\n\s+thinking_config:\n\s+mode: switchable\n\s+default_value: "true"/);
+
+  // 7. Qwen: custom display name written to settings.json
+  const qwenP = store.save("qwen", {
+    name: "Qwen Gateway",
+    baseUrl: "https://relay.example.com/v1",
+    apiKey: "sk-qw-1",
+    apiFormat: "openai-completions",
+    model: "qwen3-coder",
+    modelSpecs: [{ id: "qwen3-coder", name: "Qwen3 Coder 480B" }],
+  });
+  store.switch("qwen", qwenP.id);
+  const qwenLive = JSON.parse(readFileSync(path.join(qwenDir, "settings.json"), "utf8")) as {
+    modelProviders: { openai: Array<{ id: string; name: string }> };
+  };
+  assert.equal(qwenLive.modelProviders.openai[0]?.name, "Qwen3 Coder 480B");
+
+  // Proxy takeover detection via live-state.json
+  assert.equal(store.isProxyTakeoverActive("claude"), false);
+  writeFileSync(
+    path.join(tmpHome, ".cc-switch", "live-state.json"),
+    JSON.stringify({ apps: { claude: { mode: "proxy" } } }),
+  );
+  assert.equal(store.isProxyTakeoverActive("claude"), true);
+  assert.equal(store.isProxyTakeoverActive("codex"), false);
+  const inspected = store.inspectApps(["claude", "codex"]);
+  assert.equal(inspected.proxyActive.claude, true);
+  assert.equal(inspected.proxyActive.codex, false);
+});
+
 // Sanity compile check that every CcSwitchApp value is accounted for in our test matrix
 const _exhaustiveCheck: Record<CcSwitchApp, true> = {
   claude: true,
