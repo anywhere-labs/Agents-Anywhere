@@ -61,6 +61,7 @@ import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench
 import { SessionStatusIndicator, useDeviceState } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
+import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
@@ -71,6 +72,7 @@ import { useHeaderFit } from "@/hooks/use-header-fit"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -1660,82 +1662,96 @@ function DeviceWorkbenchPageInner() {
                           onContextMenu={(e) => {
                             const samePartition = filteredGroups.filter((g) => g.pinned === p.pinned)
                             const partIdx = samePartition.findIndex((g) => g.key === p.key)
-                            openContextMenu(e, [
-                              {
-                                id: "new-conversation",
-                                label: t("wb.newConversation"),
-                                icon: "plus",
-                                disabled: !online,
-                                onSelect: () => router.push(newHref({ cwd: p.cwd })),
-                              },
-                              {
-                                id: "rename",
-                                label: t("projects.rename"),
-                                icon: "pencil",
-                                disabled: !online,
-                                onSelect: () =>
-                                  setProjectDialog({
-                                    mode: "edit",
-                                    deviceId: device.id,
-                                    projectId: p.id,
-                                    cwd: p.cwd,
-                                    originalName: p.name,
-                                    name: pName,
-                                  }),
-                              },
-                              {
-                                id: "pin",
-                                label: p.pinned ? t("projects.unpin") : t("projects.pin"),
-                                icon: p.pinned ? "pin-off" : "pin",
-                                disabled: !online,
-                                onSelect: () =>
-                                  void call(async () => {
-                                    const id = await ensureProjectId(p)
-                                    await updateDeviceProject(device.id, id, { pinned: !p.pinned })
-                                  }),
-                              },
-                              ...(online && !filter.trim() && !cwdFilter && samePartition.length > 1
-                                ? [
-                                    {
-                                      id: "move-up",
-                                      label: t("projects.moveUp"),
-                                      icon: "arrow-up" as const,
-                                      disabled: partIdx <= 0,
-                                      onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
-                                    },
-                                    {
-                                      id: "move-down",
-                                      label: t("projects.moveDown"),
-                                      icon: "arrow-down" as const,
-                                      disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
-                                      onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
-                                    },
-                                  ]
-                                : []),
-                              {
-                                id: "copy-path",
-                                label: t("panel.copyPath"),
-                                icon: "copy",
-                                onSelect: () =>
-                                  void navigator.clipboard
-                                    ?.writeText(p.cwd)
-                                    .then(() => toast.success(t("common.copied")))
-                                    .catch(() => toast.error(t("common.copyFailed"))),
-                              },
-                              { type: "separator" },
-                              {
-                                id: "archive",
-                                label: t("projects.archive"),
-                                icon: "archive",
-                                disabled: !online,
-                                onSelect: () =>
-                                  void call(async () => {
-                                    const id = await ensureProjectId(p)
-                                    await updateDeviceProject(device.id, id, { archived: true })
-                                    await loadArchivedProjects()
-                                  }, t("common.saved")),
-                              },
-                            ])
+                            const isLocalDesktop = isDesktopLocalTarget({
+                              device,
+                              deviceId,
+                              tunnelManager,
+                              isLocalDevice,
+                            })
+                            openLocalPathContextMenu(e, {
+                              path: p.cwd,
+                              kind: "folder",
+                              isLocal: isLocalDesktop,
+                              t,
+                              buildEntries: (localEntries) => [
+                                {
+                                  id: "new-conversation",
+                                  label: t("wb.newConversation"),
+                                  icon: "plus",
+                                  disabled: !online,
+                                  onSelect: () => router.push(newHref({ cwd: p.cwd })),
+                                },
+                                {
+                                  id: "rename",
+                                  label: t("projects.rename"),
+                                  icon: "pencil",
+                                  disabled: !online,
+                                  onSelect: () =>
+                                    setProjectDialog({
+                                      mode: "edit",
+                                      deviceId: device.id,
+                                      projectId: p.id,
+                                      cwd: p.cwd,
+                                      originalName: p.name,
+                                      name: pName,
+                                    }),
+                                },
+                                {
+                                  id: "pin",
+                                  label: p.pinned ? t("projects.unpin") : t("projects.pin"),
+                                  icon: p.pinned ? "pin-off" : "pin",
+                                  disabled: !online,
+                                  onSelect: () =>
+                                    void call(async () => {
+                                      const id = await ensureProjectId(p)
+                                      await updateDeviceProject(device.id, id, { pinned: !p.pinned })
+                                    }),
+                                },
+                                ...(online && !filter.trim() && !cwdFilter && samePartition.length > 1
+                                  ? [
+                                      {
+                                        id: "move-up",
+                                        label: t("projects.moveUp"),
+                                        icon: "arrow-up" as const,
+                                        disabled: partIdx <= 0,
+                                        onSelect: () => void moveProject(samePartition, partIdx, partIdx - 1),
+                                      },
+                                      {
+                                        id: "move-down",
+                                        label: t("projects.moveDown"),
+                                        icon: "arrow-down" as const,
+                                        disabled: partIdx < 0 || partIdx >= samePartition.length - 1,
+                                        onSelect: () => void moveProject(samePartition, partIdx, partIdx + 1),
+                                      },
+                                    ]
+                                  : []),
+                                ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                                { type: "separator" },
+                                {
+                                  id: "copy-path",
+                                  label: t("panel.copyPath"),
+                                  icon: "copy",
+                                  onSelect: () =>
+                                    void navigator.clipboard
+                                      ?.writeText(p.cwd)
+                                      .then(() => toast.success(t("common.copied")))
+                                      .catch(() => toast.error(t("common.copyFailed"))),
+                                },
+                                { type: "separator" },
+                                {
+                                  id: "archive",
+                                  label: t("projects.archive"),
+                                  icon: "archive",
+                                  disabled: !online,
+                                  onSelect: () =>
+                                    void call(async () => {
+                                      const id = await ensureProjectId(p)
+                                      await updateDeviceProject(device.id, id, { archived: true })
+                                      await loadArchivedProjects()
+                                    }, t("common.saved")),
+                                },
+                              ],
+                            })
                           }}
                         >
                         <SectionLabel
@@ -1767,6 +1783,9 @@ function DeviceWorkbenchPageInner() {
                                   </>
                                 )
                               })()}
+                              {isDesktopLocalTarget({ device, deviceId, tunnelManager, isLocalDevice }) && (
+                                <LocalFolderOpenButton path={p.cwd} />
+                              )}
                               <Button
                                 variant="ghost"
                                 size="icon-xs"

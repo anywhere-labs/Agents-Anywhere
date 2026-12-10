@@ -341,6 +341,23 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "contextMenu.copyFileRef": "复制文件引用",
   "contextMenu.openFile": "打开文件",
 
+  // 桌面端本机文件与目录操作
+  "localFile.openDefault": "使用默认应用打开",
+  "localFile.openWith": "打开方式",
+  "localFile.defaultBadge": "{name}（默认）",
+  "localFile.defaultApp": "默认应用",
+  "localFile.chooseOtherApp": "选择其他应用…",
+  "localFile.loadingApps": "正在查找应用…",
+  "localFile.openInFinder": "在访达中打开",
+  "localFile.openInExplorer": "在文件资源管理器中打开",
+  "localFile.openInFileManager": "在文件管理器中打开",
+  "localFile.revealInFinder": "在访达中显示",
+  "localFile.revealInExplorer": "在文件资源管理器中显示",
+  "localFile.revealInFileManager": "在文件管理器中显示",
+  "localFile.openFailed": "无法打开：{error}",
+  "localFile.pathNotFound": "本机找不到该路径",
+  "localFile.appNotFound": "找不到所选应用",
+
   // 设备页
   "device.tabConversations": "对话",
   "device.agents": "Agent",

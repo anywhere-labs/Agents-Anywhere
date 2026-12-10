@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { FileBrowser, FilePreview, FileTypeIcon } from "@/components/workbench/file-browser"
+import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { ScopedStatusCapsule, StatusCapsuleScope, useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
@@ -57,7 +58,8 @@ import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { Control, DeviceRecord, Message, TerminalInfo, ToolPart } from "@/lib/types/v3"
 import { getDesktopBridge } from "@/lib/platform/desktop"
-import { openContextMenu } from "@/lib/platform/context-menu"
+import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 import { browserTabOrdinal, terminalTabOrdinal, type PanelTabSpec, type PanelViewKind } from "@/lib/workbench/panel-tabs"
 import { devicePathBaseName, isWorktreePath, projectCwdOf, projectName, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
@@ -140,6 +142,12 @@ export const SidePanel = memo(function SidePanel({
   className?: string
 }) {
   const { t } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    tunnelManager,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
   const tabLabel = (tab: PanelTabSpec): string => {
     if (tab.kind === "terminal") {
       const ordinal = terminalTabOrdinal(tabs, tab.id)
@@ -252,112 +260,121 @@ export const SidePanel = memo(function SidePanel({
                   const allIds = tabs.map((item) => item.id)
                   const bridge = getDesktopBridge()
                   const hasBrowserUrl = tab.kind === "browser" && Boolean(tab.url && /^https?:\/\//i.test(tab.url))
-                  openContextMenu(e, [
-                    ...(tab.kind === "browser"
-                      ? [
-                          {
-                            id: "browser-reload",
-                            label: t("panel.browserReload"),
-                            icon: "refresh" as const,
-                            disabled: !bridge?.browser && !hasBrowserUrl,
-                            onSelect: () => {
-                              onActivate(tab.id)
-                              if (bridge?.browser) {
-                                void bridge.browser.reload(tab.id, false)
-                              } else {
-                                setBrowserReloadNonces((prev) => ({
-                                  ...prev,
-                                  [tab.id]: (prev[tab.id] ?? 0) + 1,
-                                }))
-                              }
+                  const localTabPath = tab.kind === "file" ? tab.path : tab.kind === "files" ? cwd : undefined
+                  const localTabKind = tab.kind === "files" ? ("folder" as const) : ("file" as const)
+                  openLocalPathContextMenu(e, {
+                    path: localTabPath,
+                    kind: localTabKind,
+                    isLocal: isLocalDesktop && Boolean(localTabPath),
+                    t,
+                    buildEntries: (localEntries) => [
+                      ...(tab.kind === "browser"
+                        ? [
+                            {
+                              id: "browser-reload",
+                              label: t("panel.browserReload"),
+                              icon: "refresh" as const,
+                              disabled: !bridge?.browser && !hasBrowserUrl,
+                              onSelect: () => {
+                                onActivate(tab.id)
+                                if (bridge?.browser) {
+                                  void bridge.browser.reload(tab.id, false)
+                                } else {
+                                  setBrowserReloadNonces((prev) => ({
+                                    ...prev,
+                                    [tab.id]: (prev[tab.id] ?? 0) + 1,
+                                  }))
+                                }
+                              },
                             },
-                          },
-                          hasBrowserUrl
-                            ? {
-                                id: "browser-open-external",
-                                label: t("panel.browserOpenExternal"),
-                                icon: "external-link" as const,
-                                onSelect: () => {
-                                  if (tab.url) {
-                                    if (bridge) void bridge.openExternal(tab.url)
-                                    else window.open(tab.url, "_blank", "noopener,noreferrer")
-                                  }
-                                },
-                              }
-                            : null,
-                          hasBrowserUrl
-                            ? {
-                                id: "browser-copy-url",
-                                label: t("panel.copyUrl"),
-                                icon: "link" as const,
-                                onSelect: () => {
-                                  if (tab.url) copyText(tab.url)
-                                },
-                              }
-                            : null,
-                          bridge?.browser
-                            ? {
-                                id: "browser-devtools",
-                                label: t("panel.browserDevTools"),
-                                icon: "wrench" as const,
-                                onSelect: () => {
-                                  onActivate(tab.id)
-                                  void bridge.browser?.toggleDevTools(tab.id)
-                                },
-                              }
-                            : null,
-                          { type: "separator" as const },
-                        ]
-                      : []),
-                    ...(tab.kind === "file" && tab.path
-                      ? [
-                          {
-                            id: "file-copy-path",
-                            label: t("panel.copyPath"),
-                            icon: "copy" as const,
-                            onSelect: () => {
-                              if (tab.path) copyText(tab.path)
+                            hasBrowserUrl
+                              ? {
+                                  id: "browser-open-external",
+                                  label: t("panel.browserOpenExternal"),
+                                  icon: "external-link" as const,
+                                  onSelect: () => {
+                                    if (tab.url) {
+                                      if (bridge) void bridge.openExternal(tab.url)
+                                      else window.open(tab.url, "_blank", "noopener,noreferrer")
+                                    }
+                                  },
+                                }
+                              : null,
+                            hasBrowserUrl
+                              ? {
+                                  id: "browser-copy-url",
+                                  label: t("panel.copyUrl"),
+                                  icon: "link" as const,
+                                  onSelect: () => {
+                                    if (tab.url) copyText(tab.url)
+                                  },
+                                }
+                              : null,
+                            bridge?.browser
+                              ? {
+                                  id: "browser-devtools",
+                                  label: t("panel.browserDevTools"),
+                                  icon: "wrench" as const,
+                                  onSelect: () => {
+                                    onActivate(tab.id)
+                                    void bridge.browser?.toggleDevTools(tab.id)
+                                  },
+                                }
+                              : null,
+                            { type: "separator" as const },
+                          ]
+                        : []),
+                      ...(localEntries.length > 0 ? [...localEntries, { type: "separator" as const }] : []),
+                      ...(tab.kind === "file" && tab.path
+                        ? [
+                            {
+                              id: "file-copy-path",
+                              label: t("panel.copyPath"),
+                              icon: "copy" as const,
+                              onSelect: () => {
+                                if (tab.path) copyText(tab.path)
+                              },
                             },
-                          },
-                          {
-                            id: "file-copy-name",
-                            label: t("panel.copyName"),
-                            icon: "file" as const,
-                            onSelect: () => {
-                              if (tab.path) copyText(devicePathBaseName(tab.path) || tab.path)
+                            {
+                              id: "file-copy-name",
+                              label: t("panel.copyName"),
+                              icon: "file" as const,
+                              onSelect: () => {
+                                if (tab.path) copyText(devicePathBaseName(tab.path) || tab.path)
+                              },
                             },
-                          },
-                          { type: "separator" as const },
-                        ]
-                      : []),
-                    {
-                      id: "close-tab",
-                      label: t("panel.closeTab"),
-                      icon: "x",
-                      onSelect: () => onCloseTab(tab.id),
-                    },
-                    {
-                      id: "close-other-tabs",
-                      label: t("panel.closeOtherTabs"),
-                      icon: "x",
-                      disabled: otherIds.length === 0,
-                      onSelect: () => closeMany(otherIds),
-                    },
-                    {
-                      id: "close-tabs-right",
-                      label: t("panel.closeTabsToRight"),
-                      icon: "x",
-                      disabled: rightIds.length === 0,
-                      onSelect: () => closeMany(rightIds),
-                    },
-                    { type: "separator" },
-                    {
-                      id: "close-all-tabs",
-                      label: t("panel.closeAllTabs"),
-                      icon: "x",
-                      onSelect: () => closeMany(allIds),
-                    },
-                  ])
+                            { type: "separator" as const },
+                          ]
+                        : []),
+                      {
+                        id: "close-tab",
+                        label: t("panel.closeTab"),
+                        icon: "x",
+                        onSelect: () => onCloseTab(tab.id),
+                      },
+                      {
+                        id: "close-other-tabs",
+                        label: t("panel.closeOtherTabs"),
+                        icon: "x",
+                        disabled: otherIds.length === 0,
+                        onSelect: () => closeMany(otherIds),
+                      },
+                      {
+                        id: "close-tabs-right",
+                        label: t("panel.closeTabsToRight"),
+                        icon: "x",
+                        disabled: rightIds.length === 0,
+                        onSelect: () => closeMany(rightIds),
+                      },
+                      { type: "separator" },
+                      {
+                        id: "close-all-tabs",
+                        label: t("panel.closeAllTabs"),
+                        icon: "x",
+                        onSelect: () => closeMany(allIds),
+                      },
+                    ],
+                  })
                 }}
                 className={cn(
                   "desktop-no-drag group/tab flex h-8 shrink-0 items-center rounded-full transition-colors",
@@ -606,6 +623,11 @@ function FileRow({
   onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(Boolean(defaultOpen))
@@ -621,45 +643,52 @@ function FileRow({
       <div
         className="flex min-w-0 items-center"
         onContextMenu={(e) =>
-          openContextMenu(e, [
-            {
-              id: "toggle",
-              label: open ? t("wb.collapse") : t("wb.expand"),
-              icon: open ? "chevron-down" : "chevron-right",
-              onSelect: () => setOpen((v) => !v),
-            },
-            onOpenPath
-              ? {
-                  id: "open-in-tab",
-                  label: t("panel.openInTab"),
-                  icon: "external-link",
-                  onSelect: () => onOpenPath(fullPath),
-                }
-              : null,
-            driveEnabled && device
-              ? {
-                  id: "upload-to-drive",
-                  label: t("drive.uploadToDrive"),
-                  icon: "arrow-up",
-                  onSelect: () => {
-                    driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
-                  },
-                }
-              : null,
-            { type: "separator" },
-            {
-              id: "copy-path",
-              label: t("panel.copyPath"),
-              icon: "copy",
-              onSelect: () => copyVal(fullPath),
-            },
-            {
-              id: "copy-name",
-              label: t("panel.copyName"),
-              icon: "copy",
-              onSelect: () => copyVal(fileName),
-            },
-          ])
+          openLocalPathContextMenu(e, {
+            path: fullPath,
+            kind: "file",
+            isLocal: isLocalDesktop,
+            t,
+            buildEntries: (localEntries) => [
+              {
+                id: "toggle",
+                label: open ? t("wb.collapse") : t("wb.expand"),
+                icon: open ? "chevron-down" : "chevron-right",
+                onSelect: () => setOpen((v) => !v),
+              },
+              onOpenPath
+                ? {
+                    id: "open-in-tab",
+                    label: t("panel.openInTab"),
+                    icon: "external-link",
+                    onSelect: () => onOpenPath(fullPath),
+                  }
+                : null,
+              driveEnabled && device
+                ? {
+                    id: "upload-to-drive",
+                    label: t("drive.uploadToDrive"),
+                    icon: "arrow-up",
+                    onSelect: () => {
+                      driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
+                    },
+                  }
+                : null,
+              ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+              { type: "separator" },
+              {
+                id: "copy-path",
+                label: t("panel.copyPath"),
+                icon: "copy",
+                onSelect: () => copyVal(fullPath),
+              },
+              {
+                id: "copy-name",
+                label: t("panel.copyName"),
+                icon: "copy",
+                onSelect: () => copyVal(fileName),
+              },
+            ],
+          })
         }
       >
         <button
@@ -706,6 +735,7 @@ function FileRow({
                 {t("drive.uploadToDrive")}
               </DropdownMenuItem>
             )}
+            {isLocalDesktop && <LocalPathDropdownActions path={fullPath} kind="file" />}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => copyVal(fullPath)}>
               <CopyIcon />
@@ -808,6 +838,12 @@ function UntrackedRow({
   onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    tunnelManager,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
   const [open, setOpen] = useState(false)
@@ -845,45 +881,52 @@ function UntrackedRow({
       <div
         className="flex min-w-0 items-center"
         onContextMenu={(e) =>
-          openContextMenu(e, [
-            {
-              id: "toggle",
-              label: open ? t("wb.collapse") : t("wb.expand"),
-              icon: open ? "chevron-down" : "chevron-right",
-              onSelect: () => void toggle(),
-            },
-            onOpenPath
-              ? {
-                  id: "open-in-tab",
-                  label: t("panel.openInTab"),
-                  icon: "external-link",
-                  onSelect: () => onOpenPath(fullPath),
-                }
-              : null,
-            driveEnabled && device
-              ? {
-                  id: "upload-to-drive",
-                  label: t("drive.uploadToDrive"),
-                  icon: "arrow-up",
-                  onSelect: () => {
-                    driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
-                  },
-                }
-              : null,
-            { type: "separator" },
-            {
-              id: "copy-path",
-              label: t("panel.copyPath"),
-              icon: "copy",
-              onSelect: () => copyVal(fullPath),
-            },
-            {
-              id: "copy-name",
-              label: t("panel.copyName"),
-              icon: "copy",
-              onSelect: () => copyVal(fileName),
-            },
-          ])
+          openLocalPathContextMenu(e, {
+            path: fullPath,
+            kind: "file",
+            isLocal: isLocalDesktop,
+            t,
+            buildEntries: (localEntries) => [
+              {
+                id: "toggle",
+                label: open ? t("wb.collapse") : t("wb.expand"),
+                icon: open ? "chevron-down" : "chevron-right",
+                onSelect: () => void toggle(),
+              },
+              onOpenPath
+                ? {
+                    id: "open-in-tab",
+                    label: t("panel.openInTab"),
+                    icon: "external-link",
+                    onSelect: () => onOpenPath(fullPath),
+                  }
+                : null,
+              driveEnabled && device
+                ? {
+                    id: "upload-to-drive",
+                    label: t("drive.uploadToDrive"),
+                    icon: "arrow-up",
+                    onSelect: () => {
+                      driveTransfers?.enqueueDeviceFile({ device, path: fullPath, name: fileName })
+                    },
+                  }
+                : null,
+              ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+              { type: "separator" },
+              {
+                id: "copy-path",
+                label: t("panel.copyPath"),
+                icon: "copy",
+                onSelect: () => copyVal(fullPath),
+              },
+              {
+                id: "copy-name",
+                label: t("panel.copyName"),
+                icon: "copy",
+                onSelect: () => copyVal(fileName),
+              },
+            ],
+          })
         }
       >
         <button
@@ -930,6 +973,7 @@ function UntrackedRow({
                 {t("drive.uploadToDrive")}
               </DropdownMenuItem>
             )}
+            {isLocalDesktop && <LocalPathDropdownActions path={fullPath} kind="file" />}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => copyVal(fullPath)}>
               <CopyIcon />

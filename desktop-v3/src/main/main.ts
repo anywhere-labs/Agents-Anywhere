@@ -40,9 +40,11 @@ import {
   IPC,
   type ConflictAction,
   type DesktopConflictInfo,
+  type DesktopFileActionResult,
   type DesktopFileStat,
   type DesktopLocale,
   type DesktopLocalConnection,
+  type DesktopOpenWithApp,
   type DesktopSettings,
   type DesktopStateSnapshot,
   type DesktopThemeMode,
@@ -79,6 +81,13 @@ import {
   type CliInstallerOptions,
 } from "./cli-installer.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import {
+  listLocalOpenWithApps,
+  openLocalPath,
+  openLocalPathWithApp,
+  showLocalPathInFolder,
+  type LocalFileHostDeps,
+} from "./file-open.js";
 import {
   formatDockBadge,
   sanitizeNotificationCount,
@@ -1248,6 +1257,52 @@ function installIpc(): void {
       return { exists: false, isDirectory: false, isFile: false, size: 0 };
     }
   });
+  const localFileHostDeps = (): LocalFileHostDeps => ({
+    platform: process.platform,
+    env: shellEnv,
+    shellOpenPath: (target) => shell.openPath(target),
+    shellShowItemInFolder: (target) => shell.showItemInFolder(target),
+    chooseApplicationDialog: async () => {
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const options: Electron.OpenDialogOptions =
+        process.platform === "darwin"
+          ? {
+              title: tr("选择打开方式", "Choose Application"),
+              defaultPath: "/Applications",
+              properties: ["openFile"],
+              filters: [{ name: tr("应用程序", "Applications"), extensions: ["app"] }],
+            }
+          : process.platform === "win32"
+            ? {
+                title: tr("选择打开方式", "Choose Application"),
+                defaultPath: process.env.ProgramFiles || "C:\\Program Files",
+                properties: ["openFile"],
+                filters: [{ name: tr("应用程序", "Applications"), extensions: ["exe", "cmd", "bat"] }],
+              }
+            : {
+                title: tr("选择打开方式", "Choose Application"),
+                defaultPath: "/usr/bin",
+                properties: ["openFile"],
+              };
+      const res = targetWin
+        ? await dialog.showOpenDialog(targetWin, options)
+        : await dialog.showOpenDialog(options);
+      if (res.canceled || res.filePaths.length === 0) return null;
+      return res.filePaths[0] ?? null;
+    },
+  });
+  handleIpc(IPC.filesOpenPath, (rawPath): Promise<DesktopFileActionResult> =>
+    openLocalPath(rawPath, localFileHostDeps()),
+  );
+  handleIpc(IPC.filesShowInFolder, (rawPath): Promise<DesktopFileActionResult> =>
+    showLocalPathInFolder(rawPath, localFileHostDeps()),
+  );
+  handleIpc(IPC.filesListOpenWithApps, (rawPath): Promise<DesktopOpenWithApp[]> =>
+    listLocalOpenWithApps(rawPath, localFileHostDeps()),
+  );
+  handleIpc(IPC.filesOpenWith, (rawPath, rawAppPath): Promise<DesktopFileActionResult> =>
+    openLocalPathWithApp(rawPath, rawAppPath, localFileHostDeps()),
+  );
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;

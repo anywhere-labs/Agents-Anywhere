@@ -22,7 +22,7 @@ import {
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
-import { isAbsoluteDevicePath } from "@/lib/workbench/tree"
+import { isAbsoluteDevicePath, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
 import {
   citationDisplayName,
   formatCitationLocator,
@@ -36,9 +36,8 @@ import {
   type CodexFileCitationDirective,
   type CodexInlineVisDirective,
 } from "@/lib/codex-directives"
-import { openDesktopContextMenu } from "@/lib/platform/context-menu"
+import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { cn } from "@/lib/utils"
-import { tildePath } from "@/lib/workbench/tree"
 import { useThreadEnv } from "./env"
 
 function fileKindIcon(path: string, artifactKind?: string): typeof FileIcon {
@@ -104,20 +103,30 @@ function CodexFileCitationCard({ citation }: { citation: CodexFileCitationDirect
       }}
       onContextMenu={(e) => {
         if (isLiveRef) return
-        openDesktopContextMenu(e, [
-          {
-            id: "open-file",
-            label: isExternal ? t("contextMenu.openLink") : t("contextMenu.openFile"),
-            icon: isExternal ? "globe" : "file",
-            onSelect: () => openCitationTarget(env, citation),
-          },
-          {
-            id: "copy-path",
-            label: isExternal ? t("contextMenu.copyLink") : t("panel.copyPath"),
-            icon: "copy",
-            onSelect: () => env.copy(citation.path),
-          },
-        ])
+        const resolvedPath = isExternal ? null : resolveDevicePath(citation.path, env.sessionMeta?.cwd)
+        openLocalPathContextMenu(e, {
+          path: resolvedPath,
+          kind: "file",
+          isLocal: !isExternal && isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+          t,
+          desktopOnly: true,
+          buildEntries: (localEntries) => [
+            {
+              id: "open-file",
+              label: isExternal ? t("contextMenu.openLink") : t("contextMenu.openFile"),
+              icon: isExternal ? "globe" : "file",
+              onSelect: () => openCitationTarget(env, citation),
+            },
+            ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: isExternal ? t("contextMenu.copyLink") : t("panel.copyPath"),
+              icon: "copy",
+              onSelect: () => env.copy(citation.path),
+            },
+          ],
+        })
       }}
       title={citation.path}
       className={cn(
@@ -214,20 +223,29 @@ function CodexCodeCommentCard({ comment }: { comment: CodexCodeCommentDirective 
             title={comment.file}
             onClick={() => env.open({ kind: "file", path: comment.file, ...(comment.start ? { line: comment.start } : {}) })}
             onContextMenu={(e) =>
-              openDesktopContextMenu(e, [
-                {
-                  id: "open-file",
-                  label: t("contextMenu.openFile"),
-                  icon: "file",
-                  onSelect: () => env.open({ kind: "file", path: comment.file, ...(comment.start ? { line: comment.start } : {}) }),
-                },
-                {
-                  id: "copy-path",
-                  label: t("panel.copyPath"),
-                  icon: "copy",
-                  onSelect: () => env.copy(comment.file),
-                },
-              ])
+              openLocalPathContextMenu(e, {
+                path: resolveDevicePath(comment.file, env.sessionMeta?.cwd),
+                kind: "file",
+                isLocal: isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+                t,
+                desktopOnly: true,
+                buildEntries: (localEntries) => [
+                  {
+                    id: "open-file",
+                    label: t("contextMenu.openFile"),
+                    icon: "file",
+                    onSelect: () => env.open({ kind: "file", path: comment.file, ...(comment.start ? { line: comment.start } : {}) }),
+                  },
+                  ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                  { type: "separator" },
+                  {
+                    id: "copy-path",
+                    label: t("panel.copyPath"),
+                    icon: "copy",
+                    onSelect: () => env.copy(comment.file),
+                  },
+                ],
+              })
             }
             className="inline-flex max-w-[260px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-muted/70 px-2.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
@@ -376,20 +394,30 @@ export function CodexFileCitationInline({ href }: { href: string }) {
       }}
       onContextMenu={(e) => {
         if (isLiveRef) return
-        openDesktopContextMenu(e, [
-          {
-            id: "open-file",
-            label: isExternal ? t("contextMenu.openLink") : t("contextMenu.openFile"),
-            icon: isExternal ? "globe" : "file",
-            onSelect: () => openCitationTarget(env, citation),
-          },
-          {
-            id: "copy-path",
-            label: isExternal ? t("contextMenu.copyLink") : t("panel.copyPath"),
-            icon: "copy",
-            onSelect: () => env.copy(citation.path),
-          },
-        ])
+        const resolvedPath = isExternal ? null : resolveDevicePath(citation.path, env.sessionMeta?.cwd)
+        openLocalPathContextMenu(e, {
+          path: resolvedPath,
+          kind: "file",
+          isLocal: !isExternal && isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+          t,
+          desktopOnly: true,
+          buildEntries: (localEntries) => [
+            {
+              id: "open-file",
+              label: isExternal ? t("contextMenu.openLink") : t("contextMenu.openFile"),
+              icon: isExternal ? "globe" : "file",
+              onSelect: () => openCitationTarget(env, citation),
+            },
+            ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+            { type: "separator" },
+            {
+              id: "copy-path",
+              label: isExternal ? t("contextMenu.copyLink") : t("panel.copyPath"),
+              icon: "copy",
+              onSelect: () => env.copy(citation.path),
+            },
+          ],
+        })
       }}
       className={cn(
         "inline-flex max-w-full items-center gap-1 rounded-md bg-muted/80 px-1.5 py-0.5 align-baseline text-[0.875em] font-medium text-foreground no-underline transition-colors",

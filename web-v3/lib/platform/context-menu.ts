@@ -153,9 +153,15 @@ export function findContextMenuEntry(
   return null
 }
 
-function resolveMenuPosition(
+export interface CapturedContextMenuPosition {
+  x: number
+  y: number
+  fromKeyboard: boolean
+}
+
+export function captureContextMenuPosition(
   event: MouseEvent | React.MouseEvent,
-): { x: number; y: number; fromKeyboard: boolean } {
+): CapturedContextMenuPosition {
   const fromKeyboard = event.clientX === 0 && event.clientY === 0
   if (fromKeyboard && event.currentTarget instanceof Element) {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -172,9 +178,9 @@ function resolveMenuPosition(
   }
 }
 
-function dispatchEntries(
-  event: MouseEvent | React.MouseEvent,
+export function dispatchContextMenuAt(
   rawEntries: readonly ContextMenuEntryInput[],
+  pos: CapturedContextMenuPosition,
   desktopOnly: boolean,
 ): boolean {
   const entries = normalizeContextMenuEntries(rawEntries)
@@ -183,11 +189,6 @@ function dispatchEntries(
   const bridge = getDesktopBridge()
   const showNative = bridge?.showContextMenu
   if (desktopOnly && !showNative) return false
-
-  event.preventDefault()
-  event.stopPropagation()
-
-  const pos = resolveMenuPosition(event)
 
   if (showNative) {
     closeWebContextMenu()
@@ -214,6 +215,24 @@ function dispatchEntries(
   }
   emit()
   return true
+}
+
+function dispatchEntries(
+  event: MouseEvent | React.MouseEvent,
+  rawEntries: readonly ContextMenuEntryInput[],
+  desktopOnly: boolean,
+): boolean {
+  const entries = normalizeContextMenuEntries(rawEntries)
+  if (entries.length === 0) return false
+
+  const bridge = getDesktopBridge()
+  const showNative = bridge?.showContextMenu
+  if (desktopOnly && !showNative) return false
+
+  event.preventDefault()
+  event.stopPropagation()
+
+  return dispatchContextMenuAt(entries, captureContextMenuPosition(event), desktopOnly)
 }
 
 /**

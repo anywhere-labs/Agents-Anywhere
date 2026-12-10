@@ -23,6 +23,8 @@ import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { getDesktopBridge } from '@/lib/platform/desktop'
+import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
+import { resolveDevicePath } from '@/lib/workbench/tree'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
 import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
@@ -193,26 +195,36 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
         }}
         onContextMenu={(e) => {
           const hasSelection = selectedPageText().length > 0
-          openDesktopContextMenu(e, [
-            {
-              id: 'open-file',
-              label: t('contextMenu.openFile'),
-              icon: 'file',
-              onSelect: () => env.open({ kind: 'file', ...internalFile }),
-            },
-            {
-              id: 'copy-path',
-              label: t('panel.copyPath'),
-              icon: 'copy',
-              onSelect: () => env.copy(internalFile.path),
-            },
-            ...(hasSelection
-              ? [
-                  { type: 'separator' as const },
-                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
-                ]
-              : []),
-          ])
+          const resolvedPath = resolveDevicePath(internalFile.path, env.sessionMeta?.cwd)
+          openLocalPathContextMenu(e, {
+            path: resolvedPath,
+            kind: 'file',
+            isLocal: isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice }),
+            t,
+            desktopOnly: true,
+            buildEntries: (localEntries) => [
+              {
+                id: 'open-file',
+                label: t('contextMenu.openFile'),
+                icon: 'file',
+                onSelect: () => env.open({ kind: 'file', ...internalFile }),
+              },
+              ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+              { type: 'separator' },
+              {
+                id: 'copy-path',
+                label: t('panel.copyPath'),
+                icon: 'copy',
+                onSelect: () => env.copy(internalFile.path),
+              },
+              ...(hasSelection
+                ? [
+                    { type: 'separator' as const },
+                    { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+                  ]
+                : []),
+            ],
+          })
         }}
       >
         {children}

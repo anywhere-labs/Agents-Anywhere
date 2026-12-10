@@ -128,8 +128,12 @@ export const IPC = {
   cliUninstall: "aa:cli:uninstall",
   cliInstallSkill: "aa:cli:install-skill",
 
-  // Local file path inspection for drag-drop / local path references
+  // Local file path inspection & native OS open/reveal actions
   filesStatPath: "aa:files:stat-path",
+  filesOpenPath: "aa:files:open-path",
+  filesShowInFolder: "aa:files:show-in-folder",
+  filesListOpenWithApps: "aa:files:list-open-with-apps",
+  filesOpenWith: "aa:files:open-with",
 
   // Native desktop notifications & Dock / taskbar unread badge
   notificationsShow: "aa:notifications:show",
@@ -416,6 +420,18 @@ export interface DesktopFileStat {
   size: number;
 }
 
+export interface DesktopOpenWithApp {
+  name: string;
+  path: string;
+  isDefault: boolean;
+}
+
+export interface DesktopFileActionResult {
+  ok: boolean;
+  canceled?: boolean;
+  error?: string;
+}
+
 export interface DesktopNotificationPayload {
   title: string;
   body?: string;
@@ -521,6 +537,10 @@ export interface DesktopBridge {
   readonly files: {
     getPathForFile(file: File): string | null;
     statPath(filePath: string): Promise<DesktopFileStat | null>;
+    openPath(filePath: string): Promise<DesktopFileActionResult>;
+    showInFolder(filePath: string): Promise<DesktopFileActionResult>;
+    listOpenWithApps(filePath: string): Promise<DesktopOpenWithApp[]>;
+    openWith(filePath: string, appPath?: string | null): Promise<DesktopFileActionResult>;
   };
   readonly notifications: {
     show(payload: DesktopNotificationPayload): Promise<boolean>;

@@ -17,9 +17,11 @@ import { Marker, MarkerContent } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter, MessageHeader } from '@/components/ui/message'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
-import { openContextMenu, openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
+import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
+import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
+import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { cn } from '@/lib/utils'
-import { tildePath } from '@/lib/workbench/tree'
+import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
 import { Markdown } from './markdown'
@@ -294,6 +296,8 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const [zoomed, setZoomed] = useState(false)
+  const resolvedPath = resolveDevicePath(part.path, env.sessionMeta?.cwd)
+  const isLocalDesktop = isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice })
   const open = () => {
     env.haptic?.('light')
     env.open({ kind: 'file', path: part.path })
@@ -310,26 +314,34 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
             setZoomed(true)
           }}
           onContextMenu={(e) =>
-            openContextMenu(e, [
-              {
-                id: 'open-attachment',
-                label: t('contextMenu.openFile'),
-                icon: 'file',
-                onSelect: open,
-              },
-              {
-                id: 'copy-path',
-                label: t('panel.copyPath'),
-                icon: 'copy',
-                onSelect: () => env.copy(part.path),
-              },
-              {
-                id: 'copy-name',
-                label: t('panel.copyName'),
-                icon: 'copy',
-                onSelect: () => env.copy(part.name),
-              },
-            ])
+            openLocalPathContextMenu(e, {
+              path: resolvedPath,
+              kind: 'file',
+              isLocal: isLocalDesktop,
+              t,
+              buildEntries: (localEntries) => [
+                {
+                  id: 'open-attachment',
+                  label: t('contextMenu.openFile'),
+                  icon: 'file',
+                  onSelect: open,
+                },
+                ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+                { type: 'separator' },
+                {
+                  id: 'copy-path',
+                  label: t('panel.copyPath'),
+                  icon: 'copy',
+                  onSelect: () => env.copy(part.path),
+                },
+                {
+                  id: 'copy-name',
+                  label: t('panel.copyName'),
+                  icon: 'copy',
+                  onSelect: () => env.copy(part.name),
+                },
+              ],
+            })
           }
           className="flex size-28 overflow-hidden rounded-2xl bg-card focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
@@ -363,15 +375,18 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
               <span className="min-w-0 flex-1 truncate">
                 {part.name} · {formatBytes(part.size)}
               </span>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={open}
-                className="min-w-0 max-w-full shrink sm:max-w-[55%]"
-              >
-                <FileIcon className="shrink-0" />
-                <span className="min-w-0 truncate">{part.path.split(/[\\/]/).slice(-2).join('/')}</span>
-              </Button>
+              <div className="flex max-w-full shrink items-center gap-1">
+                {isLocalDesktop && <LocalFileOpenButton path={resolvedPath} variant="ghost" />}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={open}
+                  className="min-w-0 max-w-full shrink sm:max-w-[55%]"
+                >
+                  <FileIcon className="shrink-0" />
+                  <span className="min-w-0 truncate">{part.path.split(/[\\/]/).slice(-2).join('/')}</span>
+                </Button>
+              </div>
             </div>
           </DialogContent>
         </Dialog>
@@ -381,26 +396,34 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
     <Attachment
       className="min-w-44 border-0 bg-card"
       onContextMenu={(e) =>
-        openContextMenu(e, [
-          {
-            id: 'open-attachment',
-            label: t('contextMenu.openFile'),
-            icon: 'file',
-            onSelect: open,
-          },
-          {
-            id: 'copy-path',
-            label: t('panel.copyPath'),
-            icon: 'copy',
-            onSelect: () => env.copy(part.path),
-          },
-          {
-            id: 'copy-name',
-            label: t('panel.copyName'),
-            icon: 'copy',
-            onSelect: () => env.copy(part.name),
-          },
-        ])
+        openLocalPathContextMenu(e, {
+          path: resolvedPath,
+          kind: 'file',
+          isLocal: isLocalDesktop,
+          t,
+          buildEntries: (localEntries) => [
+            {
+              id: 'open-attachment',
+              label: t('contextMenu.openFile'),
+              icon: 'file',
+              onSelect: open,
+            },
+            ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
+            { type: 'separator' },
+            {
+              id: 'copy-path',
+              label: t('panel.copyPath'),
+              icon: 'copy',
+              onSelect: () => env.copy(part.path),
+            },
+            {
+              id: 'copy-name',
+              label: t('panel.copyName'),
+              icon: 'copy',
+              onSelect: () => env.copy(part.name),
+            },
+          ],
+        })
       }
     >
       <AttachmentMedia>

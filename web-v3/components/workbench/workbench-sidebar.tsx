@@ -110,6 +110,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { DesktopUpdateBanner } from "@/components/desktop/desktop-update-provider"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
+import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
@@ -119,6 +120,7 @@ import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -1172,84 +1174,97 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <Collapsible open={isExpanded} onOpenChange={(open) => setProjectExpanded(project.key, open)}>
           <div
             className="group/project relative flex items-center"
-            onContextMenu={(e) =>
-              openContextMenu(e, [
-                {
-                  id: "new-conversation",
-                  label: t("wb.newConversation"),
-                  icon: "square-pen",
-                  disabled: !project.deviceOnline,
-                  onSelect: () =>
-                    go(`/new?device=${encodeURIComponent(project.deviceId)}&cwd=${encodeURIComponent(project.cwd)}`),
-                },
-                {
-                  id: "rename",
-                  label: t("projects.rename"),
-                  icon: "pencil",
-                  disabled: !project.deviceOnline,
-                  onSelect: () => openEditProject(project.deviceId, project, displayName),
-                },
-                {
-                  id: "pin",
-                  label: project.pinned ? t("projects.unpin") : t("projects.pin"),
-                  icon: project.pinned ? "pin-off" : "pin",
-                  disabled: !project.deviceOnline,
-                  onSelect: () =>
-                    void (async () => {
-                      try {
-                        const id = await ensureProjectId(project.deviceId, project)
-                        await updateDeviceProject(project.deviceId, id, { pinned: !project.pinned })
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : String(err))
-                      }
-                    })(),
-                },
-                ...(project.deviceOnline && sameDeviceProjects.length > 1
-                  ? [
-                      {
-                        id: "move-up",
-                        label: t("projects.moveUp"),
-                        icon: "arrow-up" as const,
-                        disabled: sameDeviceIndex <= 0,
-                        onSelect: () =>
-                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1),
-                      },
-                      {
-                        id: "move-down",
-                        label: t("projects.moveDown"),
-                        icon: "arrow-down" as const,
-                        disabled: sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1,
-                        onSelect: () =>
-                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1),
-                      },
-                    ]
-                  : []),
-                {
-                  id: "copy-path",
-                  label: t("panel.copyPath"),
-                  icon: "copy",
-                  onSelect: () => copyText(project.cwd),
-                },
-                { type: "separator" },
-                {
-                  id: "archive",
-                  label: t("projects.archive"),
-                  icon: "archive",
-                  destructive: true,
-                  disabled: !project.deviceOnline,
-                  onSelect: () =>
-                    void (async () => {
-                      try {
-                        const id = await ensureProjectId(project.deviceId, project)
-                        await updateDeviceProject(project.deviceId, id, { archived: true })
-                        toast.success(t("common.saved"))
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : String(err))
-                      }
-                    })(),
-                },
-              ])
-            }
+            onContextMenu={(e) => {
+              const isLocalProject = isDesktopLocalTarget({
+                deviceId: project.deviceId,
+                tunnelManager,
+                isLocalDevice,
+              })
+              openLocalPathContextMenu(e, {
+                path: project.cwd,
+                kind: "folder",
+                isLocal: isLocalProject,
+                t,
+                buildEntries: (localEntries) => [
+                  {
+                    id: "new-conversation",
+                    label: t("wb.newConversation"),
+                    icon: "square-pen",
+                    disabled: !project.deviceOnline,
+                    onSelect: () =>
+                      go(`/new?device=${encodeURIComponent(project.deviceId)}&cwd=${encodeURIComponent(project.cwd)}`),
+                  },
+                  {
+                    id: "rename",
+                    label: t("projects.rename"),
+                    icon: "pencil",
+                    disabled: !project.deviceOnline,
+                    onSelect: () => openEditProject(project.deviceId, project, displayName),
+                  },
+                  {
+                    id: "pin",
+                    label: project.pinned ? t("projects.unpin") : t("projects.pin"),
+                    icon: project.pinned ? "pin-off" : "pin",
+                    disabled: !project.deviceOnline,
+                    onSelect: () =>
+                      void (async () => {
+                        try {
+                          const id = await ensureProjectId(project.deviceId, project)
+                          await updateDeviceProject(project.deviceId, id, { pinned: !project.pinned })
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err))
+                        }
+                      })(),
+                  },
+                  ...(project.deviceOnline && sameDeviceProjects.length > 1
+                    ? [
+                        {
+                          id: "move-up",
+                          label: t("projects.moveUp"),
+                          icon: "arrow-up" as const,
+                          disabled: sameDeviceIndex <= 0,
+                          onSelect: () =>
+                            void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1),
+                        },
+                        {
+                          id: "move-down",
+                          label: t("projects.moveDown"),
+                          icon: "arrow-down" as const,
+                          disabled: sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1,
+                          onSelect: () =>
+                            void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1),
+                        },
+                      ]
+                    : []),
+                  ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                  { type: "separator" },
+                  {
+                    id: "copy-path",
+                    label: t("panel.copyPath"),
+                    icon: "copy",
+                    onSelect: () => copyText(project.cwd),
+                  },
+                  { type: "separator" },
+                  {
+                    id: "archive",
+                    label: t("projects.archive"),
+                    icon: "archive",
+                    destructive: true,
+                    disabled: !project.deviceOnline,
+                    onSelect: () =>
+                      void (async () => {
+                        try {
+                          const id = await ensureProjectId(project.deviceId, project)
+                          await updateDeviceProject(project.deviceId, id, { archived: true })
+                          toast.success(t("common.saved"))
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : String(err))
+                        }
+                      })(),
+                  },
+                ],
+              })
+            }}
           >
             <Tooltip>
               <TooltipTrigger
@@ -1361,6 +1376,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       </DropdownMenuItem>
                     </>
                   )}
+                  {isDesktopLocalTarget({
+                    deviceId: project.deviceId,
+                    tunnelManager,
+                    isLocalDevice,
+                  }) && <LocalPathDropdownActions path={project.cwd} kind="folder" />}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"

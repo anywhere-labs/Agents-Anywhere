@@ -30,13 +30,15 @@ import { toast } from "sonner"
 import { Markdown } from "@/components/conversation/markdown"
 import { ChecklistEntriesList } from "@/components/conversation/todo-pill"
 import { useI18n } from "@/components/i18n-provider"
+import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
-import { openContextMenu } from "@/lib/platform/context-menu"
+import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { isTerminalStreamError } from "@/lib/platform/reconnect-policy"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -49,7 +51,7 @@ import {
   type PanelViewKind,
 } from "@/lib/workbench/panel-tabs"
 import { readRecentFiles, type RecentFile } from "@/lib/workbench/recent-files"
-import { devicePathBaseName, devicePathDirName, isAbsoluteDevicePath } from "@/lib/workbench/tree"
+import { devicePathBaseName, devicePathDirName, isAbsoluteDevicePath, resolveDevicePath } from "@/lib/workbench/tree"
 import type { DiffFile } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -95,6 +97,17 @@ export function PanelNewTab({
   className?: string
 }) {
   const { t, locale } = useI18n()
+  const workbench = useOptionalWorkbench()
+  const isLocalDesktop = isDesktopLocalTarget({
+    device,
+    tunnelManager,
+    isLocalDevice: workbench?.isLocalDevice,
+  })
+  const copyVal = (value: string) =>
+    void navigator.clipboard
+      ?.writeText(value)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
   const [query, setQuery] = useState("")
   const q = query.trim()
   const urlLike = isUrlLikeQuery(q)
@@ -308,34 +321,34 @@ export function PanelNewTab({
                 <li
                   key={hit.path}
                   onContextMenu={(e) =>
-                    openContextMenu(e, [
-                      {
-                        id: "open",
-                        label: t("contextMenu.openFile"),
-                        icon: "file",
-                        onSelect: () => onOpenPath(hit.path),
-                      },
-                      {
-                        id: "copy-path",
-                        label: t("panel.copyPath"),
-                        icon: "copy",
-                        onSelect: () =>
-                          void navigator.clipboard
-                            ?.writeText(hit.path)
-                            .then(() => toast.success(t("common.copied")))
-                            .catch(() => toast.error(t("common.copyFailed"))),
-                      },
-                      {
-                        id: "copy-name",
-                        label: t("panel.copyName"),
-                        icon: "copy",
-                        onSelect: () =>
-                          void navigator.clipboard
-                            ?.writeText(hit.name)
-                            .then(() => toast.success(t("common.copied")))
-                            .catch(() => toast.error(t("common.copyFailed"))),
-                      },
-                    ])
+                    openLocalPathContextMenu(e, {
+                      path: hit.path,
+                      kind: "file",
+                      isLocal: isLocalDesktop,
+                      t,
+                      buildEntries: (localEntries) => [
+                        {
+                          id: "open",
+                          label: t("contextMenu.openFile"),
+                          icon: "file",
+                          onSelect: () => onOpenPath(hit.path),
+                        },
+                        ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                        { type: "separator" },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          icon: "copy",
+                          onSelect: () => copyVal(hit.path),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          icon: "copy",
+                          onSelect: () => copyVal(hit.name),
+                        },
+                      ],
+                    })
                   }
                 >
                   <button
@@ -371,57 +384,57 @@ export function PanelNewTab({
                   <li
                     key={tab.id}
                     className="group/row"
-                    onContextMenu={(e) =>
-                      openContextMenu(e, [
-                        {
-                          id: "activate",
-                          label: t("drive.open"),
-                          icon: "folder-open",
-                          onSelect: () => onActivateTab(tab.id),
-                        },
-                        ...(tab.kind === "file" && tab.path
-                          ? [
-                              {
-                                id: "copy-path",
-                                label: t("panel.copyPath"),
-                                icon: "copy" as const,
-                                onSelect: () => {
-                                  if (tab.path) {
-                                    void navigator.clipboard
-                                      ?.writeText(tab.path)
-                                      .then(() => toast.success(t("common.copied")))
-                                      .catch(() => toast.error(t("common.copyFailed")))
-                                  }
+                    onContextMenu={(e) => {
+                      const localTabPath = tab.kind === "file" ? tab.path : tab.kind === "files" ? cwd : undefined
+                      const localTabKind = tab.kind === "files" ? ("folder" as const) : ("file" as const)
+                      openLocalPathContextMenu(e, {
+                        path: localTabPath,
+                        kind: localTabKind,
+                        isLocal: isLocalDesktop && Boolean(localTabPath),
+                        t,
+                        buildEntries: (localEntries) => [
+                          {
+                            id: "activate",
+                            label: t("drive.open"),
+                            icon: "folder-open",
+                            onSelect: () => onActivateTab(tab.id),
+                          },
+                          ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                          ...(tab.kind === "file" && tab.path
+                            ? [
+                                { type: "separator" as const },
+                                {
+                                  id: "copy-path",
+                                  label: t("panel.copyPath"),
+                                  icon: "copy" as const,
+                                  onSelect: () => {
+                                    if (tab.path) copyVal(tab.path)
+                                  },
                                 },
-                              },
-                            ]
-                          : []),
-                        ...(tab.kind === "browser" && tab.url
-                          ? [
-                              {
-                                id: "copy-url",
-                                label: t("panel.copyUrl"),
-                                icon: "link" as const,
-                                onSelect: () => {
-                                  if (tab.url) {
-                                    void navigator.clipboard
-                                      ?.writeText(tab.url)
-                                      .then(() => toast.success(t("common.copied")))
-                                      .catch(() => toast.error(t("common.copyFailed")))
-                                  }
+                              ]
+                            : []),
+                          ...(tab.kind === "browser" && tab.url
+                            ? [
+                                {
+                                  id: "copy-url",
+                                  label: t("panel.copyUrl"),
+                                  icon: "link" as const,
+                                  onSelect: () => {
+                                    if (tab.url) copyVal(tab.url)
+                                  },
                                 },
-                              },
-                            ]
-                          : []),
-                        { type: "separator" },
-                        {
-                          id: "close",
-                          label: t("panel.closeTab"),
-                          icon: "x",
-                          onSelect: () => onCloseTab(tab.id),
-                        },
-                      ])
-                    }
+                              ]
+                            : []),
+                          { type: "separator" },
+                          {
+                            id: "close",
+                            label: t("panel.closeTab"),
+                            icon: "x",
+                            onSelect: () => onCloseTab(tab.id),
+                          },
+                        ],
+                      })
+                    }}
                   >
                     <div
                       data-active={tab.id === activeTabId || undefined}
@@ -472,34 +485,34 @@ export function PanelNewTab({
                 <li
                   key={f.path}
                   onContextMenu={(e) =>
-                    openContextMenu(e, [
-                      {
-                        id: "open",
-                        label: t("contextMenu.openFile"),
-                        icon: "file",
-                        onSelect: () => onOpenPath(f.path),
-                      },
-                      {
-                        id: "copy-path",
-                        label: t("panel.copyPath"),
-                        icon: "copy",
-                        onSelect: () =>
-                          void navigator.clipboard
-                            ?.writeText(f.path)
-                            .then(() => toast.success(t("common.copied")))
-                            .catch(() => toast.error(t("common.copyFailed"))),
-                      },
-                      {
-                        id: "copy-name",
-                        label: t("panel.copyName"),
-                        icon: "copy",
-                        onSelect: () =>
-                          void navigator.clipboard
-                            ?.writeText(name)
-                            .then(() => toast.success(t("common.copied")))
-                            .catch(() => toast.error(t("common.copyFailed"))),
-                      },
-                    ])
+                    openLocalPathContextMenu(e, {
+                      path: f.path,
+                      kind: "file",
+                      isLocal: isLocalDesktop,
+                      t,
+                      buildEntries: (localEntries) => [
+                        {
+                          id: "open",
+                          label: t("contextMenu.openFile"),
+                          icon: "file",
+                          onSelect: () => onOpenPath(f.path),
+                        },
+                        ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                        { type: "separator" },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          icon: "copy",
+                          onSelect: () => copyVal(f.path),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          icon: "copy",
+                          onSelect: () => copyVal(name),
+                        },
+                      ],
+                    })
                   }
                 >
                   <button
@@ -541,21 +554,57 @@ export function PanelNewTab({
                 ...git.untracked.map((p) => ["U", p] as const),
               ]
                 .slice(0, 6)
-                .map(([flag, filePath]) => (
-                  <li key={`${flag}:${filePath}`}>
-                    <button
-                      type="button"
-                      onClick={() => onOpen("diff")}
-                      title={filePath}
-                      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                .map(([flag, filePath]) => {
+                  const fullPath = resolveDevicePath(filePath, cwd)
+                  const name = devicePathBaseName(filePath) || filePath
+                  return (
+                    <li
+                      key={`${flag}:${filePath}`}
+                      onContextMenu={(e) =>
+                        openLocalPathContextMenu(e, {
+                          path: fullPath,
+                          kind: "file",
+                          isLocal: isLocalDesktop,
+                          t,
+                          buildEntries: (localEntries) => [
+                            {
+                              id: "open-in-tab",
+                              label: t("panel.openInTab"),
+                              icon: "external-link",
+                              onSelect: () => onOpenPath(fullPath),
+                            },
+                            ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                            { type: "separator" },
+                            {
+                              id: "copy-path",
+                              label: t("panel.copyPath"),
+                              icon: "copy",
+                              onSelect: () => copyVal(fullPath),
+                            },
+                            {
+                              id: "copy-name",
+                              label: t("panel.copyName"),
+                              icon: "copy",
+                              onSelect: () => copyVal(name),
+                            },
+                          ],
+                        })
+                      }
                     >
-                      <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
-                        {flag}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate font-mono">{filePath}</span>
-                    </button>
-                  </li>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() => onOpen("diff")}
+                        title={filePath}
+                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                      >
+                        <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
+                          {flag}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono">{filePath}</span>
+                      </button>
+                    </li>
+                  )
+                })}
             </ul>
           )}
         </section>
@@ -568,23 +617,59 @@ export function PanelNewTab({
             <span className="tabular-nums text-muted-foreground/60">{edits.length}</span>
           </p>
           <ul className="flex flex-col divide-y divide-border/60">
-            {edits.slice(0, 6).map((f) => (
-              <li key={f.path}>
-                <button
-                  type="button"
-                  onClick={() => onOpen("diff")}
-                  title={f.path}
-                  className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+            {edits.slice(0, 6).map((f) => {
+              const fullPath = resolveDevicePath(f.path, cwd)
+              const name = devicePathBaseName(f.path) || f.path
+              return (
+                <li
+                  key={f.path}
+                  onContextMenu={(e) =>
+                    openLocalPathContextMenu(e, {
+                      path: fullPath,
+                      kind: "file",
+                      isLocal: isLocalDesktop,
+                      t,
+                      buildEntries: (localEntries) => [
+                        {
+                          id: "open-in-tab",
+                          label: t("panel.openInTab"),
+                          icon: "external-link",
+                          onSelect: () => onOpenPath(fullPath),
+                        },
+                        ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                        { type: "separator" },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          icon: "copy",
+                          onSelect: () => copyVal(fullPath),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          icon: "copy",
+                          onSelect: () => copyVal(name),
+                        },
+                      ],
+                    })
+                  }
                 >
-                  <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
-                  <span className="shrink-0 font-mono tabular-nums">
-                    <span className="text-success">+{f.additions}</span>{" "}
-                    <span className="text-destructive">−{f.deletions}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() => onOpen("diff")}
+                    title={f.path}
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                  >
+                    <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
+                    <span className="shrink-0 font-mono tabular-nums">
+                      <span className="text-success">+{f.additions}</span>{" "}
+                      <span className="text-destructive">−{f.deletions}</span>
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
             {edits.length > 6 && (
               <li className="px-1 py-2 text-[11px] text-muted-foreground">
                 {t("panel.moreChangedFiles", { count: edits.length - 6 })}
@@ -604,12 +689,32 @@ export function PanelNewTab({
       />
 
       {cwd && (
-        <p
-          className="mt-auto truncate px-1.5 pt-1 font-mono text-[11px] text-muted-foreground/70"
-          title={cwd}
+        <div
+          className="mt-auto flex min-w-0 items-center gap-1 px-1.5 pt-1"
+          onContextMenu={(e) =>
+            openLocalPathContextMenu(e, {
+              path: cwd,
+              kind: "folder",
+              isLocal: isLocalDesktop,
+              t,
+              buildEntries: (localEntries) => [
+                ...localEntries,
+                ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  icon: "copy",
+                  onSelect: () => copyVal(cwd),
+                },
+              ],
+            })
+          }
         >
-          {cwd}
-        </p>
+          <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/70" title={cwd}>
+            {cwd}
+          </p>
+          {isLocalDesktop && <LocalFolderOpenButton path={cwd} />}
+        </div>
       )}
     </div>
   )

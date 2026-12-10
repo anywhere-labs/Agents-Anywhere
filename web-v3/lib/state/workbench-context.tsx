@@ -2258,3 +2258,7 @@ export function useWorkbench(): WorkbenchContextValue {
   if (!ctx) throw new Error("useWorkbench must be used inside WorkbenchProvider")
   return ctx
 }
+
+export function useOptionalWorkbench(): WorkbenchContextValue | null {
+  return useContext(WorkbenchContext)
+}
