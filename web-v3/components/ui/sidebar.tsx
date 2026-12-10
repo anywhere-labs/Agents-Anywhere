@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { usePathname } from "next/navigation"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
@@ -68,7 +69,22 @@ function SidebarProvider({
   onOpenChange?: (open: boolean) => void
 }) {
   const isMobile = useIsMobile()
+  const pathname = usePathname()
   const [openMobile, setOpenMobile] = React.useState(false)
+  const prevPathnameRef = React.useRef(pathname)
+
+  // Always dismiss the mobile drawer after any route transition (including programmatic navigation)
+  // or when leaving mobile layout, preventing stale backdrops or stuck open states on iOS PWA.
+  React.useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      prevPathnameRef.current = pathname
+      setOpenMobile(false)
+    }
+  }, [pathname])
+
+  React.useEffect(() => {
+    if (!isMobile) setOpenMobile(false)
+  }, [isMobile])
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -207,7 +223,16 @@ function Sidebar({
             <DrawerTitle>{t("ui.sidebarTitle")}</DrawerTitle>
             <DrawerDescription>{t("ui.sidebarDesc")}</DrawerDescription>
           </DrawerHeader>
-          <div className="flex h-full w-full flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">{children}</div>
+          {/* `data-base-ui-swipe-ignore="y"` keeps Base UI's horizontal swipe-dismiss arbiter in cross-axis
+              arbitration mode even when the sidebar list does not overflow vertically (or on header/footer
+              controls), so minor finger jitter during a tap never triggers `touchmove` `preventDefault()`
+              (which cancels synthetic `click` events on iOS WebKit) while intentional left-swipes still close. */}
+          <div
+            data-base-ui-swipe-ignore="y"
+            className="flex h-full w-full flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]"
+          >
+            {children}
+          </div>
         </DrawerContent>
       </Drawer>
     )

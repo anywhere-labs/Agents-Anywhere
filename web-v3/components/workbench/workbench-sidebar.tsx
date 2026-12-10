@@ -936,7 +936,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       <SidebarMenuItem
         key={sessionKey(s)}
         onContextMenu={(e) => openSessionContextMenu(e, s, orderCtx)}
-        draggable={Boolean(orderCtx?.online)}
+        draggable={!isMobile && Boolean(orderCtx?.online)}
         onDragStart={(e) => {
           if (!orderCtx?.online) return
           e.stopPropagation()
@@ -1140,7 +1140,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       // would then all show their hover actions whenever the pointer is anywhere in the project.
       <li
         key={project.key}
-        draggable={project.deviceOnline}
+        draggable={!isMobile && project.deviceOnline}
         onDragStart={(e) => {
           if (!project.deviceOnline) return
           setDragState({
@@ -2763,6 +2763,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
 
   return (
+    <>
     <Sidebar collapsible="offcanvas">
       {header}
       <SidebarContent className="overflow-hidden p-0!">
@@ -2970,6 +2971,24 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </SidebarFooter>
       )}
 
+      {!isMobile && sidebarState === "expanded" && (
+        <ResizeHandle
+          edge="right"
+          width={resize.width}
+          min={resize.min}
+          max={resize.max}
+          label={t("shell.resizeSidebar")}
+          title={t("shell.resizeHint")}
+          onPreview={resize.preview}
+          onCommit={resize.commit}
+          onReset={resize.reset}
+          onResizing={resize.onResizing}
+        />
+      )}
+    </Sidebar>
+
+      {/* Modals live outside <Sidebar> so on mobile they never nest inside Base UI's <Drawer modal>
+          portal (avoiding nested-dialog inert/scroll-lock leaks or premature unmount when the drawer closes). */}
       {/* Session rename dialog */}
       <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && setRenaming(null)}>
         <DialogContent className="sm:max-w-md">
@@ -3115,21 +3134,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         deviceId={activePairDevice?.id}
         deviceNameHint={activePairDevice?.name}
       />
-
-      {!isMobile && sidebarState === "expanded" && (
-        <ResizeHandle
-          edge="right"
-          width={resize.width}
-          min={resize.min}
-          max={resize.max}
-          label={t("shell.resizeSidebar")}
-          title={t("shell.resizeHint")}
-          onPreview={resize.preview}
-          onCommit={resize.commit}
-          onReset={resize.reset}
-          onResizing={resize.onResizing}
-        />
-      )}
-    </Sidebar>
+    </>
   )
 }

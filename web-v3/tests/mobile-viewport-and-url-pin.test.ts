@@ -487,6 +487,27 @@ describe("mobile/PWA single-entry history guard", () => {
     expect(zhSrc).not.toContain("settings.pinMobileAddressBar")
     expect(enSrc).not.toContain("settings.pinMobileAddressBar")
   })
+
+  it("hardens mobile sidebar drawer against iOS PWA tap swallowing and nested-modal leaks", () => {
+    const sidebarUiSrc = readFileSync(path.join(rootDir, "components/ui/sidebar.tsx"), "utf8")
+    expect(sidebarUiSrc).toContain('data-base-ui-swipe-ignore="y"')
+    expect(sidebarUiSrc).toContain("usePathname()")
+    expect(sidebarUiSrc).toContain("if (!isMobile) setOpenMobile(false)")
+
+    const drawerSrc = readFileSync(path.join(rootDir, "components/ui/drawer.tsx"), "utf8")
+    expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
+
+    const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online)}")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && project.deviceOnline}")
+    // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
+    const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
+    expect(sidebarCloseIdx).toBeGreaterThan(0)
+    const afterSidebarClose = wbSidebarSrc.slice(sidebarCloseIdx)
+    expect(afterSidebarClose).toContain("<ProjectDialog")
+    expect(afterSidebarClose).toContain("<PairDeviceDialog")
+    expect(afterSidebarClose).toContain('id="sidebar-rename"')
+  })
 })
 
 describe("PWA manifest & viewport configuration", () => {
