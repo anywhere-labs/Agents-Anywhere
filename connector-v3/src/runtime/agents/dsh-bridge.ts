@@ -4,17 +4,18 @@
  * `~/.agents-anywhere/dsh-agent-bridge/endpoints/*.json`.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { readdir, readFile } from "node:fs/promises";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
 import { AapError, type AapClient, type AapHandler } from "@anywhere-labs/aap";
-import { killChildProcessTree } from "@anywhere-labs/aap/adapters";
+import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
 import { Mesh, Router } from "meshcall";
-import { resolveSpawnCommand } from "../../common/executable.js";
+import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutableAsync, resolveSpawnCommand, type AsyncDirEntriesCache } from "../../common/executable.js";
 
 export interface DshBridgeEndpointRecord {
   v: 1;
@@ -88,10 +89,32 @@ interface DshStartupConfig {
   defaultApp?: string;
 }
 
-interface DshLaunchInfo {
+export interface DshLaunchInfo {
   command: string;
   args: string[];
   env: Record<string, string>;
+}
+
+export type DshBridgeInstallReason =
+  | "live_endpoint"
+  | "valid_launch_info"
+  | "missing_proof"
+  | "invalid_launch_info"
+  | "missing_plugin_script"
+  | "missing_runtime";
+
+export interface DshBridgeInstallationProbe {
+  path: string | undefined;
+  version: string | null;
+  reason: DshBridgeInstallReason;
+}
+
+export interface ProbeDshBridgeOptions {
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  dirCache?: AsyncDirEntriesCache;
+  probeVersion?: boolean;
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
@@ -385,26 +408,152 @@ export function isDefaultLauncherCommand(
   return normalize(resolved) === normalize(posixLauncher) || normalize(resolved) === normalize(winLauncher);
 }
 
-async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null> {
+function parseDshLaunchInfo(raw: unknown): DshLaunchInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.version !== 1) return null;
+  if (typeof obj.command !== "string" || obj.command.trim() === "") return null;
+  if (!Array.isArray(obj.args) || !obj.args.every((arg): arg is string => typeof arg === "string")) return null;
+  const env: Record<string, string> = {};
+  if (obj.env !== undefined) {
+    if (!obj.env || typeof obj.env !== "object" || Array.isArray(obj.env)) return null;
+    for (const [k, v] of Object.entries(obj.env)) {
+      if (typeof v !== "string") return null;
+      env[k] = v;
+    }
+  }
+  return { command: obj.command.trim(), args: obj.args, env };
+}
+
+export async function readDshLaunchInfo(homeDir: string): Promise<DshLaunchInfo | null> {
   try {
     const raw = JSON.parse(await readFile(path.join(homeDir, "bin", "dsh-agent-bridge.json"), "utf8")) as unknown;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const obj = raw as Record<string, unknown>;
-    if (obj.version !== 1) return null;
-    if (typeof obj.command !== "string" || obj.command.trim() === "") return null;
-    if (!Array.isArray(obj.args) || !obj.args.every((arg): arg is string => typeof arg === "string")) return null;
-    const env: Record<string, string> = {};
-    if (obj.env !== undefined) {
-      if (!obj.env || typeof obj.env !== "object" || Array.isArray(obj.env)) return null;
-      for (const [k, v] of Object.entries(obj.env)) {
-        if (typeof v !== "string") return null;
-        env[k] = v;
-      }
-    }
-    return { command: obj.command, args: obj.args, env };
+    return parseDshLaunchInfo(raw);
   } catch {
     return null;
   }
+}
+
+function probeDshBridgeVersion(
+  command: string,
+  scriptPath: string,
+  launchEnv: Record<string, string>,
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const mergedEnv = { ...inheritedEnv(baseEnv), ...launchEnv };
+    const resolved =
+      platform === "win32"
+        ? resolveWindowsSpawnCommand(command, [scriptPath, "--version"], { env: mergedEnv })
+        : { command, args: [scriptPath, "--version"], windowsVerbatimArguments: false };
+    try {
+      execFile(
+        resolved.command,
+        resolved.args,
+        {
+          timeout: 3_000,
+          env: mergedEnv,
+          windowsHide: true,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        (error, stdout) => {
+          if (error) {
+            resolve(null);
+            return;
+          }
+          const line = stdout.split(/\r?\n/u).find((l) => l.trim() !== "");
+          resolve(line ? line.trim().slice(0, 120) : null);
+        },
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Verifies whether `@agents-anywhere/dsh-agent-bridge` has genuinely been installed and run at least once
+ * inside DSH:
+ * 1. If a live AAP endpoint record exists under `<homeDir>/endpoints/*.json`, the plugin is actively running.
+ * 2. Otherwise, `<homeDir>/bin/dsh-agent-bridge.json` must exist, match v1 schema, point to an existing
+ *    plugin entrypoint file (`args[0]`), and reference a runnable runtime executable (`command`).
+ * A stale leftover launcher script whose plugin or DSH runtime was deleted is rejected as not installed.
+ */
+export async function probeDshBridgeInstallation(
+  options: ProbeDshBridgeOptions = {},
+): Promise<DshBridgeInstallationProbe> {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.home ?? defaultDshBridgeHome(env);
+  const binDir = path.join(homeDir, "bin");
+  const defaultLauncher = path.join(binDir, platform === "win32" ? "dsh-agent-bridge.cmd" : "dsh-agent-bridge");
+  const foundLauncher = await findExecutableAsync(["dsh-agent-bridge"], {
+    folders: [binDir],
+    env,
+    platform,
+    pathEnv: "",
+    ...(options.dirCache ? { dirCache: options.dirCache } : {}),
+  }).catch(() => undefined);
+
+  const liveEndpoints = await readDshBridgeEndpoints(homeDir).catch(() => []);
+  if (liveEndpoints.length > 0) {
+    return {
+      path: foundLauncher ?? defaultLauncher,
+      version: liveEndpoints[0]?.bridge_version ?? null,
+      reason: "live_endpoint",
+    };
+  }
+
+  let rawText: string;
+  try {
+    rawText = await readFile(path.join(binDir, "dsh-agent-bridge.json"), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { path: undefined, version: null, reason: "missing_proof" };
+    }
+    return { path: undefined, version: null, reason: "invalid_launch_info" };
+  }
+
+  let launchInfo: DshLaunchInfo | null = null;
+  try {
+    launchInfo = parseDshLaunchInfo(JSON.parse(rawText));
+  } catch {
+    launchInfo = null;
+  }
+  if (!launchInfo) {
+    return { path: undefined, version: null, reason: "invalid_launch_info" };
+  }
+
+  const scriptPath = launchInfo.args[0]?.trim();
+  if (!scriptPath) {
+    return { path: undefined, version: null, reason: "invalid_launch_info" };
+  }
+  const scriptExists = await stat(scriptPath)
+    .then((entry) => entry.isFile())
+    .catch(() => false);
+  if (!scriptExists) {
+    return { path: undefined, version: null, reason: "missing_plugin_script" };
+  }
+
+  const resolvedCommand = await findExecutableAsync([launchInfo.command], {
+    env,
+    platform,
+    ...(options.dirCache ? { dirCache: options.dirCache } : {}),
+  }).catch(() => undefined);
+  if (!resolvedCommand) {
+    return { path: undefined, version: null, reason: "missing_runtime" };
+  }
+
+  const version =
+    options.probeVersion === false
+      ? null
+      : await probeDshBridgeVersion(resolvedCommand, scriptPath, launchInfo.env, env, platform).catch(() => null);
+  return {
+    path: foundLauncher ?? defaultLauncher,
+    version,
+    reason: "valid_launch_info",
+  };
 }
 
 function killChildWithGrace(child: ChildProcess, graceMs = DEFAULT_KILL_GRACE_MS): NodeJS.Timeout | undefined {

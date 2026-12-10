@@ -72,6 +72,7 @@
 
 ### DSH 同步
 
+- Agents Anywhere 现会核验本机 DSH 插件的安装证明是否真实有效（不再被卸载或损坏后的残留文件误判为已安装），并在「安装 DSH」弹窗中直接提供 DSH 桌面版与命令行的插件安装步骤、一键复制与切回窗口自动识别。
 - Agents Anywhere v3 现已原生接入 DSH：启用 DSH 桥接插件后可自动发现并连接本机 DSH 实例（未运行时按配置自动启动），并在对话中实时展示上下文压缩进度、结果与斜杠命令发送状态。（[#910](https://github.com/anywhere-labs/Agents-Anywhere/pull/910)）
 - DSH 0.2.3 默认使用多文件补丁工具修改文件时，Agents Anywhere 时间线现在能直接展示增删改文件列表和代码差异卡片。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
 - 在 Agents Anywhere 中切换 DeepSeek 官方路由模型的推理档位时，不再提供「关闭思考」选项（除非该模型默认关闭），与 DSH 保持一致。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
