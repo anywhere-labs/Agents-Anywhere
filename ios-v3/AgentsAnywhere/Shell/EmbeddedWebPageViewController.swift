@@ -140,6 +140,9 @@ final class EmbeddedWebPageViewController: UIViewController {
         teardownConversationChrome()
 
         let conv = ConversationModel(deviceID: deviceID, sessionID: sessionID, appModel: model, webHost: webHost)
+        conv.onSessionTitleChanged = { [weak self] _ in
+            self?.updateNavigationBar()
+        }
         self.conversationModel = conv
 
         let overlay = ConversationChromeOverlay(
@@ -473,6 +476,7 @@ final class EmbeddedWebPageViewController: UIViewController {
                 self.webView?.alpha = 1
             }
             self.pushThemeAndInsets()
+            self.conversationModel?.replaySnapshotToWebView()
         }
 
         webHost.onMessage = { [weak self] msg in

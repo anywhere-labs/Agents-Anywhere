@@ -11,6 +11,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        JPushAdapter.shared.onRegistrationID = { [weak self] registrationID in
+            Task { @MainActor in
+                await self?.appModel?.handleJPushRegistrationID(registrationID)
+            }
+        }
+        JPushAdapter.shared.startIfConfigured(launchOptions: launchOptions)
         return true
     }
 
@@ -24,8 +30,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        // Note: When JPush SDK is linked in a JPush build flavor, forward `deviceToken` to
-        // `JPUSHService.registerDeviceToken(deviceToken)` here and deliver its registrationID to `appModel`.
+        JPushAdapter.shared.registerAPNsDeviceToken(deviceToken)
         Task { @MainActor [weak self] in
             await self?.appModel?.handleAPNsDeviceToken(deviceToken)
         }

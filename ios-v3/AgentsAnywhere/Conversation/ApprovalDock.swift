@@ -100,7 +100,7 @@ struct ApprovalDock: View {
     private func buttonRow(_ buttons: [AAPInteractionAction]) -> some View {
         ForEach(buttons) { action in
             let isDanger = action.tone == "danger"
-            let isPrimary = action.tone == "accent" || action.tone == "success"
+            let isPrimary = action.tone == "accent" || action.tone == "primary" || action.tone == "success"
             AppGlassButton(
                 action.label,
                 role: isDanger ? .destructive : nil,

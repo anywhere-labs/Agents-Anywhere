@@ -13,7 +13,14 @@ struct AgentsAnywhereApp: App {
                     appDelegate.appModel = model
                     await model.bootstrap()
                     if model.isSignedIn && model.pushEnabledByUser {
-                        appDelegate.requestPushPermissionsAndRegister()
+                        #if DEBUG
+                        let skipPush = DebugLaunch.shouldSkipPushPrompt
+                        #else
+                        let skipPush = false
+                        #endif
+                        if !skipPush {
+                            appDelegate.requestPushPermissionsAndRegister()
+                        }
                     }
                 }
                 .onChange(of: scenePhase) { _, newPhase in

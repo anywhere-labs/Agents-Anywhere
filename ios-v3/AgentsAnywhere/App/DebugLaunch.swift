@@ -19,6 +19,10 @@ enum DebugLaunch {
         env["AA_DEBUG_OPEN_SIDEBAR"] == "1"
     }
 
+    static var shouldSkipPushPrompt: Bool {
+        env["AA_DEBUG_SKIP_PUSH_PROMPT"] == "1" || env["AA_DEBUG_SERVER_URL"] != nil
+    }
+
     /// Returns `true` if a debug launch flow handled authentication bootstrap.
     static func apply(to model: AppModel) async -> Bool {
         if let server = env["AA_DEBUG_SERVER_URL"], !server.isEmpty,

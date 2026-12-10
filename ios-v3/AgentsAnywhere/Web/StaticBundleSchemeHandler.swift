@@ -33,6 +33,9 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
         let fileURL = resolveFile(for: url)
         guard let fileURL, let data = try? Data(contentsOf: fileURL) else {
+            #if DEBUG
+            NSLog("[StaticBundle] 404 for %@", url.absoluteString)
+            #endif
             let response = HTTPURLResponse(
                 url: url,
                 statusCode: 404,

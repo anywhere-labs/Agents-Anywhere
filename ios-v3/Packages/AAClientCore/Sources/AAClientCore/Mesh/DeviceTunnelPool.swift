@@ -168,11 +168,13 @@ public actor DeviceTunnelPool {
     // MARK: - Typed Business Service Accessors
 
     public func aapAgents(for deviceID: String) async throws -> AAPAgentsClient {
-        AAPAgentsClient(try await tunnel(for: deviceID).mesh)
+        let mesh = try await tunnel(for: deviceID).mesh
+        return AAPAgentsClient(mesh.withCallOptions(CallOptions(instance: deviceID)))
     }
 
     public func aapSessions(for deviceID: String) async throws -> AAPSessionsClient {
-        AAPSessionsClient(try await tunnel(for: deviceID).mesh)
+        let mesh = try await tunnel(for: deviceID).mesh
+        return AAPSessionsClient(mesh.withCallOptions(CallOptions(instance: deviceID)))
     }
 
     public func deviceClient(for deviceID: String) async throws -> DeviceClient {

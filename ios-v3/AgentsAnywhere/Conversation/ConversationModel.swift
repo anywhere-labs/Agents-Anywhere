@@ -50,6 +50,7 @@ final class ConversationModel {
     private let appModel: AppModel
     private let webHost: NativeWebViewHost
     private var watchTask: Task<Void, Never>?
+    private var lastRawSnapshot: JSONValue?
 
     var session: AAPSession?
     var loadState: AAPLoadState = AAPLoadState(state: "loading")
@@ -64,6 +65,7 @@ final class ConversationModel {
     var isUploadingAttachment = false
     var errorBanner: String?
     var isAtBottom = true
+    var onSessionTitleChanged: ((String?) -> Void)?
 
     let draft = ComposerDraft()
 
@@ -106,6 +108,16 @@ final class ConversationModel {
         watchTask = nil
     }
 
+    /// Re-sends the latest raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.
+    func replaySnapshotToWebView() {
+        guard let snap = lastRawSnapshot else { return }
+        if isStaleOffline {
+            webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
+        } else {
+            webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
+        }
+    }
+
     private func runWatchLoop() async {
         // 1. Immediately hydrate offline cache so returning to a conversation paints in <16ms.
         if let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
@@ -113,6 +125,7 @@ final class ConversationModel {
                 applyMetadata(meta)
             }
             isStaleOffline = true
+            lastRawSnapshot = cached.snapshot
             webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
         }
 
@@ -129,6 +142,7 @@ final class ConversationModel {
                 applyEnvelope(envelope)
 
                 if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
+                    lastRawSnapshot = snapshotJSON
                     webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
                     await appModel.saveCachedSnapshot(CachedAAPSnapshot(
                         deviceID: deviceID,
@@ -154,6 +168,7 @@ final class ConversationModel {
 
     private func applyMetadata(_ meta: AAPSnapshotMetadata) {
         session = meta.session
+        onSessionTitleChanged?(meta.session.title)
         loadState = meta.load
         epoch = meta.epoch
         hasMore = meta.hasMore
@@ -167,7 +182,10 @@ final class ConversationModel {
             applyMetadata(meta)
             return
         }
-        if let s = env.session { session = s }
+        if let s = env.session {
+            session = s
+            onSessionTitleChanged?(s.title)
+        }
         if let l = env.load { loadState = l }
         if let q = env.queued { queued = q }
         if let i = env.interactions { interactions = i }

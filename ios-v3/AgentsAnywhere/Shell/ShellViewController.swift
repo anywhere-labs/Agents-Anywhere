@@ -90,6 +90,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
 
         navigation.interactivePopGestureRecognizer?.isEnabled = false
         navigation.navigationBar.tintColor = .label
+        navigation.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addChild(navigation)
         cardClip.addSubview(navigation.view)
         navigation.didMove(toParent: self)
@@ -171,6 +172,7 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         cardView.frame = CGRect(x: xOffset, y: 0, width: bounds.width, height: bounds.height)
         cardShadow.frame = cardView.bounds
         cardClip.frame = cardView.bounds
+        navigation.view.frame = cardClip.bounds
 
         let radius = clamped > 0.001 ? 24 * clamped : 0
         cardClip.layer.cornerRadius = radius

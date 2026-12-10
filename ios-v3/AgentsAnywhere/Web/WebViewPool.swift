@@ -45,6 +45,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             WKUserScript(source: bootstrapJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         config.userContentController.add(WeakScriptMessageProxy(target: self), name: Self.messageHandlerName)
+        #if DEBUG
+        config.userContentController.add(WeakScriptMessageProxy(target: self), name: "aaDebugLog")
+        #endif
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.isOpaque = false
@@ -101,16 +104,28 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     // MARK: - WKScriptMessageHandler
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        #if DEBUG
+        if message.name == "aaDebugLog" {
+            NSLog("[WebViewJS] %@", String(describing: message.body))
+            return
+        }
+        #endif
         guard message.name == Self.messageHandlerName,
               JSONSerialization.isValidJSONObject(message.body),
               let data = try? JSONSerialization.data(withJSONObject: message.body),
               let raw = try? JSONValue(json: data),
               let parsed = WebToNativeMessage.parse(raw)
         else {
+            #if DEBUG
+            NSLog("[WebViewBridge] Failed to parse message name=%@ body=%@", message.name, String(describing: message.body))
+            #endif
             return
         }
 
         if case .ready = parsed {
+            #if DEBUG
+            NSLog("[WebViewBridge] Received READY!")
+            #endif
             isReady = true
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
@@ -196,8 +211,29 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             input, textarea { font-size: max(16px, 1em) !important; }
           `;
           (document.head || root).appendChild(style);
+          \(Self.debugLogBootstrapJS)
         })();
         """
+    }
+
+    private static var debugLogBootstrapJS: String {
+        #if DEBUG
+        return """
+        window.addEventListener('error', function(e) {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('ERR: ' + (e.message || e) + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); } catch(_) {}
+        });
+        window.addEventListener('unhandledrejection', function(e) {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('REJ: ' + String(e.reason)); } catch(_) {}
+        });
+        const _ce = console.error;
+        console.error = function() {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('CONSOLE.ERR: ' + Array.from(arguments).map(String).join(' ')); } catch(_) {}
+          return _ce.apply(console, arguments);
+        };
+        """
+        #else
+        return ""
+        #endif
     }
 }
 
