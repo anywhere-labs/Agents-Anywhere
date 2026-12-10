@@ -60,6 +60,7 @@ import {
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
+import { resolveWindowChromeColors } from "./window-chrome.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -303,13 +304,8 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
   return allowedWsHosts.has(target);
 }
 
-function resolvedCanvasColors(): { isDark: boolean; bg: string; symbolColor: string } {
-  const isDark = nativeTheme.shouldUseDarkColors;
-  return {
-    isDark,
-    bg: isDark ? "#000000" : "#ffffff",
-    symbolColor: isDark ? "#fafafa" : "#09090b",
-  };
+function resolvedCanvasColors() {
+  return resolveWindowChromeColors(nativeTheme.shouldUseDarkColors);
 }
 
 function applyTheme(themeMode?: DesktopThemeMode): void {
@@ -319,13 +315,13 @@ function applyTheme(themeMode?: DesktopThemeMode): void {
 }
 
 function syncWindowChromeTheme(): void {
-  const { bg, symbolColor } = resolvedCanvasColors();
+  const { bg, titleBarOverlay } = resolvedCanvasColors();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     win.setBackgroundColor(bg);
     if (process.platform === "win32") {
       try {
-        win.setTitleBarOverlay({ color: bg, symbolColor, height: 56 });
+        win.setTitleBarOverlay(titleBarOverlay);
       } catch {
         // Not supported on older Windows builds
       }
@@ -417,7 +413,7 @@ function appIconPath(): string {
 }
 
 function createWindow(): BrowserWindow {
-  const { bg, symbolColor } = resolvedCanvasColors();
+  const { bg, titleBarOverlay } = resolvedCanvasColors();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
@@ -442,11 +438,7 @@ function createWindow(): BrowserWindow {
       : isWin
         ? {
             titleBarStyle: "hidden" as const,
-            titleBarOverlay: {
-              color: bg,
-              symbolColor,
-              height: 56,
-            },
+            titleBarOverlay,
             icon: appIconPath(),
           }
         : {
