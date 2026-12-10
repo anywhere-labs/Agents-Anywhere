@@ -1,19 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import {
+  cleanupTempPreviewDir,
   clearOpenWithCache,
   discoverLinuxOpenWithApps,
   discoverWindowsOpenWithApps,
   listLocalOpenWithApps,
   openLocalPath,
   openLocalPathWithApp,
+  openTempPreviewBytes,
   parseAndFilterMacOpenWithApps,
+  sanitizeTempPreviewFileName,
   showLocalPathInFolder,
   stripElectronNodeEnv,
+  TEMP_PREVIEW_MAX_BYTES,
   validateExistingLocalPath,
 } from "../src/main/file-open.js";
 
@@ -213,4 +217,57 @@ test("listLocalOpenWithApps returns real macOS apps when running on darwin and c
   // Cached second call should return identical array reference.
   const cached = await listLocalOpenWithApps(file);
   assert.equal(cached, apps);
+});
+
+test("sanitizeTempPreviewFileName and openTempPreviewBytes restrict temp files strictly to bounded PDFs", async (t) => {
+  assert.equal(sanitizeTempPreviewFileName("report.pdf"), "report.pdf");
+  assert.equal(sanitizeTempPreviewFileName("../../secret/Q1:2026*.PDF"), "Q1_2026_.pdf");
+  assert.equal(sanitizeTempPreviewFileName("..hidden.pdf"), "hidden.pdf");
+  assert.equal(sanitizeTempPreviewFileName("evil.html"), null);
+  assert.equal(sanitizeTempPreviewFileName("payload.exe"), null);
+  assert.equal(sanitizeTempPreviewFileName("script.sh"), null);
+  assert.equal(sanitizeTempPreviewFileName(""), null);
+
+  const tempBase = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-temp-prev-"));
+  t.after(() => rmSync(tempBase, { recursive: true, force: true }));
+
+  const opened: string[] = [];
+  const pdfBytes = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+  const okRes = await openTempPreviewBytes("invoice.pdf", pdfBytes, {
+    tempBaseDir: tempBase,
+    shellOpenPath: async (p) => {
+      opened.push(p);
+      return "";
+    },
+  });
+  assert.deepEqual(okRes, { ok: true });
+  assert.equal(opened.length, 1);
+  assert.ok(opened[0]!.endsWith(`${path.sep}invoice.pdf`));
+  assert.deepEqual(new Uint8Array(readFileSync(opened[0]!)), pdfBytes);
+
+  // Rejects non-PDF, empty, and oversized payloads.
+  assert.deepEqual(
+    await openTempPreviewBytes("index.html", new TextEncoder().encode("<h1>x</h1>"), {
+      tempBaseDir: tempBase,
+      shellOpenPath: async () => "",
+    }),
+    { ok: false, error: "unsupported_preview_type" },
+  );
+  assert.deepEqual(
+    await openTempPreviewBytes("empty.pdf", new Uint8Array(0), {
+      tempBaseDir: tempBase,
+      shellOpenPath: async () => "",
+    }),
+    { ok: false, error: "empty_preview" },
+  );
+  assert.deepEqual(
+    await openTempPreviewBytes("huge.pdf", new Uint8Array(TEMP_PREVIEW_MAX_BYTES + 1), {
+      tempBaseDir: tempBase,
+      shellOpenPath: async () => "",
+    }),
+    { ok: false, error: "preview_too_large" },
+  );
+
+  cleanupTempPreviewDir(tempBase);
+  assert.equal(existsSync(opened[0]!), false);
 });

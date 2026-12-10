@@ -32,6 +32,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderXIcon,
+  GlobeIcon,
   HardDriveIcon,
   ImageIcon,
   LoaderCircleIcon,
@@ -63,6 +64,7 @@ import {
   AudioFileViewer,
   CsvTableViewer,
   DeviceMarkdownPreview,
+  HtmlFileViewer,
   ImageFileViewer,
   JsonTreeViewer,
   PdfFileViewer,
@@ -85,6 +87,7 @@ import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v
 import { cn } from "@/lib/utils"
 import {
   classifyPreviewFile,
+  HTML_EXT,
   IMAGE_EXT,
   languageForPath,
   MD_EXT,
@@ -119,7 +122,7 @@ import {
   tildePath,
 } from "@/lib/workbench/tree"
 
-export { HighlightedText, IMAGE_EXT, languageForPath, MD_EXT, PDF_EXT, SVG_EXT }
+export { HighlightedText, HTML_EXT, IMAGE_EXT, languageForPath, MD_EXT, PDF_EXT, SVG_EXT }
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 type DirEntry = ListDirsResult["entries"][number]
@@ -186,6 +189,8 @@ export function FileTypeIcon({
       return <FileSpreadsheetIcon className={className} aria-hidden />
     case "json":
       return <FileJsonIcon className={className} aria-hidden />
+    case "html":
+      return <GlobeIcon className={className} aria-hidden />
     case "binary":
       return /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i.test(path) ? (
         <FileArchiveIcon className={className} aria-hidden />
@@ -378,7 +383,7 @@ export function FileFallbackActionCard({
 type ViewMode = "rendered" | "source" | "table" | "tree" | "formatted"
 
 function defaultViewModeFor(kind: PreviewFileKind): ViewMode {
-  if (kind === "markdown" || kind === "svg") return "rendered"
+  if (kind === "markdown" || kind === "svg" || kind === "html") return "rendered"
   if (kind === "csv") return "table"
   if (kind === "json") return "tree"
   return "source"
@@ -730,7 +735,7 @@ export function FilePreview({
 
   const name = devicePathBaseName(path) || path
   const parentLabel = useMemo(() => relativeParentLabel(path, cwd), [cwd, path])
-  const isTextReady = Boolean(result && result.encoding === "utf8")
+  const isTextReady = Boolean(result && result.encoding === "utf8" && !isMediaKind(fileKind))
   const parsedJson = useMemo(
     () => (fileKind === "json" && isTextReady && result?.eof ? tryParseJsonPreview(result.content) : null),
     [fileKind, isTextReady, result]
@@ -874,8 +879,8 @@ export function FilePreview({
           </div>
         ) : (
           <div className="flex shrink-0 items-center gap-0.5">
-            {/* Mode switches for Markdown / SVG / CSV / JSON */}
-            {(fileKind === "markdown" || fileKind === "svg") && isTextReady && (
+            {/* Mode switches for Markdown / SVG / HTML / CSV / JSON */}
+            {(fileKind === "markdown" || fileKind === "svg" || fileKind === "html") && isTextReady && (
               <Button
                 variant="ghost"
                 size="xs"
@@ -1138,7 +1143,10 @@ export function FilePreview({
         ) : fileKind === "pdf" && blobUrl ? (
           <PdfFileViewer
             blobUrl={blobUrl}
+            blob={previewBlob}
             name={name}
+            localPath={path}
+            isLocalDesktop={isLocalDesktop}
             downloading={downloading}
             onDownload={() => void download()}
           />
@@ -1163,6 +1171,18 @@ export function FilePreview({
             path={path}
             tunnelManager={tunnelManager}
             device={device}
+          />
+        ) : fileKind === "html" && viewMode === "rendered" ? (
+          <HtmlFileViewer
+            content={payload.result.content}
+            name={name}
+            localPath={path}
+            isLocalDesktop={isLocalDesktop}
+            eof={payload.result.eof}
+            loadedBytes={payload.result.bytes_read}
+            totalBytes={payload.result.size}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMoreText()}
           />
         ) : fileKind === "csv" && viewMode === "table" ? (
           <CsvTableViewer text={payload.result.content} path={path} />

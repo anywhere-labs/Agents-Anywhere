@@ -94,6 +94,7 @@ export const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i
 export const SVG_EXT = /\.svg$/i
 export const PDF_EXT = /\.pdf$/i
 export const MD_EXT = /\.(md|markdown|mdx)$/i
+export const HTML_EXT = /\.html?$/i
 export const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i
 export const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv)$/i
 export const CSV_EXT = /\.(csv|tsv)$/i
@@ -113,6 +114,7 @@ export type PreviewFileKind =
   | "audio"
   | "video"
   | "markdown"
+  | "html"
   | "csv"
   | "json"
   | "code"
@@ -147,6 +149,7 @@ const MIME_BY_EXT: Record<string, string> = {
   md: "text/markdown",
   txt: "text/plain",
   html: "text/html",
+  htm: "text/html",
   xml: "application/xml",
 }
 
@@ -163,6 +166,7 @@ export function classifyPreviewFile(path: string): PreviewFileKind {
   if (AUDIO_EXT.test(path)) return "audio"
   if (VIDEO_EXT.test(path)) return "video"
   if (MD_EXT.test(path)) return "markdown"
+  if (HTML_EXT.test(path)) return "html"
   if (CSV_EXT.test(path)) return "csv"
   if (JSON_EXT.test(path)) return "json"
   if (NON_PREVIEWABLE_BINARY_EXT.test(path)) return "binary"

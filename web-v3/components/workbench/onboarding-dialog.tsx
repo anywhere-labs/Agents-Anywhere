@@ -585,25 +585,24 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                   sideContent={
                     <div className="onboarding-panel-card">
                       {signedIn && activeAccount ? (
-                        <div className="space-y-4">
-                          <div className="flex items-center gap-3">
-                            <UserAvatar user={activeAccount.user} className="size-10 text-sm" />
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <UserAvatar user={activeAccount.user} className="size-10 shrink-0 text-sm" />
                             <div className="min-w-0">
                               <div className="truncate text-base font-medium text-foreground">
                                 {activeAccount.user.display_name || activeAccount.user.email}
                               </div>
-                              <div className="truncate text-sm text-muted-foreground">
-                                {activeAccount.user.email}
-                              </div>
+                              {activeAccount.user.email && (
+                                <div className="truncate text-sm text-muted-foreground">
+                                  {activeAccount.user.email}
+                                </div>
+                              )}
                             </div>
                           </div>
-                          <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-3.5 py-2.5 text-sm">
-                            <span className="truncate text-muted-foreground">{activeAccount.serverUrl}</span>
-                            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-success">
-                              <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-                              {t("onboarding.step2Connected")}
-                            </span>
-                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-1 text-xs font-medium text-success">
+                            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                            {t("onboarding.step2Connected")}
+                          </span>
                         </div>
                       ) : (
                         <div className="space-y-4">

@@ -146,7 +146,8 @@ export function resolveStaticFile(root: string, pathname: string): StaticHit | n
 
 // Note: `'unsafe-eval'` is required on the trusted `app://aa/` origin because `meshcall@0.5.0`'s
 // `Ajv2020` compiles JSON Schema validators (`new Function(...)`) for wire frames and generated RPC clients.
-// Untrusted agent artifacts remain isolated inside the separate sandboxed `aa-render.html` iframe without `'unsafe-eval'`.
+// `frame-src 'self' app: blob:` enables inline `application/pdf` Blob iframes in FilePreview & DrivePreview,
+// while untrusted `.html` previews run inside `sandbox` `srcdoc` iframes without `allow-same-origin` (opaque `null` origin).
 export const APP_CSP = [
   "default-src 'self' app:",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' app:",
@@ -156,6 +157,7 @@ export const APP_CSP = [
   "font-src 'self' app: data:",
   "connect-src 'self' app: ws: wss: https: http:",
   "worker-src 'self' app: blob:",
+  "frame-src 'self' app: blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",

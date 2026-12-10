@@ -137,6 +137,7 @@ export const IPC = {
   filesShowInFolder: "aa:files:show-in-folder",
   filesListOpenWithApps: "aa:files:list-open-with-apps",
   filesOpenWith: "aa:files:open-with",
+  filesOpenTempPreview: "aa:files:open-temp-preview",
 
   // Native desktop notifications & Dock / taskbar unread badge
   notificationsShow: "aa:notifications:show",
@@ -550,6 +551,7 @@ export interface DesktopBridge {
     showInFolder(filePath: string): Promise<DesktopFileActionResult>;
     listOpenWithApps(filePath: string): Promise<DesktopOpenWithApp[]>;
     openWith(filePath: string, appPath?: string | null): Promise<DesktopFileActionResult>;
+    openTempPreview(name: string, data: Uint8Array): Promise<DesktopFileActionResult>;
   };
   readonly notifications: {
     show(payload: DesktopNotificationPayload): Promise<boolean>;

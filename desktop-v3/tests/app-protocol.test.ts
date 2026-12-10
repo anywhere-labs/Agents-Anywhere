@@ -84,6 +84,9 @@ test("serveStatic sets security headers, immutable cache for _next/static, and f
   assert.equal(page.headers.get("content-security-policy"), APP_CSP);
   // Regression guard: meshcall's Ajv2020 schema compiler requires 'unsafe-eval' on trusted app://aa/
   assert.match(APP_CSP, /'unsafe-eval'/);
+  // Regression guard: inline PDF Blob iframes require `frame-src` allowing `blob:` while object-src remains 'none'.
+  assert.match(APP_CSP, /frame-src 'self' app: blob:/);
+  assert.match(APP_CSP, /object-src 'none'/);
   assert.equal(await page.text(), "<h1>Static Device Claim</h1>");
 
   // Empty dir (before web-v3 exists) serves diagnostic fallback HTML on `/`.

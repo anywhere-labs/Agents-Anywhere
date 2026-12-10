@@ -82,9 +82,11 @@ import {
 } from "./cli-installer.js";
 import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import {
+  cleanupTempPreviewDir,
   listLocalOpenWithApps,
   openLocalPath,
   openLocalPathWithApp,
+  openTempPreviewBytes,
   showLocalPathInFolder,
   type LocalFileHostDeps,
 } from "./file-open.js";
@@ -1311,6 +1313,9 @@ function installIpc(): void {
   handleIpc(IPC.filesOpenWith, (rawPath, rawAppPath): Promise<DesktopFileActionResult> =>
     openLocalPathWithApp(rawPath, rawAppPath, localFileHostDeps()),
   );
+  handleIpc(IPC.filesOpenTempPreview, (rawName, rawData): Promise<DesktopFileActionResult> =>
+    openTempPreviewBytes(rawName, rawData, { shellOpenPath: (target) => shell.openPath(target) }),
+  );
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
@@ -1626,6 +1631,7 @@ if (!app.requestSingleInstanceLock()) {
       updates?.dispose();
     }
     sideBrowser?.disposeAll();
+    cleanupTempPreviewDir();
     flushBoundsSave(mainWindow);
     if (supervisorStopped || !supervisor) return;
     event.preventDefault();

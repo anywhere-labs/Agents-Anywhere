@@ -137,6 +137,7 @@ const IPC = {
   filesShowInFolder: "aa:files:show-in-folder",
   filesListOpenWithApps: "aa:files:list-open-with-apps",
   filesOpenWith: "aa:files:open-with",
+  filesOpenTempPreview: "aa:files:open-temp-preview",
 
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
@@ -279,6 +280,8 @@ const bridge: DesktopBridge = {
     listOpenWithApps: (filePath: string) => invoke<DesktopOpenWithApp[]>(IPC.filesListOpenWithApps, filePath),
     openWith: (filePath: string, appPath?: string | null) =>
       invoke<DesktopFileActionResult>(IPC.filesOpenWith, filePath, appPath ?? null),
+    openTempPreview: (name: string, data: Uint8Array) =>
+      invoke<DesktopFileActionResult>(IPC.filesOpenTempPreview, name, data),
   }),
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
