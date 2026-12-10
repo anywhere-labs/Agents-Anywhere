@@ -19,7 +19,8 @@
 - **OS Keychain & Deep Link**：
   - `SecureStore`（[secure-store.ts](src/main/secure-store.ts)）：`0600` 原子密文存储，Linux 下显式拒绝 `basic_text` 明文回退。
   - Deep Link（[deep-link.ts](src/main/deep-link.ts)）：支持 `dev.agentsanywhere.desktop.v3://` 路由（含 `/oauth/tokens/callback`、`/auth/oidc/callback`、`/claim`、`/orches`、`/devices/...`、`/sessions/...`）。
-  - 本机安装登记（[machine-state.ts](src/main/machine-state.ts)）：启动时以 `contracts/local-machine/2.0` 文件事务将安装信息写入 `<OS user home>/.agents-anywhere/connector-runtime.json`（保留现有 `connectorIds`、`runtime`、`onboarding` 等字段），供 DSH 插件识别桌面端安装与运行状态。
+  - 本机安装登记（[machine-state.ts](src/main/machine-state.ts)）：启动时同步写入 v3 专属发现文件 `~/.agents-anywhere/desktop-v3.json`（含 `version`、`appId`、`scheme`、`silentLaunchArgs: ["--hidden"]` 与 `dataDir`，见 [desktop-install.md](../contracts/aa-v3/desktop-install.md)）及兼容记录 `~/.agents-anywhere/connector-runtime.json`（开发模式不会覆盖已安装的打包版记录），供 DSH 插件识别安装状态并静默拉起桌面端。
+  - 退出确认（[quit-flow.ts](src/main/quit-flow.ts)）：托盘、菜单或 `Cmd+Q` 退出前弹窗提醒本机将离线并提示可直接关闭窗口留在托盘；系统关机/注销、更新重启与冲突弹窗「退出」自动跳过确认。
 - **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
 
 ## 构建、校验与运行

@@ -461,6 +461,47 @@ test("ConnectorSupervisor attached mode: attaches to external compatible Connect
   assert.equal(aliveStatus.pid, ext.ready.pid);
 });
 
+test("ConnectorSupervisor attached mode: seamlessly takes over as managed when external Connector yields/exits", { timeout: 60_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-dsk-attached-takeover-");
+  const ext = await spawnExternalConnector(t, dataDir);
+  const conflicts: DesktopConflictInfo[] = [];
+
+  const supervisor = new ConnectorSupervisor({
+    entry: CONNECTOR_CLI,
+    execPath: process.execPath,
+    dataDir,
+    env: () => ({ ...process.env }),
+    autoRestart: true,
+    onConflict: (c) => conflicts.push(c),
+  });
+  await using _stopSupervisor = { [Symbol.asyncDispose]: () => supervisor.stopForQuit() };
+
+  const initial = await supervisor.start();
+  assert.equal(initial.ownership, "attached");
+  assert.equal(initial.status?.pid, ext.ready.pid);
+
+  // External Connector yields gracefully (e.g. DSH plugin stopping its embedded Connector for Desktop).
+  ext.proc.kill("SIGTERM");
+  await new Promise<void>((resolve) => {
+    if (ext.proc.exitCode !== null || ext.proc.signalCode !== null) {
+      resolve();
+      return;
+    }
+    ext.proc.once("exit", () => resolve());
+  });
+
+  const takenOver = await waitFor(() => {
+    const st = supervisor.getState();
+    return st.ownership === "managed" && st.localConnection ? st : null;
+  }, "automatic takeover from attached to managed", 20_000);
+
+  assert.equal(conflicts.length, 0, "graceful external exit must not trigger a conflict prompt");
+  assert.equal(takenOver.ownership, "managed");
+  assert.ok(takenOver.status?.pid && takenOver.status.pid !== ext.ready.pid);
+  assert.ok(takenOver.localConnection);
+  assert.match(takenOver.localConnection.credential, /^mtun_/);
+});
+
 // ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 test("ConnectorSupervisor incompatible version conflict -> user-confirmed resolveConflict('replace') takes over", { timeout: 60_000 }, async (t) => {
