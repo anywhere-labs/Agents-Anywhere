@@ -21,6 +21,8 @@ export interface TimelineState {
   loadingOlder: boolean
   epoch: number
   floorSeq?: number
+  /** Message IDs already present in the first snapshot when entering this session (skip first-screen fade-in). */
+  initialMessageIds?: ReadonlySet<string>
 }
 
 export const EMPTY_TIMELINE: TimelineState = {
@@ -116,6 +118,7 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
         requests: rememberRequests(sameSession ? s.requests : {}, e.control),
         loadingOlder: false,
         epoch: s.epoch + 1,
+        initialMessageIds: sameSession ? s.initialMessageIds : new Set(messages.map((m) => m.id)),
       }
     }
     case "message":

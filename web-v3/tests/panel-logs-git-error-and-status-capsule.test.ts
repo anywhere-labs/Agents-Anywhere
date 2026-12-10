@@ -9,11 +9,27 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 describe("Panel command logs, Git failure disclosure, and floating status capsule", () => {
   it("keeps document and log SlotCard subscriptions strictly on-demand until expanded", () => {
     const src = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
-    expect(src).toContain("enabled: Boolean(watchSlotFn) && (isChecklist || open)")
+    expect(src).toContain("enabled: active && Boolean(watchSlotFn) && (isChecklist || open)")
+    expect(src).toContain("preserveWhileDisabled: true")
     // Collapsed log rows render from slot summary (ScrollTextIcon unless slot.status === 'running')
     expect(src).toContain('if (slot.kind === "log")')
     expect(src).toContain('slot.status === "running"')
     expect(src).toContain("setRetryNonce")
+  })
+
+  it("prevents side-panel tab-bar horizontal shift and new-tab remount jitter across tab switches", () => {
+    const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    const orchesPanelSrc = readFileSync(path.join(root, "components/orches/orches-side-panel.tsx"), "utf8")
+    const virtualSrc = readFileSync(path.join(root, "components/conversation/virtual.tsx"), "utf8")
+    // Keep the 5px tab divider mounted and toggle color only so switching tabs never shifts neighbors by 5px.
+    expect(sidePanelSrc).toContain('divider ? "bg-border" : "bg-transparent"')
+    expect(orchesPanelSrc).toContain('divider ? "bg-border" : "bg-transparent"')
+    // Keep PanelNewTab / ChangesTab / SubagentPanelView mounted while hidden so git status, slots, and scroll stay stable.
+    expect(sidePanelSrc).toContain("<PanelNewTab {...newTabPageProps} currentTabId={tab.id} active={active} />")
+    expect(sidePanelSrc).toContain("active={active}")
+    expect(sidePanelSrc).not.toContain("if (!active) return null")
+    // Virtual list observer ignores synthetic 0x0 rootBounds fired while a mounted tab is hidden via display: none.
+    expect(virtualSrc).toContain("e.rootBounds.width === 0 && e.rootBounds.height === 0")
   })
 
   it("checks gitStatus.is_repo before gitDiff and renders collapsible Git failure details", () => {

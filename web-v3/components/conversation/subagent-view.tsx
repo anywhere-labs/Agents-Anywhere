@@ -55,6 +55,7 @@ export function SubagentPanelView({
   messages,
   threadEnv,
   detail = "normal",
+  active = true,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -66,6 +67,8 @@ export function SubagentPanelView({
   threadEnv?: ThreadEnv
   /** Mirrors the main conversation's step-detail preference (`minimal` | `compact` | `normal` | `verbose`). */
   detail?: DetailMode
+  /** Whether this tab is currently visible; hidden mounted tabs pause watchSlot while keeping their snapshot. */
+  active?: boolean
   className?: string
 }) {
   const { t, locale } = useI18n()
@@ -98,12 +101,14 @@ export function SubagentPanelView({
   const [retryNonce, setRetryNonce] = useState(0)
   const { snapshot, loaded, error, reconnecting, reconnectAttempt } = useSlotWatch({
     slotId: subagentId,
-    enabled: Boolean(watchSlotFn),
+    enabled: active && Boolean(watchSlotFn),
+    preserveWhileDisabled: true,
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
     resetKey: `${device?.id ?? ""}:${sessionId}:${retryNonce}`,
   })
   const subagentCapsuleItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!active) return []
     if (reconnecting) {
       return [
         {
@@ -139,7 +144,7 @@ export function SubagentPanelView({
       ]
     }
     return []
-  }, [error, reconnectAttempt, reconnecting, subagentId, t])
+  }, [active, error, reconnectAttempt, reconnecting, subagentId, t])
 
   const hasStatusScope = useStatusCapsuleNotice(`panel-subagent-${subagentId}`, subagentCapsuleItems, 65)
   const timelineSnap = snapshot?.kind === "timeline" ? snapshot : null

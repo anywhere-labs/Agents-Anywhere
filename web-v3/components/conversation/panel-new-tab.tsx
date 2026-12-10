@@ -57,6 +57,28 @@ import type { DiffFile } from "@/lib/workbench/unified-diff"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
+interface GitOverview {
+  branch: string | null
+  clean: boolean
+  staged: string[]
+  modified: string[]
+  untracked: string[]
+  conflicted: string[]
+}
+
+const MAX_NEW_TAB_CACHE_ENTRIES = 32
+const gitOverviewCache = new Map<string, GitOverview>()
+const panelSlotsCache = new Map<string, SlotSummary[]>()
+
+function writeBoundedCache<V>(cache: Map<string, V>, key: string, value: V) {
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, value)
+  if (cache.size > MAX_NEW_TAB_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+}
+
 export function PanelNewTab({
   tunnelManager,
   device,
@@ -68,6 +90,7 @@ export function PanelNewTab({
   tabs,
   activeTabId,
   currentTabId,
+  active = true,
   onActivateTab,
   onCloseTab,
   onOpen,
@@ -89,6 +112,8 @@ export function PanelNewTab({
   activeTabId: string | null
   /** This new-tab page's own tab, left out of the list. */
   currentTabId: string | null
+  /** Whether this tab is currently visible; hidden mounted tabs pause live RPC streams while keeping layout cached. */
+  active?: boolean
   onActivateTab: (id: string) => void
   onCloseTab: (id: string) => void
   onOpen: (kind: "files" | "diff" | "terminal" | "browser") => void
@@ -202,37 +227,44 @@ export function PanelNewTab({
 
   const recent: RecentFile[] = useMemo(
     () => (device ? readRecentFiles(device.id, sessionId) : []),
-    [device, sessionId]
+    // Re-read synchronously when switching back to this mounted tab so newly opened files appear on frame 0.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [active, device, sessionId]
   )
-  const [git, setGit] = useState<{
-    branch: string | null
-    clean: boolean
-    staged: string[]
-    modified: string[]
-    untracked: string[]
-    conflicted: string[]
-  } | null>(null)
+  const gitKey = device && cwd ? `${device.id}|${cwd}` : null
+  const [gitState, setGitState] = useState<{ key: string; data: GitOverview } | null>(() => {
+    const cached = gitKey ? gitOverviewCache.get(gitKey) : undefined
+    return gitKey && cached ? { key: gitKey, data: cached } : null
+  })
+  const git = gitKey ? (gitState?.key === gitKey ? gitState.data : (gitOverviewCache.get(gitKey) ?? null)) : null
   useEffect(() => {
-    if (!tunnelManager || !device || device.presence !== "online" || !cwd) return
+    if (!active || !gitKey || !tunnelManager || !device || device.presence !== "online" || !cwd) return
     let alive = true
     void tunnelManager
       .gitStatus(device, cwd)
       .then((res) => {
-        if (!alive || !res.is_repo) return
-        setGit({
+        if (!alive) return
+        if (!res.is_repo) {
+          gitOverviewCache.delete(gitKey)
+          setGitState((prev) => (prev?.key === gitKey ? null : prev))
+          return
+        }
+        const next: GitOverview = {
           branch: res.branch,
           clean: res.clean,
           staged: res.staged ?? [],
           modified: res.modified ?? [],
           untracked: res.untracked ?? [],
           conflicted: res.conflicted ?? [],
-        })
+        }
+        writeBoundedCache(gitOverviewCache, gitKey, next)
+        setGitState({ key: gitKey, data: next })
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [cwd, device, tunnelManager])
+  }, [active, cwd, device, gitKey, tunnelManager])
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const getScrollRoot = useCallback(() => scrollRef.current, [])
@@ -742,6 +774,7 @@ export function PanelNewTab({
         sessionId={sessionId}
         messages={messages}
         control={control}
+        active={active}
         onOpenSubagent={onOpenSubagent}
       />
       </div>
@@ -782,6 +815,7 @@ function SessionOverview({
   sessionId,
   messages,
   control,
+  active,
   onOpenSubagent,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -789,11 +823,13 @@ function SessionOverview({
   sessionId: string
   messages: Message[]
   control: Control | null
+  active: boolean
   onOpenSubagent?: (subagentId: string, title?: string) => void
 }) {
   const { t } = useI18n()
   const [reloadNonce, setReloadNonce] = useState(0)
   const slotsOnline = device?.presence === "online"
+  const cachedSlotsKey = device && sessionId ? `${device.id}|${sessionId}` : null
   const slotsKey = tunnelManager && device && slotsOnline && sessionId ? `${device.id}|${sessionId}` : null
   const [panelSlotsState, setPanelSlotsState] = useState<{
     key: string
@@ -801,16 +837,25 @@ function SessionOverview({
     error: string | null
     reconnecting: boolean
     attempt: number
-  }>({ key: "", slots: [], error: null, reconnecting: false, attempt: 0 })
+  }>(() => {
+    const cached = cachedSlotsKey ? panelSlotsCache.get(cachedSlotsKey) : undefined
+    return {
+      key: cached && cachedSlotsKey ? cachedSlotsKey : "",
+      slots: cached ?? [],
+      error: null,
+      reconnecting: false,
+      attempt: 0,
+    }
+  })
   const [reconnectedFlash, setReconnectedFlash] = useState(false)
   const hadSlotErrorRef = useRef(false)
 
   // Non-inline slots (`document`, `checklist`, `log`) are omitted from the main conversation stream
-  // and subscribed live here ONLY while the side panel overview is mounted, with automatic backoff reconnect.
+  // and subscribed live here ONLY while this side-panel overview tab is active, with automatic backoff reconnect.
   useEffect(() => {
-    if (!slotsKey || !tunnelManager || !device) return
+    if (!active || !slotsKey || !tunnelManager || !device) return
     const abort = new AbortController()
-    let current: SlotSummary[] = []
+    let current: SlotSummary[] = panelSlotsCache.get(slotsKey) ?? []
     let attempt = 0
     let recoveredTimer: number | null = null
 
@@ -824,6 +869,7 @@ function SessionOverview({
               attempt = 0
             }
             current = applySlotsWatchEvent(current, ev)
+            writeBoundedCache(panelSlotsCache, slotsKey, current)
             setPanelSlotsState({ key: slotsKey, slots: current, error: null, reconnecting: false, attempt: 0 })
             if (hadSlotErrorRef.current) {
               hadSlotErrorRef.current = false
@@ -882,7 +928,7 @@ function SessionOverview({
       abort.abort()
       if (recoveredTimer !== null) window.clearTimeout(recoveredTimer)
     }
-  }, [device, reloadNonce, sessionId, slotsKey, tunnelManager])
+  }, [active, device, reloadNonce, sessionId, slotsKey, tunnelManager])
 
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -892,21 +938,23 @@ function SessionOverview({
     return null
   }, [messages])
 
-  const activePanelState = slotsKey && panelSlotsState.key === slotsKey ? panelSlotsState : null
+  const activePanelState = cachedSlotsKey && panelSlotsState.key === cachedSlotsKey ? panelSlotsState : null
+  const cachedSlots = cachedSlotsKey ? panelSlotsCache.get(cachedSlotsKey) : undefined
   const slots = useMemo(() => {
     const base = control?.slots ?? []
-    const extra = activePanelState?.slots ?? []
+    const extra = activePanelState?.slots ?? cachedSlots ?? []
     if (extra.length === 0) return base
     const byId = new Map<string, SlotSummary>()
     for (const s of base) byId.set(s.id, s)
     for (const s of extra) byId.set(s.id, s)
     return [...byId.values()]
-  }, [activePanelState?.slots, control?.slots])
+  }, [activePanelState?.slots, cachedSlots, control?.slots])
   const slotsError = activePanelState?.error ?? null
   const slotsReconnecting = Boolean(activePanelState?.reconnecting)
   const slotsAttempt = activePanelState?.attempt ?? 0
 
   const slotStatusItems = useMemo<StatusCapsuleItem[]>(() => {
+    if (!active) return []
     if (slotsReconnecting) {
       return [
         {
@@ -952,7 +1000,7 @@ function SessionOverview({
       ]
     }
     return []
-  }, [reconnectedFlash, slotsAttempt, slotsError, slotsReconnecting, t])
+  }, [active, reconnectedFlash, slotsAttempt, slotsError, slotsReconnecting, t])
 
   useStatusCapsuleNotice("panel-slots", slotStatusItems, 70)
 
@@ -1049,8 +1097,8 @@ function SessionOverview({
           />
         </section>
       )}
-      <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
-      <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.tasks")} slots={checklists} tunnelManager={tunnelManager} device={device} sessionId={sessionId} active={active} />
+      <SlotGroup title={t("panel.artifacts")} slots={documents} tunnelManager={tunnelManager} device={device} sessionId={sessionId} active={active} />
       {background.length > 0 && (
         <section className="space-y-1.5">
           <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.background")}</p>
@@ -1089,7 +1137,7 @@ function SessionOverview({
           />
         </section>
       )}
-      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} />
+      <SlotGroup title={t("panel.taskLogs")} slots={logs} tunnelManager={tunnelManager} device={device} sessionId={sessionId} active={active} />
     </>
   )
 }
@@ -1099,11 +1147,13 @@ function SlotCard({
   device,
   sessionId,
   slot,
+  active,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   sessionId: string
   slot: SlotSummary
+  active: boolean
 }) {
   const { t } = useI18n()
   // Documents and logs open strictly on demand: a session may hold dozens of artifacts and command logs, so
@@ -1128,7 +1178,8 @@ function SlotCard({
   )
   const { snapshot: snap, loaded, error: slotError } = useSlotWatch({
     slotId: slot.id,
-    enabled: Boolean(watchSlotFn) && (isChecklist || open),
+    enabled: active && Boolean(watchSlotFn) && (isChecklist || open),
+    preserveWhileDisabled: true,
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
     resetKey: `${device?.id ?? ""}:${sessionId}:${retryNonce}`,
@@ -1285,12 +1336,14 @@ function SlotGroup({
   tunnelManager,
   device,
   sessionId,
+  active,
 }: {
   title: string
   slots: SlotSummary[]
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   sessionId: string
+  active: boolean
 }) {
   if (slots.length === 0) return null
   const isChecklist = slots[0]?.kind === "checklist"
@@ -1312,7 +1365,7 @@ function SlotGroup({
           isItemPinned={(slot) => slot.status === "running"}
           renderChunk={(chunk) =>
             chunk.map((slot) => (
-              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} active={active} />
             ))
           }
         />
@@ -1329,7 +1382,7 @@ function SlotGroup({
           isItemPinned={(slot) => slot.status === "running"}
           renderChunk={(chunk) =>
             chunk.map((slot) => (
-              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} />
+              <SlotCard key={slot.id} tunnelManager={tunnelManager} device={device} sessionId={sessionId} slot={slot} active={active} />
             ))
           }
         />

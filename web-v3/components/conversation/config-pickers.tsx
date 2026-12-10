@@ -17,7 +17,7 @@ import {
   RefreshCwIcon,
   ShieldAlertIcon,
   ShieldIcon,
-  SparklesIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -118,14 +118,14 @@ export interface ChipLayoutResult {
 }
 
 /**
- * Decides whether the model chip and/or permission mode chip should collapse cleanly to a single circular icon button
+ * Decides whether the permission mode chip and/or model chip should collapse cleanly to a single circular icon button
  * instead of truncating half-way with an ellipsis.
  *
  * Priority:
  *  1. Both full if both fit completely.
- *  2. Collapse permission mode to its semantic shield/lock/eye/plan icon first if the full model label fits.
- *  3. Otherwise collapse model to an icon if the full permission label fits.
- *  4. Collapse both to circular icons when space is tightest so right-side Stop/Send buttons never overflow.
+ *  2. Always collapse permission mode to its semantic shield/lock/eye/plan icon first so the model menu stays visible.
+ *  3. Never collapse the model chip while leaving the permission label expanded: if the full model label still cannot
+ *     fit alongside the permission icon, collapse both to circular icons so right-side Stop/Send buttons never overflow.
  */
 export function resolveChipLayout({
   availableWidth,
@@ -139,7 +139,6 @@ export function resolveChipLayout({
     return { compactModel: false, compactMode: false }
   }
   const mFull = hasModel ? modelFullWidth : 0
-  const mIcon = hasModel ? Math.min(iconWidth, mFull || iconWidth) : 0
   const pFull = hasMode ? modeFullWidth : 0
   const pIcon = hasMode ? Math.min(iconWidth, pFull || iconWidth) : 0
 
@@ -148,9 +147,6 @@ export function resolveChipLayout({
   }
   if (hasMode && mFull + pIcon <= availableWidth) {
     return { compactModel: false, compactMode: true }
-  }
-  if (hasModel && mIcon + pFull <= availableWidth) {
-    return { compactModel: true, compactMode: false }
   }
   return { compactModel: hasModel, compactMode: hasMode }
 }
@@ -1147,7 +1143,7 @@ export function ConfigPickers({
         }
       >
         {compact ? (
-          <SparklesIcon className="size-4" />
+          <SlidersHorizontalIcon className="size-4" />
         ) : (
           <>
             <span className="whitespace-nowrap">{name}</span>

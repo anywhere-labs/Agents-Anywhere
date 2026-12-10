@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url"
 import { beforeEach, describe, expect, it } from "vitest"
 
 import {
-  ONBOARDING_AGENTS,
   ONBOARDING_STEPS,
   ONBOARDING_STORAGE_KEY,
   hasSeenOnboarding,
@@ -47,11 +46,21 @@ describe("v2-style onboarding flow", () => {
 
   it("defines welcome, device identity (name + color), agent setup, account sign-in, and complete steps with full i18n", () => {
     expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual(["welcome", "identity", "device", "account", "complete"])
-    expect(ONBOARDING_AGENTS.length).toBeGreaterThanOrEqual(4)
     for (const step of ONBOARDING_STEPS) {
       expect(messages.en[step.labelKey]).toBeTruthy()
       expect(messages["zh-CN"][step.labelKey]).toBeTruthy()
     }
+  })
+
+  it("matches sidebar wordmark placement/size and omits welcome agent list, step-1 preview, and connected text pill", () => {
+    const onboardingSrc = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
+    expect(onboardingSrc).toContain("desktop-mac-sidebar-header")
+    expect(onboardingSrc).not.toContain("desktop-mac-standalone-header")
+    expect(onboardingSrc).toContain('<BrandWordmark size="sm"')
+    expect(onboardingSrc).not.toContain("agent-list")
+    expect(onboardingSrc).not.toContain("onboarding.identityPreviewLabel")
+    expect(onboardingSrc).not.toContain("onboarding.step2Connected")
+    expect(onboardingSrc).toContain('data-slot="onboarding-signed-in-check"')
   })
 
   it("prefills onboarding device naming from real OS name (never 'This Computer') and persists it on save", () => {

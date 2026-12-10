@@ -79,7 +79,13 @@ function observerFor(root: Element | null, level: PressureLevel) {
     const m = `${Math.round(NEAR[level] * 100)}%`
     const io = new IntersectionObserver(
       (entries) => {
-        for (const e of entries) watchers.get(e.target)?.(e.isIntersecting, e.boundingClientRect.height)
+        for (const e of entries) {
+          // Ignore synthetic non-intersecting callbacks fired while the scroll root itself is hidden (`display: none`).
+          if (!e.isIntersecting && e.rootBounds && e.rootBounds.width === 0 && e.rootBounds.height === 0) {
+            continue
+          }
+          watchers.get(e.target)?.(e.isIntersecting, e.boundingClientRect.height)
+        }
       },
       { root, rootMargin: `${m} 0px ${m} 0px` },
     )
