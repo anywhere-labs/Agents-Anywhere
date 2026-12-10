@@ -2825,6 +2825,25 @@
         "title": "DeleteAssistantTokensResponse",
         "type": "object"
       },
+      "DeleteWebPushSubscriptionResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "DeleteWebPushSubscriptionResponse",
+        "type": "object"
+      },
       "DeviceAuthClaimRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4741,6 +4760,57 @@
         "title": "PutAssistantTokensRequest",
         "type": "object"
       },
+      "PutWebPushSubscriptionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "subscription": {
+            "$ref": "#/components/schemas/WebPushSubscriptionPayload"
+          }
+        },
+        "required": [
+          "client_id",
+          "subscription"
+        ],
+        "title": "PutWebPushSubscriptionRequest",
+        "type": "object"
+      },
+      "PutWebPushSubscriptionResponse": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "PutWebPushSubscriptionResponse",
+        "type": "object"
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -5536,6 +5606,73 @@
           "next_path"
         ],
         "title": "VerifyPreviewAuthCodeResponse",
+        "type": "object"
+      },
+      "WebPushSubscriptionKeys": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "Auth",
+            "type": "string"
+          },
+          "p256dh": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "P256Dh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "p256dh",
+          "auth"
+        ],
+        "title": "WebPushSubscriptionKeys",
+        "type": "object"
+      },
+      "WebPushSubscriptionPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "maxLength": 1500,
+            "minLength": 8,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/WebPushSubscriptionKeys"
+          }
+        },
+        "required": [
+          "endpoint",
+          "keys"
+        ],
+        "title": "WebPushSubscriptionPayload",
+        "type": "object"
+      },
+      "WebPushVapidKeyResponse": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "WebPushVapidKeyResponse",
         "type": "object"
       }
     }
@@ -11218,6 +11355,147 @@
         "summary": "Create Preview Auth Code",
         "tags": [
           "previews"
+        ]
+      }
+    },
+    "/push/subscription": {
+      "delete": {
+        "description": "Remove a browser / PWA Web Push subscription for this client.",
+        "operationId": "delete_web_push_subscription_push_subscription_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteWebPushSubscriptionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Web Push Subscription",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or update a browser / PWA Web Push subscription for this client.",
+        "operationId": "put_web_push_subscription_push_subscription_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutWebPushSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutWebPushSubscriptionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Web Push Subscription",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/vapid-public-key": {
+      "get": {
+        "description": "Return the server's Web Push VAPID public key (unpadded base64url) when configured.",
+        "operationId": "get_vapid_public_key_push_vapid_public_key_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebPushVapidKeyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Vapid Public Key",
+        "tags": [
+          "push"
         ]
       }
     },

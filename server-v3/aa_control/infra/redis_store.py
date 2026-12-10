@@ -37,6 +37,7 @@ PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
 PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
+PUSH_DEDUP_PREFIX = "aa:v3:push:dedup:"
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
@@ -1098,6 +1099,18 @@ class RedisControlStore:
             "delayed": int(await self._redis.zcard(PUSH_DELAYED_KEY)),
             "dead": int(await self._redis.llen(PUSH_DEAD_KEY)),
         }
+
+    async def claim_push_dedup(self, dedup_key: str, *, ttl_seconds: int) -> bool:
+        """Atomically claim a short-window push deduplication key; returns False on duplicate."""
+        if ttl_seconds <= 0:
+            return True
+        claimed = await self._redis.set(
+            f"{PUSH_DEDUP_PREFIX}{dedup_key}",
+            "1",
+            nx=True,
+            ex=ttl_seconds,
+        )
+        return bool(claimed)
 
     # ------------------------------------------------------------------
     # Multi-instance assistant cross-device Pub/Sub & distributed locks

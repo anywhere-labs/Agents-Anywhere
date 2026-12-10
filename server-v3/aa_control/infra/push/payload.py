@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
@@ -139,6 +140,32 @@ def build_fcm_message(notice: PushNotice, *, token: str) -> dict[str, Any]:
             "android": android,
         }
     }
+
+
+def _web_push_url(notice: PushNotice) -> str:
+    device_segment = quote(notice.device_id, safe="")
+    if not notice.encrypted_device and notice.session_id is not None:
+        session_segment = quote(notice.session_id, safe="")
+        return f"/sessions/{device_segment}/{session_segment}"
+    return f"/devices/{device_segment}"
+
+
+def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
+    """Build the JSON payload delivered to the Web/PWA Service Worker."""
+    payload: dict[str, Any] = {
+        "v": PUSH_PAYLOAD_VERSION,
+        "title": notice.title,
+        "event_type": notice.event_type,
+        "device_id": notice.device_id,
+        "encrypted": notice.encrypted_device,
+        "tag": notice.collapse_key or f"aa-{notice.event_type}-{_short_hash(notice.thread_id)}",
+        "url": _web_push_url(notice),
+    }
+    if notice.body is not None:
+        payload["body"] = notice.body
+    if notice.session_id is not None:
+        payload["session_id"] = notice.session_id
+    return payload
 
 
 def _fcm_data_value(value: Any) -> str:

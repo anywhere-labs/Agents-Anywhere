@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import hashlib
 import secrets
 
-from aa_control.core.errors import ForbiddenError, NotFoundError
-from aa_control.core.models import PushNotificationAck, PushNotificationRequest
+from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
+from aa_control.core.models import (
+    PushNotificationAck,
+    PushNotificationRequest,
+    PutWebPushSubscriptionRequest,
+)
 from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
+    validate_web_push_subscription,
 )
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.repositories import ControlRepository
@@ -15,7 +21,7 @@ from aa_control.infra.redis_store import RedisControlStore
 
 
 class PushService:
-    """Enqueues push notifications into Redis retry queue.
+    """Enqueues push notifications into Redis retry queue and manages Web Push subscriptions.
 
     Hard privacy invariant: encrypted devices NEVER include conversation titles,
     message bodies, or session IDs in push payloads — only a content-free alert.
@@ -26,9 +32,66 @@ class PushService:
         *,
         repo: ControlRepository,
         redis_store: RedisControlStore,
+        vapid_public_key: str | None = None,
+        dedup_window_seconds: int = 5,
     ) -> None:
         self._repo = repo
         self._redis = redis_store
+        self._vapid_public_key = vapid_public_key
+        self._dedup_window_seconds = max(0, dedup_window_seconds)
+
+    @property
+    def vapid_public_key(self) -> str | None:
+        return self._vapid_public_key
+
+    async def register_web_push_subscription(
+        self,
+        *,
+        user_id: str,
+        req: PutWebPushSubscriptionRequest,
+    ) -> str:
+        cleaned_client_id = req.client_id.strip()
+        if not cleaned_client_id:
+            raise ValidationError("client_id must be non-empty")
+        try:
+            validated = validate_web_push_subscription(
+                endpoint=req.subscription.endpoint,
+                p256dh=req.subscription.keys.p256dh,
+                auth=req.subscription.keys.auth,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="invalid_web_push_subscription") from None
+
+        existing = await self._repo.get_client(cleaned_client_id)
+        if existing is not None and existing.user_id != user_id:
+            raise ForbiddenError("client_id belongs to another account")
+
+        await self._repo.upsert_client(
+            client_id=cleaned_client_id,
+            user_id=user_id,
+            platform="web",
+            label=(req.label or "").strip(),
+            push_token=validated.to_storage_json(),
+            update_push_token=True,
+        )
+        return cleaned_client_id
+
+    async def unregister_web_push_subscription(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+    ) -> bool:
+        cleaned_client_id = client_id.strip()
+        if not cleaned_client_id:
+            raise ValidationError("client_id must be non-empty")
+        existing = await self._repo.get_client(cleaned_client_id)
+        if existing is not None and existing.user_id != user_id:
+            raise ForbiddenError("client_id belongs to another account")
+        return await self._repo.clear_client_push_token_for_user(
+            user_id=user_id,
+            client_id=cleaned_client_id,
+        )
 
     async def notify_from_device(
         self,
@@ -57,6 +120,20 @@ class PushService:
             body = (req.body or "").strip() or None
             session_id = req.session_id
             content_stripped = False
+
+        if self._dedup_window_seconds > 0:
+            dedup_parts = (
+                f"{device.user_id}:{device.id}:{req.event_type}"
+                if is_encrypted
+                else f"{device.user_id}:{device.id}:{req.event_type}:{session_id or ''}:{title}:{body or ''}"
+            )
+            dedup_key = hashlib.sha256(dedup_parts.encode("utf-8")).hexdigest()[:24]
+            claimed = await self._redis.claim_push_dedup(
+                dedup_key,
+                ttl_seconds=self._dedup_window_seconds,
+            )
+            if not claimed:
+                return PushNotificationAck(queued=0, content_stripped=content_stripped)
 
         clients = await self._repo.list_push_clients_for_user(device.user_id)
         queued = 0

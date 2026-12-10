@@ -353,8 +353,45 @@ class RegisterClientPushRequest(BaseModel):
 
     client_id: str = Field(min_length=1, max_length=128)
     platform: ClientPlatform
-    push_token: str | None = Field(default=None, max_length=512)
+    push_token: str | None = Field(default=None, max_length=2048)
     label: str | None = Field(default=None, max_length=128)
+
+
+class WebPushVapidKeyResponse(BaseModel):
+    enabled: bool
+    public_key: str | None = None
+
+
+class WebPushSubscriptionKeys(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    p256dh: str = Field(min_length=16, max_length=256)
+    auth: str = Field(min_length=8, max_length=128)
+
+
+class WebPushSubscriptionPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str = Field(min_length=8, max_length=1500)
+    keys: WebPushSubscriptionKeys
+
+
+class PutWebPushSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    label: str | None = Field(default=None, max_length=128)
+    subscription: WebPushSubscriptionPayload
+
+
+class PutWebPushSubscriptionResponse(BaseModel):
+    ok: Literal[True] = True
+    client_id: str
+
+
+class DeleteWebPushSubscriptionResponse(BaseModel):
+    ok: Literal[True] = True
+    removed: bool
 
 
 class EmptyRequest(BaseModel):

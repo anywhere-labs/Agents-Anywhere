@@ -22,6 +22,7 @@ from aa_control.api import drive as drive_api
 from aa_control.api import health as health_api
 from aa_control.api import mcp as mcp_api
 from aa_control.api import previews as previews_api
+from aa_control.api import push as push_api
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
 from aa_control.core.utc import utc_now_iso
@@ -161,7 +162,15 @@ def create_app(
     )
     tunnel_service = TunnelService(settings=cfg, repo=repo, redis_store=redis_store, router_pool=pool)
     fanout_service = FanoutService(settings=cfg, repo=repo, redis_store=redis_store, router_pool=pool)
-    push_service = PushService(repo=repo, redis_store=redis_store)
+    vapid_public_key = (
+        provider.web_push_public_key if isinstance(provider, PlatformPushProvider) else None
+    )
+    push_service = PushService(
+        repo=repo,
+        redis_store=redis_store,
+        vapid_public_key=vapid_public_key,
+        dedup_window_seconds=cfg.push_dedup_window_seconds,
+    )
     mcp_service = McpService(
         settings=cfg,
         repo=repo,
@@ -365,5 +374,6 @@ def create_app(
     app.include_router(drive_api.router)
     app.include_router(assistant_api.router)
     app.include_router(mcp_api.router)
+    app.include_router(push_api.router)
     app.include_router(admin_api.router)
     return app

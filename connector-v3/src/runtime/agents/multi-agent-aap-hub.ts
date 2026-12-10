@@ -308,6 +308,17 @@ export interface AgentRuntimeInfo {
   session_count: number;
 }
 
+export type SessionPushEventType = "approval" | "activity" | "error";
+
+export interface SessionNotificationEvent {
+  eventType: SessionPushEventType;
+  sessionId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  activeWatchers: number;
+}
+
 export interface MultiAgentAapHubOptions {
   stateDb: StateDb;
   cacheDb: CacheDb;
@@ -321,6 +332,8 @@ export interface MultiAgentAapHubOptions {
   env?: NodeJS.ProcessEnv;
   /** Who is calling (for sidecar attribution and "does this wake the agents"). Default: the caller ALS. */
   resolveCaller?: () => CallerIdentity | undefined;
+  /** Invoked on live session transitions (approval waiting, turn completion, runtime error). */
+  onSessionNotification?: (event: SessionNotificationEvent) => void;
   now?: () => number;
   /** Default 10 minutes. */
   refreshIntervalMs?: number;
@@ -382,6 +395,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly resolveCaller: () => CallerIdentity | undefined;
+  private readonly onSessionNotification: ((event: SessionNotificationEvent) => void) | undefined;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
   private readonly refreshDebounceMs: number;
@@ -400,6 +414,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastSummaryViewJson = new Map<string, string>();
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
+  private readonly recentlyInterrupted = new Map<string, number>();
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -422,6 +437,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.probeBinary = options.probeBinary;
     this.env = options.env;
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
+    this.onSessionNotification = options.onSessionNotification;
     this.now = options.now ?? Date.now;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 10 * 60_000;
     this.refreshDebounceMs = options.refreshDebounceMs ?? 2000;
@@ -882,6 +898,24 @@ export class MultiAgentAapHub implements AapHandler {
     return n;
   }
 
+  /** Lightweight in-memory summary for Presence reports; never wakes sleeping agents. */
+  getPresenceSummary(): { runtimes: string[]; active_sessions: number; pending_approvals: number } {
+    const runtimes = this.enabledAgentIds();
+    let activeSessions = 0;
+    let pendingApprovals = 0;
+    for (const rt of this.runtimes.values()) {
+      for (const s of rt.childSessions.values()) {
+        if (s.status === "running" || s.status === "waiting_interaction") activeSessions++;
+        if (s.status === "waiting_interaction") pendingApprovals++;
+      }
+    }
+    return {
+      runtimes,
+      active_sessions: activeSessions,
+      pending_approvals: pendingApprovals,
+    };
+  }
+
   /** Sleep the agents when idle long enough. Returns whether it did. Called by the timer; tests call it directly. */
   idleTick(): boolean {
     if (this.sleeping || this.disposed) return false;
@@ -996,26 +1030,61 @@ export class MultiAgentAapHub implements AapHandler {
       const visible = ev.sessions.filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)));
       const next = new Map(visible.map((s) => [s.id, s] as const));
       for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
-      for (const s of visible) this.applyChildSession(rt, s);
+      for (const s of visible) this.applyChildSession(rt, s, { fromSnapshot: true });
     } else if (ev.type === "session_upsert") {
       if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
-      this.applyChildSession(rt, ev.session);
+      this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
       rt.childSessions.delete(ev.session_id);
       this.removeSessionLocal(rt.id, ev.session_id);
     }
   }
 
-  private applyChildSession(rt: AgentRuntime, s: Session): void {
+  private emitSessionNotification(rt: AgentRuntime, s: Session, eventType: SessionPushEventType): void {
+    if (!this.onSessionNotification) return;
+    const composite = this.composite(rt.id, s.id);
+    const agentName = rt.lastDescriptor?.title?.trim() || this.agentName(rt.id);
+    const title = s.title?.trim() || agentName;
+    const activeWatchers = this.sessionWatchers.get(composite) ?? 0;
+    try {
+      this.onSessionNotification({
+        eventType,
+        sessionId: composite,
+        agentId: rt.id,
+        agentName,
+        title,
+        activeWatchers,
+      });
+    } catch {
+      // notification hooks must never disrupt the session hub
+    }
+  }
+
+  private applyChildSession(rt: AgentRuntime, s: Session, opts?: { fromSnapshot?: boolean }): void {
     const before = rt.childSessions.get(s.id);
     rt.childSessions.set(s.id, s);
+    const composite = this.composite(rt.id, s.id);
     const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
     const isActive = s.status === "running" || s.status === "waiting_interaction";
     this.persistChildSession(rt.id, s);
     if (wasActive && !isActive) {
-      const composite = this.composite(rt.id, s.id);
       if ((this.sessionWatchers.get(composite) ?? 0) === 0) this.stateDb.updateSessionMeta(composite, { unread: true });
       this.scheduleTurnEndRefresh(rt);
+    }
+    if (!opts?.fromSnapshot) {
+      if (s.status === "waiting_interaction" && before?.status !== "waiting_interaction") {
+        this.emitSessionNotification(rt, s, "approval");
+      } else if (s.status === "error" && before?.status !== "error") {
+        this.emitSessionNotification(rt, s, "error");
+      } else if (wasActive && s.status === "idle") {
+        const interruptedAt = this.recentlyInterrupted.get(composite);
+        if (interruptedAt !== undefined) {
+          this.recentlyInterrupted.delete(composite);
+        }
+        if (interruptedAt === undefined || this.now() - interruptedAt >= 10_000) {
+          this.emitSessionNotification(rt, s, "activity");
+        }
+      }
     }
     this.broadcastSession(rt.id, s);
   }
@@ -2375,6 +2444,7 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<SendResult> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
+      this.recentlyInterrupted.delete(params.session_id);
       const sentNow = new Date(this.now()).toISOString();
       const result = await handler.send({ ...params, session_id: childId }, ctx);
       this.ensureMeta(rt, params.session_id, childId);
@@ -2421,6 +2491,7 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   async interrupt(params: { session_id: ID; slot_id?: ID }, ctx: CallOptions): Promise<{ ok: true }> {
+    this.recentlyInterrupted.set(params.session_id, this.now());
     return this.scoped(params.session_id, (handler, childId) => handler.interrupt({ ...params, session_id: childId }, ctx));
   }
 
