@@ -2,7 +2,7 @@
 
 // Inspects an agent's context (`aap.v1.Agents/inspect_context`) ahead of the first message on `/new`,
 // so its selections (model, mode, thinking) and slash commands can be chosen before creating the session.
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import type { SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError, isDeadlineExceeded, isMethodNotFound } from "@/lib/errors/rpc-error"
@@ -18,37 +18,102 @@ export type PrepareState =
   | { status: "unsupported" }
   | { status: "failed"; reason: string; message: string; signIn: SignInNeeded | null }
 
-type Keyed = PrepareState & { key: string }
+export type KeyedPrepareResult = PrepareState & {
+  baseKey: string
+  draftKey: string
+  baselineConfig?: ConfigOption[]
+}
+
+/**
+ * Merges a freshly prepared context into the keyed hook state.
+ * Keeps `baselineConfig` from the first ready response for a `baseKey` so subsequent
+ * `draft_selections` refreshes do not erase what the user changed from the initial defaults.
+ */
+export function mergePreparedSuccess(
+  prev: KeyedPrepareResult | null,
+  baseKey: string,
+  draftKey: string,
+  prepared: PreparedAgent
+): KeyedPrepareResult {
+  return {
+    baseKey,
+    draftKey,
+    status: "ready",
+    prepared,
+    baselineConfig:
+      prev && prev.baseKey === baseKey && prev.baselineConfig
+        ? prev.baselineConfig
+        : prepared.config,
+  }
+}
+
+/**
+ * Merges a prepare error into the keyed hook state.
+ * If this `baseKey` is already `ready` (i.e. a background `draft_selections` refresh failed transiently),
+ * retain the previous ready state instead of kicking the composer out into a failed screen.
+ */
+export function mergePreparedFailure(
+  prev: KeyedPrepareResult | null,
+  next: KeyedPrepareResult
+): KeyedPrepareResult {
+  return prev && prev.baseKey === next.baseKey && prev.status === "ready" ? prev : next
+}
+
+/** Deterministic key for `draft_selections` so effect re-runs only when the actual values change. */
+export function serializeDraftSelections(
+  draftSelections?: Record<string, SelectionValue> | null
+): string {
+  if (!draftSelections) return ""
+  const entries = Object.entries(draftSelections).filter(([, value]) => value !== undefined)
+  if (entries.length === 0) return ""
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify(entries)
+}
 
 export function usePreparedAgent({
   tunnelManager,
   device,
   agent,
   cwd,
+  draftSelections,
   enabled,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> | null
   agent: string | null
   cwd: string | null
+  draftSelections?: Record<string, SelectionValue> | null
   enabled: boolean
-}): { state: PrepareState; retry: () => void } {
-  // A retry is a new key, so the page shows "starting" again until it answers.
+}): { state: PrepareState; baselineConfig: ConfigOption[] | null; retry: () => void } {
+  // A retry is a new baseKey, so the page shows "starting" again until it answers.
+  // Changing only `draftSelections` refreshes in the background without flashing back to "starting",
+  // letting dependent options (such as model-specific thinking/effort levels) recompute cleanly.
   const [attempt, setAttempt] = useState(0)
-  const key = enabled && tunnelManager && device && agent ? `${device.id}|${agent}|${cwd ?? ""}#${attempt}` : null
-  const [result, setResult] = useState<Keyed | null>(null)
+  const baseKey =
+    enabled && tunnelManager && device && agent ? `${device.id}|${agent}|${cwd ?? ""}#${attempt}` : null
+  const draftKey = serializeDraftSelections(draftSelections)
+  const stableDraft = useMemo<Record<string, SelectionValue> | undefined>(() => {
+    if (!draftKey) return undefined
+    const entries = JSON.parse(draftKey) as [string, SelectionValue][]
+    return Object.fromEntries(entries)
+  }, [draftKey])
+  const [result, setResult] = useState<KeyedPrepareResult | null>(null)
 
   useEffect(() => {
-    if (!key || !tunnelManager || !device || !agent) return
+    if (!baseKey || !tunnelManager || !device || !agent) return
     let cancelled = false
     let timer: number | undefined
     let deadlineRetries = 0
     const MAX_DEADLINE_RETRIES = 25
     const run = async () => {
       try {
-        const prepared = await tunnelManager.prepareSession(device, { agent, ...(cwd ? { cwd } : {}) })
+        const prepared = await tunnelManager.prepareSession(device, {
+          agent,
+          ...(cwd ? { cwd } : {}),
+          ...(stableDraft ? { draft_selections: stableDraft } : {}),
+        })
         if (cancelled) return
-        setResult({ key, status: "ready", prepared })
+        setResult((prev) => mergePreparedSuccess(prev, baseKey, draftKey, prepared))
       } catch (err) {
         if (cancelled) return
         // Still starting (a first download): ask again with bounded backoff, joining the start in progress.
@@ -60,16 +125,19 @@ export function usePreparedAgent({
         }
         const info = inspectRpcError(err)
         if (isMethodNotFound(err) || info.aapCode === "unsupported_capability") {
-          setResult({ key, status: "unsupported" })
+          setResult((prev) => mergePreparedFailure(prev, { baseKey, draftKey, status: "unsupported" }))
           return
         }
-        setResult({
-          key,
-          status: "failed",
-          reason: info.reason ?? info.aapCode ?? info.code ?? "error",
-          message: info.message,
-          signIn: signInNeeded(err),
-        })
+        setResult((prev) =>
+          mergePreparedFailure(prev, {
+            baseKey,
+            draftKey,
+            status: "failed",
+            reason: info.reason ?? info.aapCode ?? info.code ?? "error",
+            message: info.message,
+            signIn: signInNeeded(err),
+          })
+        )
       }
     }
     void run()
@@ -77,10 +145,13 @@ export function usePreparedAgent({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [agent, cwd, device, key, tunnelManager])
+  }, [agent, baseKey, cwd, device, draftKey, stableDraft, tunnelManager])
 
-  const state: PrepareState = !key ? { status: "idle" } : result?.key === key ? result : { status: "starting" }
-  return { state, retry: () => setAttempt((n) => n + 1) }
+  const matching = baseKey && result?.baseKey === baseKey ? result : null
+  const state: PrepareState = !baseKey ? { status: "idle" } : matching ? matching : { status: "starting" }
+  const baselineConfig =
+    matching?.status === "ready" ? (matching.baselineConfig ?? matching.prepared.config) : null
+  return { state, baselineConfig, retry: () => setAttempt((n) => n + 1) }
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -126,23 +197,25 @@ export function withPicks(
   })
 }
 
-/** What create should change: the picks that differ from what the prepared agent already has. */
+/** What create should change: picks that differ from baseline, appeared dynamically, or were explicitly picked. */
 export function changedPicks(
   config: ConfigOption[],
-  shown: ConfigOption[]
+  shown: ConfigOption[],
+  explicitPicks?: Record<string, SelectionValue>
 ): Record<string, SelectionValue> {
   const out: Record<string, SelectionValue> = {}
   for (const o of shown) {
     const was = config.find((x) => x.id === o.id)
-    if (!was) continue
+    const explicit =
+      explicitPicks !== undefined && Object.prototype.hasOwnProperty.call(explicitPicks, o.id)
     if (o.kind === "multi") {
-      const prev = was.values ?? (was.current ? [was.current] : [])
+      const prev = was ? (was.values ?? (was.current ? [was.current] : [])) : null
       const next = o.values ?? (o.current ? [o.current] : [])
-      if (!arraysEqual(prev, next)) out[o.id] = next
+      if (explicit || !prev || !arraysEqual(prev, next)) out[o.id] = next
     } else if (o.kind === "toggle") {
-      if (was.current !== o.current) out[o.id] = o.current === "true"
-    } else if (was.current !== o.current) {
-      out[o.id] = o.current
+      if (explicit || !was || was.current !== o.current) out[o.id] = o.current === "true"
+    } else if (explicit || !was || was.current !== o.current) {
+      if (o.current) out[o.id] = o.current
     }
   }
   return out

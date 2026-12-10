@@ -221,18 +221,20 @@ function NewConversationInner() {
   const ready = Boolean(online && agent && tunnelManager && tunnelDevice)
 
   // The agent, started as soon as it and the directory are chosen; its options, with the picks made here. The device
-  // reports them as its newest conversation with this agent was created, so nothing is remembered here.
-  const { state: prep, retry: retryPrepare } = usePreparedAgent({
-    tunnelManager,
-    device: tunnelDevice,
-    agent,
-    cwd,
-    enabled: ready && !info.error,
-  })
+  // reports them as its newest conversation with this agent was created, and recomputes dependent selections (such as
+  // model-specific thinking/effort levels) whenever the user picks a different model or option.
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
   const [picked, setPicked] = useState<{ key: string | null; values: Record<string, SelectionValue> }>({ key: null, values: {} })
   const ownPicks = useMemo(() => (picked.key === agentKey ? picked.values : {}), [agentKey, picked])
+  const { state: prep, baselineConfig, retry: retryPrepare } = usePreparedAgent({
+    tunnelManager,
+    device: tunnelDevice,
+    agent,
+    cwd,
+    draftSelections: ownPicks,
+    enabled: ready && !info.error,
+  })
   const shownConfig = useMemo(
     () => (prep.status === "ready" ? withPicks(prep.prepared.config, ownPicks) : []),
     [ownPicks, prep]
@@ -257,7 +259,7 @@ function NewConversationInner() {
     try {
       const prepared = prep.status === "ready" ? prep.prepared : null
       const config: Record<string, SelectionValue> = prepared
-        ? changedPicks(prepared.config, withPicks(prepared.config, ownPicks))
+        ? changedPicks(baselineConfig ?? prepared.config, withPicks(prepared.config, ownPicks), ownPicks)
         : { ...ownPicks }
       const title = titleFromMessage(fallbackText)
       const needsUpload = drafts.items.some((d) => !d.ref)
