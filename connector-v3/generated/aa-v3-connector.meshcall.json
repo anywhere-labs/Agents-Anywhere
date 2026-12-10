@@ -6752,6 +6752,16 @@
                   "items": {
                     "$ref": "#/$defs/CcSwitchProviderInfo"
                   }
+                },
+                "capabilities": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProviderAppCapabilities"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -6777,11 +6787,33 @@
                         "null"
                       ]
                     },
+                    "api_format": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "anthropic-messages",
+                            "openai-completions",
+                            "openai-responses",
+                            "google-generative-ai"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "model": {
                       "type": [
                         "string",
                         "null"
                       ]
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "has_key": {
                       "type": "boolean"
@@ -6809,6 +6841,48 @@
                     "current",
                     "website"
                   ]
+                },
+                "ProviderAppCapabilities": {
+                  "type": "object",
+                  "properties": {
+                    "supported_formats": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "anthropic-messages",
+                          "openai-completions",
+                          "openai-responses",
+                          "google-generative-ai"
+                        ]
+                      }
+                    },
+                    "default_format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "supports_multi_model": {
+                      "type": "boolean"
+                    },
+                    "requires_model": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_compatible": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "supported_formats",
+                    "default_format",
+                    "supports_multi_model",
+                    "requires_model",
+                    "cc_switch_compatible"
+                  ]
                 }
               }
             }
@@ -6819,7 +6893,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+          "description": "List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -6903,7 +6977,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+          "description": "Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -6944,6 +7018,21 @@
                 },
                 "model": {
                   "type": "string"
+                },
+                "api_format": {
+                  "type": "string",
+                  "enum": [
+                    "anthropic-messages",
+                    "openai-completions",
+                    "openai-responses",
+                    "google-generative-ai"
+                  ]
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               },
               "required": [
@@ -6959,7 +7048,9 @@
             "name",
             "base_url",
             "api_key",
-            "model"
+            "model",
+            "api_format",
+            "models"
           ],
           "response": {
             "module": "typescript",
@@ -6979,11 +7070,33 @@
                     "null"
                   ]
                 },
+                "api_format": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "model": {
                   "type": [
                     "string",
                     "null"
                   ]
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "has_key": {
                   "type": "boolean"
@@ -7019,7 +7132,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
+          "description": "Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
           "annotations": {
             "idempotent": false,
             "read_only": false,

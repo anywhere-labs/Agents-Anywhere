@@ -2054,13 +2054,16 @@ export class DeviceTunnelManager {
           id: p.id,
           name: p.name,
           ...(p.base_url ? { base_url: p.base_url } : {}),
+          ...(p.api_format ? { api_format: p.api_format } : {}),
           ...(p.model ? { model: p.model } : {}),
+          ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
           has_key: p.has_key,
           official: p.official,
           current: p.current,
           ...(p.website ? { website: p.website } : {}),
         })),
         ...(res.selected_provider_id ? { selected: res.selected_provider_id } : {}),
+        ...(res.capabilities !== undefined ? { capabilities: res.capabilities } : {}),
       }
     })
   }
@@ -2076,13 +2079,17 @@ export class DeviceTunnelManager {
         input.name,
         input.base_url,
         input.api_key,
-        input.model
+        input.model,
+        input.api_format,
+        input.models
       )
       return {
         id: p.id,
         name: p.name,
         ...(p.base_url ? { base_url: p.base_url } : {}),
+        ...(p.api_format ? { api_format: p.api_format } : {}),
         ...(p.model ? { model: p.model } : {}),
+        ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
         has_key: p.has_key,
         official: p.official,
         current: p.current,

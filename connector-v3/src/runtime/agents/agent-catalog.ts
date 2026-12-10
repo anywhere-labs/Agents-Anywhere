@@ -631,6 +631,8 @@ export interface ResolveAgentLaunchOptions {
   installed?: boolean;
   platform?: AgentPlatform;
   env?: NodeJS.ProcessEnv;
+  /** Optional launch env injected by an env-backed active model provider (e.g. Copilot / Qwen / Goose). */
+  providerEnv?: Record<string, string>;
 }
 
 const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
@@ -836,7 +838,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         env[catalogAgent.programEnv] = effectiveProgram;
       }
     }
-    env = { ...(catalogAgent.env ?? {}), ...env };
+    env = { ...(catalogAgent.env ?? {}), ...(options.providerEnv ?? {}), ...env };
     if (config?.env) env = { ...env, ...config.env };
     if (catalogAgent.adapter === "@openma/pi-acp" && !config?.command) {
       const platform = options.platform ?? platformOf();

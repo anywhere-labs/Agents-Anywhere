@@ -27,7 +27,17 @@ import {
   type ReadAgentAuthStatusOptions,
   type RunAgentSignOutOptions,
 } from "../runtime/agents/agent-auth.js";
-import { CcSwitchError, ccSwitchAppOf, type CcSwitchApp, type CcSwitchStore } from "../runtime/agents/cc-switch.js";
+import {
+  CcSwitchError,
+  PROVIDER_API_FORMATS,
+  ccSwitchAppOf,
+  providerCapabilitiesForApp,
+  type CcSwitchApp,
+  type CcSwitchProvider,
+  type CcSwitchStore,
+  type ProviderApiFormat,
+  type ProviderAppCapabilities,
+} from "../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 
@@ -200,12 +210,27 @@ export const SignOutResultSchema = z
   })
   .meta({ id: "SignOutResult" });
 
+export const ProviderApiFormatSchema = z.enum(PROVIDER_API_FORMATS);
+
+export const ProviderAppCapabilitiesSchema = z
+  .object({
+    supported_formats: z.array(ProviderApiFormatSchema),
+    default_format: ProviderApiFormatSchema,
+    supports_multi_model: z.boolean(),
+    requires_model: z.boolean(),
+    /** True when CC Switch Desktop natively recognizes this agent's `app_type` in `~/.cc-switch/cc-switch.db`. */
+    cc_switch_compatible: z.boolean(),
+  })
+  .meta({ id: "ProviderAppCapabilities" });
+
 export const CcSwitchProviderInfoSchema = z
   .object({
     id: z.string(),
     name: z.string(),
     base_url: z.string().nullable(),
+    api_format: ProviderApiFormatSchema.nullable().optional(),
     model: z.string().nullable(),
+    models: z.array(z.string()).optional(),
     /** The key itself never leaves the device. */
     has_key: z.boolean(),
     official: z.boolean(),
@@ -217,12 +242,13 @@ export const CcSwitchProviderInfoSchema = z
 export const ListProvidersResponseSchema = z
   .object({
     agent_id: z.string(),
-    /** The agent can use CC Switch providers (Claude Code, Codex). */
+    /** The agent supports model provider management and single-active switching. */
     supported: z.boolean(),
-    /** CC Switch keeps providers on this device. */
+    /** Provider database (`~/.cc-switch/cc-switch.db`) exists on this device. */
     available: z.boolean(),
     selected_provider_id: z.string().nullable(),
     providers: z.array(CcSwitchProviderInfoSchema),
+    capabilities: ProviderAppCapabilitiesSchema.nullable().optional(),
   })
   .meta({ id: "ListProvidersResponse" });
 
@@ -1174,23 +1200,16 @@ export class AgentsService {
     }
   }
 
-  // ── CC Switch providers ────────────────────────────────────────────────────────────────────────────────────────
+  // ── Model providers (CC Switch compatible store + native config sync) ─────────────────────────────────────────
 
-  private providerInfo(p: {
-    id: string;
-    name: string;
-    baseUrl?: string | undefined;
-    model?: string | undefined;
-    hasKey: boolean;
-    official: boolean;
-    current: boolean;
-    website?: string | undefined;
-  }) {
+  private providerInfo(p: CcSwitchProvider) {
     return {
       id: p.id,
       name: p.name,
       base_url: p.baseUrl ?? null,
+      api_format: p.apiFormat ?? null,
       model: p.model ?? null,
+      models: p.models ?? [],
       has_key: p.hasKey,
       official: p.official,
       current: p.current,
@@ -1198,16 +1217,26 @@ export class AgentsService {
     };
   }
 
+  private providerCapabilitiesInfo(caps: ProviderAppCapabilities) {
+    return {
+      supported_formats: [...caps.supportedFormats],
+      default_format: caps.defaultFormat,
+      supports_multi_model: caps.supportsMultiModel,
+      requires_model: caps.requiresModel,
+      cc_switch_compatible: caps.ccSwitchCompatible,
+    };
+  }
+
   private requireProviderApp(agentId: string) {
     this.requireKnown(agentId);
     const app = ccSwitchAppOf(agentId);
-    if (!app) throw invalid(`${agentId} cannot use CC Switch providers`, "provider_unsupported");
+    if (!app) throw invalid(`${agentId} does not support model provider management`, "provider_unsupported");
     return app;
   }
 
   @query({
     description:
-      "List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.",
+      "List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.",
     input: { agent_id: z.string().min(1) },
     output: ListProvidersResponseSchema,
   })
@@ -1215,7 +1244,16 @@ export class AgentsService {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     const app = ccSwitchAppOf(agent_id);
-    if (!app) return { agent_id, supported: false, available: false, selected_provider_id: null, providers: [] };
+    if (!app) {
+      return {
+        agent_id,
+        supported: false,
+        available: false,
+        selected_provider_id: null,
+        providers: [],
+        capabilities: null,
+      };
+    }
     try {
       const listed = this.ccSwitch.list(app);
       const selected = listed.providers.find((p) => p.current)?.id ?? null;
@@ -1225,6 +1263,7 @@ export class AgentsService {
         available: listed.available,
         selected_provider_id: selected,
         providers: listed.providers.map((p) => this.providerInfo(p)),
+        capabilities: this.providerCapabilitiesInfo(providerCapabilitiesForApp(app)),
       };
     } catch (err) {
       throw toMeshError(err);
@@ -1233,7 +1272,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.",
+      "Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -1263,6 +1302,7 @@ export class AgentsService {
         }
       }
       this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.cacheDb.invalidateAgentCaps(agent_id);
       const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
         restartIfRunning: restart_if_running === true,
         force: true,
@@ -1280,7 +1320,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
+      "Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
     input: {
       agent_id: z.string().min(1),
       provider_id: z.string().min(1).optional(),
@@ -1288,6 +1328,8 @@ export class AgentsService {
       base_url: z.string().min(1),
       api_key: z.string().min(1).optional(),
       model: z.string().optional(),
+      api_format: ProviderApiFormatSchema.optional(),
+      models: z.array(z.string()).optional(),
     },
     output: CcSwitchProviderInfoSchema,
   })
@@ -1298,6 +1340,8 @@ export class AgentsService {
     base_url: string,
     api_key: string | undefined,
     model: string | undefined,
+    api_format: ProviderApiFormat | undefined,
+    models: string[] | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -1305,12 +1349,21 @@ export class AgentsService {
     try {
       const saved = this.ccSwitch.save(
         app,
-        { name, baseUrl: base_url, ...(api_key !== undefined ? { apiKey: api_key } : {}), ...(model !== undefined ? { model } : {}) },
+        {
+          name,
+          baseUrl: base_url,
+          ...(api_key !== undefined ? { apiKey: api_key } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(api_format !== undefined ? { apiFormat: api_format } : {}),
+          ...(models !== undefined ? { models } : {}),
+        },
         provider_id,
       );
       if (provider_id && saved.current) {
         this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        this.cacheDb.invalidateAgentCaps(agent_id);
         await this.hub.onAgentSettingsChanged(agent_id, { force: true });
+        this.hub.notifyAgentChanged(agent_id);
       }
       return this.providerInfo(saved);
     } catch (err) {

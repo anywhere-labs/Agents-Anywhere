@@ -447,8 +447,8 @@ export interface AgentEntry {
   website?: string
   install?: AgentInstall
   /**
-   * Agents CC Switch keeps model providers for (Claude Code, Codex, Antigravity): whether it does on the device, and
-   * the provider the agent answers through there (its name absent when it is gone).
+   * Agents with managed model providers (11 built-in agents): whether provider switching is supported
+   * on the device, and the currently selected provider if any.
    */
   cc_switch?: { available: boolean; provider?: { id: string; name?: string } }
   /** Its subscription's usage can be read (`subscription_usage`). */
@@ -475,27 +475,57 @@ export interface AgentEntry {
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
 
-/** A model provider kept by CC Switch on a device. Its key never leaves the device. */
+export type ProviderApiFormat =
+  | "anthropic-messages"
+  | "openai-completions"
+  | "openai-responses"
+  | "google-generative-ai"
+
+export interface ProviderCapabilities {
+  supported_formats: ProviderApiFormat[]
+  default_format: ProviderApiFormat
+  supports_multi_model: boolean
+  requires_model: boolean
+  /** True when CC Switch Desktop natively recognizes this agent's `app_type` in `~/.cc-switch/cc-switch.db`. */
+  cc_switch_compatible: boolean
+}
+
+/**
+ * Canonical provider shape shared across local agent providers and account-level synced providers.
+ */
+export interface CanonicalProviderSpec {
+  name: string
+  base_url: string
+  api_format: ProviderApiFormat
+  model?: string
+  models?: string[]
+}
+
+/** A model provider kept on a device (CC Switch compatible store). Its key never leaves the device. */
 export interface ModelProvider {
   id: string
   name: string
   /** Absent for the agent's own sign-in (CC Switch's official providers), which cannot be chosen. */
   base_url?: string
+  api_format?: ProviderApiFormat
   model?: string
+  models?: string[]
   has_key: boolean
   official: boolean
-  /** CC Switch has it in use: the agent's own configuration (and the agent in a terminal) answers through it. */
+  /** Active on this device: the agent's own native configuration (or launch env) uses it. */
   current: boolean
   website?: string
 }
 
 export interface ProviderList {
   app: string
-  /** CC Switch keeps providers on the device. */
+  /** Provider database exists on the device. */
   available: boolean
   providers: ModelProvider[]
   /** The provider the agent answers through on the device; absent: its own configuration. */
   selected?: string
+  /** Per-agent provider capabilities reported by the device (`null`/`undefined` on older connectors). */
+  capabilities?: ProviderCapabilities | null
 }
 
 export interface ProviderInput {
@@ -506,8 +536,12 @@ export interface ProviderInput {
   base_url: string
   /** Required for a new one; absent: the saved key stays. */
   api_key?: string
-  /** Empty: removed. */
+  /** Wire protocol format; connector defaults to the agent's default format when omitted on create. */
+  api_format?: ProviderApiFormat
+  /** Empty: removed (when not required by the agent). */
   model?: string
+  /** Optional full list of models for multi-model agents. */
+  models?: string[]
 }
 
 export interface SubscriptionUsage {

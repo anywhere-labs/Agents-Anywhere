@@ -448,7 +448,9 @@ function AgentSettingsBody({
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(entry?.cc_switch || entry?.usage ? [{ id: "models" as const, label: t("agent.models"), Icon: SparklesIcon }] : []),
+    ...(entry?.cc_switch || entry?.usage
+      ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: SparklesIcon }]
+      : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
