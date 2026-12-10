@@ -14,10 +14,16 @@ import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
+import {
+  applyPwaWcoToDocument,
+  computePwaWcoMetrics,
+  getWindowControlsOverlay,
+  syncPwaThemeColorMeta,
+} from "@/lib/platform/pwa-wco"
 
 export function DesktopHostSync() {
   const router = useRouter()
-  const { theme } = useTheme()
+  const { theme, resolvedTheme } = useTheme()
   const { locale, t } = useI18n()
 
   // Tag desktop platform immediately so frameless drag regions & macOS traffic-light padding apply cleanly.
@@ -29,6 +35,52 @@ export function DesktopHostSync() {
       delete document.documentElement.dataset.desktopPlatform
     }
   }, [])
+
+  // Sync Desktop PWA Window Controls Overlay (WCO) titlebar geometry & drag chrome when not running inside Electron.
+  useEffect(() => {
+    const isElectron = Boolean(getDesktopBridge())
+    const wco = getWindowControlsOverlay()
+    if (isElectron || !wco) {
+      applyPwaWcoToDocument(
+        document,
+        computePwaWcoMetrics({ visible: false, rect: null, viewportWidth: 0, isElectron })
+      )
+      return
+    }
+    let rafId = 0
+    const apply = () => {
+      const rect = wco.visible ? wco.getTitlebarAreaRect() : null
+      const metrics = computePwaWcoMetrics({
+        visible: wco.visible,
+        rect,
+        viewportWidth: window.innerWidth,
+        isElectron: false,
+      })
+      applyPwaWcoToDocument(document, metrics)
+    }
+    const scheduleApply = () => {
+      if (rafId) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0
+        apply()
+      })
+    }
+    apply()
+    wco.addEventListener?.("geometrychange", scheduleApply)
+    window.addEventListener("resize", scheduleApply, { passive: true })
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+      wco.removeEventListener?.("geometrychange", scheduleApply)
+      window.removeEventListener("resize", scheduleApply)
+    }
+  }, [])
+
+  // Keep `<meta name="theme-color">` aligned with the active in-app theme so PWA titlebars/WCO stay matched.
+  useEffect(() => {
+    if (getDesktopBridge()) return
+    if (resolvedTheme !== "dark" && resolvedTheme !== "light") return
+    syncPwaThemeColorMeta(document, resolvedTheme === "dark")
+  }, [resolvedTheme])
 
   // Sync theme and locale changes to Electron main process (`nativeTheme`, native menus, tray, dialogs).
   useEffect(() => {
