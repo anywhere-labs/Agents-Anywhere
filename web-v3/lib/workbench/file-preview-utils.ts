@@ -9,12 +9,17 @@ import { isAbsoluteDevicePath, isWindowsPath } from "@/lib/workbench/tree"
 export const RPC_READ_CHUNK_BYTES = 4 * 1024 * 1024
 /** Initial text read size (and "load more" step size). */
 export const TEXT_PREVIEW_CHUNK_BYTES = 1024 * 1024
-/** Maximum total size read in chunks for inline images and PDFs. */
-export const IMAGE_PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
-/** Maximum total size read in chunks for inline audio and video previews. */
-export const MEDIA_PREVIEW_MAX_BYTES = 25 * 1024 * 1024
-/** Upper bound for browser downloads assembled over the tunnel. */
-export const DOWNLOAD_MAX_BYTES = 256 * 1024 * 1024
+/** Upper bound for direct RPC browser downloads and inline media pulls over MeshCall. */
+export const DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024
+/** Maximum total size read in chunks for inline images and PDFs over RPC. */
+export const IMAGE_PDF_PREVIEW_MAX_BYTES = DOWNLOAD_MAX_BYTES
+/** Maximum total size read in chunks for inline audio and video previews over RPC. */
+export const MEDIA_PREVIEW_MAX_BYTES = DOWNLOAD_MAX_BYTES
+
+/** True when a file exceeds the direct RPC download limit and should route via Cloud Drive instead. */
+export function exceedsDirectDownload(size: number | null | undefined): boolean {
+  return typeof size === "number" && Number.isFinite(size) && size > DOWNLOAD_MAX_BYTES
+}
 
 /** Safety thresholds for Shiki main-thread syntax highlighting. */
 export const PREVIEW_HIGHLIGHT_MAX_LINES = 2000

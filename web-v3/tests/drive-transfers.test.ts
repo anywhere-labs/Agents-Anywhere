@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import { driveFileHref, driveHref, driveTransfersHref } from "@/lib/drive/paths"
-import { isActiveTransferStatus } from "@/lib/drive/transfers-context"
+import {
+  computeDevicePushTimeoutMs,
+  DEVICE_DRIVE_UPLOAD_MAX,
+  isActiveTransferStatus,
+  LEGACY_DEVICE_DRIVE_UPLOAD_MAX,
+} from "@/lib/drive/transfers-context"
 
 describe("drive transfers helpers", () => {
   it("builds transfer tab URLs while preserving folder paths", () => {
@@ -19,5 +24,14 @@ describe("drive transfers helpers", () => {
     expect(isActiveTransferStatus("done")).toBe(false)
     expect(isActiveTransferStatus("failed")).toBe(false)
     expect(isActiveTransferStatus("cancelled")).toBe(false)
+  })
+
+  it("scales direct device push timeouts between 2 min and 30 min and preserves legacy fallback cap", () => {
+    expect(computeDevicePushTimeoutMs(0)).toBe(120_000)
+    expect(computeDevicePushTimeoutMs(10 * 1024 * 1024)).toBe(140_000)
+    expect(computeDevicePushTimeoutMs(500 * 1024 * 1024)).toBe(1_120_000)
+    expect(computeDevicePushTimeoutMs(2 * 1024 * 1024 * 1024)).toBe(1_800_000)
+    expect(LEGACY_DEVICE_DRIVE_UPLOAD_MAX).toBe(256 * 1024 * 1024)
+    expect(DEVICE_DRIVE_UPLOAD_MAX).toBe(LEGACY_DEVICE_DRIVE_UPLOAD_MAX)
   })
 })

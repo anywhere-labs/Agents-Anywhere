@@ -4,8 +4,9 @@
 //   - Browser file uploads (from `/drive` Upload button or drag-and-drop)
 //   - Remote/local device file uploads (from `FileBrowser` / `FilePreview` → Cloud Drive)
 //
-// Device uploads read slices over the device tunnel (`Device/read_file`, 8 MiB per slice, up to 256 MiB)
-// with live progress + cancel support, then upload straight to presigned Cloud Drive storage.
+// Device uploads prefer direct streaming from Connector to Cloud Drive (`Device/fs_stat` + `Device/push_drive_file`)
+// so files up to the account's full Cloud Drive limit (default 2 GiB) bypass browser memory and MeshCall bandwidth.
+// Older Connectors without `push_drive_file` fall back to chunked tunnel reads (4 MiB slices, up to 256 MiB).
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
@@ -13,10 +14,12 @@ import { toast } from "sonner"
 
 import { driveErrorMessage, driveUploadRejection } from "@/components/drive/drive-labels"
 import { useI18n } from "@/components/i18n-provider"
+import { completeDriveUpload, createDriveUpload, deleteDriveFile } from "@/lib/api/control-http"
 import { TransferError } from "@/lib/attachments/transfer"
 import { planDriveUpload } from "@/lib/drive/entries"
-import { DRIVE_ROOT, driveTransfersHref } from "@/lib/drive/paths"
+import { DRIVE_ROOT, driveFileHref, driveTransfersHref } from "@/lib/drive/paths"
 import { uploadBytesToDrive, uploadToDrive } from "@/lib/drive/upload"
+import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, DriveFileView, DriveQuotaView, ReadFileResult } from "@/lib/types/v3"
 import { invalidateDriveQuota, useDriveQuota } from "@/lib/workbench/device-info"
@@ -37,6 +40,8 @@ export interface DriveTransferTask {
   sourceDeviceId?: string
   sourceDeviceName?: string
   sourcePath?: string
+  /** True when the device streams straight to Cloud Drive S3 (`Device/push_drive_file`) without per-byte browser progress. */
+  directStream?: boolean
   fileId?: string
   drivePath?: string
   error?: string
@@ -62,9 +67,19 @@ type TransferJob =
       folder: string
     }
 
-const DEVICE_SLICE_BYTES = 8 * 1024 * 1024
-/** Maximum file size streamed from a device through the browser into Cloud Drive. */
-export const DEVICE_DRIVE_UPLOAD_MAX = 256 * 1024 * 1024
+const LEGACY_DEVICE_SLICE_BYTES = 4 * 1024 * 1024
+/** Fallback cap only used when an older Connector lacks `Device/push_drive_file` direct streaming. */
+export const LEGACY_DEVICE_DRIVE_UPLOAD_MAX = 256 * 1024 * 1024
+/** Backwards-compatible alias for tests/callers inspecting the legacy tunnel-slice cap. */
+export const DEVICE_DRIVE_UPLOAD_MAX = LEGACY_DEVICE_DRIVE_UPLOAD_MAX
+
+const DEVICE_STAT_TIMEOUT_MS = 120_000
+
+/** Bounded RPC deadline for `Device/push_drive_file` (2 min min, +2s/MiB, 30 min max). */
+export function computeDevicePushTimeoutMs(sizeBytes: number): number {
+  const mib = Math.max(0, Math.ceil(sizeBytes / (1024 * 1024)))
+  return Math.max(120_000, Math.min(1_800_000, 120_000 + mib * 2_000))
+}
 
 const MIME_BY_EXT: Record<string, string> = {
   png: "image/png",
@@ -177,9 +192,10 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
     tunnelManager,
     t,
     quota,
+    router,
   })
   useEffect(() => {
-    latestRef.current = { serverUrl, getFreshAccessToken, tunnelManager, t, quota }
+    latestRef.current = { serverUrl, getFreshAccessToken, tunnelManager, t, quota, router }
   })
 
   // Cancel & clear queued tasks if the signed-in account switches or signs out.
@@ -257,64 +273,144 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
                 throw new TransferError("aborted", "Upload cancelled")
               }
             }
-            updateTask(id, { status: "reading", transferred: 0, error: undefined })
-            const parts: Uint8Array[] = []
-            let totalRead = 0
-            let expectedSize = job.size
-            let offset = 0
-            let doneReading = false
 
-            while (!doneReading) {
-              checkAbort()
-              const chunk = await tm.readFile(job.device, job.path, {
-                offsetBytes: offset,
-                maxBytes: DEVICE_SLICE_BYTES,
-              })
-              checkAbort()
-              if (offset === 0) {
-                expectedSize = chunk.size
-                updateTask(id, { size: expectedSize })
-                if (expectedSize <= 0) {
-                  throw new Error(translate("drive.uploadEmpty", { name: job.name }))
+            const runLegacyTunnelUpload = async (): Promise<DriveFileView> => {
+              updateTask(id, { status: "reading", transferred: 0, directStream: false, error: undefined })
+              const parts: Uint8Array[] = []
+              let totalRead = 0
+              let expectedSize = job.size
+              let offset = 0
+              let doneReading = false
+
+              while (!doneReading) {
+                checkAbort()
+                const chunk = await tm.readFile(job.device, job.path, {
+                  offsetBytes: offset,
+                  maxBytes: LEGACY_DEVICE_SLICE_BYTES,
+                })
+                checkAbort()
+                if (offset === 0) {
+                  expectedSize = chunk.size
+                  updateTask(id, { size: expectedSize })
+                  if (expectedSize <= 0) {
+                    throw new Error(translate("drive.uploadEmpty", { name: job.name }))
+                  }
+                  if (expectedSize > LEGACY_DEVICE_DRIVE_UPLOAD_MAX) {
+                    throw new Error(
+                      translate("drive.uploadTooLarge", {
+                        name: job.name,
+                        limit: formatSize(LEGACY_DEVICE_DRIVE_UPLOAD_MAX),
+                      })
+                    )
+                  }
+                  const livePlan = planDriveUpload(expectedSize, latestQuota, 0)
+                  if (!livePlan.ok) {
+                    throw new Error(driveUploadRejection(livePlan, job.name, translate))
+                  }
                 }
-                if (expectedSize > DEVICE_DRIVE_UPLOAD_MAX) {
-                  throw new Error(
-                    translate("drive.uploadTooLarge", {
-                      name: job.name,
-                      limit: formatSize(DEVICE_DRIVE_UPLOAD_MAX),
-                    })
-                  )
-                }
-                const livePlan = planDriveUpload(expectedSize, latestQuota, 0)
-                if (!livePlan.ok) {
-                  throw new Error(driveUploadRejection(livePlan, job.name, translate))
+                const bytes = resultBytes(chunk)
+                parts.push(bytes)
+                totalRead += bytes.byteLength
+                offset += chunk.bytes_read
+                updateTask(id, {
+                  size: Math.max(expectedSize, totalRead),
+                  transferred: Math.min(Math.max(expectedSize, totalRead), totalRead),
+                })
+                if (chunk.eof || chunk.bytes_read === 0 || offset >= chunk.size) {
+                  doneReading = true
                 }
               }
-              const bytes = resultBytes(chunk)
-              parts.push(bytes)
-              totalRead += bytes.byteLength
-              offset += chunk.bytes_read
-              updateTask(id, {
-                size: Math.max(expectedSize, totalRead),
-                transferred: Math.min(Math.max(expectedSize, totalRead), totalRead),
+
+              checkAbort()
+              const payload = concatBytes(parts, totalRead)
+              updateTask(id, { status: "uploading", size: payload.byteLength, transferred: 0, directStream: false })
+              return await uploadBytesToDrive(payload, {
+                serverUrl: url,
+                getToken,
+                folder: job.folder,
+                filename: job.name,
+                mimeType: guessMime(job.name),
+                signal: controller.signal,
+                onProgress: (sent) => updateTask(id, { transferred: sent }),
               })
-              if (chunk.eof || chunk.bytes_read === 0 || offset >= chunk.size) {
-                doneReading = true
+            }
+
+            // Primary path: Connector hashes & streams straight to presigned Cloud Drive S3 (`Device/push_drive_file`).
+            updateTask(id, { status: "reading", transferred: 0, directStream: true, error: undefined })
+            let useLegacyFallback = false
+            let directDone: DriveFileView | null = null
+            try {
+              checkAbort()
+              const stat = await tm.statFile(job.device, job.path, true, {
+                timeoutMs: DEVICE_STAT_TIMEOUT_MS,
+                signal: controller.signal,
+              })
+              checkAbort()
+              if (!stat.is_file) {
+                throw new Error(translate("drive.errorInvalid"))
+              }
+              updateTask(id, { size: stat.size })
+              if (stat.size <= 0) {
+                throw new Error(translate("drive.uploadEmpty", { name: job.name }))
+              }
+              const livePlan = planDriveUpload(stat.size, latestQuota, 0)
+              if (!livePlan.ok) {
+                throw new Error(driveUploadRejection(livePlan, job.name, translate))
+              }
+              const sha256 = (stat.sha256 ?? "").trim().toLowerCase()
+              if (sha256.length !== 64) {
+                useLegacyFallback = true
+              } else {
+                const token = await getToken()
+                checkAbort()
+                const created = await createDriveUpload(url, token, {
+                  purpose: "transfer",
+                  size_bytes: stat.size,
+                  sha256,
+                  filename: job.name,
+                  mime_type: guessMime(job.name),
+                  folder: job.folder,
+                  on_conflict: "rename",
+                })
+                try {
+                  updateTask(id, { status: "uploading", size: stat.size, transferred: 0, directStream: true })
+                  checkAbort()
+                  const pushed = await tm.pushDriveFile(
+                    job.device,
+                    {
+                      filePath: stat.path,
+                      uploadUrl: created.upload.url,
+                      headers: created.upload.headers,
+                    },
+                    {
+                      timeoutMs: computeDevicePushTimeoutMs(stat.size),
+                      signal: controller.signal,
+                    }
+                  )
+                  checkAbort()
+                  directDone = await completeDriveUpload(url, await getToken(), created.file.id, pushed.etag)
+                } catch (pushErr) {
+                  void getToken()
+                    .then((tok) => deleteDriveFile(url, tok, created.file.id))
+                    .catch(() => undefined)
+                  if (isMethodNotFound(pushErr)) {
+                    useLegacyFallback = true
+                  } else {
+                    throw pushErr
+                  }
+                }
+              }
+            } catch (statErr) {
+              if (isMethodNotFound(statErr)) {
+                useLegacyFallback = true
+              } else {
+                throw statErr
               }
             }
 
-            checkAbort()
-            const payload = concatBytes(parts, totalRead)
-            updateTask(id, { status: "uploading", size: payload.byteLength, transferred: 0 })
-            done = await uploadBytesToDrive(payload, {
-              serverUrl: url,
-              getToken,
-              folder: job.folder,
-              filename: job.name,
-              mimeType: guessMime(job.name),
-              signal: controller.signal,
-              onProgress: (sent) => updateTask(id, { transferred: sent }),
-            })
+            done = directDone ?? (useLegacyFallback ? await runLegacyTunnelUpload() : (() => {
+              throw new Error(translate("drive.errorUpload"))
+            })())
           }
 
           updateTask(id, {
@@ -330,6 +426,16 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
           jobsByIdRef.current.delete(id)
           invalidateDriveQuota()
           setCompletedRevision((n) => n + 1)
+          if (job.kind === "device") {
+            const targetFolder = job.folder
+            const targetFileId = done.id
+            toast.success(translate("drive.savedToDriveDone", { name: done.name }), {
+              action: {
+                label: translate("drive.openInDrive"),
+                onClick: () => latestRef.current.router.push(driveFileHref(targetFolder, targetFileId)),
+              },
+            })
+          }
         } catch (err) {
           const aborted =
             controller.signal.aborted || (err instanceof TransferError && err.code === "aborted")
@@ -442,15 +548,6 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
       }
       const knownSize = typeof input.size === "number" && Number.isFinite(input.size) ? input.size : null
       if (knownSize !== null) {
-        if (knownSize > DEVICE_DRIVE_UPLOAD_MAX) {
-          toast.error(
-            t("drive.uploadTooLarge", {
-              name,
-              limit: formatSize(DEVICE_DRIVE_UPLOAD_MAX),
-            })
-          )
-          return null
-        }
         const plan = planDriveUpload(knownSize, quota, pendingBytes)
         if (!plan.ok) {
           toast.error(driveUploadRejection(plan, name, t))
