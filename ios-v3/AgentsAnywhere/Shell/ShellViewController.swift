@@ -29,6 +29,9 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
     private var dragStart: CGFloat?
     private var animator: UIViewPropertyAnimator?
     private var lastSyncedDestination: MainDestination?
+    #if DEBUG
+    private var didApplyDebugSidebar = false
+    #endif
 
     private var isSplit: Bool { traitCollection.horizontalSizeClass == .regular }
     private var revealWidth: CGFloat { max(view.bounds.width * Self.revealFraction, 1) }
@@ -115,6 +118,16 @@ final class ShellViewController: UIViewController, UIGestureRecognizerDelegate {
         layoutFrames()
         applyProgress(progress)
     }
+
+    #if DEBUG
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !didApplyDebugSidebar && DebugLaunch.shouldOpenSidebarOnLaunch && !isSplit {
+            didApplyDebugSidebar = true
+            setOpen(true, animated: false)
+        }
+    }
+    #endif
 
     func syncDestination() {
         guard lastSyncedDestination != model.destination else { return }

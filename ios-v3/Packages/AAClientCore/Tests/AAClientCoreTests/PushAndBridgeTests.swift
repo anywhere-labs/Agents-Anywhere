@@ -200,3 +200,26 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     let loaded = await cache.conversationSnapshot(deviceID: "dev-1", sessionID: "claude:s1")
     #expect(loaded?.metadata?.session.title == "重构 iOS 架构")
 }
+
+@Test func bridgeErrorMapperPreservesExactWireErrorCodes() {
+    let notPaired = BridgeErrorMapper.wireError(for: PairingError(.e2eNotPaired, "unpaired"))
+    #expect(notPaired.code == "e2e_not_paired")
+
+    let mismatch = BridgeErrorMapper.wireError(for: PairingError(.devicePubMismatch, "mismatch"))
+    #expect(mismatch.code == "device_pub_mismatch")
+
+    let denied = BridgeErrorMapper.wireError(for: MeshCallError(.permissionDenied, "denied"))
+    #expect(denied.code == "permission_denied")
+
+    let exhausted = BridgeErrorMapper.wireError(for: MeshCallError(.resourceExhausted, "behind"))
+    #expect(exhausted.code == "resource_exhausted")
+
+    let unauth = BridgeErrorMapper.wireError(for: ControlHTTPError.unauthorized("expired"))
+    #expect(unauth.code == "unauthenticated")
+
+    let badPath = BridgeErrorMapper.wireError(for: ControlHTTPError.invalidRelativePath("//evil"))
+    #expect(badPath.code == "invalid_argument")
+
+    let cancelled = BridgeErrorMapper.wireError(for: CancellationError())
+    #expect(cancelled.code == "cancelled")
+}

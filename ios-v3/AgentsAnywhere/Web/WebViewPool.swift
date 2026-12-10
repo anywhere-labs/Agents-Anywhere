@@ -175,6 +175,8 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
           const root = document.documentElement;
           root.classList.toggle('dark', \(isDark));
           root.style.colorScheme = \(isDark) ? 'dark' : 'light';
+          root.dataset.mobileEmbed = 'true';
+          window.aaNative = true;
           root.style.setProperty('--aa-inset-top', '\(insets.top)px');
           root.style.setProperty('--aa-inset-bottom', '\(insets.bottom)px');
           root.style.setProperty('--aa-inset-left', '\(insets.left)px');

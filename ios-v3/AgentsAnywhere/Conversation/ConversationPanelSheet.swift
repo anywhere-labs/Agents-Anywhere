@@ -1,10 +1,10 @@
-// Native Liquid Glass Side Panel Sheet hosting the lazy auxiliary `WKWebView` (files, git diff, xterm terminal,
-// subagent/plan slots) without disturbing the underlying conversation WebView's scroll position.
-// Also bridges PDF / Office files straight to iOS native `QLPreviewController` (QuickLook).
+// Native Liquid Glass Side Panel Sheet hosting the lazy auxiliary `WKWebView` (files, git diff,
+// xterm terminal, file preview, subagent/plan slots) without disturbing the underlying conversation
+// WebView's scroll position. Bridges `aa.v3.Terminals/attach` duplex streams, QuickLook for PDF/Office,
+// and native overlays (`ui.*`, `ui.image_viewer`, `SFSafariViewController`).
 
 import AAClientCore
 import MeshCall
-import QuickLook
 import SwiftUI
 import UIKit
 import WebKit
@@ -13,27 +13,44 @@ struct PanelSheetRequest: Identifiable, Hashable {
     let id = UUID()
     let deviceID: String
     let sessionID: String?
-    let initialTab: String // "files" | "changes" | "terminal" | "slot"
+    /// Aligned with `docs/v3/mobile-bridge-v3.md` §3:
+    /// `"files" | "diff" | "terminal" | "file" | "subagent" | "blank"` (also accepts `"changes"` / `"slot"` aliases).
+    let initialTab: String
     let path: String?
     let slotID: String?
     let terminalID: String?
 }
 
-final class ConversationPanelViewController: UIViewController, QLPreviewControllerDataSource {
+final class ConversationPanelViewController: UIViewController {
     private let model: AppModel
     private let request: PanelSheetRequest
     private let auxHost = NativeWebViewHost()
+    private let terminalBridge = TerminalStreamBridge()
+    private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
+
     private var webView: WKWebView?
     private var activeTab: String
+    private var activePath: String?
+    private var activeSlotID: String?
+    private var activeTerminalID: String?
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
     private var activeStreams: [String: Task<Void, Never>] = [:]
-    private var quickLookFileURL: URL?
+    private var segmentedControl: UISegmentedControl?
+
+    private static let primaryTabs: [(key: String, label: String)] = [
+        ("files", "文件"),
+        ("diff", "变更"),
+        ("terminal", "终端"),
+    ]
 
     init(model: AppModel, request: PanelSheetRequest) {
         self.model = model
         self.request = request
-        self.activeTab = request.initialTab
+        self.activeTab = Self.normalizeTab(request.initialTab)
+        self.activePath = request.path
+        self.activeSlotID = request.slotID
+        self.activeTerminalID = request.terminalID
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -51,6 +68,11 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
         view.backgroundColor = .systemBackground
         configureNavBar()
         bindAuxBridge()
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.webView?.underPageBackgroundColor = .systemBackground
+            self.pushThemeAndInsets()
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -58,22 +80,49 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
         attachAuxWebViewIfNeeded()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+            terminalBridge.detachAll()
+            for task in activeStreams.values { task.cancel() }
+            activeStreams.removeAll()
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pushThemeAndInsets()
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        pushThemeAndInsets()
+    }
+
+    private static func normalizeTab(_ raw: String) -> String {
+        switch raw {
+        case "changes": return "diff"
+        case "slot": return "subagent"
+        default: return raw
+        }
+    }
+
     private func configureNavBar() {
-        let tabs = ["files": "文件", "changes": "变更", "terminal": "终端"]
-        let orderedKeys = ["files", "changes", "terminal"]
-        let segmented = UISegmentedControl(items: orderedKeys.map { tabs[$0] ?? $0 })
-        segmented.selectedSegmentIndex = orderedKeys.firstIndex(of: activeTab) ?? 0
+        let segmented = UISegmentedControl(items: Self.primaryTabs.map(\.label))
+        if let idx = Self.primaryTabs.firstIndex(where: { $0.key == activeTab }) {
+            segmented.selectedSegmentIndex = idx
+        } else if activeTab == "file" {
+            segmented.selectedSegmentIndex = 0
+        } else {
+            segmented.selectedSegmentIndex = UISegmentedControl.noSegment
+        }
         segmented.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let idx = segmented.selectedSegmentIndex
-            guard orderedKeys.indices.contains(idx) else { return }
-            self.switchTab(orderedKeys[idx])
+            guard Self.primaryTabs.indices.contains(idx) else { return }
+            self.switchTab(Self.primaryTabs[idx].key)
         }, for: .valueChanged)
+        self.segmentedControl = segmented
 
         navigationItem.titleView = segmented
         navigationItem.rightBarButtonItem = UIBarButtonItem(
@@ -85,20 +134,26 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
     }
 
     private func switchTab(_ tab: String) {
-        activeTab = tab
+        activeTab = Self.normalizeTab(tab)
+        if let idx = Self.primaryTabs.firstIndex(where: { $0.key == activeTab }) {
+            segmentedControl?.selectedSegmentIndex = idx
+        }
         updateExtraKeysVisibility()
         sendRoute()
     }
 
     private func sendRoute() {
+        let device = model.devices.first(where: { $0.id == request.deviceID })
         auxHost.send(.chromeRoute(BridgeRoute(
             kind: "panel",
             deviceID: request.deviceID,
             sessionID: request.sessionID,
             tab: activeTab,
-            path: request.path,
-            slotID: request.slotID,
-            terminalID: request.terminalID
+            path: activePath,
+            slotID: activeSlotID,
+            terminalID: activeTerminalID,
+            encrypted: device?.modeHint == "encrypted",
+            me: model.currentUser?.label
         )))
     }
 
@@ -167,6 +222,8 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
             reduceMotion: UIAccessibility.isReduceMotionEnabled,
             highContrast: UIAccessibility.isDarkerSystemColorsEnabled
         )))
+        let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
+        auxHost.send(.chromeLocale(lang))
     }
 
     private func bindAuxBridge() {
@@ -180,17 +237,65 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
             guard let self else { return }
             switch message {
             case .haptic(let kind):
-                if kind == "selection" {
-                    UISelectionFeedbackGenerator().selectionChanged()
-                } else {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                }
+                self.overlays.triggerHaptic(kind)
+
             case .copy(let text):
                 UIPasteboard.general.string = text
+                self.overlays.triggerHaptic("success")
+
             case .navOpenFile(let deviceID, let path, _):
-                if Self.shouldUseQuickLook(path: path) {
-                    Task { await self.downloadAndPresentQuickLook(deviceID: deviceID, path: path) }
+                if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
+                    self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
+                } else {
+                    self.activePath = path
+                    self.switchTab("file")
                 }
+
+            case .navOpenPanel(let tab, let path, let slotID, let terminalID):
+                if let path { self.activePath = path }
+                if let slotID { self.activeSlotID = slotID }
+                if let terminalID { self.activeTerminalID = terminalID }
+                self.switchTab(tab)
+
+            case .navOpenPreview(let urlString), .navOpenLink(let urlString):
+                self.overlays.presentSafari(urlString: urlString)
+
+            case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive):
+                self.overlays.presentConfirm(
+                    reqID: reqID,
+                    title: title,
+                    message: msg,
+                    confirmLabel: confirmLabel,
+                    cancelLabel: cancelLabel,
+                    destructive: destructive,
+                    host: self.auxHost
+                )
+
+            case .uiMenu(let reqID, let title, let options):
+                self.overlays.presentMenu(reqID: reqID, title: title, options: options, host: self.auxHost)
+
+            case .uiPrompt(let reqID, let title, let msg, let placeholder, let initialValue, let confirmLabel):
+                self.overlays.presentPrompt(
+                    reqID: reqID,
+                    title: title,
+                    message: msg,
+                    placeholder: placeholder,
+                    initialValue: initialValue,
+                    confirmLabel: confirmLabel,
+                    host: self.auxHost
+                )
+
+            case .uiToast(let message, let tone):
+                self.overlays.presentToast(message: message, tone: tone)
+
+            case .uiImageViewer(let title, let dataBase64, let path, let deviceID):
+                self.overlays.presentImageViewer(
+                    title: title,
+                    dataBase64: dataBase64,
+                    deviceID: deviceID ?? self.request.deviceID,
+                    path: path
+                )
+
             case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
                 Task {
                     do {
@@ -199,9 +304,11 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
                         )
                         self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
                     } catch {
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: "error", errorMessage: error.localizedDescription))
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
                     }
                 }
+
             case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
                 self.activeStreams.removeValue(forKey: streamID)?.cancel()
                 self.activeStreams[streamID] = Task {
@@ -215,62 +322,37 @@ final class ConversationPanelViewController: UIViewController, QLPreviewControll
                         }
                         self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
                     } catch {
-                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: "error", errorMessage: error.localizedDescription))
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
                     }
                     self.activeStreams.removeValue(forKey: streamID)
                 }
+
             case .rpcStreamCancel(let streamID):
                 self.activeStreams.removeValue(forKey: streamID)?.cancel()
+
+            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
+                self.overlays.forwardHTTPRequest(
+                    reqID: reqID,
+                    method: method,
+                    path: path,
+                    headers: headers,
+                    bodyBase64: bodyBase64,
+                    host: self.auxHost
+                )
+
+            case .termRaw(let type, let raw):
+                self.terminalBridge.handle(
+                    type: type,
+                    raw: raw,
+                    defaultDeviceID: self.request.deviceID,
+                    tunnels: self.model.tunnels,
+                    send: { [weak self] msg in self?.auxHost.send(msg) }
+                )
+
             default:
                 break
             }
         }
-    }
-
-    // MARK: - Native QuickLook for PDF / Office documents
-
-    private static func shouldUseQuickLook(path: String) -> Bool {
-        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-        return ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"].contains(ext)
-    }
-
-    private func downloadAndPresentQuickLook(deviceID: String, path: String) async {
-        do {
-            let device = try await model.tunnels.deviceClient(for: deviceID)
-            var assembled = Data()
-            var offset = 0
-            for _ in 0..<64 {
-                let chunk = try await device.fsRead(filePath: path, maxBytes: 512 * 1024, offsetBytes: offset)
-                let bytes: Data
-                if chunk.encoding == "base64", let decoded = Data(base64Encoded: chunk.content) {
-                    bytes = decoded
-                } else {
-                    bytes = Data(chunk.content.utf8)
-                }
-                assembled.append(bytes)
-                offset += chunk.bytesRead
-                if chunk.eof || chunk.bytesRead == 0 { break }
-            }
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            let tmp = FileManager.default.temporaryDirectory
-                .appendingPathComponent("aa-ql-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-            let target = tmp.appendingPathComponent(name)
-            try assembled.write(to: target, options: .atomic)
-            self.quickLookFileURL = target
-            let ql = QLPreviewController()
-            ql.dataSource = self
-            present(ql, animated: true)
-        } catch {
-            // Transient read errors keep sheet open without crashing.
-        }
-    }
-
-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
-        quickLookFileURL == nil ? 0 : 1
-    }
-
-    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
-        (quickLookFileURL ?? FileManager.default.temporaryDirectory) as NSURL
     }
 }

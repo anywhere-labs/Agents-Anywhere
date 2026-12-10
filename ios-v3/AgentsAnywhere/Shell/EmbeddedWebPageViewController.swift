@@ -9,7 +9,6 @@
 
 import AAClientCore
 import MeshCall
-import SafariServices
 import SwiftUI
 import UIKit
 import WebKit
@@ -24,6 +23,8 @@ final class EmbeddedWebPageViewController: UIViewController {
     private var showsMenuButton = true
     private var dynamicActions: [NativeBarAction] = []
     private var activeStreams: [String: Task<Void, Never>] = [:]
+    private let terminalBridge = TerminalStreamBridge()
+    private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
     private var emptyHosting: UIHostingController<EmptyHomeView>?
 
     // Conversation-specific native chrome layer (sibling above WKWebView)
@@ -89,6 +90,9 @@ final class EmbeddedWebPageViewController: UIViewController {
         self.showsMenuButton = showsMenuButton
         if destinationChanged {
             self.dynamicActions = []
+            self.terminalBridge.detachAll()
+            for task in activeStreams.values { task.cancel() }
+            activeStreams.removeAll()
         }
 
         switch destination {
@@ -323,7 +327,7 @@ final class EmbeddedWebPageViewController: UIViewController {
             },
             UIAction(title: "复制会话 ID", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                 UIPasteboard.general.string = sessionID
-                self?.presentNativeToast(message: "已复制会话 ID")
+                self?.overlays.presentToast(message: "已复制会话 ID", tone: "success")
             },
         ]
 
@@ -391,10 +395,7 @@ final class EmbeddedWebPageViewController: UIViewController {
     }
 
     private func presentSafari(url: URL) {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
-        let safari = SFSafariViewController(url: url)
-        safari.modalPresentationStyle = .pageSheet
-        present(safari, animated: true)
+        overlays.presentSafari(urlString: url.absoluteString)
     }
 
     @objc private func menuButtonPressed() {
@@ -488,17 +489,11 @@ final class EmbeddedWebPageViewController: UIViewController {
             conversationModel?.isAtBottom = atBottom
 
         case .haptic(let kind):
-            switch kind {
-            case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
-            case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
-            case "selection": UISelectionFeedbackGenerator().selectionChanged()
-            default: UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
+            overlays.triggerHaptic(kind)
 
         case .copy(let text):
             UIPasteboard.general.string = text
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            overlays.triggerHaptic("success")
 
         case .chromeActions(let title, _, let actions):
             self.dynamicActions = actions
@@ -516,30 +511,28 @@ final class EmbeddedWebPageViewController: UIViewController {
             presentPanelSheet(PanelSheetRequest(
                 deviceID: deviceID,
                 sessionID: sessionID,
-                initialTab: "slot",
+                initialTab: "subagent",
                 path: nil,
                 slotID: slotID,
                 terminalID: nil
             ))
 
         case .navOpenFile(let deviceID, let path, _):
-            presentPanelSheet(PanelSheetRequest(
-                deviceID: deviceID,
-                sessionID: conversationModel?.sessionID,
-                initialTab: "files",
-                path: path,
-                slotID: nil,
-                terminalID: nil
-            ))
+            if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
+                overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
+            } else {
+                presentPanelSheet(PanelSheetRequest(
+                    deviceID: deviceID,
+                    sessionID: conversationModel?.sessionID,
+                    initialTab: "file",
+                    path: path,
+                    slotID: nil,
+                    terminalID: nil
+                ))
+            }
 
         case .navOpenPanel(let tab, let path, let slotID, let terminalID):
-            let activeDeviceID: String? = {
-                switch currentDestination {
-                case .conversation(let d, _), .device(let d): return d
-                default: return nil
-                }
-            }()
-            if let deviceID = activeDeviceID {
+            if let deviceID = activeDeviceID() {
                 presentPanelSheet(PanelSheetRequest(
                     deviceID: deviceID,
                     sessionID: conversationModel?.sessionID,
@@ -551,30 +544,47 @@ final class EmbeddedWebPageViewController: UIViewController {
             }
 
         case .navOpenPreview(let urlString), .navOpenLink(let urlString):
-            if let url = URL(string: urlString) {
-                presentSafari(url: url)
-            }
+            overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):
             model.destination = .drive(path: refOrPath)
             configure(for: model.destination, showsMenuButton: showsMenuButton)
 
         case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive):
-            presentNativeConfirm(reqID: reqID, title: title, message: msg, confirmLabel: confirmLabel, cancelLabel: cancelLabel, destructive: destructive)
+            overlays.presentConfirm(
+                reqID: reqID,
+                title: title,
+                message: msg,
+                confirmLabel: confirmLabel,
+                cancelLabel: cancelLabel,
+                destructive: destructive,
+                host: webHost
+            )
 
         case .uiMenu(let reqID, let title, let options):
-            presentNativeMenu(reqID: reqID, title: title, options: options)
+            overlays.presentMenu(reqID: reqID, title: title, options: options, host: webHost)
 
         case .uiPrompt(let reqID, let title, let msg, let placeholder, let initialValue, let confirmLabel):
-            presentNativePrompt(reqID: reqID, title: title, message: msg, placeholder: placeholder, initialValue: initialValue, confirmLabel: confirmLabel)
+            overlays.presentPrompt(
+                reqID: reqID,
+                title: title,
+                message: msg,
+                placeholder: placeholder,
+                initialValue: initialValue,
+                confirmLabel: confirmLabel,
+                host: webHost
+            )
 
         case .uiToast(let message, let tone):
-            if tone == "error" || tone == "warning" {
-                UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            } else {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            presentNativeToast(message: message)
+            overlays.presentToast(message: message, tone: tone)
+
+        case .uiImageViewer(let title, let dataBase64, let path, let deviceID):
+            overlays.presentImageViewer(
+                title: title,
+                dataBase64: dataBase64,
+                deviceID: deviceID ?? activeDeviceID(),
+                path: path
+            )
 
         case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
             handleRPCUnary(reqID: reqID, deviceID: deviceID, service: service, method: method, payload: payload)
@@ -586,115 +596,37 @@ final class EmbeddedWebPageViewController: UIViewController {
             activeStreams.removeValue(forKey: streamID)?.cancel()
 
         case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
-            handleHTTPProxy(reqID: reqID, method: method, path: path, headers: headers, bodyBase64: bodyBase64)
+            overlays.forwardHTTPRequest(
+                reqID: reqID,
+                method: method,
+                path: path,
+                headers: headers,
+                bodyBase64: bodyBase64,
+                host: webHost
+            )
 
-        default:
+        case .termRaw(let type, let raw):
+            terminalBridge.handle(
+                type: type,
+                raw: raw,
+                defaultDeviceID: activeDeviceID(),
+                tunnels: model.tunnels,
+                send: { [weak self] msg in self?.webHost.send(msg) }
+            )
+
+        case .unknown:
             break
         }
     }
 
-    // MARK: - Native Overlay Takeover (Zero Web Dialogs / Menus / Prompts)
-
-    private func presentNativeConfirm(
-        reqID: String,
-        title: String,
-        message: String?,
-        confirmLabel: String,
-        cancelLabel: String?,
-        destructive: Bool
-    ) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: confirmLabel, style: destructive ? .destructive : .default) { [weak self] _ in
-            self?.webHost.send(.uiResult(reqID: reqID, result: .object(["confirmed": .bool(true)])))
-        })
-        alert.addAction(UIAlertAction(title: cancelLabel ?? "取消", style: .cancel) { [weak self] _ in
-            self?.webHost.send(.uiResult(reqID: reqID, result: .object(["confirmed": .bool(false)])))
-        })
-        if let pop = alert.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        }
-        present(alert, animated: true)
-    }
-
-    private func presentNativeMenu(reqID: String, title: String?, options: [NativeMenuOption]) {
-        let sheet = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
-        for opt in options {
-            let action = UIAlertAction(title: opt.label, style: (opt.destructive ?? false) ? .destructive : .default) { [weak self] _ in
-                self?.webHost.send(.uiResult(reqID: reqID, result: .object(["selected_id": .string(opt.id)])))
-            }
-            action.isEnabled = !(opt.disabled ?? false)
-            sheet.addAction(action)
-        }
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.webHost.send(.uiResult(reqID: reqID, result: .object(["selected_id": .null])))
-        })
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        }
-        present(sheet, animated: true)
-    }
-
-    private func presentNativePrompt(
-        reqID: String,
-        title: String,
-        message: String?,
-        placeholder: String?,
-        initialValue: String?,
-        confirmLabel: String?
-    ) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addTextField { field in
-            field.placeholder = placeholder
-            field.text = initialValue
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.webHost.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(true)])))
-        })
-        alert.addAction(UIAlertAction(title: confirmLabel ?? "确定", style: .default) { [weak self] _ in
-            let value = alert.textFields?.first?.text ?? ""
-            self?.webHost.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(false), "value": .string(value)])))
-        })
-        present(alert, animated: true)
-    }
-
-    private func presentNativeToast(message: String) {
-        let label = UILabel()
-        label.text = message
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = .label
-        label.numberOfLines = 2
-        label.textAlignment = .center
-
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        blur.layer.cornerRadius = 18
-        blur.clipsToBounds = true
-        blur.translatesAutoresizingMaskIntoConstraints = false
-        label.translatesAutoresizingMaskIntoConstraints = false
-        blur.contentView.addSubview(label)
-        view.addSubview(blur)
-
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
-            label.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-            blur.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            blur.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -(24 + chromeBottomInset)),
-            blur.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -40),
-        ])
-
-        blur.alpha = 0
-        UIView.animate(withDuration: 0.2) { blur.alpha = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-            UIView.animate(withDuration: 0.25, animations: { blur.alpha = 0 }) { _ in
-                blur.removeFromSuperview()
-            }
+    private func activeDeviceID() -> String? {
+        switch currentDestination {
+        case .conversation(let d, _), .device(let d): return d
+        default: return nil
         }
     }
 
-    // MARK: - Whitelisted Transport Proxy (`rpc.*` & `http.request`)
+    // MARK: - Whitelisted Transport Proxy (`rpc.*`)
 
     private func handleRPCUnary(reqID: String, deviceID: String, service: String, method: String, payload: JSONValue) {
         Task { [weak self] in
@@ -707,12 +639,9 @@ final class EmbeddedWebPageViewController: UIViewController {
                     payload: payload
                 )
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: result, errorCode: nil, errorMessage: nil))
-            } catch let error as MeshCallError {
-                webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: error.code.rawValue, errorMessage: error.message))
-            } catch let error as PairingError {
-                webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: error.code.rawValue, errorMessage: error.message))
             } catch {
-                webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: "internal", errorMessage: error.localizedDescription))
+                let mapped = BridgeErrorMapper.wireError(for: error)
+                webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
             }
         }
     }
@@ -733,44 +662,11 @@ final class EmbeddedWebPageViewController: UIViewController {
                     webHost.send(.rpcStreamFrame(streamID: streamID, item: item))
                 }
                 webHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
-            } catch let error as MeshCallError {
-                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: error.code.rawValue, errorMessage: error.message))
-            } catch let error as PairingError {
-                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: error.code.rawValue, errorMessage: error.message))
             } catch {
-                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: "internal", errorMessage: error.localizedDescription))
+                let mapped = BridgeErrorMapper.wireError(for: error)
+                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
             }
             activeStreams.removeValue(forKey: streamID)
-        }
-    }
-
-    private func handleHTTPProxy(reqID: String, method: String, path: String, headers: [String: String], bodyBase64: String?) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let body = bodyBase64.flatMap { Data(base64Encoded: $0) }
-                let resp = try await model.auth.authenticatedProxyRequest(
-                    method: method,
-                    relativePath: path,
-                    headers: headers,
-                    body: body
-                )
-                webHost.send(.httpResponse(
-                    reqID: reqID,
-                    status: resp.status,
-                    headers: resp.headers,
-                    bodyBase64: resp.body.base64EncodedString(),
-                    error: nil
-                ))
-            } catch {
-                webHost.send(.httpResponse(
-                    reqID: reqID,
-                    status: 0,
-                    headers: [:],
-                    bodyBase64: "",
-                    error: error.localizedDescription
-                ))
-            }
         }
     }
 }

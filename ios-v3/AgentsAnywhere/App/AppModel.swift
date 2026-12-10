@@ -71,6 +71,11 @@ final class AppModel {
     }
 
     func bootstrap() async {
+        #if DEBUG
+        if await DebugLaunch.apply(to: self) {
+            return
+        }
+        #endif
         let signedIn = await auth.isSignedIn
         self.isSignedIn = signedIn
         self.currentUser = await auth.user
@@ -79,6 +84,9 @@ final class AppModel {
         }
         if signedIn {
             await startConnectedSession()
+            #if DEBUG
+            DebugLaunch.applyPostAuthOptions(to: self)
+            #endif
         }
     }
 

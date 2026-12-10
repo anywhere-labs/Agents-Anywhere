@@ -20,15 +20,60 @@ struct SignInView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("服务器") {
-                    TextField("https://aa.example.com", text: $serverURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button(isProbing ? "正在检测登录方式…" : "检测服务器登录方式") {
+                Section {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.accentColor.gradient)
+                                .frame(width: 52, height: 52)
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Agents Anywhere")
+                                .font(.headline)
+                            Text("跨设备连接你的编码 Agent、文件与终端")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                }
+
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "server.rack")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20)
+                        TextField("https://aa.example.com", text: $serverURL)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Button {
                         Task { await probeServer() }
+                    } label: {
+                        HStack {
+                            Label(
+                                isProbing ? "正在检测登录方式…" : "检测服务器登录方式",
+                                systemImage: "network"
+                            )
+                            Spacer()
+                            if isProbing {
+                                ProgressView().controlSize(.small)
+                            } else if let mode = authConfig?.authMode {
+                                Text(mode.uppercased())
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     .disabled(serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isProbing)
+                } header: {
+                    Text("服务器")
                 }
 
                 if authConfig?.oauthEnabled == true || authConfig?.authMode == "oidc" {
@@ -46,27 +91,43 @@ struct SignInView: View {
 
                 if authConfig == nil || authConfig?.authMode == "local" {
                     Section("账号密码登录") {
-                        TextField("邮箱", text: $email)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("密码", text: $password)
+                        HStack(spacing: 10) {
+                            Image(systemName: "envelope")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20)
+                            TextField("邮箱", text: $email)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        HStack(spacing: 10) {
+                            Image(systemName: "key")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20)
+                            SecureField("密码", text: $password)
+                        }
+                    }
+
+                    Section {
                         AppGlassButton("登录", style: .prominent, isLoading: isSubmitting) {
                             Task { await submitLocalLogin() }
                         }
                         .disabled(serverURL.isEmpty || email.isEmpty || password.isEmpty)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     }
                 }
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
                 }
             }
-            .navigationTitle("登录 Agents Anywhere")
+            .navigationTitle("登录")
+            .navigationBarTitleDisplayMode(.large)
             .onAppear {
                 if serverURL.isEmpty {
                     serverURL = model.serverURLText.isEmpty ? "http://127.0.0.1:8080" : model.serverURLText

@@ -7,8 +7,9 @@ import WebKit
 /// `http.request` channel via Swift `URLSession`, avoiding WKURLSchemeHandler POST-body and CORS pitfalls.
 final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "aa-app"
-    /// Matches Next.js `AA_MOBILE_EMBED=1` static export route `/embed/index.html`; falls back cleanly to `/index.html`.
-    static let entryURL = URL(string: "aa-app://app/embed/index.html")!
+    /// Canonical Next.js `AA_MOBILE_EMBED=1` static export entry (`out-mobile/index.html`,
+    /// per `docs/v3/mobile-bridge-v3.md` §8), also matching `WebFallback/index.html`.
+    static let entryURL = URL(string: "aa-app://app/index.html")!
 
     private let bundleRoot: URL
 
@@ -89,6 +90,8 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
         case "js", "mjs": return "text/javascript; charset=utf-8"
         case "css": return "text/css; charset=utf-8"
         case "json": return "application/json; charset=utf-8"
+        case "txt": return "text/plain; charset=utf-8"
+        case "wasm": return "application/wasm"
         case "svg": return "image/svg+xml"
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
