@@ -70,6 +70,7 @@ import {
   deviceInfoCache,
   invalidateDriveQuota,
 } from "@/lib/workbench/device-info"
+import { isPlaceholderDeviceName } from "@/lib/workbench/device-name"
 import { explicitProjectCwdSet, isRemoteEncryptedDevice, resolveProjectCwd } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
@@ -404,9 +405,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (!localConnDeviceId) return null
     const bridge = getDesktopBridge()
     const ts = localMountTimestampRef.current
+    const effectiveLocalName =
+      desktopStatusDeviceName && !isPlaceholderDeviceName(desktopStatusDeviceName)
+        ? desktopStatusDeviceName.trim()
+        : ""
     return {
       id: localConnDeviceId,
-      name: desktopStatusDeviceName || "This Computer",
+      name: effectiveLocalName,
       color: localDeviceColor,
       platform: mapPlatformToDevicePlatform(bridge?.platform),
       connector_version: localConnectorVersion ?? bridge?.version ?? "3.0.0",

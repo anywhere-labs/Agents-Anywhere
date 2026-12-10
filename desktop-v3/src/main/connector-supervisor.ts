@@ -17,6 +17,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -195,6 +196,20 @@ function parseStderrStructuredError(stderr: string): Record<string, unknown> | n
   return null;
 }
 
+const PLACEHOLDER_DEVICE_NAMES = new Set(["this computer", "这台电脑", "此电脑"]);
+
+export function resolveEffectiveStatusDeviceName(
+  raw: string | null | undefined,
+  fallbackHostname: string = os.hostname(),
+): string {
+  const trimmed = raw?.trim();
+  if (trimmed && !PLACEHOLDER_DEVICE_NAMES.has(trimmed.toLowerCase())) {
+    return trimmed;
+  }
+  const host = fallbackHostname.trim().replace(/\.local$/iu, "").trim();
+  return host || fallbackHostname.trim() || "device";
+}
+
 export class ConnectorSupervisor extends EventEmitter {
   readonly options: ConnectorSupervisorOptions;
   readonly expectedVersion: string;
@@ -237,7 +252,12 @@ export class ConnectorSupervisor extends EventEmitter {
     return {
       ownership: this.#ownership,
       conflict: this.#conflict ? { ...this.#conflict } : null,
-      status: this.#status ? { ...this.#status } : null,
+      status: this.#status
+        ? {
+            ...this.#status,
+            device_name: resolveEffectiveStatusDeviceName(this.#status.device_name),
+          }
+        : null,
       localConnection: this.#localConnection ? { ...this.#localConnection } : null,
       pendingPairings: this.#pendingPairings.map((p) => ({ ...p })),
       lastError: this.#lastError,

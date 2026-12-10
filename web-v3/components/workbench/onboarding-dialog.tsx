@@ -37,6 +37,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
+import { isPlaceholderDeviceName, resolveSuggestedDeviceName } from "@/lib/workbench/device-name"
 import { agentLabel } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
@@ -196,6 +197,18 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
   }, [deviceOnline, page, tunnelDevice, tunnelManager])
 
   // Step 1 (Device identity: name & indicator color) local draft state synchronized when target device changes.
+  // Read the real OS device name once (ignoring generic placeholders like "This Computer") as the input default,
+  // and explicitly persist it to the device when saving this step.
+  const suggestedDeviceName = useMemo(
+    () =>
+      resolveSuggestedDeviceName({
+        persistedName: deviceInfo.settings?.device_name,
+        statusDeviceName: deviceInfo.status?.device_name,
+        hostname: deviceInfo.status?.hostname,
+        fallbackDeviceName: targetDevice?.name,
+      }),
+    [deviceInfo.settings?.device_name, deviceInfo.status?.device_name, deviceInfo.status?.hostname, targetDevice?.name]
+  )
   const resolvedTargetColor = useMemo(
     () =>
       resolveDeviceColor(
@@ -205,30 +218,38 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
     [deviceInfo.settings?.device_color, preferences.deviceColors, targetDevice?.color, targetId]
   )
   const [identityTrackedId, setIdentityTrackedId] = useState(targetId)
-  const [draftName, setDraftName] = useState(targetDevice?.name ?? "")
+  const [draftName, setDraftName] = useState(suggestedDeviceName)
   const [draftColorId, setDraftColorId] = useState(resolvedTargetColor.id)
   const [nameDirty, setNameDirty] = useState(false)
   const [colorDirty, setColorDirty] = useState(false)
   const [savingIdentity, setSavingIdentity] = useState(false)
   if (targetId !== identityTrackedId) {
     setIdentityTrackedId(targetId)
-    setDraftName(targetDevice?.name ?? "")
+    setDraftName(suggestedDeviceName)
     setDraftColorId(resolvedTargetColor.id)
     setNameDirty(false)
     setColorDirty(false)
-  } else if (!nameDirty && targetDevice?.name && draftName !== targetDevice.name) {
-    setDraftName(targetDevice.name)
+  } else if (!nameDirty && suggestedDeviceName && draftName !== suggestedDeviceName) {
+    setDraftName(suggestedDeviceName)
   } else if (!colorDirty && draftColorId !== resolvedTargetColor.id) {
     setDraftColorId(resolvedTargetColor.id)
   }
   const previewColor = resolveDeviceColor(targetId || "local", draftColorId)
-  const previewName = draftName.trim() || targetDevice?.name || t("desktop.thisComputer")
+  const previewName = draftName.trim() || suggestedDeviceName || t("desktop.thisComputer")
 
   const commitIdentity = useCallback(
-    async (opts?: { forceColor?: boolean }) => {
+    async (opts?: { forceName?: boolean; forceColor?: boolean }) => {
       if (!targetDevice) return
       const trimmedName = draftName.trim()
-      const shouldSaveName = Boolean(trimmedName && trimmedName !== targetDevice.name)
+      const persistedName = deviceInfo.settings?.device_name ?? null
+      const shouldSaveName = Boolean(
+        trimmedName &&
+          !isPlaceholderDeviceName(trimmedName) &&
+          (opts?.forceName ||
+            !persistedName ||
+            isPlaceholderDeviceName(persistedName) ||
+            trimmedName !== persistedName)
+      )
       const persistedColor = targetDevice.color ?? deviceInfo.settings?.device_color ?? null
       const shouldSaveColor = Boolean(colorDirty || opts?.forceColor || !persistedColor || draftColorId !== persistedColor)
       if (!shouldSaveName && !shouldSaveColor) return
@@ -246,14 +267,22 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
         setSavingIdentity(false)
       }
     },
-    [colorDirty, deviceInfo.settings?.device_color, draftColorId, draftName, targetDevice, updateDeviceAppearance]
+    [
+      colorDirty,
+      deviceInfo.settings?.device_color,
+      deviceInfo.settings?.device_name,
+      draftColorId,
+      draftName,
+      targetDevice,
+      updateDeviceAppearance,
+    ]
   )
 
   const handleIdentityNext = useCallback(
     async (e?: FormEvent<HTMLFormElement>) => {
       e?.preventDefault()
       if (savingIdentity) return
-      await commitIdentity({ forceColor: true })
+      await commitIdentity({ forceName: true, forceColor: true })
       void navigate(2)
     },
     [commitIdentity, navigate, savingIdentity]

@@ -917,7 +917,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       server_url: profile?.serverUrl ?? null,
       user: profile?.auth ? { id: profile.userId, ...(profile.auth.user.email ? { email: profile.auth.user.email } : {}), ...(profile.auth.user.name ? { name: profile.auth.user.name } : {}) } : null,
       device_id: binding?.deviceId ?? null,
-      device_name: this.#stateDb.getSettings().deviceName ?? binding?.deviceName ?? this.options.deviceName ?? null,
+      device_name: this.#activeDeviceName(),
       device_color: this.#stateDb.getSettings().deviceColor,
       allow_mcp: this.#effectiveAllowMcp(),
       mcp_url: this.#localMcp?.url ?? null,
