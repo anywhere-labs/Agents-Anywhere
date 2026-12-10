@@ -13,7 +13,7 @@
 // into that device's projects & conversations.
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ArchiveIcon,
   ArrowDownIcon,
@@ -108,6 +108,7 @@ import {
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DesktopUpdateBanner } from "@/components/desktop/desktop-update-provider"
+import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
 import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
@@ -253,6 +254,10 @@ export interface SidebarResize {
 
 export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const { t, locale } = useI18n()
+  const homePaneRef = useRef<HTMLDivElement>(null)
+  const detailPaneRef = useRef<HTMLDivElement>(null)
+  const getHomePaneRoot = useCallback(() => homePaneRef.current, [])
+  const getDetailPaneRoot = useCallback(() => detailPaneRef.current, [])
   const pathname = usePathname()
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
@@ -1057,7 +1062,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           <SidebarMenuItem>
             <p className="px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground/70">{label}</p>
           </SidebarMenuItem>
-          {rows.map((s) => renderRow(s, true))}
+          {rows.length <= 20 ? (
+            rows.map((s) => renderRow(s, true))
+          ) : (
+            <li role="presentation">
+              <VirtualChunkList
+                items={rows}
+                scopeKey={`sidebar-recent:${key}`}
+                chunkSize={16}
+                threshold={20}
+                itemEstimatePx={36}
+                listElement="ul"
+                className="flex w-full min-w-0 flex-col gap-1"
+                chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                isItemPinned={(s) =>
+                  sessionKey(s) === activeSessionKey || s.state === "running" || s.state === "waiting"
+                }
+                renderChunk={(chunk) => chunk.map((s) => renderRow(s, true))}
+              />
+            </li>
+          )}
         </Fragment>
       )
     })
@@ -1439,9 +1463,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   {sessionPartition.beforeActive.length > 0 && (
                     <Collapsible open={showAllSessions}>
                       <CollapsibleContent className="-mx-1 px-1">
-                        <SidebarMenu className="pt-1">
-                          {sessionPartition.beforeActive.map(renderProjectSessionRow)}
-                        </SidebarMenu>
+                        <VirtualChunkList
+                          items={sessionPartition.beforeActive}
+                          scopeKey={`sidebar-proj-before:${project.key}`}
+                          chunkSize={16}
+                          threshold={20}
+                          itemEstimatePx={36}
+                          listElement="ul"
+                          className="flex w-full min-w-0 flex-col gap-1 pt-1"
+                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                          isItemPinned={(s) =>
+                            sessionKey(s) === activeSessionKey ||
+                            s.state === "running" ||
+                            s.state === "waiting" ||
+                            (dragState?.kind === "session" && dragState.sessionId === s.id)
+                          }
+                          renderChunk={(chunk) => chunk.map(renderProjectSessionRow)}
+                        />
                       </CollapsibleContent>
                     </Collapsible>
                   )}
@@ -1453,9 +1491,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   {sessionPartition.afterActive.length > 0 && (
                     <Collapsible open={showAllSessions}>
                       <CollapsibleContent className="-mx-1 px-1">
-                        <SidebarMenu className="pt-1">
-                          {sessionPartition.afterActive.map(renderProjectSessionRow)}
-                        </SidebarMenu>
+                        <VirtualChunkList
+                          items={sessionPartition.afterActive}
+                          scopeKey={`sidebar-proj-after:${project.key}`}
+                          chunkSize={16}
+                          threshold={20}
+                          itemEstimatePx={36}
+                          listElement="ul"
+                          className="flex w-full min-w-0 flex-col gap-1 pt-1"
+                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                          isItemPinned={(s) =>
+                            sessionKey(s) === activeSessionKey ||
+                            s.state === "running" ||
+                            s.state === "waiting" ||
+                            (dragState?.kind === "session" && dragState.sessionId === s.id)
+                          }
+                          renderChunk={(chunk) => chunk.map(renderProjectSessionRow)}
+                        />
                       </CollapsibleContent>
                     </Collapsible>
                   )}
@@ -2289,8 +2341,35 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         </SidebarMenuItem>
                       ) : (
                         <>
-                          {devProjectsCapped.visible.map((project) =>
-                            renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
+                          {devProjectsCapped.visible.length <= 20 ? (
+                            devProjectsCapped.visible.map((project) =>
+                              renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
+                            )
+                          ) : (
+                            <li role="presentation">
+                              <VirtualChunkList
+                                items={devProjectsCapped.visible}
+                                scopeKey={`sidebar-dev-projects:${dev.id}`}
+                                chunkSize={10}
+                                threshold={20}
+                                itemEstimatePx={40}
+                                listElement="ul"
+                                className="flex w-full min-w-0 flex-col gap-1"
+                                chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                                isItemPinned={(project) =>
+                                  expandedProjects.has(project.key) ||
+                                  openProjectMenuKey === project.key ||
+                                  (dragState?.kind === "project" && dragState.projectKey === project.key)
+                                }
+                                renderChunk={(chunk) =>
+                                  chunk.map((project) =>
+                                    renderCrossDeviceProjectItem(project, devSections.regularProjects, {
+                                      hideDeviceName: true,
+                                    })
+                                  )
+                                }
+                              />
+                            </li>
                           )}
                           {devProjectsCapped.hiddenCount > 0 && (
                             <SidebarMenuItem>
@@ -2566,7 +2645,30 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   </SidebarMenuItem>
                 ) : (
                   <>
-                    {projectsCapped.visible.map((project) => renderCrossDeviceProjectItem(project, regularProjects))}
+                    {projectsCapped.visible.length <= 20 ? (
+                      projectsCapped.visible.map((project) => renderCrossDeviceProjectItem(project, regularProjects))
+                    ) : (
+                      <li role="presentation">
+                        <VirtualChunkList
+                          items={projectsCapped.visible}
+                          scopeKey="sidebar-projects-home"
+                          chunkSize={10}
+                          threshold={20}
+                          itemEstimatePx={40}
+                          listElement="ul"
+                          className="flex w-full min-w-0 flex-col gap-1"
+                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                          isItemPinned={(project) =>
+                            expandedProjects.has(project.key) ||
+                            openProjectMenuKey === project.key ||
+                            (dragState?.kind === "project" && dragState.projectKey === project.key)
+                          }
+                          renderChunk={(chunk) =>
+                            chunk.map((project) => renderCrossDeviceProjectItem(project, regularProjects))
+                          }
+                        />
+                      </li>
+                    )}
                     {projectsCapped.hiddenCount > 0 && (
                       <SidebarMenuItem>
                         <button
@@ -2672,23 +2774,29 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             detailOpen ? "-translate-x-1/2" : "translate-x-0"
           )}
         >
-          <div
-            data-sidebar-pane="home"
-            inert={detailOpen}
-            aria-hidden={detailOpen || undefined}
-            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
-          >
-            {homePaneContent}
-          </div>
-          <div
-            key={detailPaneKey}
-            data-sidebar-pane="detail"
-            inert={!detailOpen}
-            aria-hidden={!detailOpen || undefined}
-            className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
-          >
-            {detailPaneContent}
-          </div>
+          <ScrollRootContext.Provider value={getHomePaneRoot}>
+            <div
+              ref={homePaneRef}
+              data-sidebar-pane="home"
+              inert={detailOpen}
+              aria-hidden={detailOpen || undefined}
+              className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
+            >
+              {homePaneContent}
+            </div>
+          </ScrollRootContext.Provider>
+          <ScrollRootContext.Provider value={getDetailPaneRoot}>
+            <div
+              key={detailPaneKey}
+              ref={detailPaneRef}
+              data-sidebar-pane="detail"
+              inert={!detailOpen}
+              aria-hidden={!detailOpen || undefined}
+              className="no-scrollbar sidebar-scroll-fade flex h-full w-1/2 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain"
+            >
+              {detailPaneContent}
+            </div>
+          </ScrollRootContext.Provider>
         </div>
       </SidebarContent>
 

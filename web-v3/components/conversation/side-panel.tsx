@@ -34,11 +34,14 @@ import { diffCounts, isUnifiedDiffPatch, lineDiff } from "@/components/conversat
 import type { ThreadEnv } from "@/components/conversation/env"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { SideBrowserView } from "@/components/conversation/side-browser-view"
+import type { DetailMode } from "@/components/conversation/steps"
 import { SubagentPanelView } from "@/components/conversation/subagent-view"
+import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block"
+import { useFixedWindowRange } from "@/components/ui/virtual-list"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -90,6 +93,7 @@ export const SidePanel = memo(function SidePanel({
   messages,
   control,
   threadEnv,
+  detail = "normal",
   tabs,
   activeId,
   onActivate,
@@ -115,6 +119,8 @@ export const SidePanel = memo(function SidePanel({
   messages: Message[]
   control: Control | null
   threadEnv?: ThreadEnv
+  /** Mirrors the main conversation's step-detail preference for SubagentPanelView. */
+  detail?: DetailMode
   tabs: readonly PanelTabSpec[]
   activeId: string | null
   onActivate: (id: string) => void
@@ -542,6 +548,7 @@ export const SidePanel = memo(function SidePanel({
                 title={tab.title}
                 messages={messages}
                 threadEnv={threadEnv}
+                detail={detail}
                 className="min-h-0 flex-1"
               />
             )
@@ -580,13 +587,28 @@ export const SidePanel = memo(function SidePanel({
 
 // ── Changes ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
+const DIFF_LINE_HEIGHT_PX = 20
+const DIFF_VIRTUAL_THRESHOLD = 150
+const DIFF_OVERSCAN_LINES = 25
+
 function DiffLines({ path, lines }: { path: string; lines: DiffLine[] }) {
   const highlighted = useHighlightedDiff(lines, languageForPath(path, ""))
+  const scrollRef = useRef<HTMLPreElement>(null)
+  const win = useFixedWindowRange({
+    containerRef: scrollRef,
+    count: lines.length,
+    rowHeight: DIFF_LINE_HEIGHT_PX,
+    threshold: DIFF_VIRTUAL_THRESHOLD,
+    overscan: DIFF_OVERSCAN_LINES,
+  })
+  const visible = win.virtualized ? lines.slice(win.startIndex, win.endIndex) : lines
   return (
     <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
-      <CodeBlockContent className="max-h-96 text-xs">
-        {lines.map((l, i) =>
-          l.kind === "hunk" ? (
+      <CodeBlockContent ref={scrollRef} className="max-h-96 text-xs">
+        {win.topSpacerPx > 0 && <span aria-hidden className="block" style={{ height: win.topSpacerPx }} />}
+        {visible.map((l, offset) => {
+          const i = win.startIndex + offset
+          return l.kind === "hunk" ? (
             <CodeBlockLine key={i} className="text-muted-foreground">
               {l.text}
             </CodeBlockLine>
@@ -595,7 +617,8 @@ function DiffLines({ path, lines }: { path: string; lines: DiffLine[] }) {
               {highlighted[i]}
             </CodeBlockLine>
           )
-        )}
+        })}
+        {win.bottomSpacerPx > 0 && <span aria-hidden className="block" style={{ height: win.bottomSpacerPx }} />}
       </CodeBlockContent>
     </CodeBlock>
   )
@@ -811,14 +834,28 @@ function UntrackedContent({ path, content, binary }: { path: string; content: st
   const lines = useMemo(() => content.split("\n"), [content])
   const language = binary || lines.length > HIGHLIGHT_MAX_LINES ? "" : languageForPath(path, "")
   const highlighted = useHighlightedCode(language ? content : "", language)
+  const scrollRef = useRef<HTMLPreElement>(null)
+  const win = useFixedWindowRange({
+    containerRef: scrollRef,
+    count: lines.length,
+    rowHeight: DIFF_LINE_HEIGHT_PX,
+    threshold: DIFF_VIRTUAL_THRESHOLD,
+    overscan: DIFF_OVERSCAN_LINES,
+  })
+  const visible = win.virtualized ? lines.slice(win.startIndex, win.endIndex) : lines
   return (
     <CodeBlock size="sm" className="rounded-xl border-0 bg-background">
-      <CodeBlockContent className="max-h-72 text-xs">
-        {lines.map((line, idx) => (
-          <CodeBlockLine key={idx} variant="added">
-            {language ? (highlighted[idx] ?? line) : line}
-          </CodeBlockLine>
-        ))}
+      <CodeBlockContent ref={scrollRef} className="max-h-72 text-xs">
+        {win.topSpacerPx > 0 && <span aria-hidden className="block" style={{ height: win.topSpacerPx }} />}
+        {visible.map((line, offset) => {
+          const idx = win.startIndex + offset
+          return (
+            <CodeBlockLine key={idx} variant="added">
+              {language ? (highlighted[idx] ?? line) : line}
+            </CodeBlockLine>
+          )
+        })}
+        {win.bottomSpacerPx > 0 && <span aria-hidden className="block" style={{ height: win.bottomSpacerPx }} />}
       </CodeBlockContent>
     </CodeBlock>
   )
@@ -1108,19 +1145,35 @@ function ChangesTab({
   }, [load, sessionStatus])
 
   const totalCount = (git?.staged.length ?? 0) + (git?.unstaged.length ?? 0) + (git?.untracked.length ?? 0)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const getScrollRoot = useCallback(() => scrollRef.current, [])
 
   return (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
-      {edits.length > 0 && (
-        <section className="space-y-2">
-          <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
-          <ul className="space-y-1.5">
-            {edits.map((f) => (
-              <FileRow key={f.path} file={f} device={device} cwd={activeCwd} onOpenPath={onOpenPath} />
-            ))}
-          </ul>
-        </section>
-      )}
+    <ScrollRootContext.Provider value={getScrollRoot}>
+      <div
+        ref={scrollRef}
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+      >
+        {edits.length > 0 && (
+          <section className="space-y-2">
+            <p className="px-1 text-xs font-medium text-muted-foreground">{t("panel.conversationEdits")}</p>
+            <VirtualChunkList
+              items={edits}
+              scopeKey={`changes-edits:${activeCwd ?? ""}`}
+              chunkSize={12}
+              threshold={20}
+              itemEstimatePx={46}
+              listElement="ul"
+              className="space-y-1.5"
+              chunkClassName="space-y-1.5"
+              renderChunk={(chunk) =>
+                chunk.map((f) => (
+                  <FileRow key={f.path} file={f} device={device} cwd={activeCwd} onOpenPath={onOpenPath} />
+                ))
+              }
+            />
+          </section>
+        )}
       <section className="space-y-3">
         <div className="flex items-center gap-2 px-1">
           <p className="flex-1 text-xs font-medium text-muted-foreground">
@@ -1239,11 +1292,21 @@ function ChangesTab({
             <p className="px-1 text-xs text-muted-foreground">
               {t("panel.stagedChanges", { count: git.staged.length })}
             </p>
-            <ul className="space-y-1.5">
-              {git.staged.map((f) => (
-                <FileRow key={`staged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
-              ))}
-            </ul>
+            <VirtualChunkList
+              items={git.staged}
+              scopeKey={`changes-staged:${activeCwd ?? ""}`}
+              chunkSize={12}
+              threshold={20}
+              itemEstimatePx={46}
+              listElement="ul"
+              className="space-y-1.5"
+              chunkClassName="space-y-1.5"
+              renderChunk={(chunk) =>
+                chunk.map((f) => (
+                  <FileRow key={`staged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+                ))
+              }
+            />
           </div>
         )}
         {git && git.unstaged.length > 0 && (
@@ -1251,11 +1314,21 @@ function ChangesTab({
             <p className="px-1 text-xs text-muted-foreground">
               {t("panel.unstagedChanges", { count: git.unstaged.length })}
             </p>
-            <ul className="space-y-1.5">
-              {git.unstaged.map((f) => (
-                <FileRow key={`unstaged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
-              ))}
-            </ul>
+            <VirtualChunkList
+              items={git.unstaged}
+              scopeKey={`changes-unstaged:${activeCwd ?? ""}`}
+              chunkSize={12}
+              threshold={20}
+              itemEstimatePx={46}
+              listElement="ul"
+              className="space-y-1.5"
+              chunkClassName="space-y-1.5"
+              renderChunk={(chunk) =>
+                chunk.map((f) => (
+                  <FileRow key={`unstaged:${f.path}`} file={f} device={device} cwd={activeCwd} defaultOpen={totalCount === 1} onOpenPath={onOpenPath} />
+                ))
+              }
+            />
           </div>
         )}
         {git && git.untracked.length > 0 && activeCwd && (
@@ -1263,22 +1336,33 @@ function ChangesTab({
             <p className="px-1 text-xs text-muted-foreground">
               {t("panel.untrackedFiles", { count: git.untracked.length })}
             </p>
-            <ul className="space-y-1.5">
-              {git.untracked.map((relPath) => (
-                <UntrackedRow
-                  key={`untracked:${relPath}`}
-                  tunnelManager={tunnelManager}
-                  device={device}
-                  cwd={activeCwd}
-                  relPath={relPath}
-                  onOpenPath={onOpenPath}
-                />
-              ))}
-            </ul>
+            <VirtualChunkList
+              items={git.untracked}
+              scopeKey={`changes-untracked:${activeCwd}`}
+              chunkSize={12}
+              threshold={20}
+              itemEstimatePx={46}
+              listElement="ul"
+              className="space-y-1.5"
+              chunkClassName="space-y-1.5"
+              renderChunk={(chunk) =>
+                chunk.map((relPath) => (
+                  <UntrackedRow
+                    key={`untracked:${relPath}`}
+                    tunnelManager={tunnelManager}
+                    device={device}
+                    cwd={activeCwd}
+                    relPath={relPath}
+                    onOpenPath={onOpenPath}
+                  />
+                ))
+              }
+            />
           </div>
         )}
       </section>
-    </div>
+      </div>
+    </ScrollRootContext.Provider>
   )
 }
 

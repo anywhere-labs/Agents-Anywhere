@@ -32,6 +32,7 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { Markdown } from "@/components/conversation/markdown"
+import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { isImeComposing } from "@/lib/ui/ime"
 import { formatSize } from "@/lib/workbench/time"
@@ -203,6 +204,8 @@ export function OrchesSidePanel({
   }, [connections, deviceById, deviceTrusts, sessions])
 
   const fileDraftsRef = useRef<Record<string, { content: string; savedContent: string }>>({})
+  const connectionsScrollRef = useRef<HTMLDivElement>(null)
+  const getConnectionsScrollRoot = useCallback(() => connectionsScrollRef.current, [])
   const [deleteFileTarget, setDeleteFileTarget] = useState<string | null>(null)
   const [deletingFile, setDeletingFile] = useState(false)
 
@@ -600,70 +603,86 @@ export function OrchesSidePanel({
               </DropdownMenu>
             )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
-            {connections.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <Link2Icon className="size-7 stroke-[1.5] text-muted-foreground" />
-                <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.connectionsEmpty")}</p>
-                <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
-                  {t("assistant.connectionsEmptyHint")}
-                </p>
-              </div>
-            ) : (
-              <ul className="flex flex-col divide-y divide-border/60">
-                {connections.map((conn) => {
-                  const dev = deviceById.get(conn.device_id)
-                  const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
-                  const offline = dev ? dev.presence !== "online" : true
-                  return (
-                    <li
-                      key={`${conn.device_id}:${conn.session_id}`}
-                      onContextMenu={(e) => openConnectionContextMenu(e, conn)}
-                      className="group/row flex h-11 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => router.push(sessionHref(conn.device_id, conn.session_id))}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      >
-                        {live?.agent ? (
-                          <AgentIcon agent={live.agent} className="size-4 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
-                        )}
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate text-[13px] font-medium text-foreground">
-                            {live?.title || conn.title || conn.session_id}
-                          </span>
-                          <span className="truncate text-xs text-muted-foreground">
-                            {dev?.name ?? conn.device_id} ·{" "}
-                            {conn.created_by === "auto"
-                              ? t("assistant.connectionsAuto")
-                              : t("assistant.connectionsManual")}
-                          </span>
-                        </span>
-                        <ConnectionStatusDot state={live?.state} offline={offline} />
-                      </button>
-                      {conversationId && (
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={t("assistant.connectionsUnlink")}
-                          title={t("assistant.connectionsUnlink")}
-                          className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
-                          onClick={() =>
-                            void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id)
-                          }
+          <ScrollRootContext.Provider value={getConnectionsScrollRoot}>
+            <div ref={connectionsScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
+              {connections.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-16 text-center">
+                  <Link2Icon className="size-7 stroke-[1.5] text-muted-foreground" />
+                  <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.connectionsEmpty")}</p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
+                    {t("assistant.connectionsEmptyHint")}
+                  </p>
+                </div>
+              ) : (
+                <VirtualChunkList
+                  items={connections}
+                  scopeKey={`orches-connections:${conversationId ?? "none"}`}
+                  chunkSize={16}
+                  threshold={20}
+                  itemEstimatePx={44}
+                  listElement="ul"
+                  className="flex flex-col divide-y divide-border/60"
+                  chunkClassName="flex flex-col divide-y divide-border/60"
+                  isItemPinned={(conn) => {
+                    const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
+                    return live?.state === "running" || live?.state === "waiting"
+                  }}
+                  renderChunk={(chunk) =>
+                    chunk.map((conn) => {
+                      const dev = deviceById.get(conn.device_id)
+                      const live = sessionByKey.get(`${conn.device_id}:${conn.session_id}`)
+                      const offline = dev ? dev.presence !== "online" : true
+                      return (
+                        <li
+                          key={`${conn.device_id}:${conn.session_id}`}
+                          onContextMenu={(e) => openConnectionContextMenu(e, conn)}
+                          className="group/row flex h-11 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
                         >
-                          <Unlink2Icon className="size-3.5" />
-                        </Button>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </div>
+                          <button
+                            type="button"
+                            onClick={() => router.push(sessionHref(conn.device_id, conn.session_id))}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            {live?.agent ? (
+                              <AgentIcon agent={live.agent} className="size-4 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
+                            )}
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate text-[13px] font-medium text-foreground">
+                                {live?.title || conn.title || conn.session_id}
+                              </span>
+                              <span className="truncate text-xs text-muted-foreground">
+                                {dev?.name ?? conn.device_id} ·{" "}
+                                {conn.created_by === "auto"
+                                  ? t("assistant.connectionsAuto")
+                                  : t("assistant.connectionsManual")}
+                              </span>
+                            </span>
+                            <ConnectionStatusDot state={live?.state} offline={offline} />
+                          </button>
+                          {conversationId && (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t("assistant.connectionsUnlink")}
+                              title={t("assistant.connectionsUnlink")}
+                              className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
+                              onClick={() =>
+                                void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id)
+                              }
+                            >
+                              <Unlink2Icon className="size-3.5" />
+                            </Button>
+                          )}
+                        </li>
+                      )
+                    })
+                  }
+                />
+              )}
+            </div>
+          </ScrollRootContext.Provider>
         </div>
       ) : activeTab.kind === "files" ? (
         <WorkspaceFilesTab
@@ -754,6 +773,8 @@ function WorkspaceFilesTab({
   const driveEnabled = online && Boolean(driveQuota?.enabled)
   const [newPath, setNewPath] = useState("")
   const [creating, setCreating] = useState(false)
+  const filesScrollRef = useRef<HTMLDivElement>(null)
+  const getFilesScrollRoot = useCallback(() => filesScrollRef.current, [])
 
   const handleCreate = async () => {
     if (!newPath.trim() || creating) return
@@ -823,82 +844,94 @@ function WorkspaceFilesTab({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
-        {files.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <FilesIcon className="size-7 stroke-[1.5] text-muted-foreground" />
-            <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.vfsEmpty")}</p>
-          </div>
-        ) : (
-          <ul className="flex flex-col divide-y divide-border/60">
-            {files.map((file) => (
-              <li
-                key={file.path}
-                onContextMenu={(e) =>
-                  openContextMenu(e, [
-                    {
-                      id: "open-file",
-                      label: t("contextMenu.openFile"),
-                      icon: "file",
-                      onSelect: () => onOpenFile(file.path),
-                    },
-                    {
-                      id: "copy-path",
-                      label: t("panel.copyPath"),
-                      icon: "copy",
-                      onSelect: () =>
-                        void navigator.clipboard
-                          ?.writeText(file.path)
-                          .then(() => toast.success(t("common.copied")))
-                          .catch(() => toast.error(t("common.copyFailed"))),
-                    },
-                    {
-                      id: "copy-name",
-                      label: t("panel.copyName"),
-                      icon: "copy",
-                      onSelect: () =>
-                        void navigator.clipboard
-                          ?.writeText(fileBaseName(file.path))
-                          .then(() => toast.success(t("common.copied")))
-                          .catch(() => toast.error(t("common.copyFailed"))),
-                    },
-                    { type: "separator" },
-                    {
-                      id: "delete",
-                      label: t("common.delete"),
-                      icon: "trash",
-                      destructive: true,
-                      onSelect: () => onDeleteFile(file.path),
-                    },
-                  ])
-                }
-                className="group/row flex h-9 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenFile(file.path)}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                >
-                  <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                    {formatSize(file.size)}
-                  </span>
-                </button>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("common.delete")}
-                  className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
-                  onClick={() => onDeleteFile(file.path)}
-                >
-                  <Trash2Icon className="size-3.5" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <ScrollRootContext.Provider value={getFilesScrollRoot}>
+        <div ref={filesScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6">
+          {files.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <FilesIcon className="size-7 stroke-[1.5] text-muted-foreground" />
+              <p className="mt-3 text-sm font-medium text-foreground">{t("assistant.vfsEmpty")}</p>
+            </div>
+          ) : (
+            <VirtualChunkList
+              items={files}
+              scopeKey="orches-vfs-files"
+              chunkSize={16}
+              threshold={20}
+              itemEstimatePx={36}
+              listElement="ul"
+              className="flex flex-col divide-y divide-border/60"
+              chunkClassName="flex flex-col divide-y divide-border/60"
+              renderChunk={(chunk) =>
+                chunk.map((file) => (
+                  <li
+                    key={file.path}
+                    onContextMenu={(e) =>
+                      openContextMenu(e, [
+                        {
+                          id: "open-file",
+                          label: t("contextMenu.openFile"),
+                          icon: "file",
+                          onSelect: () => onOpenFile(file.path),
+                        },
+                        {
+                          id: "copy-path",
+                          label: t("panel.copyPath"),
+                          icon: "copy",
+                          onSelect: () =>
+                            void navigator.clipboard
+                              ?.writeText(file.path)
+                              .then(() => toast.success(t("common.copied")))
+                              .catch(() => toast.error(t("common.copyFailed"))),
+                        },
+                        {
+                          id: "copy-name",
+                          label: t("panel.copyName"),
+                          icon: "copy",
+                          onSelect: () =>
+                            void navigator.clipboard
+                              ?.writeText(fileBaseName(file.path))
+                              .then(() => toast.success(t("common.copied")))
+                              .catch(() => toast.error(t("common.copyFailed"))),
+                        },
+                        { type: "separator" },
+                        {
+                          id: "delete",
+                          label: t("common.delete"),
+                          icon: "trash",
+                          destructive: true,
+                          onSelect: () => onDeleteFile(file.path),
+                        },
+                      ])
+                    }
+                    className="group/row flex h-9 items-center gap-2 px-1 transition-colors hover:bg-surface-hover/60"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenFile(file.path)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{file.path}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {formatSize(file.size)}
+                      </span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("common.delete")}
+                      className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
+                      onClick={() => onDeleteFile(file.path)}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </li>
+                ))
+              }
+            />
+          )}
+        </div>
+      </ScrollRootContext.Provider>
     </div>
   )
 }

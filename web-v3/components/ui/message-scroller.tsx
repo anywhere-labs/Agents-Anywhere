@@ -54,8 +54,9 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const anchorRafRef = React.useRef<number | null>(null)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
-  // The first item in view and where it sits; content that changes size above it must not move it (see settle).
-  const anchorRef = React.useRef<{ key?: string; node: HTMLElement; top: number } | null>(null)
+  // The first item (or virtual block within a long turn) in view and where it sits; content that changes size above it
+  // must not move it (see settle).
+  const anchorRef = React.useRef<{ key?: string; blockId?: string; node: HTMLElement; top: number } | null>(null)
 
   const cancelAnchorCapture = React.useCallback(() => {
     if (anchorRafRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -96,6 +97,30 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     if (!node) {
       anchorRef.current = null
       return
+    }
+    // Refine within long single-turn streams (e.g. virtualized step chunks / segments) using O(log K) binary search.
+    const blocks = node.querySelectorAll<HTMLElement>("[data-virtual-anchor]")
+    if (blocks.length > 0) {
+      let blo = 0
+      let bhi = blocks.length
+      while (blo < bhi) {
+        const bmid = (blo + bhi) >>> 1
+        if (blocks[bmid]!.getBoundingClientRect().bottom <= top + 1) {
+          blo = bmid + 1
+        } else {
+          bhi = bmid
+        }
+      }
+      const block = blocks[blo]
+      if (block && block.dataset.virtualAnchor) {
+        anchorRef.current = {
+          key: node.dataset.turnId,
+          blockId: block.dataset.virtualAnchor,
+          node: block,
+          top: block.getBoundingClientRect().top - top,
+        }
+        return
+      }
     }
     anchorRef.current = {
       key: node.dataset.turnId,
@@ -138,7 +163,15 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       return
     }
     const a = anchorRef.current
-    const node = a ? (a.key ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`) : a.node.isConnected ? a.node : null) : null
+    const node = a
+      ? a.blockId
+        ? el.querySelector<HTMLElement>(`[data-virtual-anchor="${CSS.escape(a.blockId)}"]`)
+        : a.key
+          ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`)
+          : a.node.isConnected
+            ? a.node
+            : null
+      : null
     if (a && node) {
       const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
       if (Math.abs(delta) > 0.5) el.scrollTop += delta
@@ -212,8 +245,12 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
 function MessageScroller({
   className,
   children,
+  isolated = false,
   ...props
-}: React.ComponentProps<"div">) {
+}: React.ComponentProps<"div"> & {
+  /** Force an independent scroller provider even if rendered inside an ancestor MessageScroller (e.g. side panels). */
+  isolated?: boolean
+}) {
   const existing = React.useContext(MessageScrollerActionsContext)
   const inner = (
     <div
@@ -227,7 +264,7 @@ function MessageScroller({
       {children}
     </div>
   )
-  return existing ? inner : <MessageScrollerProvider>{inner}</MessageScrollerProvider>
+  return existing && !isolated ? inner : <MessageScrollerProvider>{inner}</MessageScrollerProvider>
 }
 
 function MessageScrollerViewport({

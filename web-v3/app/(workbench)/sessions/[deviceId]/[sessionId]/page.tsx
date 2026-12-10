@@ -2041,6 +2041,7 @@ export default function SessionWorkspacePage() {
         cwd={cwd}
         control={control}
         threadEnv={threadEnv}
+        detail={prefs.detail ?? "normal"}
         tabs={panelTabs}
         activeId={panelActiveId}
         onActivate={handleActivatePanelTab}

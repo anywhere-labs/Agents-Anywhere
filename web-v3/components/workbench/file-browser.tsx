@@ -52,6 +52,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useFixedWindowRange } from "@/components/ui/virtual-list"
 import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
 import {
   LocalFileOpenButton,
@@ -122,6 +123,42 @@ export { HighlightedText, IMAGE_EXT, languageForPath, MD_EXT, PDF_EXT, SVG_EXT }
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 type DirEntry = ListDirsResult["entries"][number]
+
+export type FlatFileTreeRow =
+  | { kind: "entry"; key: string; entry: DirEntry; depth: number; open: boolean }
+  | { kind: "empty"; key: string; parentPath: string; depth: number }
+
+/**
+ * Flattens an expanded directory tree into an ordered list of fixed-height rows so large folders
+ * (hundreds or thousands of files) can be window-virtualized in O(viewport) DOM nodes.
+ */
+export function flattenVisibleFileTree(
+  entries: readonly DirEntry[] | undefined,
+  expanded: ReadonlySet<string>,
+  childrenByPath: Readonly<Record<string, DirEntry[]>>,
+  depth = 0,
+  out: FlatFileTreeRow[] = []
+): FlatFileTreeRow[] {
+  if (!entries) return out
+  for (const entry of entries) {
+    const open = entry.is_dir && expanded.has(entry.path)
+    out.push({ kind: "entry", key: entry.path, entry, depth, open })
+    if (open) {
+      const kids = childrenByPath[entry.path]
+      if (kids) {
+        if (kids.length === 0) {
+          out.push({ kind: "empty", key: `${entry.path}:__empty__`, parentPath: entry.path, depth: depth + 1 })
+        } else {
+          flattenVisibleFileTree(kids, expanded, childrenByPath, depth + 1, out)
+        }
+      }
+    }
+  }
+  return out
+}
+
+const FILE_TREE_VIRTUAL_THRESHOLD = 40
+const FILE_TREE_OVERSCAN = 16
 
 type PreviewPayload =
   | { kind: "ready"; result: ReadFileResult; blobBytes?: Uint8Array }
@@ -1449,265 +1486,281 @@ export function FileBrowser({
     })
   }
 
-  const renderEntries = (entries: DirEntry[], depth: number): React.ReactNode =>
-    entries.map((entry) => {
-      const open = entry.is_dir && expanded.has(entry.path)
-      const kids = children[entry.path]
-      const active = !onOpenFile && file === entry.path
-      const isDownloading = downloadingPath === entry.path
-      const isSavingRow = !entry.is_dir && savingPaths.has(entry.path)
-      const rowTooLargeForDirect = !entry.is_dir && exceedsDirectDownload(entry.size)
-      const canOpenNewTab = !entry.is_dir && Boolean(onOpenFile || onOpenInNewTab)
-      const handleOpenNewTab = () => {
-        if (onOpenFile) onOpenFile(entry.path)
-        else onOpenInNewTab?.(entry.path, listing?.path ?? initialPath)
-      }
+  const treeScrollRef = useRef<HTMLDivElement>(null)
+  const flatRows = useMemo(
+    () => flattenVisibleFileTree(listing?.entries, expanded, children),
+    [children, expanded, listing?.entries]
+  )
+  const treeRowHeight = typeof window !== "undefined" && window.innerWidth < 768 ? 38 : 30
+  const treeWindow = useFixedWindowRange({
+    containerRef: treeScrollRef,
+    count: flatRows.length,
+    rowHeight: treeRowHeight,
+    threshold: FILE_TREE_VIRTUAL_THRESHOLD,
+    overscan: FILE_TREE_OVERSCAN,
+  })
+  const visibleFlatRows = useMemo(
+    () =>
+      treeWindow.virtualized
+        ? flatRows.slice(treeWindow.startIndex, treeWindow.endIndex)
+        : flatRows,
+    [flatRows, treeWindow.endIndex, treeWindow.startIndex, treeWindow.virtualized]
+  )
 
+  const renderFlatRow = (row: FlatFileTreeRow): React.ReactNode => {
+    if (row.kind === "empty") {
       return (
-        <li key={entry.path}>
-          <div
-            data-active={active || undefined}
-            className={cn(
-              "group/row flex min-w-0 items-center rounded-lg transition-colors hover:bg-surface-hover",
-              active && "bg-surface-raised"
-            )}
-            onContextMenu={(e) => {
-              openLocalPathContextMenu(e, {
-                path: entry.path,
-                kind: entry.is_dir ? "folder" : "file",
-                isLocal: isLocalDesktop,
-                t,
-                buildEntries: (localEntries) => [
-                  entry.is_dir
-                    ? {
-                        id: "toggle-dir",
-                        label: open ? t("wb.collapse") : t("wb.expand"),
-                        icon: open ? "chevron-down" : "chevron-right",
-                        onSelect: () => void toggleDir(entry.path),
-                      }
-                    : onOpenFile
-                      ? {
-                          id: "open-in-tab",
-                          label: t("panel.openInTab"),
-                          icon: "external-link",
-                          onSelect: () => onOpenFile(entry.path),
-                        }
-                      : {
-                          id: "open-file",
-                          label: t("contextMenu.openFile"),
-                          icon: "file",
-                          onSelect: () => setFile(entry.path),
-                        },
-                  !entry.is_dir && !onOpenFile && onOpenInNewTab
+        <li
+          key={row.key}
+          className="h-7 truncate text-xs leading-7 text-muted-foreground"
+          style={{ paddingLeft: 6 + row.depth * 14 + 20 }}
+        >
+          {t("panel.emptyDir")}
+        </li>
+      )
+    }
+    const { entry, depth, open } = row
+    const active = !onOpenFile && file === entry.path
+    const isDownloading = downloadingPath === entry.path
+    const isSavingRow = !entry.is_dir && savingPaths.has(entry.path)
+    const rowTooLargeForDirect = !entry.is_dir && exceedsDirectDownload(entry.size)
+    const canOpenNewTab = !entry.is_dir && Boolean(onOpenFile || onOpenInNewTab)
+    const handleOpenNewTab = () => {
+      if (onOpenFile) onOpenFile(entry.path)
+      else onOpenInNewTab?.(entry.path, listing?.path ?? initialPath)
+    }
+
+    return (
+      <li key={row.key}>
+        <div
+          data-active={active || undefined}
+          className={cn(
+            "group/row flex min-w-0 items-center rounded-lg transition-colors hover:bg-surface-hover",
+            active && "bg-surface-raised"
+          )}
+          onContextMenu={(e) => {
+            openLocalPathContextMenu(e, {
+              path: entry.path,
+              kind: entry.is_dir ? "folder" : "file",
+              isLocal: isLocalDesktop,
+              t,
+              buildEntries: (localEntries) => [
+                entry.is_dir
+                  ? {
+                      id: "toggle-dir",
+                      label: open ? t("wb.collapse") : t("wb.expand"),
+                      icon: open ? "chevron-down" : "chevron-right",
+                      onSelect: () => void toggleDir(entry.path),
+                    }
+                  : onOpenFile
                     ? {
                         id: "open-in-tab",
                         label: t("panel.openInTab"),
                         icon: "external-link",
-                        onSelect: () => onOpenInNewTab(entry.path, listing?.path ?? initialPath),
+                        onSelect: () => onOpenFile(entry.path),
                       }
-                    : null,
-                  entry.is_dir
-                    ? {
-                        id: "open-folder",
-                        label: t("panel.openFolder"),
-                        icon: "folder-open",
-                        onSelect: () => void load(entry.path),
-                      }
-                    : rowTooLargeForDirect
-                      ? driveEnabled
-                        ? {
-                            id: "save-to-drive",
-                            label: isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive"),
-                            icon: "arrow-up",
-                            disabled: isSavingRow,
-                            onSelect: () => uploadEntryToDrive(entry),
-                          }
-                        : {
-                            id: "download-file",
-                            label: t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) }),
-                            icon: "download",
-                            disabled: true,
-                          }
+                    : {
+                        id: "open-file",
+                        label: t("contextMenu.openFile"),
+                        icon: "file",
+                        onSelect: () => setFile(entry.path),
+                      },
+                !entry.is_dir && !onOpenFile && onOpenInNewTab
+                  ? {
+                      id: "open-in-tab",
+                      label: t("panel.openInTab"),
+                      icon: "external-link",
+                      onSelect: () => onOpenInNewTab(entry.path, listing?.path ?? initialPath),
+                    }
+                  : null,
+                entry.is_dir
+                  ? {
+                      id: "open-folder",
+                      label: t("panel.openFolder"),
+                      icon: "folder-open",
+                      onSelect: () => void load(entry.path),
+                    }
+                  : rowTooLargeForDirect
+                    ? driveEnabled
+                      ? {
+                          id: "save-to-drive",
+                          label: isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive"),
+                          icon: "arrow-up",
+                          disabled: isSavingRow,
+                          onSelect: () => uploadEntryToDrive(entry),
+                        }
                       : {
                           id: "download-file",
-                          label: t("attach.download"),
+                          label: t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) }),
                           icon: "download",
-                          disabled: isDownloading,
-                          onSelect: () => void downloadEntry(entry),
-                        },
-                  !entry.is_dir && !rowTooLargeForDirect && driveEnabled
-                    ? {
-                        id: "upload-to-drive",
-                        label: isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
-                        icon: "arrow-up",
-                        disabled: isSavingRow,
-                        onSelect: () => uploadEntryToDrive(entry),
-                      }
-                    : null,
-                  ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
-                  { type: "separator" },
-                  {
-                    id: "copy-path",
-                    label: t("panel.copyPath"),
-                    icon: "copy",
-                    onSelect: () => copyText(entry.path),
-                  },
-                  {
-                    id: "copy-name",
-                    label: t("panel.copyName"),
-                    icon: "copy",
-                    onSelect: () => copyText(entry.name),
-                  },
-                ],
-              })
-            }}
+                          disabled: true,
+                        }
+                    : {
+                        id: "download-file",
+                        label: t("attach.download"),
+                        icon: "download",
+                        disabled: isDownloading,
+                        onSelect: () => void downloadEntry(entry),
+                      },
+                !entry.is_dir && !rowTooLargeForDirect && driveEnabled
+                  ? {
+                      id: "upload-to-drive",
+                      label: isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
+                      icon: "arrow-up",
+                      disabled: isSavingRow,
+                      onSelect: () => uploadEntryToDrive(entry),
+                    }
+                  : null,
+                ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
+                { type: "separator" },
+                {
+                  id: "copy-path",
+                  label: t("panel.copyPath"),
+                  icon: "copy",
+                  onSelect: () => copyText(entry.path),
+                },
+                {
+                  id: "copy-name",
+                  label: t("panel.copyName"),
+                  icon: "copy",
+                  onSelect: () => copyText(entry.name),
+                },
+              ],
+            })
+          }}
+        >
+          <button
+            type="button"
+            aria-expanded={entry.is_dir ? open : undefined}
+            className="flex h-9 min-w-0 flex-1 items-center gap-1.5 pr-1 text-left text-sm md:h-7"
+            style={{ paddingLeft: 6 + depth * 14 }}
+            onClick={() => (entry.is_dir ? void toggleDir(entry.path) : openEntryFile(entry.path))}
           >
-            <button
-              type="button"
-              aria-expanded={entry.is_dir ? open : undefined}
-              className="flex h-9 min-w-0 flex-1 items-center gap-1.5 pr-1 text-left text-sm md:h-7"
-              style={{ paddingLeft: 6 + depth * 14 }}
-              onClick={() => (entry.is_dir ? void toggleDir(entry.path) : openEntryFile(entry.path))}
+            {entry.is_dir ? (
+              pending.has(entry.path) ? (
+                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+              ) : (
+                <ChevronRightIcon
+                  className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+                />
+              )
+            ) : (
+              <span className="size-3.5 shrink-0" />
+            )}
+            {isWindowsDriveEntry(entry) ? (
+              <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : entry.is_dir ? (
+              open ? (
+                <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              )
+            ) : (
+              <FileTypeIcon path={entry.name} className="size-4 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+            {!entry.is_dir && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {isDownloading || isSavingRow ? (
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                ) : (
+                  formatSize(entry.size)
+                )}
+              </span>
+            )}
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("drive.moreActions", { name: entry.name })}
+                  className="mr-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+                />
+              }
             >
+              <EllipsisIcon className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
               {entry.is_dir ? (
-                pending.has(entry.path) ? (
-                  <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                ) : (
-                  <ChevronRightIcon
-                    className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-                  />
-                )
+                <>
+                  <DropdownMenuItem onClick={() => void toggleDir(entry.path)}>
+                    {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                    {open ? t("wb.collapse") : t("wb.expand")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void load(entry.path)}>
+                    <FolderOpenIcon />
+                    {t("panel.openFolder")}
+                  </DropdownMenuItem>
+                </>
               ) : (
-                <span className="size-3.5 shrink-0" />
-              )}
-              {isWindowsDriveEntry(entry) ? (
-                <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
-              ) : entry.is_dir ? (
-                open ? (
-                  <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                )
-              ) : (
-                <FileTypeIcon path={entry.name} className="size-4 shrink-0 text-muted-foreground" />
-              )}
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-              {!entry.is_dir && (
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {isDownloading || isSavingRow ? (
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  ) : (
-                    formatSize(entry.size)
+                <>
+                  {!onOpenFile && (
+                    <DropdownMenuItem onClick={() => setFile(entry.path)}>
+                      <FileTextIcon />
+                      {t("contextMenu.openFile")}
+                    </DropdownMenuItem>
                   )}
-                </span>
-              )}
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("drive.moreActions", { name: entry.name })}
-                    className="mr-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
-                  />
-                }
-              >
-                <EllipsisIcon className="size-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
-                {entry.is_dir ? (
-                  <>
-                    <DropdownMenuItem onClick={() => void toggleDir(entry.path)}>
-                      {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                      {open ? t("wb.collapse") : t("wb.expand")}
+                  {canOpenNewTab && (
+                    <DropdownMenuItem onClick={handleOpenNewTab}>
+                      <ExternalLinkIcon />
+                      {t("panel.openInTab")}
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => void load(entry.path)}>
-                      <FolderOpenIcon />
-                      {t("panel.openFolder")}
-                    </DropdownMenuItem>
-                  </>
-                ) : (
-                  <>
-                    {!onOpenFile && (
-                      <DropdownMenuItem onClick={() => setFile(entry.path)}>
-                        <FileTextIcon />
-                        {t("contextMenu.openFile")}
+                  )}
+                  {rowTooLargeForDirect ? (
+                    driveEnabled ? (
+                      <DropdownMenuItem disabled={isSavingRow} onClick={() => uploadEntryToDrive(entry)}>
+                        {isSavingRow ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
+                        {isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive")}
                       </DropdownMenuItem>
-                    )}
-                    {canOpenNewTab && (
-                      <DropdownMenuItem onClick={handleOpenNewTab}>
-                        <ExternalLinkIcon />
-                        {t("panel.openInTab")}
+                    ) : (
+                      <DropdownMenuItem
+                        disabled
+                        title={t("preview.tooLargeForDirectDownloadNoDrive", {
+                          size: formatSize(entry.size),
+                          limit: formatSize(DOWNLOAD_MAX_BYTES),
+                        })}
+                      >
+                        <DownloadIcon />
+                        {t("attach.download")}
                       </DropdownMenuItem>
-                    )}
-                    {rowTooLargeForDirect ? (
-                      driveEnabled ? (
+                    )
+                  ) : (
+                    <>
+                      <DropdownMenuItem disabled={isDownloading} onClick={() => void downloadEntry(entry)}>
+                        <DownloadIcon />
+                        {t("attach.download")}
+                      </DropdownMenuItem>
+                      {driveEnabled && (
                         <DropdownMenuItem disabled={isSavingRow} onClick={() => uploadEntryToDrive(entry)}>
                           {isSavingRow ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
-                          {isSavingRow ? t("preview.savingToDrive") : t("preview.saveToDrive")}
+                          {isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
                         </DropdownMenuItem>
-                      ) : (
-                        <DropdownMenuItem
-                          disabled
-                          title={t("preview.tooLargeForDirectDownloadNoDrive", {
-                            size: formatSize(entry.size),
-                            limit: formatSize(DOWNLOAD_MAX_BYTES),
-                          })}
-                        >
-                          <DownloadIcon />
-                          {t("attach.download")}
-                        </DropdownMenuItem>
-                      )
-                    ) : (
-                      <>
-                        <DropdownMenuItem disabled={isDownloading} onClick={() => void downloadEntry(entry)}>
-                          <DownloadIcon />
-                          {t("attach.download")}
-                        </DropdownMenuItem>
-                        {driveEnabled && (
-                          <DropdownMenuItem disabled={isSavingRow} onClick={() => uploadEntryToDrive(entry)}>
-                            {isSavingRow ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
-                            {isSavingRow ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
-                          </DropdownMenuItem>
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-                {isLocalDesktop && (
-                  <LocalPathDropdownActions path={entry.path} kind={entry.is_dir ? "folder" : "file"} />
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => copyText(entry.path)}>
-                  <CopyIcon />
-                  {t("panel.copyPath")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => copyText(entry.name)}>
-                  <CopyIcon />
-                  {t("panel.copyName")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-          {open && kids && (
-            <ul className="flex flex-col gap-0.5 pt-0.5">
-              {kids.length === 0 ? (
-                <li
-                  className="h-7 truncate text-xs leading-7 text-muted-foreground"
-                  style={{ paddingLeft: 6 + (depth + 1) * 14 + 20 }}
-                >
-                  {t("panel.emptyDir")}
-                </li>
-              ) : (
-                renderEntries(kids, depth + 1)
+                      )}
+                    </>
+                  )}
+                </>
               )}
-            </ul>
-          )}
-        </li>
-      )
-    })
+              {isLocalDesktop && (
+                <LocalPathDropdownActions path={entry.path} kind={entry.is_dir ? "folder" : "file"} />
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => copyText(entry.path)}>
+                <CopyIcon />
+                {t("panel.copyPath")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => copyText(entry.name)}>
+                <CopyIcon />
+                {t("panel.copyName")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </li>
+    )
+  }
 
   const atDrivesRoot = isWindowsDrivesRoot(listing)
   const showDrivesShortcut = isWindowsPath(listing?.path)
@@ -1835,7 +1888,7 @@ export function FileBrowser({
           )}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+      <div ref={treeScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
         {!listing && loading && !error && !missingPath && (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
             <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -1845,7 +1898,18 @@ export function FileBrowser({
         {!error && listing?.entries.length === 0 && (
           <p className="px-2 py-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>
         )}
-        <ul className="flex flex-col gap-0.5">{listing && renderEntries(listing.entries, 0)}</ul>
+        <ul
+          data-virtualized-tree={treeWindow.virtualized ? "true" : undefined}
+          className="flex flex-col gap-0.5"
+        >
+          {treeWindow.topSpacerPx > 0 && (
+            <li aria-hidden style={{ height: treeWindow.topSpacerPx }} className="shrink-0" />
+          )}
+          {visibleFlatRows.map(renderFlatRow)}
+          {treeWindow.bottomSpacerPx > 0 && (
+            <li aria-hidden style={{ height: treeWindow.bottomSpacerPx }} className="shrink-0" />
+          )}
+        </ul>
       </div>
     </div>
   )

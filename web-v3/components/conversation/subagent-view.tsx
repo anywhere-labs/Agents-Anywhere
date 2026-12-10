@@ -7,9 +7,17 @@ import { BotIcon, LoaderCircleIcon } from "lucide-react"
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { Markdown } from "@/components/conversation/markdown"
+import type { DetailMode } from "@/components/conversation/steps"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { mapAapTurnsToMessages } from "@/lib/aap/timeline-adapter"
@@ -22,7 +30,11 @@ import { cn } from "@/lib/utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
-const SubagentThreadItem: ThreadItem = ({ id, children }) => <div data-turn-id={id}>{children}</div>
+const SubagentThreadItem: ThreadItem = ({ id, anchor, children }) => (
+  <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>
+    {children}
+  </MessageScrollerItem>
+)
 
 function findParentSubagent(messages: Message[], subagentId: string): SubagentPart | null {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -42,6 +54,7 @@ export function SubagentPanelView({
   title,
   messages,
   threadEnv,
+  detail = "normal",
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -51,6 +64,8 @@ export function SubagentPanelView({
   title?: string
   messages: Message[]
   threadEnv?: ThreadEnv
+  /** Mirrors the main conversation's step-detail preference (`minimal` | `compact` | `normal` | `verbose`). */
+  detail?: DetailMode
   className?: string
 }) {
   const { t, locale } = useI18n()
@@ -60,9 +75,9 @@ export function SubagentPanelView({
   const parentPart = useMemo(() => findParentSubagent(messages, subagentId), [messages, subagentId])
   const inlineMessages = useMemo<AssistantMessage[]>(
     () =>
-      messages.filter(
-        (m): m is AssistantMessage => m.role === "assistant" && m.subagent_id === subagentId
-      ),
+      messages
+        .filter((m): m is AssistantMessage => m.role === "assistant" && m.subagent_id === subagentId)
+        .map((m) => ({ ...m, subagent_id: undefined })),
     [messages, subagentId]
   )
 
@@ -288,37 +303,45 @@ export function SubagentPanelView({
 
       <ScrollRootContext.Provider value={getScrollRoot}>
         <ThreadEnvContext.Provider value={subagentEnv}>
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] px-2 pb-6">
-            {!loaded && displayedMessages.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
-                <span>{t("aap.subagentLoading")}</span>
-              </div>
-            ) : error && !hasStatusScope && displayedMessages.length === 0 && !parentPart?.result && !parentPart?.error ? (
-              <div role="alert" className="rounded-2xl bg-card p-4 text-xs leading-relaxed wrap-break-word text-destructive">
-                {t("panel.subagentLoadFailed", { error })}
-              </div>
-            ) : displayedMessages.length > 0 ? (
-              <div className="space-y-4">
-                <Thread state={timelineState} Item={SubagentThreadItem} showQueued={false} detail="verbose" />
-                {showResultFallback && parentPart?.result && (
+          <MessageScroller isolated className="min-h-0 flex-1">
+            <MessageScrollerViewport
+              ref={scrollRef}
+              className="overscroll-contain [scrollbar-gutter:stable] px-2 pb-6"
+            >
+              <MessageScrollerContent className="gap-4 px-0 py-0">
+                {!loaded && displayedMessages.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    <span>{t("aap.subagentLoading")}</span>
+                  </div>
+                ) : error && !hasStatusScope && displayedMessages.length === 0 && !parentPart?.result && !parentPart?.error ? (
+                  <div role="alert" className="rounded-2xl bg-card p-4 text-xs leading-relaxed wrap-break-word text-destructive">
+                    {t("panel.subagentLoadFailed", { error })}
+                  </div>
+                ) : displayedMessages.length > 0 ? (
+                  <>
+                    <Thread state={timelineState} Item={SubagentThreadItem} showQueued={false} detail={detail} />
+                    {showResultFallback && parentPart?.result && (
+                      <Markdown size="compact" className="text-foreground">
+                        {parentPart.result}
+                      </Markdown>
+                    )}
+                  </>
+                ) : showResultFallback && parentPart?.result ? (
                   <Markdown size="compact" className="text-foreground">
                     {parentPart.result}
                   </Markdown>
+                ) : parentPart?.error ? (
+                  <div role="alert" className="rounded-2xl bg-card p-4 text-xs leading-relaxed wrap-break-word text-destructive">
+                    {parentPart.error}
+                  </div>
+                ) : (
+                  <p className="py-12 text-center text-xs text-muted-foreground">{t("aap.subagentEmpty")}</p>
                 )}
-              </div>
-            ) : showResultFallback && parentPart?.result ? (
-              <Markdown size="compact" className="text-foreground">
-                {parentPart.result}
-              </Markdown>
-            ) : parentPart?.error ? (
-              <div role="alert" className="rounded-2xl bg-card p-4 text-xs leading-relaxed wrap-break-word text-destructive">
-                {parentPart.error}
-              </div>
-            ) : (
-              <p className="py-12 text-center text-xs text-muted-foreground">{t("aap.subagentEmpty")}</p>
-            )}
-          </div>
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton direction="end" className="bottom-3" />
+          </MessageScroller>
         </ThreadEnvContext.Provider>
       </ScrollRootContext.Provider>
     </div>
