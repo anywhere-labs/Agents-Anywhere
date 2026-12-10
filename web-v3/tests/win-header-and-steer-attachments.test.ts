@@ -44,14 +44,14 @@ describe("Windows titlebar clearance & steer attachments regressions", () => {
 
   it("keeps conversation header title non-clickable (rename via menu only) and distinguishes device via agent icon + color dot", () => {
     const convHeader = readFileSync(path.join(root, "components/conversation/conversation-header.tsx"), "utf8")
-    expect(convHeader).not.toMatch(/<button[\s\S]*?onClick=\{startRename\}/)
+    expect(convHeader).not.toMatch(/<button\b[^>]*onClick=\{startRename\}/)
     expect(convHeader).toContain("resolveDeviceColor(")
     expect(convHeader).toContain("deviceColor.dotClass")
     expect(convHeader).not.toContain("resolvedProject")
     expect(convHeader).toContain("<DropdownMenuItem disabled={readOnly || !canRename} onClick={startRename}>")
 
     const orchesWs = readFileSync(path.join(root, "components/orches/orches-workspace.tsx"), "utf8")
-    expect(orchesWs).not.toMatch(/<button[\s\S]*?onClick=\{startRename\}/)
+    expect(orchesWs).not.toMatch(/<button\b[^>]*onClick=\{startRename\}/)
     expect(orchesWs).toContain("<DropdownMenuItem onClick={startRename}>")
   })
 })

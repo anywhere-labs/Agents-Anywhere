@@ -52,6 +52,7 @@ import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const SIDEBAR_MIN = 240
@@ -89,7 +90,37 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
   const pinMobileAddressBar = isMobileWeb && localPrefs.pinMobileAddressBar !== false
-  const headerBlur = localPrefs.headerBlur !== false
+  const [desktopWindowFocused, setDesktopWindowFocused] = useState(true)
+  useEffect(() => {
+    if (!desktopMode || typeof window === "undefined" || typeof document === "undefined") return
+    let blurTimer: number | null = null
+    const sync = () => {
+      setDesktopWindowFocused(document.hasFocus() && document.visibilityState !== "hidden")
+    }
+    const onBlur = () => {
+      sync()
+      if (blurTimer !== null) window.clearTimeout(blurTimer)
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null
+        sync()
+      }, 0)
+    }
+    queueMicrotask(sync)
+    window.addEventListener("focus", sync)
+    window.addEventListener("blur", onBlur)
+    document.addEventListener("visibilitychange", sync)
+    return () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer)
+      window.removeEventListener("focus", sync)
+      window.removeEventListener("blur", onBlur)
+      document.removeEventListener("visibilitychange", sync)
+    }
+  }, [desktopMode])
+  const headerBlur = resolveEffectiveHeaderBlur({
+    preferenceEnabled: localPrefs.headerBlur !== false,
+    isDesktop: desktopMode,
+    windowFocused: desktopWindowFocused,
+  })
   const shellRef = useRef<HTMLDivElement | null>(null)
   useMobileViewportLock(shellRef, canRenderWorkbench && isMobileWeb)
 
@@ -389,68 +420,69 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <StatusCapsuleScope>
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {!hideMobileBar && (
-              <>
-                <div
-                  aria-hidden="true"
-                  className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
-                />
-                <CollapsedNavBar
-                  overlay
-                  openLabel={t("shell.openNavigation")}
-                  actions={
-                    <GlassPillGroup aria-label={t("wb.search")}>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("wb.search")}
-                        onClick={() => setPaletteOpen(true)}
-                      >
-                        <SearchIcon className="size-4" />
-                      </Button>
-                      {orchesAssistantEnabled && (
+              {children}
+              {/* Render top drag strip & floating header controls after children so scrolled content never masks -webkit-app-region: drag in Electron. */}
+              {!hideMobileBar && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="desktop-top-drag-strip absolute inset-x-0 top-0 z-20 h-14"
+                  />
+                  <CollapsedNavBar
+                    overlay
+                    openLabel={t("shell.openNavigation")}
+                    actions={
+                      <GlassPillGroup aria-label={t("wb.search")}>
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={t("shell.quickAssistant")}
-                          aria-pressed={onOrchesRoute || orchesSheetOpen}
-                          onClick={toggleOrches}
+                          aria-label={t("wb.search")}
+                          onClick={() => setPaletteOpen(true)}
                         >
-                          <OrchesIcon className="size-4" />
+                          <SearchIcon className="size-4" />
                         </Button>
-                      )}
-                    </GlassPillGroup>
-                  }
-                />
-                <SidebarReopen floating />
-                <GlassPillGroup
-                  aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
-                  className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
-                >
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("wb.search")}
-                    onClick={() => setPaletteOpen(true)}
+                        {orchesAssistantEnabled && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t("shell.quickAssistant")}
+                            aria-pressed={onOrchesRoute || orchesSheetOpen}
+                            onClick={toggleOrches}
+                          >
+                            <OrchesIcon className="size-4" />
+                          </Button>
+                        )}
+                      </GlassPillGroup>
+                    }
+                  />
+                  <SidebarReopen floating />
+                  <GlassPillGroup
+                    aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
+                    className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                   >
-                    <SearchIcon className="size-4" />
-                  </Button>
-                  {orchesAssistantEnabled && (
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={t("shell.quickAssistant")}
-                      aria-pressed={onOrchesRoute || orchesSheetOpen}
-                      onClick={toggleOrches}
+                      aria-label={t("wb.search")}
+                      onClick={() => setPaletteOpen(true)}
                     >
-                      <OrchesIcon className="size-4" />
+                      <SearchIcon className="size-4" />
                     </Button>
-                  )}
-                </GlassPillGroup>
-              </>
-            )}
+                    {orchesAssistantEnabled && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("shell.quickAssistant")}
+                        aria-pressed={onOrchesRoute || orchesSheetOpen}
+                        onClick={toggleOrches}
+                      >
+                        <OrchesIcon className="size-4" />
+                      </Button>
+                    )}
+                  </GlassPillGroup>
+                </>
+              )}
               <GlobalStatusCapsule />
-              {children}
             </div>
           </StatusCapsuleScope>
         </SidebarInset>

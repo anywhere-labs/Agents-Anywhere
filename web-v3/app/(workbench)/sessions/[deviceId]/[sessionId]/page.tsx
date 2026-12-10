@@ -2090,53 +2090,6 @@ export default function SessionWorkspacePage() {
         <MessageScrollerProvider>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
           <DropOverlay show={drop.over} />
-          <ConversationHeader
-            title={title}
-            deviceId={deviceId}
-            deviceName={device?.name}
-            agent={agentId || undefined}
-            agentName={agentId ? agentName : undefined}
-            cwd={cwd}
-            state={control?.state ?? summary?.state}
-            encrypted={encrypted}
-            paired={Boolean(trust || isLocalDevice(deviceId))}
-            pinned={pinned}
-            panelOpen={panelOpen}
-            onTogglePanel={handleTogglePanel}
-            canCompact={canCompact}
-            canRename={canRename}
-            canDelete={canDelete}
-            reloading={reloading || retryingTakeover}
-            pendingCount={blockingPendingCount}
-            readOnly={readOnly}
-            canReload={!transportReadOnly}
-            clearWinTitlebar={!(panelOpen && panelDocked && !isMobile)}
-            actions={headerActions}
-          />
-
-          <SessionStatusCapsule
-            hasMessages={!noMessages}
-            offline={offline}
-            reconnecting={reconnecting}
-            reconnectAttempt={reconnectAttempt}
-            connectError={connectError}
-            meshConnected={meshConnected}
-            meshReconnecting={meshReconnecting}
-            meshReconnectAttempt={meshReconnectAttempt}
-            meshError={meshError}
-            canNormalFallback={Boolean(device?.mode_hint === "normal" && trust)}
-            loadFailed={control?.load?.state === "failed"}
-            loadError={loadError}
-            missingCwd={missingCwdNotice?.sessionId === sessionId ? missingCwdNotice.cwd : null}
-            blockingPendingCount={blockingPendingCount}
-            onRetry={() => {
-              retryMesh()
-              setRetryNonce((n) => n + 1)
-            }}
-            onNormalFallback={() => {
-              if (device) requestNormalFallbackConfirm(device.id)
-            }}
-          />
 
           {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
             <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
@@ -2361,6 +2314,55 @@ export default function SessionWorkspacePage() {
               {centered && <div key="below" aria-hidden className={cn("min-h-0 flex-[1.3]")} />}
             </>
           )}
+
+          {/* Render the overlaid drag header after MessageScroller so scrolled content never masks -webkit-app-region: drag in Electron. */}
+          <ConversationHeader
+            title={title}
+            deviceId={deviceId}
+            deviceName={device?.name}
+            agent={agentId || undefined}
+            agentName={agentId ? agentName : undefined}
+            cwd={cwd}
+            state={control?.state ?? summary?.state}
+            encrypted={encrypted}
+            paired={Boolean(trust || isLocalDevice(deviceId))}
+            pinned={pinned}
+            panelOpen={panelOpen}
+            onTogglePanel={handleTogglePanel}
+            canCompact={canCompact}
+            canRename={canRename}
+            canDelete={canDelete}
+            reloading={reloading || retryingTakeover}
+            pendingCount={blockingPendingCount}
+            readOnly={readOnly}
+            canReload={!transportReadOnly}
+            clearWinTitlebar={!(panelOpen && panelDocked && !isMobile)}
+            actions={headerActions}
+          />
+
+          <SessionStatusCapsule
+            hasMessages={!noMessages}
+            offline={offline}
+            reconnecting={reconnecting}
+            reconnectAttempt={reconnectAttempt}
+            connectError={connectError}
+            meshConnected={meshConnected}
+            meshReconnecting={meshReconnecting}
+            meshReconnectAttempt={meshReconnectAttempt}
+            meshError={meshError}
+            canNormalFallback={Boolean(device?.mode_hint === "normal" && trust)}
+            loadFailed={control?.load?.state === "failed"}
+            loadError={loadError}
+            missingCwd={missingCwdNotice?.sessionId === sessionId ? missingCwdNotice.cwd : null}
+            blockingPendingCount={blockingPendingCount}
+            onRetry={() => {
+              retryMesh()
+              setRetryNonce((n) => n + 1)
+            }}
+            onNormalFallback={() => {
+              if (device) requestNormalFallbackConfirm(device.id)
+            }}
+          />
         </div>
         </MessageScrollerProvider>
 

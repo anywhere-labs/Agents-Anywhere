@@ -1,6 +1,9 @@
+import fs from "node:fs"
+import path from "node:path"
 import { describe, expect, it } from "vitest"
 
 import { buildEasedScrimGradient, buildProgressiveBlurLayers } from "@/components/ui/progressive-blur"
+import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
 
 function parseBlurPx(value: string | undefined): number {
   const match = value?.match(/blur\(([0-9.]+)px\)/)
@@ -67,5 +70,53 @@ describe("buildProgressiveBlurLayers", () => {
     expect(topScrim).toContain("86.0%, transparent) 0%")
     expect(topScrim).toContain("transparent 100%")
     expect(topScrim.split(",").length).toBeGreaterThanOrEqual(12)
+  })
+})
+
+describe("resolveEffectiveHeaderBlur", () => {
+  it("disables progressive blur on Desktop when window loses focus, and restores it on focus", () => {
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: true, isDesktop: true, windowFocused: true })).toBe(true)
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: true, isDesktop: true, windowFocused: false })).toBe(false)
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: false, isDesktop: true, windowFocused: true })).toBe(false)
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: false, isDesktop: true, windowFocused: false })).toBe(false)
+  })
+
+  it("keeps web browser behavior controlled purely by the user preference", () => {
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: true, isDesktop: false, windowFocused: false })).toBe(true)
+    expect(resolveEffectiveHeaderBlur({ preferenceEnabled: false, isDesktop: false, windowFocused: true })).toBe(false)
+  })
+})
+
+describe("Desktop draggable header DOM order", () => {
+  it("renders overlaid drag headers after scroll containers so scrolled content never masks app-region: drag", () => {
+    const sessionSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
+      "utf8"
+    )
+    expect(sessionSrc.lastIndexOf("<ConversationHeader")).toBeGreaterThan(sessionSrc.indexOf("<MessageScroller"))
+
+    const orchesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "components/orches/orches-workspace.tsx"),
+      "utf8"
+    )
+    expect(orchesSrc.indexOf('data-slot="orches-header"')).toBeGreaterThan(orchesSrc.indexOf("<MessageScroller"))
+
+    const shellSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "components/workbench/workbench-shell.tsx"),
+      "utf8"
+    )
+    expect(shellSrc.indexOf("desktop-top-drag-strip")).toBeGreaterThan(shellSrc.indexOf("{children}"))
+
+    const consoleShellSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "components/console/console-shell.tsx"),
+      "utf8"
+    )
+    expect(consoleShellSrc.indexOf("desktop-top-drag-strip")).toBeGreaterThan(consoleShellSrc.indexOf("{children}"))
+
+    const headerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "components/conversation/conversation-header.tsx"),
+      "utf8"
+    )
+    expect(headerSrc).not.toContain("pointer-events-none absolute inset-x-0 top-0")
   })
 })

@@ -38,12 +38,12 @@ export function CollapsedNavBar({
       data-slot="collapsed-nav-bar"
       className={cn(
         "pt-[env(safe-area-inset-top,0px)] max-md:touch-none md:hidden",
-        overlay ? "pointer-events-none absolute inset-x-0 top-0 z-30" : "relative z-30 shrink-0",
+        overlay ? "absolute inset-x-0 top-0 z-30" : "relative z-30 shrink-0",
         className
       )}
     >
       {overlay && <ProgressiveBlur direction="top" />}
-      <div className="desktop-drag desktop-mac-collapsed-clearance desktop-win-header-end pointer-events-auto relative flex h-14 items-center gap-2 px-3">
+      <div className="desktop-drag desktop-mac-collapsed-clearance desktop-win-header-end relative flex h-14 items-center gap-2 px-3">
         <GlassPillGroup aria-label={openLabel} className="desktop-no-drag">
           <Button
             variant="ghost"

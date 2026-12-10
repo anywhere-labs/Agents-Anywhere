@@ -523,6 +523,9 @@ html[data-language-pending] body {
 /* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
 .desktop-drag {
   -webkit-app-region: drag;
+  app-region: drag;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .desktop-no-drag,
 .desktop-drag button,
@@ -535,6 +538,12 @@ html[data-language-pending] body {
 .desktop-drag [data-slot="popover-content"],
 .desktop-drag [data-slot="dropdown-menu-content"] {
   -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.desktop-drag input,
+.desktop-drag textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .desktop-top-drag-strip {
@@ -545,6 +554,9 @@ html[data-language-pending] body {
   html[data-desktop-platform] .desktop-top-drag-strip {
     display: block;
     -webkit-app-region: drag;
+    app-region: drag;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 
