@@ -90,6 +90,10 @@ export class SettingsStore {
       typeof stored.silentLaunch === "boolean"
         ? stored.silentLaunch
         : this.#defaults.silentLaunch;
+    const keychainNoticeAcknowledged =
+      typeof stored.keychainNoticeAcknowledged === "boolean"
+        ? stored.keychainNoticeAcknowledged
+        : this.#defaults.keychainNoticeAcknowledged;
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -101,6 +105,7 @@ export class SettingsStore {
       ...(updateAllowPrerelease !== undefined ? { updateAllowPrerelease } : {}),
       ...(openAtLogin !== undefined ? { openAtLogin } : {}),
       ...(silentLaunch !== undefined ? { silentLaunch } : {}),
+      ...(keychainNoticeAcknowledged !== undefined ? { keychainNoticeAcknowledged } : {}),
     };
     return this.#cache;
   }
@@ -137,6 +142,9 @@ export class SettingsStore {
     }
     if (typeof patch.silentLaunch === "boolean") {
       next.silentLaunch = patch.silentLaunch;
+    }
+    if (typeof patch.keychainNoticeAcknowledged === "boolean") {
+      next.keychainNoticeAcknowledged = patch.keychainNoticeAcknowledged;
     }
     delete next.loginItemSupported;
     delete next.loginItemRequiresApproval;

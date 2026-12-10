@@ -84,6 +84,7 @@ export interface DesktopStateSnapshot {
 
 export type DesktopThemeMode = "dark" | "light" | "system"
 export type DesktopLocale = "zh-CN" | "en"
+export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
 
 export interface DesktopWindowBounds {
   x?: number
@@ -103,6 +104,7 @@ export interface DesktopSettings {
   updateAllowPrerelease?: boolean
   openAtLogin?: boolean
   silentLaunch?: boolean
+  keychainNoticeAcknowledged?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
 }
@@ -392,6 +394,9 @@ export interface DesktopBridge {
     get(key: string): Promise<string | null>
     set(key: string, value: string): Promise<void>
     delete(key: string): Promise<void>
+    getKeychainNoticeState?: () => Promise<DesktopKeychainNoticeState>
+    acknowledgeKeychainNotice?: () => Promise<void>
+    onKeychainNotice?: (listener: (state: DesktopKeychainNoticeState) => void) => () => void
   }
   readonly connector: {
     getState(): Promise<DesktopStateSnapshot>

@@ -46,6 +46,9 @@ export const IPC = {
   secureGet: "aa:secure:get",
   secureSet: "aa:secure:set",
   secureDelete: "aa:secure:delete",
+  secureKeychainNoticeState: "aa:secure:keychain-notice-state",
+  secureKeychainNoticeAck: "aa:secure:keychain-notice-ack",
+  secureKeychainNoticeEvent: "aa:secure:keychain-notice-event",
 
   // Connector host lifecycle (managed / attached / conflict) & local tunnel push
   connectorGetState: "aa:connector:get-state",
@@ -182,6 +185,7 @@ export interface DesktopStateSnapshot {
 
 export type DesktopThemeMode = "dark" | "light" | "system";
 export type DesktopLocale = "zh-CN" | "en";
+export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing";
 
 export interface DesktopWindowBounds {
   x?: number;
@@ -203,6 +207,8 @@ export interface DesktopSettings {
   openAtLogin?: boolean;
   /** Start silently in the system tray at OS login without popping up the window. */
   silentLaunch?: boolean;
+  /** macOS only: persisted once the user acknowledges the pre-Keychain notice and access succeeds. */
+  keychainNoticeAcknowledged?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
   loginItemSupported?: boolean;
   /** Runtime-computed (not persisted): macOS Login Items awaits user approval in System Settings. */
@@ -448,6 +454,9 @@ export interface DesktopBridge {
     get(key: string): Promise<string | null>;
     set(key: string, value: string): Promise<void>;
     delete(key: string): Promise<void>;
+    getKeychainNoticeState(): Promise<DesktopKeychainNoticeState>;
+    acknowledgeKeychainNotice(): Promise<void>;
+    onKeychainNotice(listener: (state: DesktopKeychainNoticeState) => void): () => void;
   };
   readonly connector: {
     getState(): Promise<DesktopStateSnapshot>;

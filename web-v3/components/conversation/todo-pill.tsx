@@ -196,7 +196,19 @@ export function ConversationFloatingBottomRow({
     () => (slot ? readChecklistSlotProgress(slot, snapshot) : null),
     [slot, snapshot]
   )
-  const hasTodo = Boolean(sessionRunning && slot && progress && (progress.total > 0 || slot.status === "running"))
+  const allCompleted = Boolean(
+    progress &&
+      !progress.hasFailed &&
+      !progress.hasInProgress &&
+      progress.total > 0 &&
+      (progress.done >= progress.total ||
+        (snapshot?.kind === "checklist" &&
+          snapshot.entries.length > 0 &&
+          snapshot.entries.every((e) => e.status === "completed" || e.status === "skipped")))
+  )
+  const hasTodo = Boolean(
+    sessionRunning && slot && progress && !allCompleted && (progress.total > 0 || slot.status === "running")
+  )
   const isOpen = open && hasTodo
 
   useEffect(() => {
@@ -217,13 +229,10 @@ export function ConversationFloatingBottomRow({
     }
   }, [isOpen])
 
-  const allCompleted = Boolean(progress && progress.total > 0 && progress.done >= progress.total && !progress.hasFailed)
   const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
   const toneBorder = progress?.hasFailed
     ? "border-destructive/35 dark:border-destructive/45"
-    : allCompleted
-      ? "border-success/35 dark:border-success/40"
-      : undefined
+    : undefined
 
   return (
     <div

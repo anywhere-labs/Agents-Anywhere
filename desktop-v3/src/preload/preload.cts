@@ -13,6 +13,7 @@ import type {
   DesktopCliStatus,
   DesktopFileActionResult,
   DesktopFileStat,
+  DesktopKeychainNoticeState,
   DesktopLocalConnection,
   DesktopNotificationPayload,
   DesktopOpenWithApp,
@@ -54,6 +55,9 @@ const IPC = {
   secureGet: "aa:secure:get",
   secureSet: "aa:secure:set",
   secureDelete: "aa:secure:delete",
+  secureKeychainNoticeState: "aa:secure:keychain-notice-state",
+  secureKeychainNoticeAck: "aa:secure:keychain-notice-ack",
+  secureKeychainNoticeEvent: "aa:secure:keychain-notice-event",
 
   connectorGetState: "aa:connector:get-state",
   connectorStart: "aa:connector:start",
@@ -158,6 +162,11 @@ const bridge: DesktopBridge = {
     get: (key: string) => invoke<string | null>(IPC.secureGet, key),
     set: (key: string, value: string) => invoke<void>(IPC.secureSet, key, value),
     delete: (key: string) => invoke<void>(IPC.secureDelete, key),
+    getKeychainNoticeState: () =>
+      invoke<DesktopKeychainNoticeState>(IPC.secureKeychainNoticeState),
+    acknowledgeKeychainNotice: () => invoke<void>(IPC.secureKeychainNoticeAck),
+    onKeychainNotice: (listener: (state: DesktopKeychainNoticeState) => void) =>
+      subscribe<DesktopKeychainNoticeState>(IPC.secureKeychainNoticeEvent, listener),
   }),
   connector: Object.freeze({
     getState: () => invoke<DesktopStateSnapshot>(IPC.connectorGetState),

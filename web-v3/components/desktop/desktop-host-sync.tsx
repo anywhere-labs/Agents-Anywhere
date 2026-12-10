@@ -12,6 +12,7 @@ import { useTheme } from "next-themes"
 import { useEffect } from "react"
 import { toast } from "sonner"
 
+import { KeychainAccessDialog } from "@/components/desktop/keychain-access-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
 import {
@@ -134,5 +135,5 @@ export function DesktopHostSync() {
     })
   }, [t])
 
-  return null
+  return <KeychainAccessDialog />
 }
