@@ -81,6 +81,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     ready,
     activeAccount,
     preferences,
+    getFreshAccessToken,
     remoteLogoutPromptSeq,
     normalModeDowngradeDevices,
     confirmNormalModeFallback,
@@ -612,7 +613,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
-        <AnnouncementGate serverUrl={activeAccount?.serverUrl ?? null} />
+        <AnnouncementGate
+          serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}
+          getAccessToken={activeAccount ? getFreshAccessToken : undefined}
+        />
         {!desktopMode && <MobileAddressBarPinner enabled={pinMobileAddressBar} />}
       </SidebarProvider>
       </DesktopUpdateProvider>

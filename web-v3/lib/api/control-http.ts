@@ -143,16 +143,31 @@ export interface PublicAnnouncement {
 
 export interface PublicAnnouncementResponse {
   announcement: PublicAnnouncement | null
+  read_at?: string | null
 }
 
-/** Public active service announcement (`GET /announcement`, unauthenticated, never cached). */
+/** Public active service announcement (`GET /announcement`, optionally authenticated for cross-device read sync). */
 export function fetchPublicAnnouncement(
   serverUrl: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  accessToken?: string | null
 ): Promise<PublicAnnouncementResponse> {
   return requestJson<PublicAnnouncementResponse>(serverUrl, "/announcement", {
     cache: "no-store",
     signal,
+    ...(accessToken ? { token: accessToken } : {}),
+  })
+}
+
+export function acknowledgePublicAnnouncement(
+  serverUrl: string,
+  publishedAt: string,
+  accessToken: string
+): Promise<{ read_at: string }> {
+  return requestJson<{ read_at: string }>(serverUrl, "/announcement/read", {
+    method: "POST",
+    token: accessToken,
+    body: JSON.stringify({ published_at: publishedAt }),
   })
 }
 

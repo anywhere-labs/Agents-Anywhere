@@ -1,6 +1,35 @@
 {
   "components": {
     "schemas": {
+      "AcknowledgeAnnouncementRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "published_at": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Published At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "published_at"
+        ],
+        "title": "AcknowledgeAnnouncementRequest",
+        "type": "object"
+      },
+      "AcknowledgeAnnouncementResponse": {
+        "properties": {
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "read_at"
+        ],
+        "title": "AcknowledgeAnnouncementResponse",
+        "type": "object"
+      },
       "AdminAnalyticsDailyPoint": {
         "properties": {
           "active_users": {
@@ -4415,6 +4444,17 @@
                 "type": "null"
               }
             ]
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
           }
         },
         "title": "PublicAnnouncementResponse",
@@ -7290,6 +7330,24 @@
     "/announcement": {
       "get": {
         "operationId": "get_public_announcement_announcement_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7300,9 +7358,78 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Get Public Announcement",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/announcement/read": {
+      "post": {
+        "operationId": "acknowledge_public_announcement_announcement_read_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcknowledgeAnnouncementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcknowledgeAnnouncementResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acknowledge Public Announcement",
         "tags": [
           "admin"
         ]

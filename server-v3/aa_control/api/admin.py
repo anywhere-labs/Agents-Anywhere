@@ -3,10 +3,19 @@ from __future__ import annotations
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
-from aa_control.api.deps import get_admin_service, public_origin, require_admin_user
+from aa_control.api.deps import (
+    bearer_token,
+    current_user,
+    get_admin_service,
+    get_auth_service,
+    public_origin,
+    require_admin_user,
+)
 from aa_control.core.models import (
+    AcknowledgeAnnouncementRequest,
+    AcknowledgeAnnouncementResponse,
     AdminAnalyticsLiveResponse,
     AdminAnalyticsTrendsResponse,
     AdminAuditLogListResponse,
@@ -29,6 +38,7 @@ from aa_control.core.models import (
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.engine import check_database_health
 from aa_control.services.admin_service import APP_VERSION, AdminService
+from aa_control.services.auth_service import AuthService
 
 router = APIRouter(tags=["admin"])
 
@@ -42,9 +52,30 @@ router = APIRouter(tags=["admin"])
 async def get_public_announcement(
     response: Response,
     admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+    auth_svc: Annotated[AuthService, Depends(get_auth_service)],
+    authorization: str | None = Header(default=None),
 ) -> PublicAnnouncementResponse:
     response.headers["Cache-Control"] = "no-store"
-    return await admin_svc.get_public_announcement()
+    user_id: str | None = None
+    if authorization:
+        try:
+            token = bearer_token(authorization)
+            if not token.startswith("aamcp_"):
+                session = await auth_svc.authenticate_access_token_session(token)
+                user_id = session.user.id
+        except Exception:
+            # Public announcement check must never fail due to an expired or invalid bearer token.
+            user_id = None
+    return await admin_svc.get_public_announcement(user_id=user_id)
+
+
+@router.post("/announcement/read", response_model=AcknowledgeAnnouncementResponse)
+async def acknowledge_public_announcement(
+    req: AcknowledgeAnnouncementRequest,
+    user: Annotated[UserView, Depends(current_user)],
+    admin_svc: Annotated[AdminService, Depends(get_admin_service)],
+) -> AcknowledgeAnnouncementResponse:
+    return await admin_svc.acknowledge_announcement(user_id=user.id, published_at=req.published_at)
 
 
 # ---------------------------------------------------------------------------
