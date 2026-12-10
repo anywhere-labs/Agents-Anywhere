@@ -416,38 +416,42 @@ export function OrchesWorkspace({
   const [connectTokensOpen, setConnectTokensOpen] = useState(false)
 
   const serverTokensSites = useMemo(() => resolveAvailableTokensSites(tokensStatus), [tokensStatus])
-  const hasServerTokensConfig = Boolean(activeAccount && serverTokensSites.length > 0 && tokensStatus?.client_id)
+  const tokensClientId = tokensStatus?.client_id ?? null
+  const hasServerTokensConfig = Boolean(activeAccount && serverTokensSites.length > 0 && tokensClientId)
   const canConnectTokens = canUseDeviceFlow || hasServerTokensConfig
 
-  const handleConnectTokens = async (overrideUrl?: string) => {
-    if (canUseDeviceFlow) {
-      setShowQuickByok(false)
-      setConnectTokensOpen(true)
-      if (overrideUrl) {
-        await startTokensDeviceConnect({ tokensUrl: overrideUrl })
+  const handleConnectTokens = useCallback(
+    async (overrideUrl?: string) => {
+      if (canUseDeviceFlow) {
+        setShowQuickByok(false)
+        setConnectTokensOpen(true)
+        if (overrideUrl) {
+          await startTokensDeviceConnect({ tokensUrl: overrideUrl })
+        }
+        return
       }
-      return
-    }
-    if (serverTokensSites.length === 0 || !tokensStatus?.client_id) {
-      toast.error(t("assistant.tokensNotConfigured"))
-      return
-    }
-    if (!overrideUrl && serverTokensSites.length > 1) {
-      setShowQuickByok(false)
-      setConnectTokensOpen(true)
-      return
-    }
-    try {
-      const url = await startTokensConnect({
-        tokensUrl: overrideUrl || serverTokensSites[0],
-        clientId: tokensStatus.client_id,
-        returnTo: "/orches",
-      })
-      await launchTokensAuthorize(url)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+      if (serverTokensSites.length === 0 || !tokensClientId) {
+        toast.error(t("assistant.tokensNotConfigured"))
+        return
+      }
+      if (!overrideUrl && serverTokensSites.length > 1) {
+        setShowQuickByok(false)
+        setConnectTokensOpen(true)
+        return
+      }
+      try {
+        const url = await startTokensConnect({
+          tokensUrl: overrideUrl || serverTokensSites[0],
+          clientId: tokensClientId,
+          returnTo: "/orches",
+        })
+        await launchTokensAuthorize(url)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [canUseDeviceFlow, serverTokensSites, startTokensDeviceConnect, t, tokensClientId]
+  )
 
   const hasModel =
     Boolean(activeModel) &&
@@ -956,31 +960,34 @@ export function OrchesWorkspace({
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Locked E2EE banner (non-blocking frosted floating card below the overlay header blur band) */}
+          {/* Locked E2EE banner in normal flow below the overlay header so it never overlaps messages or heading */}
           {encryptionEnabled && !encryptionUnlocked && (
             <div
               className={cn(
-                "pointer-events-none absolute inset-x-0 z-10 mx-auto w-full max-w-3xl px-4 pb-2 *:pointer-events-auto sm:px-6",
-                isSheet ? "top-[74px]" : "top-[calc(74px+env(safe-area-inset-top,0px))]"
+                "z-10 mx-auto w-full max-w-3xl shrink-0 px-4 pb-2 sm:px-6",
+                isSheet ? "pt-14" : "pt-[calc(3.75rem+env(safe-area-inset-top,0px))]"
               )}
             >
               <form
                 onSubmit={handleUnlock}
-                className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card/85 px-4 py-2.5 shadow-xs backdrop-blur-md"
+                className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card/90 px-4 py-2.5 shadow-xs backdrop-blur-md"
               >
                 <LockIcon className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 text-xs text-muted-foreground">
                   {t("assistant.e2eeLockedBanner")}
                 </span>
-                <div className="flex items-center gap-2">
-                  <Input
-                    type="password"
-                    autoComplete="current-password"
-                    value={unlockPass}
-                    onChange={(e) => setUnlockPass(e.target.value)}
-                    placeholder={t("signIn.passwordPlaceholder")}
-                    className="h-8 w-44 text-xs"
-                  />
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-48">
+                    <PasswordInput
+                      autoComplete="current-password"
+                      value={unlockPass}
+                      onChange={(e) => setUnlockPass(e.target.value)}
+                      placeholder={t("signIn.passwordPlaceholder")}
+                      showLabel={t("common.showPassword")}
+                      hideLabel={t("common.hidePassword")}
+                      className="h-8 text-sm"
+                    />
+                  </div>
                   <Button type="submit" size="sm" disabled={!unlockPass || unlocking}>
                     {unlocking ? t("common.loading") : t("assistant.e2eeUnlock")}
                   </Button>
@@ -1008,8 +1015,22 @@ export function OrchesWorkspace({
             </div>
           ) : !showThread ? (
             /* ── Centered Draft Launcher (`/orches`), aligned with `NewConversation` ── */
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] pt-14">
-              <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 py-10 sm:px-6">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]",
+                encryptionEnabled && !encryptionUnlocked
+                  ? "pt-2"
+                  : isSheet
+                    ? "pt-12 md:pt-14"
+                    : "pt-[calc(3.5rem+env(safe-area-inset-top,0px))]"
+              )}
+            >
+              <div
+                className={cn(
+                  "mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 sm:px-6",
+                  isSheet ? "gap-4 py-4" : "gap-6 py-10"
+                )}
+              >
                 <div className="space-y-1.5 text-center">
                   <h1 className="font-heading text-2xl font-semibold tracking-tight text-foreground">
                     {t("assistant.launcherTitle")}
@@ -1523,7 +1544,7 @@ export function OrchesWorkspace({
                 {encryptionEnabled && (
                   <Badge variant="secondary" className="shrink-0 gap-1 text-xs text-muted-foreground">
                     <LockIcon className="size-3" />
-                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLock")}
+                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLockedBadge")}
                   </Badge>
                 )}
                 {offlineLocal && (

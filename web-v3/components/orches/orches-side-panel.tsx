@@ -7,7 +7,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronRightIcon,
   CircleAlertIcon,
@@ -30,6 +30,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -201,6 +202,21 @@ export function OrchesSidePanel({
       .slice(0, 20)
   }, [connections, deviceById, deviceTrusts, sessions])
 
+  const fileDraftsRef = useRef<Record<string, { content: string; savedContent: string }>>({})
+  const [deleteFileTarget, setDeleteFileTarget] = useState<string | null>(null)
+  const [deletingFile, setDeletingFile] = useState(false)
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      const target = tabs.find((item) => item.id === tabId)
+      if (target?.kind === "file" && target.path) {
+        delete fileDraftsRef.current[target.path]
+      }
+      onCloseTab(tabId)
+    },
+    [onCloseTab, tabs]
+  )
+
   const tabLabel = (tab: OrchesPanelTab): string => {
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "connections") return t("assistant.panelConnections")
@@ -307,11 +323,12 @@ export function OrchesSidePanel({
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    title={tabLabel(tab)}
                     onClick={(e) => {
                       onActivate(tab.id)
                       e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest" })
                     }}
-                    className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
+                    className="flex h-8 max-w-44 items-center gap-1.5 rounded-full py-0 pr-1.5 pl-3 text-sm focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none @max-[22.5rem]/panel:w-8 @max-[22.5rem]/panel:justify-center @max-[22.5rem]/panel:px-0"
                   >
                     <Icon className="size-3.5 shrink-0" />
                     <span className="hidden truncate @min-[22.5rem]/panel:inline">{tabLabel(tab)}</span>
@@ -319,7 +336,7 @@ export function OrchesSidePanel({
                   <button
                     type="button"
                     aria-label={t("panel.closeTab")}
-                    onClick={() => onCloseTab(tab.id)}
+                    onClick={() => handleCloseTab(tab.id)}
                     className={cn(
                       "mr-1 flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground",
                       active
@@ -633,7 +650,7 @@ export function OrchesSidePanel({
                           size="icon-xs"
                           aria-label={t("assistant.connectionsUnlink")}
                           title={t("assistant.connectionsUnlink")}
-                          className="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                          className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
                           onClick={() =>
                             void disconnectDeviceSession(conversationId, conn.device_id, conn.session_id)
                           }
@@ -661,8 +678,8 @@ export function OrchesSidePanel({
             await writeVfsFile(normalized, "")
             onOpenFile(normalized)
           }}
-          onDeleteFile={async (path) => {
-            await deleteVfsFile(path)
+          onDeleteFile={(path) => {
+            setDeleteFileTarget(path)
           }}
           onSyncDrive={async () => {
             try {
@@ -681,8 +698,36 @@ export function OrchesSidePanel({
           path={activeTab.path ?? "/workspace/untitled.md"}
           readFile={readVfsFile}
           writeFile={writeVfsFile}
+          draftsRef={fileDraftsRef}
         />
       )}
+      <ConfirmDialog
+        open={deleteFileTarget !== null}
+        onOpenChange={(next) => {
+          if (!next && !deletingFile) setDeleteFileTarget(null)
+        }}
+        title={t("assistant.fileDeleteConfirmTitle")}
+        description={t("assistant.fileDeleteConfirmDesc", { path: deleteFileTarget ?? "" })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={deletingFile}
+        onConfirm={async () => {
+          if (!deleteFileTarget) return
+          const targetPath = deleteFileTarget
+          setDeletingFile(true)
+          try {
+            await deleteVfsFile(targetPath)
+            delete fileDraftsRef.current[targetPath]
+            setDeleteFileTarget(null)
+            toast.success(t("common.saved"))
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setDeletingFile(false)
+          }
+        }}
+      />
     </aside>
   )
 }
@@ -701,7 +746,7 @@ function WorkspaceFilesTab({
   syncing: boolean
   onOpenFile: (path: string) => void
   onCreateFile: (path: string) => Promise<void>
-  onDeleteFile: (path: string) => Promise<void>
+  onDeleteFile: (path: string) => void
   onSyncDrive: () => Promise<void>
 }) {
   const { t } = useI18n()
@@ -731,7 +776,7 @@ function WorkspaceFilesTab({
             value={newPath}
             onChange={(e) => setNewPath(e.target.value)}
             placeholder={t("assistant.fileCreatePlaceholder")}
-            className="h-8 font-mono text-xs"
+            className="h-8 font-mono text-sm"
             onKeyDown={(e) => {
               if (isImeComposing(e)) return
               if (e.key === "Enter") {
@@ -823,7 +868,7 @@ function WorkspaceFilesTab({
                       label: t("common.delete"),
                       icon: "trash",
                       destructive: true,
-                      onSelect: () => void onDeleteFile(file.path),
+                      onSelect: () => onDeleteFile(file.path),
                     },
                   ])
                 }
@@ -844,8 +889,8 @@ function WorkspaceFilesTab({
                   variant="ghost"
                   size="icon-xs"
                   aria-label={t("common.delete")}
-                  className="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
-                  onClick={() => void onDeleteFile(file.path)}
+                  className="shrink-0 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100"
+                  onClick={() => onDeleteFile(file.path)}
                 >
                   <Trash2Icon className="size-3.5" />
                 </Button>
@@ -862,10 +907,12 @@ function WorkspaceFileEditorTab({
   path,
   readFile,
   writeFile,
+  draftsRef,
 }: {
   path: string
   readFile: (path: string) => Promise<string>
   writeFile: (path: string, content: string) => Promise<unknown>
+  draftsRef: React.MutableRefObject<Record<string, { content: string; savedContent: string }>>
 }) {
   const { t } = useI18n()
   const markdown = isMarkdownPath(path)
@@ -879,6 +926,22 @@ function WorkspaceFileEditorTab({
 
   useEffect(() => {
     let alive = true
+    const cachedDraft = reloadNonce === 0 ? draftsRef.current[path] : undefined
+    if (cachedDraft) {
+      queueMicrotask(() => {
+        if (!alive) return
+        setContent(cachedDraft.content)
+        setSavedContent(cachedDraft.savedContent)
+        setLoadError(null)
+        setLoading(false)
+        if (cachedDraft.content !== cachedDraft.savedContent || !cachedDraft.content.trim()) {
+          setMode("edit")
+        }
+      })
+      return () => {
+        alive = false
+      }
+    }
     queueMicrotask(() => {
       if (!alive) return
       setLoading(true)
@@ -902,9 +965,18 @@ function WorkspaceFileEditorTab({
     return () => {
       alive = false
     }
-  }, [path, readFile, reloadNonce])
+  }, [draftsRef, path, readFile, reloadNonce])
 
   const dirty = content !== savedContent
+
+  const updateContent = (next: string) => {
+    setContent(next)
+    if (next !== savedContent) {
+      draftsRef.current[path] = { content: next, savedContent }
+    } else {
+      delete draftsRef.current[path]
+    }
+  }
 
   const save = useCallback(async () => {
     if (saving || !dirty) return
@@ -912,13 +984,14 @@ function WorkspaceFileEditorTab({
     try {
       await writeFile(path, content)
       setSavedContent(content)
+      delete draftsRef.current[path]
       toast.success(t("common.saved"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
     }
-  }, [content, dirty, path, saving, t, writeFile])
+  }, [content, dirty, draftsRef, path, saving, t, writeFile])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -932,9 +1005,10 @@ function WorkspaceFileEditorTab({
             <div className="flex items-center rounded-full bg-card p-0.5">
               <button
                 type="button"
+                aria-pressed={mode === "preview"}
                 onClick={() => setMode("preview")}
                 className={cn(
-                  "rounded-full px-2.5 py-0.5 text-xs transition-colors",
+                  "rounded-full px-2.5 py-0.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
                   mode === "preview"
                     ? "bg-secondary font-medium text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -944,9 +1018,10 @@ function WorkspaceFileEditorTab({
               </button>
               <button
                 type="button"
+                aria-pressed={mode === "edit"}
                 onClick={() => setMode("edit")}
                 className={cn(
-                  "rounded-full px-2.5 py-0.5 text-xs transition-colors",
+                  "rounded-full px-2.5 py-0.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
                   mode === "edit"
                     ? "bg-secondary font-medium text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -956,13 +1031,13 @@ function WorkspaceFileEditorTab({
               </button>
             </div>
           )}
-          {!loadError && !loading && mode === "edit" && (
+          {!loadError && !loading && (mode === "edit" || dirty) && (
             <Button size="xs" disabled={!dirty || saving} onClick={() => void save()}>
               <SaveIcon className="size-3" />
               {saving ? t("common.saving") : t("common.save")}
             </Button>
           )}
-          {!loadError && !loading && mode === "preview" && (
+          {!loadError && !loading && mode === "preview" && !dirty && (
             <Button variant="ghost" size="icon-xs" aria-label={t("assistant.fileEdit")} onClick={() => setMode("edit")}>
               <PencilIcon className="size-3.5" />
             </Button>
@@ -998,7 +1073,7 @@ function WorkspaceFileEditorTab({
       ) : (
         <textarea
           value={content}
-          onChange={(e) => setContent(e.target.value)}
+          onChange={(e) => updateContent(e.target.value)}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
               e.preventDefault()
@@ -1007,7 +1082,7 @@ function WorkspaceFileEditorTab({
           }}
           placeholder={t("assistant.vfsPlaceholder")}
           spellCheck={false}
-          className="min-h-0 flex-1 resize-none bg-background px-4 py-3 font-mono text-xs leading-relaxed text-foreground outline-none"
+          className="min-h-0 flex-1 resize-none bg-background px-4 py-3 font-mono text-sm leading-relaxed text-foreground outline-none"
         />
       )}
     </div>
