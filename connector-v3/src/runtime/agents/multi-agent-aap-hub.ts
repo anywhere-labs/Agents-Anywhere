@@ -748,6 +748,7 @@ export class MultiAgentAapHub implements AapHandler {
     const scan = await this.scan(false).catch(() => this.lastScan ?? []);
     const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
     const scanEntry = scan.find((e) => e.agent_id === agentId);
+    const providerEnv = this.ccSwitch?.activeLaunchEnv(agentId);
     return resolveAgentLaunchSpec({
       agentId,
       catalog: this.catalog,
@@ -755,6 +756,7 @@ export class MultiAgentAapHub implements AapHandler {
       custom: this.stateDb.getCustomAgent(agentId),
       program: scanEntry?.program ?? null,
       ...(scanEntry ? { installed: scanEntry.installed } : {}),
+      ...(providerEnv ? { providerEnv } : {}),
     });
   }
 

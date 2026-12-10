@@ -15,16 +15,53 @@ import os from "node:os";
 import path from "node:path";
 
 import { installSqliteWarningFilter } from "../../common/warnings.js";
+import {
+  AA_MANAGED_PROVIDER_KEY,
+  activeLaunchEnvForApp,
+  aiSdkNpmForFormat,
+  buildGooseCustomProviderJson,
+  CC_SWITCH_APPS,
+  ccSwitchAppOf,
+  formatFromAiSdkNpm,
+  gooseConfigDir as resolveGooseConfigDir,
+  isValidApiFormat,
+  normalizeProviderModels,
+  patchGooseConfigYaml,
+  patchKimiConfigToml,
+  patchMinimaxConfigYaml,
+  patchOpenCodeFamilyLive,
+  patchPiLive,
+  patchQwenLive,
+  PROVIDER_API_FORMATS,
+  providerCapabilitiesForAgent,
+  providerCapabilitiesForApp,
+  xdgConfigHome,
+  type ActiveProviderPayload,
+  type CcSwitchApp,
+  type GooseStash,
+  type KimiStash,
+  type MinimaxStash,
+  type OpenCodeStash,
+  type PiStash,
+  type ProviderAgentId,
+  type ProviderApiFormat,
+  type ProviderAppCapabilities,
+  type QwenStash,
+} from "./provider-formats.js";
 
 installSqliteWarningFilter();
 
-/** The agents whose CC Switch providers can be managed here, by agent id → CC Switch `app_type`. */
-export const CC_SWITCH_APPS = { claude: "claude", codex: "codex", antigravity: "agy" } as const;
-export type CcSwitchApp = (typeof CC_SWITCH_APPS)[keyof typeof CC_SWITCH_APPS];
-
-export function ccSwitchAppOf(agentId: string): CcSwitchApp | undefined {
-  return Object.prototype.hasOwnProperty.call(CC_SWITCH_APPS, agentId) ? (CC_SWITCH_APPS as Record<string, CcSwitchApp>)[agentId] : undefined;
-}
+export {
+  CC_SWITCH_APPS,
+  ccSwitchAppOf,
+  PROVIDER_API_FORMATS,
+  providerCapabilitiesForAgent,
+  providerCapabilitiesForApp,
+  type CcSwitchApp,
+  type ProviderAgentId,
+  type ProviderApiFormat,
+  type ProviderAppCapabilities,
+};
 
 /** One provider, as the client sees it: its key never leaves the device (`has_key` only). */
 export interface CcSwitchProvider {
@@ -32,7 +69,12 @@ export interface CcSwitchProvider {
   name: string;
   /** Absent for the app's own sign-in (CC Switch's "official" providers): there is nothing to point it at. */
   baseUrl?: string;
+  /** API wire format / protocol when applicable (e.g. `openai-completions`, `anthropic-messages`). */
+  apiFormat?: ProviderApiFormat;
+  /** Primary / default model id. */
   model?: string;
+  /** Full configured model id list (primary model first when present). */
+  models?: string[];
   hasKey: boolean;
   /** It is the app's own sign-in, not an address of its own. */
   official: boolean;
@@ -46,8 +88,12 @@ export interface CcSwitchProviderInput {
   baseUrl: string;
   /** Kept when absent (editing); required for a new one. */
   apiKey?: string;
-  /** An empty string removes it. */
+  /** API wire format; defaults to the agent's default format when omitted on create, or preserves existing on edit. */
+  apiFormat?: ProviderApiFormat;
+  /** Primary / default model id. An empty string removes it (when not required by the agent). */
   model?: string;
+  /** Optional full list of models for multi-model agents. */
+  models?: readonly string[];
 }
 
 export interface CcSwitchList {
@@ -86,12 +132,32 @@ export class CcSwitchError extends Error {
 }
 
 export interface CcSwitchStoreOptions {
+  /** Override base home directory (default: `os.homedir()`). */
+  homeDir?: string;
+  /** Override platform (default: `process.platform`). */
+  platform?: NodeJS.Platform;
+  /** Override env used when resolving XDG/KIMI/CLAUDE/CODEX paths (default: `process.env`). */
+  env?: NodeJS.ProcessEnv;
   /** Override `~/.claude` directory (default: `$CLAUDE_CONFIG_DIR` or `~/.claude`). */
   claudeDir?: string;
   /** Override `~/.codex` directory (default: `$CODEX_HOME` or `~/.codex`). */
   codexHome?: string;
   /** Override `~/.gemini/config/config.json` path. */
   agyConfigPath?: string;
+  /** Override `~/.pi/agent` directory. */
+  piAgentDir?: string;
+  /** Override `~/.config/opencode/opencode.json` path. */
+  opencodeConfigPath?: string;
+  /** Override `~/.minimax/config.yaml` path. */
+  minimaxConfigPath?: string;
+  /** Override `~/.config/kilo/kilo.json` path. */
+  kiloConfigPath?: string;
+  /** Override `~/.kimi-code/config.toml` path. */
+  kimiConfigPath?: string;
+  /** Override `~/.qwen` directory. */
+  qwenDir?: string;
+  /** Override `~/.config/goose` directory. */
+  gooseConfigDir?: string;
   /**
    * Delay (ms) before sweeping empty-string hot-unset tombstones from Claude's `settings.json` so open Claude Code
    * sessions immediately drop removed env vars. Set to `0` for immediate clean writes (default: `5000`).
@@ -112,7 +178,11 @@ interface ProviderRow {
 interface Target {
   baseUrl?: string;
   apiKey?: string;
+  apiFormat?: ProviderApiFormat;
   model?: string;
+  models?: string[];
+  /** Preserved Pi rich model specs when reading/updating CC Switch `pi` rows. */
+  rawPiModels?: Record<string, unknown>[];
   /** Extra variables besides the address, key and model. */
   env?: Record<string, string>;
 }
@@ -124,6 +194,14 @@ const SETTINGS_POINTER_KEY: Record<CcSwitchApp, string> = {
   claude: "currentProviderClaude",
   codex: "currentProviderCodex",
   agy: "currentProviderAgy",
+  pi: "currentProviderPi",
+  opencode: "currentProviderOpenCode",
+  minimax: "currentProviderMinimax",
+  kilo: "currentProviderKilo",
+  kimi: "currentProviderKimi",
+  qwen: "currentProviderQwen",
+  goose: "currentProviderGoose",
+  copilot: "currentProviderCopilot",
 };
 
 /** The `providers` table as CC Switch keeps it (what a new database made here gets, so CC Switch can adopt it). */
@@ -275,9 +353,20 @@ export class CcSwitchStore {
   readonly settingsPath: string;
   readonly liveStatePath: string;
   readonly codexStashPath: string;
+  readonly aaStashPath: string;
+  private readonly homeDirOpt: string | undefined;
+  private readonly platformOpt: NodeJS.Platform | undefined;
+  private readonly envOpt: NodeJS.ProcessEnv | undefined;
   private readonly claudeDirOpt: string | undefined;
   private readonly codexHomeOpt: string | undefined;
   private readonly agyConfigPathOpt: string | undefined;
+  private readonly piAgentDirOpt: string | undefined;
+  private readonly opencodeConfigPathOpt: string | undefined;
+  private readonly minimaxConfigPathOpt: string | undefined;
+  private readonly kiloConfigPathOpt: string | undefined;
+  private readonly kimiConfigPathOpt: string | undefined;
+  private readonly qwenDirOpt: string | undefined;
+  private readonly gooseConfigDirOpt: string | undefined;
   private readonly tombstoneMs: number;
   private claudeWriteGen = 0;
 
@@ -287,9 +376,20 @@ export class CcSwitchStore {
     this.settingsPath = path.join(dir, "settings.json");
     this.liveStatePath = path.join(dir, "live-state.json");
     this.codexStashPath = path.join(dir, "codex-login-stash.json");
+    this.aaStashPath = path.join(dir, "aa-provider-stash.json");
+    this.homeDirOpt = options.homeDir;
+    this.platformOpt = options.platform;
+    this.envOpt = options.env;
     this.claudeDirOpt = options.claudeDir;
     this.codexHomeOpt = options.codexHome;
     this.agyConfigPathOpt = options.agyConfigPath;
+    this.piAgentDirOpt = options.piAgentDir;
+    this.opencodeConfigPathOpt = options.opencodeConfigPath;
+    this.minimaxConfigPathOpt = options.minimaxConfigPath;
+    this.kiloConfigPathOpt = options.kiloConfigPath;
+    this.kimiConfigPathOpt = options.kimiConfigPath;
+    this.qwenDirOpt = options.qwenDir;
+    this.gooseConfigDirOpt = options.gooseConfigDir;
     this.tombstoneMs = options.tombstoneMs ?? 5_000;
   }
 
@@ -454,12 +554,46 @@ export class CcSwitchStore {
     }
   }
 
+  /**
+   * Extra process environment variables required by env-backed BYOK agents (`copilot`, `qwen`, `goose`)
+   * when a non-official provider is active for `agentId`. Returns `undefined` when official/inactive.
+   */
+  activeLaunchEnv(agentId: string): Record<string, string> | undefined {
+    const app = ccSwitchAppOf(agentId);
+    if (!app || (app !== "copilot" && app !== "qwen" && app !== "goose")) return undefined;
+    if (!this.available) return undefined;
+    try {
+      return this.#read((db) => {
+        const activeId = this.#currentIdIn(db, app);
+        if (!activeId) return undefined;
+        const row = this.#rowIn(db, app, activeId);
+        if (!row || isOfficialRow(app, row)) return undefined;
+        const payload = toActivePayload(app, row);
+        return activeLaunchEnvForApp(app, payload);
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Add a provider (no `id`) or change one of the user's own; re-applies live config when editing the active one. */
   save(app: CcSwitchApp, input: CcSwitchProviderInput, id?: string): CcSwitchProvider {
+    const caps = providerCapabilitiesForApp(app);
     const name = input.name.trim();
     const baseUrl = input.baseUrl.trim();
     if (name === "" || baseUrl === "") throw new CcSwitchError("provider_invalid", "a provider needs a name and an address");
     if (id === undefined && !input.apiKey) throw new CcSwitchError("provider_invalid", "a new provider needs a key");
+    if (input.apiFormat !== undefined && !caps.supportedFormats.includes(input.apiFormat)) {
+      throw new CcSwitchError("provider_invalid", `unsupported API format "${input.apiFormat}" for ${app}`);
+    }
+    const normalizedModels = normalizeProviderModels(
+      input.model === "" ? undefined : input.model,
+      input.models,
+    );
+    if (caps.requiresModel && normalizedModels.models.length === 0) {
+      throw new CcSwitchError("provider_invalid", `${app} requires at least one model ID`);
+    }
+    const effectiveFormat = input.apiFormat ?? caps.defaultFormat;
     return this.#write(
       (db) => {
         const activeId = this.#currentIdIn(db, app);
@@ -468,7 +602,15 @@ export class CcSwitchStore {
           const order = db
             .prepare("SELECT COALESCE(MAX(sort_index), -1) + 1 AS next FROM providers WHERE app_type = ?")
             .get(app) as { next: number };
-          const config = newSettings(app, baseUrl, input.apiKey as string, input.model || undefined);
+          const config = newSettings(
+            app,
+            name,
+            baseUrl,
+            input.apiKey as string,
+            effectiveFormat,
+            normalizedModels.model,
+            normalizedModels.models,
+          );
           db.prepare(
             "INSERT INTO providers (id, app_type, name, settings_config, created_at, sort_index, meta, is_current) VALUES (?, ?, ?, ?, ?, ?, '{}', 0)",
           ).run(newId, app, name, JSON.stringify(config), Date.now(), order.next);
@@ -479,7 +621,16 @@ export class CcSwitchStore {
         if (isOfficialRow(app, row)) {
           throw new CcSwitchError("provider_official", `"${row.name}" is ${app}'s own sign-in and cannot be edited`);
         }
-        const config = changedSettings(app, parseJson(row.settings_config), baseUrl, input.apiKey || undefined, input.model);
+        const config = changedSettings(
+          app,
+          parseJson(row.settings_config),
+          name,
+          baseUrl,
+          input.apiKey || undefined,
+          input.apiFormat,
+          input.model,
+          input.models,
+        );
         const updatedRow: ProviderRow = { ...row, name, settings_config: JSON.stringify(config) };
         if (activeId === id) {
           this.#assertNotProxyTakeover(app);
@@ -514,8 +665,20 @@ export class CcSwitchStore {
 
   // ── Live config application ────────────────────────────────────────────────────────────────────────────────────
 
+  #homeDir(): string {
+    return this.homeDirOpt ?? os.homedir();
+  }
+
+  #env(): NodeJS.ProcessEnv {
+    return this.envOpt ?? process.env;
+  }
+
+  #platform(): NodeJS.Platform {
+    return this.platformOpt ?? process.platform;
+  }
+
   #claudeSettingsPath(): string {
-    const dir = this.claudeDirOpt ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude");
+    const dir = this.claudeDirOpt ?? this.#env().CLAUDE_CONFIG_DIR ?? path.join(this.#homeDir(), ".claude");
     const primary = path.join(dir, "settings.json");
     if (existsSync(primary)) return primary;
     const legacy = path.join(dir, "claude.json");
@@ -523,11 +686,67 @@ export class CcSwitchStore {
   }
 
   #codexHome(): string {
-    return this.codexHomeOpt ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+    return this.codexHomeOpt ?? this.#env().CODEX_HOME ?? path.join(this.#homeDir(), ".codex");
   }
 
   #agyConfigPath(): string {
-    return this.agyConfigPathOpt ?? path.join(os.homedir(), ".gemini", "config", "config.json");
+    return this.agyConfigPathOpt ?? path.join(this.#homeDir(), ".gemini", "config", "config.json");
+  }
+
+  #piAgentDir(): string {
+    return this.piAgentDirOpt ?? this.#env().PI_CODING_AGENT_DIR ?? path.join(this.#homeDir(), ".pi", "agent");
+  }
+
+  #opencodeConfigPath(): string {
+    if (this.opencodeConfigPathOpt) return this.opencodeConfigPathOpt;
+    return path.join(xdgConfigHome(this.#homeDir(), this.#env()), "opencode", "opencode.json");
+  }
+
+  #minimaxConfigPath(): string {
+    return this.minimaxConfigPathOpt ?? path.join(this.#homeDir(), ".minimax", "config.yaml");
+  }
+
+  #kiloConfigPath(): string {
+    if (this.kiloConfigPathOpt) return this.kiloConfigPathOpt;
+    const dir = path.join(xdgConfigHome(this.#homeDir(), this.#env()), "kilo");
+    const primary = path.join(dir, "kilo.json");
+    if (existsSync(primary)) return primary;
+    const legacy = path.join(dir, "opencode.json");
+    return existsSync(legacy) ? legacy : primary;
+  }
+
+  #kimiConfigPath(): string {
+    if (this.kimiConfigPathOpt) return this.kimiConfigPathOpt;
+    const kimiHome = this.#env().KIMI_CODE_HOME?.trim() || path.join(this.#homeDir(), ".kimi-code");
+    return path.join(kimiHome, "config.toml");
+  }
+
+  #qwenDir(): string {
+    return this.qwenDirOpt ?? path.join(this.#homeDir(), ".qwen");
+  }
+
+  #gooseConfigDir(): string {
+    return this.gooseConfigDirOpt ?? resolveGooseConfigDir(this.#homeDir(), this.#platform(), this.#env());
+  }
+
+  #readAaStash(): Record<string, unknown> {
+    if (!existsSync(this.aaStashPath)) return {};
+    try {
+      return parseJsonStrict(readFileSync(this.aaStashPath, "utf8"));
+    } catch {
+      return {};
+    }
+  }
+
+  #writeAaStashKey(key: string, value: unknown): void {
+    const stash = this.#readAaStash();
+    if (value === undefined) {
+      if (!(key in stash)) return;
+      delete stash[key];
+    } else {
+      stash[key] = value;
+    }
+    writePrivateAtomic(this.aaStashPath, `${JSON.stringify(stash, null, 2)}\n`);
   }
 
   #readCcSettings(): Record<string, unknown> {
@@ -582,11 +801,123 @@ export class CcSwitchStore {
   #applyLiveConfig(app: CcSwitchApp, prev: ProviderRow | undefined, target: ProviderRow | undefined): void {
     if (app === "claude") {
       this.#applyClaudeLive(prev, target);
-    } else if (app === "codex") {
-      this.#applyCodexLive(prev, target);
-    } else {
-      this.#applyAgyLive(prev, target);
+      return;
     }
+    if (app === "codex") {
+      this.#applyCodexLive(prev, target);
+      return;
+    }
+    if (app === "agy") {
+      this.#applyAgyLive(prev, target);
+      return;
+    }
+    const payload = target && !isOfficialRow(app, target) ? toActivePayload(app, target) : undefined;
+    if (target && !isOfficialRow(app, target) && !payload) {
+      throw new CcSwitchError("provider_invalid", `provider "${target.name}" is missing base_url or api_key`);
+    }
+    if (app === "pi") {
+      this.#applyPiLive(payload);
+    } else if (app === "opencode") {
+      this.#applyOpenCodeFamilyLive(this.#opencodeConfigPath(), "opencode", "https://opencode.ai/config.json", payload);
+    } else if (app === "kilo") {
+      this.#applyOpenCodeFamilyLive(this.#kiloConfigPath(), "kilo", "https://app.kilo.ai/config.json", payload);
+    } else if (app === "minimax") {
+      this.#applyMinimaxLive(payload);
+    } else if (app === "kimi") {
+      this.#applyKimiLive(payload);
+    } else if (app === "qwen") {
+      this.#applyQwenLive(payload);
+    } else if (app === "goose") {
+      this.#applyGooseLive(payload);
+    }
+    // `copilot` is pure launch-env BYOK (`activeLaunchEnv("copilot")`); no native file write required.
+  }
+
+  #applyPiLive(target: ActiveProviderPayload | undefined): void {
+    const dir = this.#piAgentDir();
+    const modelsPath = path.join(dir, "models.json");
+    const settingsPath = path.join(dir, "settings.json");
+    if (!target && !existsSync(modelsPath) && !existsSync(settingsPath)) return;
+    const modelsDoc = readJsonObjectOrEmpty(modelsPath, "Pi models.json");
+    const settingsDoc = readJsonObjectOrEmpty(settingsPath, "Pi settings.json");
+    const prevStash = asRecord(this.#readAaStash().pi) as PiStash | undefined;
+    const res = patchPiLive(modelsDoc, settingsDoc, target, prevStash);
+    writePrivateAtomic(modelsPath, `${JSON.stringify(res.modelsDoc, null, 2)}\n`);
+    writePrivateAtomic(settingsPath, `${JSON.stringify(res.settingsDoc, null, 2)}\n`);
+    this.#writeAaStashKey("pi", res.nextStash);
+  }
+
+  #applyOpenCodeFamilyLive(
+    configPath: string,
+    stashKey: "opencode" | "kilo",
+    schemaUrl: string,
+    target: ActiveProviderPayload | undefined,
+  ): void {
+    if (!target && !existsSync(configPath)) return;
+    const doc = readJsonObjectOrEmpty(configPath, `${stashKey} config`);
+    const prevStash = asRecord(this.#readAaStash()[stashKey]) as OpenCodeStash | undefined;
+    const res = patchOpenCodeFamilyLive(doc, target, prevStash, schemaUrl);
+    writePrivateAtomic(configPath, `${JSON.stringify(res.configDoc, null, 2)}\n`);
+    this.#writeAaStashKey(stashKey, res.nextStash);
+  }
+
+  #applyMinimaxLive(target: ActiveProviderPayload | undefined): void {
+    const configPath = this.#minimaxConfigPath();
+    if (!target && !existsSync(configPath)) return;
+    const existingText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+    const prevStash = asRecord(this.#readAaStash().minimax) as MinimaxStash | undefined;
+    const res = patchMinimaxConfigYaml(existingText, target, prevStash);
+    writePrivateAtomic(configPath, res.yaml);
+    this.#writeAaStashKey("minimax", res.nextStash);
+  }
+
+  #applyKimiLive(target: ActiveProviderPayload | undefined): void {
+    const configPath = this.#kimiConfigPath();
+    if (!target && !existsSync(configPath)) return;
+    const existingText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+    const prevStash = asRecord(this.#readAaStash().kimi) as KimiStash | undefined;
+    const res = patchKimiConfigToml(existingText, target, prevStash);
+    writePrivateAtomic(configPath, res.toml);
+    this.#writeAaStashKey("kimi", res.nextStash);
+  }
+
+  #applyQwenLive(target: ActiveProviderPayload | undefined): void {
+    const dir = this.#qwenDir();
+    const settingsPath = path.join(dir, "settings.json");
+    const envPath = path.join(dir, ".env");
+    if (!target && !existsSync(settingsPath) && !existsSync(envPath)) return;
+    const settingsDoc = readJsonObjectOrEmpty(settingsPath, "Qwen settings.json");
+    const envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+    const prevStash = asRecord(this.#readAaStash().qwen) as QwenStash | undefined;
+    const res = patchQwenLive(settingsDoc, envText, target, prevStash);
+    writePrivateAtomic(settingsPath, `${JSON.stringify(res.settingsDoc, null, 2)}\n`);
+    if (res.envText || existsSync(envPath)) {
+      writePrivateAtomic(envPath, res.envText);
+    }
+    this.#writeAaStashKey("qwen", res.nextStash);
+  }
+
+  #applyGooseLive(target: ActiveProviderPayload | undefined): void {
+    const dir = this.#gooseConfigDir();
+    const configPath = path.join(dir, "config.yaml");
+    const customPath = path.join(dir, "custom_providers", `${AA_MANAGED_PROVIDER_KEY}.json`);
+    if (!target && !existsSync(configPath) && !existsSync(customPath)) return;
+    const existingText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+    const prevStash = asRecord(this.#readAaStash().goose) as GooseStash | undefined;
+    const res = patchGooseConfigYaml(existingText, target, prevStash);
+    if (target) {
+      writePrivateAtomic(customPath, `${JSON.stringify(buildGooseCustomProviderJson(target), null, 2)}\n`);
+    } else if (existsSync(customPath)) {
+      try {
+        unlinkSync(customPath);
+      } catch {
+        // Ignore cleanup errors if already removed.
+      }
+    }
+    if (res.yaml || existsSync(configPath)) {
+      writePrivateAtomic(configPath, res.yaml);
+    }
+    this.#writeAaStashKey("goose", res.nextStash);
   }
 
   #applyClaudeLive(prevRow: ProviderRow | undefined, targetRow: ProviderRow | undefined): void {
@@ -930,15 +1261,34 @@ function isOfficialRow(app: CcSwitchApp, row: ProviderRow): boolean {
 function toProvider(app: CcSwitchApp, row: ProviderRow, activeId: string | undefined): CcSwitchProvider {
   const target = targetOf(app, row);
   const official = isOfficialRow(app, row);
+  const normalizedModels = normalizeProviderModels(target.model, target.models);
   return {
     id: row.id,
     name: row.name,
     ...(target.baseUrl !== undefined ? { baseUrl: target.baseUrl } : {}),
-    ...(target.model !== undefined ? { model: target.model } : {}),
+    ...(target.apiFormat !== undefined ? { apiFormat: target.apiFormat } : {}),
+    ...(normalizedModels.model !== undefined ? { model: normalizedModels.model } : {}),
+    ...(normalizedModels.models.length > 0 ? { models: normalizedModels.models } : {}),
     hasKey: Boolean(target.apiKey),
     official,
     current: activeId !== undefined ? row.id === activeId : Boolean(row.is_current),
     ...(row.website_url ? { website: row.website_url } : {}),
+  };
+}
+
+function toActivePayload(app: CcSwitchApp, row: ProviderRow): ActiveProviderPayload | undefined {
+  const target = targetOf(app, row);
+  if (!target.baseUrl || !target.apiKey) return undefined;
+  const caps = providerCapabilitiesForApp(app);
+  const normalized = normalizeProviderModels(target.model, target.models);
+  return {
+    name: row.name,
+    baseUrl: target.baseUrl,
+    apiKey: target.apiKey,
+    apiFormat: target.apiFormat ?? caps.defaultFormat,
+    ...(normalized.model !== undefined ? { model: normalized.model } : {}),
+    models: normalized.models,
+    ...(target.rawPiModels ? { rawPiModels: target.rawPiModels } : {}),
   };
 }
 
@@ -1189,7 +1539,8 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
-      ...(env.ANTHROPIC_MODEL ? { model: env.ANTHROPIC_MODEL } : {}),
+      apiFormat: "anthropic-messages",
+      ...(env.ANTHROPIC_MODEL ? { model: env.ANTHROPIC_MODEL, models: [env.ANTHROPIC_MODEL] } : {}),
       ...(Object.keys(rest).length > 0 ? { env: rest } : {}),
     };
   }
@@ -1198,71 +1549,213 @@ function targetOf(app: CcSwitchApp, row: ProviderRow): Target {
     const gateway = asRecord(config.gateway);
     const baseUrl = env.GOOGLE_GEMINI_BASE_URL?.trim() || undefined;
     const apiKey = env.GEMINI_API_KEY?.trim() || undefined;
-    const model =
+    const apiFormat: ProviderApiFormat =
+      gateway?.wireProtocol === "openai" ? "openai-completions" : "google-generative-ai";
+    const rawModels = Array.isArray(gateway?.models)
+      ? gateway.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+      : [];
+    const primary =
       (typeof gateway?.defaultModel === "string" && gateway.defaultModel.trim()) ||
       env.GEMINI_MODEL?.trim() ||
+      rawModels[0] ||
+      undefined;
+    const normalized = normalizeProviderModels(primary, rawModels);
+    return {
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      apiFormat,
+      ...(normalized.model ? { model: normalized.model } : {}),
+      ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+    };
+  }
+  if (app === "codex") {
+    const auth = strings(config.auth);
+    const toml = readToml(typeof config.config === "string" ? config.config : "");
+    const providerId = toml.root.model_provider;
+    const table = providerId !== undefined ? toml.tables[`model_providers.${providerId}`] : undefined;
+    const baseUrl = table?.base_url?.trim() || toml.root.openai_base_url?.trim() || toml.root.base_url?.trim() || undefined;
+    const wireApi = table?.wire_api?.trim() || toml.root.wire_api?.trim();
+    const apiFormat: ProviderApiFormat = wireApi === "chat" ? "openai-completions" : "openai-responses";
+    const envKey = table?.env_key;
+    const apiKey =
+      table?.experimental_bearer_token?.trim() ||
+      toml.root.experimental_bearer_token?.trim() ||
+      auth.OPENAI_API_KEY?.trim() ||
+      (envKey !== undefined ? auth[envKey]?.trim() : undefined) ||
       undefined;
     return {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
-      ...(model ? { model } : {}),
+      apiFormat,
+      ...(toml.root.model ? { model: toml.root.model, models: [toml.root.model] } : {}),
     };
   }
-  const auth = strings(config.auth);
-  const toml = readToml(typeof config.config === "string" ? config.config : "");
-  const providerId = toml.root.model_provider;
-  const table = providerId !== undefined ? toml.tables[`model_providers.${providerId}`] : undefined;
-  const baseUrl = table?.base_url?.trim() || toml.root.openai_base_url?.trim() || toml.root.base_url?.trim() || undefined;
-  const envKey = table?.env_key;
-  const apiKey =
-    table?.experimental_bearer_token?.trim() ||
-    toml.root.experimental_bearer_token?.trim() ||
-    auth.OPENAI_API_KEY?.trim() ||
-    (envKey !== undefined ? auth[envKey]?.trim() : undefined) ||
-    undefined;
+  if (app === "pi") {
+    const baseUrl = typeof config.baseUrl === "string" && config.baseUrl.trim() ? config.baseUrl.trim() : undefined;
+    const apiKey = typeof config.apiKey === "string" && config.apiKey.trim() ? config.apiKey.trim() : undefined;
+    const apiFormat: ProviderApiFormat = isValidApiFormat(config.api) ? config.api : "openai-completions";
+    const rawPiModels: Record<string, unknown>[] = [];
+    const modelIds: string[] = [];
+    if (Array.isArray(config.models)) {
+      for (const m of config.models) {
+        if (typeof m === "string" && m.trim()) {
+          modelIds.push(m.trim());
+        } else if (asRecord(m) && typeof m.id === "string" && m.id.trim()) {
+          rawPiModels.push(m);
+          modelIds.push(m.id.trim());
+        }
+      }
+    }
+    const primary = typeof config.defaultModel === "string" && config.defaultModel.trim() ? config.defaultModel.trim() : modelIds[0];
+    const normalized = normalizeProviderModels(primary, modelIds);
+    return {
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      apiFormat,
+      ...(normalized.model ? { model: normalized.model } : {}),
+      ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+      ...(rawPiModels.length > 0 ? { rawPiModels } : {}),
+    };
+  }
+  if (app === "opencode" || app === "kilo") {
+    const options = asRecord(config.options);
+    const baseUrl =
+      (typeof options?.baseURL === "string" && options.baseURL.trim()) ||
+      (typeof config.baseUrl === "string" && config.baseUrl.trim()) ||
+      undefined;
+    const apiKey =
+      (typeof options?.apiKey === "string" && options.apiKey.trim()) ||
+      (typeof config.apiKey === "string" && config.apiKey.trim()) ||
+      undefined;
+    const apiFormat: ProviderApiFormat = isValidApiFormat(config.apiFormat)
+      ? config.apiFormat
+      : formatFromAiSdkNpm(config.npm);
+    const rawModelsMap = asRecord(config.models);
+    const modelIds = rawModelsMap
+      ? Object.keys(rawModelsMap).filter((k) => k.trim() !== "")
+      : Array.isArray(config.models)
+        ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+        : [];
+    const primary =
+      (typeof config.defaultModel === "string" && config.defaultModel.trim()) ||
+      (typeof config.model === "string" && config.model.trim()) ||
+      modelIds[0];
+    const normalized = normalizeProviderModels(primary, modelIds);
+    return {
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      apiFormat,
+      ...(normalized.model ? { model: normalized.model } : {}),
+      ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+    };
+  }
+
+  // Canonical AA format (`minimax`, `kimi`, `qwen`, `goose`, `copilot`)
+  const caps = providerCapabilitiesForApp(app);
+  const baseUrl = typeof config.baseUrl === "string" && config.baseUrl.trim() ? config.baseUrl.trim() : undefined;
+  const apiKey = typeof config.apiKey === "string" && config.apiKey.trim() ? config.apiKey.trim() : undefined;
+  const apiFormat: ProviderApiFormat = isValidApiFormat(config.apiFormat) ? config.apiFormat : caps.defaultFormat;
+  const rawModels = Array.isArray(config.models)
+    ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+    : [];
+  const primary = (typeof config.model === "string" && config.model.trim()) || rawModels[0] || undefined;
+  const normalized = normalizeProviderModels(primary, rawModels);
   return {
     ...(baseUrl !== undefined ? { baseUrl } : {}),
     ...(apiKey ? { apiKey } : {}),
-    ...(toml.root.model ? { model: toml.root.model } : {}),
+    apiFormat,
+    ...(normalized.model ? { model: normalized.model } : {}),
+    ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
   };
 }
 
-/** A provider as CC Switch writes a new custom one. */
-function newSettings(app: CcSwitchApp, baseUrl: string, apiKey: string, model: string | undefined): Record<string, unknown> {
+/** A provider as CC Switch / AA writes a new custom one. */
+function newSettings(
+  app: CcSwitchApp,
+  name: string,
+  baseUrl: string,
+  apiKey: string,
+  apiFormat: ProviderApiFormat,
+  model: string | undefined,
+  models: readonly string[],
+): Record<string, unknown> {
   if (app === "claude") {
     return { env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: apiKey, ...(model !== undefined ? { ANTHROPIC_MODEL: model } : {}) } };
   }
   if (app === "agy") {
+    const wireProtocol = apiFormat === "openai-completions" ? "openai" : "genai";
+    const normalized = normalizeProviderModels(model, models);
     return {
       env: {
         GOOGLE_GEMINI_BASE_URL: baseUrl,
         GEMINI_API_KEY: apiKey,
-        ...(model !== undefined ? { GEMINI_MODEL: model } : {}),
+        ...(normalized.model !== undefined ? { GEMINI_MODEL: normalized.model } : {}),
       },
-      ...(model !== undefined ? { gateway: { wireProtocol: "genai", defaultModel: model, models: [model] } } : {}),
+      gateway: {
+        wireProtocol,
+        ...(normalized.model !== undefined ? { defaultModel: normalized.model } : {}),
+        ...(normalized.models.length > 0 ? { models: normalized.models } : {}),
+      },
     };
   }
-  const lines = [
-    'model_provider = "custom"',
-    ...(model !== undefined ? [`model = ${tomlString(model)}`] : []),
-    "",
-    "[model_providers.custom]",
-    'name = "custom"',
-    `base_url = ${tomlString(baseUrl)}`,
-    'wire_api = "responses"',
-    "requires_openai_auth = true",
-    "",
-  ];
-  return { auth: { OPENAI_API_KEY: apiKey }, config: lines.join("\n") };
+  if (app === "codex") {
+    const wireApi = apiFormat === "openai-completions" ? "chat" : "responses";
+    const lines = [
+      'model_provider = "custom"',
+      ...(model !== undefined ? [`model = ${tomlString(model)}`] : []),
+      "",
+      "[model_providers.custom]",
+      'name = "custom"',
+      `base_url = ${tomlString(baseUrl)}`,
+      `wire_api = ${tomlString(wireApi)}`,
+      "requires_openai_auth = true",
+      "",
+    ];
+    return { auth: { OPENAI_API_KEY: apiKey }, config: lines.join("\n") };
+  }
+  if (app === "pi") {
+    const normalized = normalizeProviderModels(model, models);
+    return {
+      name,
+      baseUrl,
+      api: apiFormat,
+      apiKey,
+      ...(normalized.model ? { defaultModel: normalized.model } : {}),
+      models: normalized.models.map((id) => ({ id, name: id })),
+    };
+  }
+  if (app === "opencode" || app === "kilo") {
+    const normalized = normalizeProviderModels(model, models);
+    return {
+      npm: aiSdkNpmForFormat(apiFormat),
+      apiFormat,
+      name,
+      options: { baseURL: baseUrl, apiKey },
+      ...(normalized.model ? { defaultModel: normalized.model } : {}),
+      models: Object.fromEntries(normalized.models.map((id) => [id, { name: id }])),
+    };
+  }
+  const normalized = normalizeProviderModels(model, models);
+  return {
+    name,
+    baseUrl,
+    apiKey,
+    apiFormat,
+    ...(normalized.model ? { model: normalized.model } : {}),
+    models: normalized.models,
+  };
 }
 
-/** A provider with a new address, key or model; everything else it says stays. */
+/** A provider with a new address, key, format or models; everything else it says stays. */
 function changedSettings(
   app: CcSwitchApp,
   config: Record<string, unknown>,
+  name: string,
   baseUrl: string,
   apiKey: string | undefined,
+  apiFormat: ProviderApiFormat | undefined,
   model: string | undefined,
+  models: readonly string[] | undefined,
 ): Record<string, unknown> {
   if (app === "claude") {
     const env: Record<string, unknown> = { ...((config.env as Record<string, unknown> | undefined) ?? {}), ANTHROPIC_BASE_URL: baseUrl };
@@ -1284,7 +1777,19 @@ function changedSettings(
         ? String((config.env as Record<string, unknown>).GEMINI_MODEL).trim()
         : undefined);
     let gateway = prevGateway;
-    if (model === "") {
+    if (apiFormat !== undefined) {
+      gateway = { ...(gateway ?? {}), wireProtocol: apiFormat === "openai-completions" ? "openai" : "genai" };
+    }
+    if (models !== undefined) {
+      const normalized = normalizeProviderModels(model === "" ? undefined : model, models);
+      if (normalized.model) env.GEMINI_MODEL = normalized.model;
+      else delete env.GEMINI_MODEL;
+      gateway = { wireProtocol: "genai", ...(gateway ?? {}) };
+      if (normalized.model) gateway.defaultModel = normalized.model;
+      else delete gateway.defaultModel;
+      if (normalized.models.length > 0) gateway.models = normalized.models;
+      else delete gateway.models;
+    } else if (model === "") {
       delete env.GEMINI_MODEL;
       if (gateway) {
         delete gateway.defaultModel;
@@ -1308,12 +1813,98 @@ function changedSettings(
     }
     return { ...config, env, ...(gateway ? { gateway } : {}) };
   }
-  let text = typeof config.config === "string" ? config.config : "";
-  const providerId = readToml(text).root.model_provider ?? "custom";
-  text = setTomlValue(text, `model_providers.${providerId}`, "base_url", baseUrl);
-  if (model !== undefined) text = setTomlValue(text, "", "model", model === "" ? undefined : model);
-  const auth = { ...((config.auth as object | undefined) ?? {}), ...(apiKey !== undefined ? { OPENAI_API_KEY: apiKey } : {}) };
-  return { ...config, auth, config: text };
+  if (app === "codex") {
+    let text = typeof config.config === "string" ? config.config : "";
+    const providerId = readToml(text).root.model_provider ?? "custom";
+    text = setTomlValue(text, `model_providers.${providerId}`, "base_url", baseUrl);
+    if (apiFormat !== undefined) {
+      text = setTomlValue(text, `model_providers.${providerId}`, "wire_api", apiFormat === "openai-completions" ? "chat" : "responses");
+    }
+    if (model !== undefined) text = setTomlValue(text, "", "model", model === "" ? undefined : model);
+    const auth = { ...((config.auth as object | undefined) ?? {}), ...(apiKey !== undefined ? { OPENAI_API_KEY: apiKey } : {}) };
+    return { ...config, auth, config: text };
+  }
+  if (app === "pi") {
+    const existingRawModels = Array.isArray(config.models) ? config.models : [];
+    const richById = new Map<string, Record<string, unknown>>();
+    const existingIds: string[] = [];
+    for (const m of existingRawModels) {
+      if (typeof m === "string" && m.trim()) {
+        existingIds.push(m.trim());
+      } else if (asRecord(m) && typeof m.id === "string" && m.id.trim()) {
+        richById.set(m.id.trim(), m);
+        existingIds.push(m.id.trim());
+      }
+    }
+    const nextNormalized =
+      models !== undefined || model !== undefined
+        ? normalizeProviderModels(model === "" ? undefined : model, models ?? existingIds)
+        : normalizeProviderModels(
+            typeof config.defaultModel === "string" ? config.defaultModel : existingIds[0],
+            existingIds,
+          );
+    const nextModels = nextNormalized.models.map((id) => {
+      const prevObj = richById.get(id);
+      return prevObj ? { ...prevObj, id, name: typeof prevObj.name === "string" ? prevObj.name : id } : { id, name: id };
+    });
+    return {
+      ...config,
+      name,
+      baseUrl,
+      ...(apiKey !== undefined ? { apiKey } : {}),
+      api: apiFormat ?? (isValidApiFormat(config.api) ? config.api : "openai-completions"),
+      ...(nextNormalized.model ? { defaultModel: nextNormalized.model } : {}),
+      models: nextModels,
+    };
+  }
+  if (app === "opencode" || app === "kilo") {
+    const prevOpts = asRecord(config.options) ? { ...(config.options as Record<string, unknown>) } : {};
+    prevOpts.baseURL = baseUrl;
+    if (apiKey !== undefined) prevOpts.apiKey = apiKey;
+    const nextFormat: ProviderApiFormat =
+      apiFormat ?? (isValidApiFormat(config.apiFormat) ? config.apiFormat : formatFromAiSdkNpm(config.npm));
+    const prevModelsMap = asRecord(config.models) ? { ...(config.models as Record<string, unknown>) } : {};
+    const prevIds = Object.keys(prevModelsMap);
+    const nextNormalized =
+      models !== undefined || model !== undefined
+        ? normalizeProviderModels(model === "" ? undefined : model, models ?? prevIds)
+        : normalizeProviderModels(
+            typeof config.defaultModel === "string" ? config.defaultModel : prevIds[0],
+            prevIds,
+          );
+    const nextModelsMap: Record<string, unknown> = {};
+    for (const id of nextNormalized.models) {
+      nextModelsMap[id] = prevModelsMap[id] ?? { name: id };
+    }
+    return {
+      ...config,
+      npm: aiSdkNpmForFormat(nextFormat),
+      apiFormat: nextFormat,
+      name,
+      options: prevOpts,
+      ...(nextNormalized.model ? { defaultModel: nextNormalized.model } : {}),
+      models: nextModelsMap,
+    };
+  }
+
+  // Canonical AA format (`minimax`, `kimi`, `qwen`, `goose`, `copilot`)
+  const caps = providerCapabilitiesForApp(app);
+  const prevModels = Array.isArray(config.models)
+    ? config.models.filter((m): m is string => typeof m === "string" && m.trim() !== "")
+    : [];
+  const nextNormalized =
+    models !== undefined || model !== undefined
+      ? normalizeProviderModels(model === "" ? undefined : model, models ?? prevModels)
+      : normalizeProviderModels(typeof config.model === "string" ? config.model : prevModels[0], prevModels);
+  return {
+    ...config,
+    name,
+    baseUrl,
+    ...(apiKey !== undefined ? { apiKey } : {}),
+    apiFormat: apiFormat ?? (isValidApiFormat(config.apiFormat) ? config.apiFormat : caps.defaultFormat),
+    ...(nextNormalized.model ? { model: nextNormalized.model } : {}),
+    models: nextNormalized.models,
+  };
 }
 
 // ── Section-preserving TOML helpers for Codex `config.toml` ──────────────────────────────────────────────────────

@@ -1445,11 +1445,21 @@ export interface ListProvidersResponseCcSwitchProviderInfo {
   id: string;
   name: string;
   base_url: string | null;
+  api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
   model: string | null;
+  models?: Array<string>;
   has_key: boolean;
   official: boolean;
   current: boolean;
   website: string | null;
+}
+
+export interface ProviderAppCapabilities {
+  supported_formats: Array<"anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai">;
+  default_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  supports_multi_model: boolean;
+  requires_model: boolean;
+  cc_switch_compatible: boolean;
 }
 
 export interface ListProvidersResponse {
@@ -1458,6 +1468,7 @@ export interface ListProvidersResponse {
   available: boolean;
   selected_provider_id: string | null;
   providers: Array<ListProvidersResponseCcSwitchProviderInfo>;
+  capabilities?: ProviderAppCapabilities | null;
 }
 
 export const ListProvidersResponseSchema: JsonSchema = {
@@ -1483,6 +1494,16 @@ export const ListProvidersResponseSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/CcSwitchProviderInfo"
       }
+    },
+    "capabilities": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderAppCapabilities"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -1508,11 +1529,33 @@ export const ListProvidersResponseSchema: JsonSchema = {
             "null"
           ]
         },
+        "api_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "model": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "has_key": {
           "type": "boolean"
@@ -1539,6 +1582,48 @@ export const ListProvidersResponseSchema: JsonSchema = {
         "official",
         "current",
         "website"
+      ]
+    },
+    "ProviderAppCapabilities": {
+      "type": "object",
+      "properties": {
+        "supported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ]
+          }
+        },
+        "default_format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "supports_multi_model": {
+          "type": "boolean"
+        },
+        "requires_model": {
+          "type": "boolean"
+        },
+        "cc_switch_compatible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported_formats",
+        "default_format",
+        "supports_multi_model",
+        "requires_model",
+        "cc_switch_compatible"
       ]
     }
   }
@@ -1591,13 +1676,17 @@ export interface AgentsServiceSaveProviderRequest {
   base_url: string;
   api_key?: string;
   model?: string;
+  api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  models?: Array<string>;
 }
 
 export interface CcSwitchProviderInfo {
   id: string;
   name: string;
   base_url: string | null;
+  api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
   model: string | null;
+  models?: Array<string>;
   has_key: boolean;
   official: boolean;
   current: boolean;
@@ -1619,11 +1708,33 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
         "null"
       ]
     },
+    "api_format": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "model": {
       "type": [
         "string",
         "null"
       ]
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "has_key": {
       "type": "boolean"
@@ -2163,7 +2274,7 @@ export class AgentsClient {
   }
 
   /**
-   * List the CC Switch model providers of an agent's app (Claude Code, Codex, Antigravity) from the device's ~/.cc-switch database, without keys. A device without CC Switch reports available=false and no providers.
+   * List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.
    */
   public list_providers(
     agent_id: string,
@@ -2180,7 +2291,7 @@ export class AgentsClient {
   }
 
   /**
-   * Switch an agent's global active model provider in CC Switch (updates ~/.cc-switch database, local pointer, and the agent's real native config on disk). Pass provider_id=null to restore native/official sign-in.
+   * Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
    */
   public switch_provider(
     agent_id: string,
@@ -2201,7 +2312,7 @@ export class AgentsClient {
   }
 
   /**
-   * Add a provider to the CC Switch database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
+   * Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
    */
   public save_provider(
     agent_id: string,
@@ -2210,6 +2321,8 @@ export class AgentsClient {
     base_url: string,
     api_key?: string,
     model?: string,
+    api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai",
+    models?: Array<string>,
     options?: Omit<CallOptions, "instance">,
   ): Promise<CcSwitchProviderInfo> {
     return this.rpc.unary<AgentsServiceSaveProviderRequest, CcSwitchProviderInfo>(
@@ -2222,6 +2335,8 @@ export class AgentsClient {
         base_url: base_url,
         api_key: api_key,
         model: model,
+        api_format: api_format,
+        models: models,
       },
       { ...options, instance: this.#instance, responseSchema: CcSwitchProviderInfoSchema },
     );

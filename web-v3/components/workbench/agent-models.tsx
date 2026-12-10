@@ -1,22 +1,35 @@
 "use client"
 
-// The 「模型与订阅」 section of an agent's settings: subscription usage windows read from the device's own sign-in,
-// and CC Switch model providers (switching updates CC Switch + the agent's real native config globally).
+// The 「模型与订阅 / 模型供应商」 section of an agent's settings: subscription usage windows read from the device's
+// own sign-in (when supported), and managed model providers (switching updates `~/.cc-switch/cc-switch.db` and the
+// agent's real native config or launch environment).
 
 import { useCallback, useEffect, useState } from "react"
 import { CheckIcon, LoaderCircleIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { DropdownSelect } from "@/components/dropdown-select"
+import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { AgentEntry, DeviceRecord, ModelProvider, ProviderList } from "@/lib/types/v3"
+import type {
+  AgentEntry,
+  DeviceRecord,
+  ModelProvider,
+  ProviderApiFormat,
+  ProviderCapabilities,
+  ProviderInput,
+  ProviderList,
+} from "@/lib/types/v3"
 import { isGatewayUrl } from "@/lib/workbench/agents"
 import { formatUsageReset, subscriptionUsageCache, usageWindowKey, useSubscriptionUsage } from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
@@ -24,6 +37,162 @@ import { cn } from "@/lib/utils"
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
 const CC_SWITCH_URL = "https://github.com/farion1231/cc-switch"
+
+const ALL_FORMATS: ProviderApiFormat[] = [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+]
+
+/** Fallback provider capabilities when connected to an older connector that predates `list_providers.capabilities`. */
+export function fallbackProviderCapabilities(agentId: string): ProviderCapabilities {
+  switch (agentId) {
+    case "claude":
+      return {
+        supported_formats: ["anthropic-messages"],
+        default_format: "anthropic-messages",
+        supports_multi_model: false,
+        requires_model: false,
+        cc_switch_compatible: true,
+      }
+    case "codex":
+      return {
+        supported_formats: ["openai-responses", "openai-completions"],
+        default_format: "openai-responses",
+        supports_multi_model: false,
+        requires_model: false,
+        cc_switch_compatible: true,
+      }
+    case "antigravity":
+      return {
+        supported_formats: ["google-generative-ai", "openai-completions"],
+        default_format: "google-generative-ai",
+        supports_multi_model: true,
+        requires_model: false,
+        cc_switch_compatible: true,
+      }
+    case "pi":
+    case "opencode":
+      return {
+        supported_formats: [...ALL_FORMATS],
+        default_format: "openai-completions",
+        supports_multi_model: true,
+        requires_model: true,
+        cc_switch_compatible: true,
+      }
+    case "minimax":
+      return {
+        supported_formats: ["anthropic-messages", "openai-completions", "openai-responses", "google-generative-ai"],
+        default_format: "anthropic-messages",
+        supports_multi_model: true,
+        requires_model: true,
+        cc_switch_compatible: false,
+      }
+    case "kilo":
+    case "kimi":
+      return {
+        supported_formats: [...ALL_FORMATS],
+        default_format: "openai-completions",
+        supports_multi_model: true,
+        requires_model: true,
+        cc_switch_compatible: false,
+      }
+    case "qwen":
+      return {
+        supported_formats: ["openai-completions", "anthropic-messages", "google-generative-ai"],
+        default_format: "openai-completions",
+        supports_multi_model: true,
+        requires_model: true,
+        cc_switch_compatible: false,
+      }
+    case "goose":
+      return {
+        supported_formats: ["openai-completions", "anthropic-messages"],
+        default_format: "openai-completions",
+        supports_multi_model: true,
+        requires_model: true,
+        cc_switch_compatible: false,
+      }
+    case "copilot":
+      return {
+        supported_formats: ["openai-completions", "anthropic-messages"],
+        default_format: "openai-completions",
+        supports_multi_model: false,
+        requires_model: true,
+        cc_switch_compatible: false,
+      }
+    default:
+      return {
+        supported_formats: ["openai-completions"],
+        default_format: "openai-completions",
+        supports_multi_model: false,
+        requires_model: false,
+        cc_switch_compatible: false,
+      }
+  }
+}
+
+export function formatLabelKey(format: ProviderApiFormat) {
+  switch (format) {
+    case "openai-completions":
+      return "models.format.openaiCompletions" as const
+    case "openai-responses":
+      return "models.format.openaiResponses" as const
+    case "anthropic-messages":
+      return "models.format.anthropicMessages" as const
+    case "google-generative-ai":
+      return "models.format.googleGenai" as const
+  }
+}
+
+export function shortFormatLabel(format: ProviderApiFormat): string {
+  switch (format) {
+    case "openai-completions":
+      return "OpenAI"
+    case "openai-responses":
+      return "Responses"
+    case "anthropic-messages":
+      return "Anthropic"
+    case "google-generative-ai":
+      return "Gemini"
+  }
+}
+
+/** Combine primary model + comma/newline-separated extra models into a deduplicated ordered array (primary first). */
+export function parseProviderModels(primaryModel: string, extraModelsRaw: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  push(primaryModel)
+  for (const token of extraModelsRaw.split(/[\r\n,，]+/)) {
+    push(token)
+  }
+  return out
+}
+
+/** Format additional models (excluding primary `model`) for the multiline edit textarea. */
+export function formatExtraModels(provider: Pick<ModelProvider, "model" | "models"> | null): string {
+  if (!provider?.models || provider.models.length === 0) return ""
+  const primary = provider.model?.trim()
+  return provider.models.filter((m) => m.trim() && m.trim() !== primary).join("\n")
+}
+
+/** Build the secondary metadata line for a provider row (base URL + primary model + extra model count). */
+export function formatProviderSummary(provider: Pick<ModelProvider, "base_url" | "model" | "models">): string | undefined {
+  const primary = provider.model?.trim() || provider.models?.[0]?.trim()
+  const uniqueCount = new Set(
+    [primary, ...(provider.models ?? [])].map((m) => m?.trim()).filter((m): m is string => Boolean(m))
+  ).size
+  const modelText = primary ? (uniqueCount > 1 ? `${primary} +${uniqueCount - 1}` : primary) : undefined
+  const parts = [provider.base_url, modelText].filter(Boolean)
+  return parts.length > 0 ? parts.join(" · ") : undefined
+}
 
 export function AgentModels({
   tunnelManager,
@@ -251,6 +420,7 @@ function ProvidersGroup({
     queueMicrotask(() => void load())
   }, [load])
 
+  const capabilities = list?.capabilities ?? fallbackProviderCapabilities(agentId)
   const selected = list ? (list.selected ?? null) : (entry.cc_switch?.provider?.id ?? null)
   const hasOfficialRow = list?.providers.some((p) => p.official) ?? false
 
@@ -285,7 +455,7 @@ function ProvidersGroup({
   }
 
   const [poweredBefore, poweredAfter = ""] = t("models.poweredBy", { name: "__NAME__" }).split("__NAME__")
-  const poweredBy = (
+  const footerNote = capabilities.cc_switch_compatible ? (
     <p className="px-1 text-xs text-muted-foreground">
       {poweredBefore}
       <a href={CC_SWITCH_URL} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">
@@ -293,9 +463,18 @@ function ProvidersGroup({
       </a>
       {poweredAfter}
     </p>
+  ) : (
+    <p className="px-1 text-xs text-muted-foreground">{t("models.nativeSyncHint")}</p>
   )
 
-  const option = (key: string, label: string, hint: string | undefined, active: boolean, actions?: React.ReactNode) => (
+  const option = (
+    key: string,
+    label: string,
+    hint: string | undefined,
+    active: boolean,
+    badge?: string,
+    actions?: React.ReactNode
+  ) => (
     <div key={key} className="flex items-center gap-2 py-1.5">
       <button
         type="button"
@@ -306,7 +485,14 @@ function ProvidersGroup({
         className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left disabled:opacity-60"
       >
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-foreground">{label}</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-sm text-foreground">{label}</span>
+            {badge && (
+              <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                {badge}
+              </Badge>
+            )}
+          </span>
           {hint && <span className="block truncate text-xs text-muted-foreground">{hint}</span>}
         </span>
         {switching === key ? (
@@ -321,7 +507,7 @@ function ProvidersGroup({
 
   return (
     <Group
-      title={t("models.providers")}
+      title={entry.usage ? t("models.providers") : undefined}
       action={
         <Button variant="ghost" size="xs" disabled={!online} onClick={() => setEditing({ provider: null })}>
           {t("models.add")}
@@ -341,12 +527,12 @@ function ProvidersGroup({
         ) : !list ? (
           <div role="status" aria-busy="true" className="divide-y divide-border">
             <span className="sr-only">{t("common.loading")}</span>
-            <div aria-hidden="true" className="space-y-1.5 py-3">
+            <div aria-hidden="true" className="flex flex-col gap-1.5 py-3">
               <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
               <Skeleton className="h-3 w-24 rounded-full bg-foreground/10" />
             </div>
             <div aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-1.5">
                 <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
                 <Skeleton className="h-3 w-44 rounded-full bg-foreground/10" />
               </div>
@@ -362,8 +548,11 @@ function ProvidersGroup({
               option(
                 provider.id,
                 provider.name,
-                provider.official ? undefined : [provider.base_url, provider.model].filter(Boolean).join(" · ") || undefined,
+                provider.official ? undefined : formatProviderSummary(provider),
                 provider.id === selected,
+                !provider.official && capabilities.supported_formats.length > 1 && provider.api_format
+                  ? shortFormatLabel(provider.api_format)
+                  : undefined,
                 provider.official ? undefined : (
                   <span className="flex shrink-0 items-center">
                     <Button
@@ -391,11 +580,12 @@ function ProvidersGroup({
           </div>
         )}
       </Card>
-      {poweredBy}
+      {footerNote}
 
       <ProviderDialog
         key={editing ? (editing.provider?.id ?? "new") : "closed"}
         editing={editing}
+        capabilities={capabilities}
         onClose={() => setEditing(null)}
         save={async (input) => {
           if (!tunnelManager || !device) return false
@@ -441,127 +631,220 @@ function providerError(err: unknown, t: ReturnType<typeof useI18n>["t"]): string
   return message
 }
 
-function ProviderDialog({
+export function ProviderForm({
+  provider,
+  capabilities,
+  onClose,
+  save,
+}: {
+  provider: ModelProvider | null
+  capabilities: ProviderCapabilities
+  onClose: () => void
+  save: (input: Omit<ProviderInput, "id">) => Promise<unknown>
+}) {
+  const { t } = useI18n()
+  const initialFormat: ProviderApiFormat =
+    provider?.api_format && capabilities.supported_formats.includes(provider.api_format)
+      ? provider.api_format
+      : capabilities.default_format
+
+  const [form, setForm] = useState({
+    name: provider?.name ?? "",
+    apiFormat: initialFormat,
+    url: provider?.base_url ?? "",
+    key: "",
+    model: provider?.model ?? "",
+    extraModels: formatExtraModels(provider),
+  })
+  const [touched, setTouched] = useState<{ name?: boolean; url?: boolean; key?: boolean; model?: boolean }>({})
+  const [submitted, setSubmitted] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  const url = form.url.trim()
+  const nameError = !form.name.trim() ? t("models.nameRequired") : undefined
+  const urlError = !isGatewayUrl(url) ? t("gateway.urlInvalid") : undefined
+  const keyError = !provider && !form.key.trim() ? t("gateway.keyRequired") : undefined
+  const modelError = capabilities.requires_model && !form.model.trim() ? t("gateway.modelRequired") : undefined
+
+  const shownNameError = submitted || touched.name ? nameError : undefined
+  const shownUrlError = submitted || touched.url ? urlError : undefined
+  const shownKeyError = submitted || touched.key ? keyError : undefined
+  const shownModelError = submitted || touched.model ? modelError : undefined
+
+  const submit = async () => {
+    setSubmitted(true)
+    const firstInvalidId = nameError
+      ? "provider-name"
+      : urlError
+        ? "provider-url"
+        : keyError
+          ? "provider-key"
+          : modelError
+            ? "provider-model"
+            : null
+    if (firstInvalidId) {
+      document.getElementById(firstInvalidId)?.focus()
+      return
+    }
+    setSaving(true)
+    const primaryModel = form.model.trim()
+    const payload: Omit<ProviderInput, "id"> = {
+      ...(provider ? { provider_id: provider.id } : {}),
+      name: form.name.trim(),
+      base_url: url,
+      api_format: form.apiFormat,
+      ...(form.key.trim() ? { api_key: form.key.trim() } : {}),
+      model: primaryModel,
+      ...(capabilities.supports_multi_model
+        ? { models: parseProviderModels(primaryModel, form.extraModels) }
+        : {}),
+    }
+    await save(payload)
+    setSaving(false)
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit()
+      }}
+    >
+      <Field htmlFor="provider-name" label={t("models.name")} error={shownNameError}>
+        <Input
+          id="provider-name"
+          value={form.name}
+          onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+          onBlur={() => setTouched((prev) => ({ ...prev, name: true }))}
+          aria-invalid={Boolean(shownNameError)}
+          maxLength={120}
+          required
+          autoComplete="off"
+          autoFocus
+        />
+      </Field>
+
+      {capabilities.supported_formats.length > 1 && (
+        <Field htmlFor="provider-api-format" label={t("models.apiFormat")}>
+          <DropdownSelect
+            id="provider-api-format"
+            value={form.apiFormat}
+            label={t("models.apiFormat")}
+            size="default"
+            className="w-full justify-between border-input bg-input/30 font-normal"
+            contentClassName="min-w-52"
+            options={capabilities.supported_formats.map((fmt) => ({
+              value: fmt,
+              label: t(formatLabelKey(fmt)),
+            }))}
+            onChange={(next) => setForm((f) => ({ ...f, apiFormat: next }))}
+          />
+        </Field>
+      )}
+
+      <Field htmlFor="provider-url" label={t("gateway.url")} error={shownUrlError}>
+        <Input
+          id="provider-url"
+          type="url"
+          value={form.url}
+          onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+          onBlur={() => setTouched((prev) => ({ ...prev, url: true }))}
+          aria-invalid={Boolean(shownUrlError)}
+          placeholder="https://api.example.com"
+          className="font-mono text-sm"
+          required
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </Field>
+
+      <Field htmlFor="provider-key" label={t("models.apiKey")} error={shownKeyError}>
+        <Input
+          id="provider-key"
+          type="password"
+          value={form.key}
+          onChange={(e) => setForm((f) => ({ ...f, key: e.target.value }))}
+          onBlur={() => setTouched((prev) => ({ ...prev, key: true }))}
+          aria-invalid={Boolean(shownKeyError)}
+          placeholder={provider?.has_key ? t("gateway.keySaved") : undefined}
+          className="font-mono text-sm"
+          required={!provider}
+          autoComplete="new-password"
+        />
+      </Field>
+
+      <Field
+        htmlFor="provider-model"
+        label={capabilities.requires_model ? t("gateway.model") : t("gateway.modelOptional")}
+        error={shownModelError}
+      >
+        <Input
+          id="provider-model"
+          value={form.model}
+          onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+          onBlur={() => setTouched((prev) => ({ ...prev, model: true }))}
+          aria-invalid={Boolean(shownModelError)}
+          className="font-mono text-sm"
+          required={capabilities.requires_model}
+          spellCheck={false}
+          autoComplete="off"
+        />
+      </Field>
+
+      {capabilities.supports_multi_model && (
+        <Field
+          htmlFor="provider-extra-models"
+          label={t("models.extraModels")}
+          hint={t("models.extraModelsHint")}
+        >
+          <Textarea
+            id="provider-extra-models"
+            value={form.extraModels}
+            onChange={(e) => setForm((f) => ({ ...f, extraModels: e.target.value }))}
+            placeholder={t("models.extraModelsPlaceholder")}
+            className="min-h-16 max-h-32 font-mono text-sm"
+            spellCheck={false}
+          />
+        </Field>
+      )}
+
+      <DialogFooter>
+        <Button type="button" variant="ghost" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button type="submit" disabled={saving}>
+          {saving && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
+          {t("common.save")}
+        </Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+export function ProviderDialog({
   editing,
+  capabilities,
   onClose,
   save,
 }: {
   editing: Editing
+  capabilities: ProviderCapabilities
   onClose: () => void
-  save: (input: { provider_id?: string; name: string; base_url: string; api_key?: string; model?: string }) => Promise<unknown>
+  save: (input: Omit<ProviderInput, "id">) => Promise<unknown>
 }) {
   const { t } = useI18n()
   const provider = editing?.provider ?? null
-  const [form, setForm] = useState({ name: provider?.name ?? "", url: provider?.base_url ?? "", key: "", model: provider?.model ?? "" })
-  const [saving, setSaving] = useState(false)
-  const url = form.url.trim()
-  const problem = !form.name.trim()
-    ? t("models.nameRequired")
-    : !isGatewayUrl(url)
-      ? t("gateway.urlInvalid")
-      : !provider && !form.key.trim()
-        ? t("gateway.keyRequired")
-        : null
-
-  const submit = async () => {
-    if (problem) {
-      toast.error(problem)
-      return
-    }
-    setSaving(true)
-    await save({
-      ...(provider ? { provider_id: provider.id } : {}),
-      name: form.name.trim(),
-      base_url: url,
-      ...(form.key.trim() ? { api_key: form.key.trim() } : {}),
-      model: form.model.trim(),
-    })
-    setSaving(false)
-  }
-
-  const field = (id: string, label: string, input: React.ReactNode) => (
-    <div className="space-y-1.5">
-      <label className="text-sm text-foreground" htmlFor={id}>
-        {label}
-      </label>
-      {input}
-    </div>
-  )
 
   return (
     <Dialog open={editing !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent scrollable className="max-h-[85dvh] sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{provider ? t("models.editTitle") : t("models.addTitle")}</DialogTitle>
           <DialogDescription className="sr-only">{provider ? t("models.editTitle") : t("models.addTitle")}</DialogDescription>
         </DialogHeader>
-        <form
-          className="space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit()
-          }}
-        >
-          {field(
-            "provider-name",
-            t("models.name"),
-            <Input
-              id="provider-name"
-              value={form.name}
-              onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              maxLength={128}
-              autoComplete="off"
-              autoFocus
-            />
-          )}
-          {field(
-            "provider-url",
-            t("gateway.url"),
-            <Input
-              id="provider-url"
-              value={form.url}
-              onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
-              placeholder="https://api.example.com"
-              className="font-mono text-sm"
-              spellCheck={false}
-              autoComplete="off"
-            />
-          )}
-          {field(
-            "provider-key",
-            t("models.apiKey"),
-            <Input
-              id="provider-key"
-              type="password"
-              value={form.key}
-              onChange={(e) => setForm((f) => ({ ...f, key: e.target.value }))}
-              placeholder={provider?.has_key ? t("gateway.keySaved") : undefined}
-              className="font-mono text-sm"
-              autoComplete="new-password"
-            />
-          )}
-          {field(
-            "provider-model",
-            t("gateway.modelOptional"),
-            <Input
-              id="provider-model"
-              value={form.model}
-              onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
-              className="font-mono text-sm"
-              spellCheck={false}
-              autoComplete="off"
-            />
-          )}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </form>
+        <ProviderForm provider={provider} capabilities={capabilities} onClose={onClose} save={save} />
       </DialogContent>
     </Dialog>
   )

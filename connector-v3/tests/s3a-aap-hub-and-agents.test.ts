@@ -935,7 +935,10 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(agyInfo.cc_switch_supported, true);
   const piInfo = first.agents.find((a) => a.agent_id === "pi")!;
   assert.equal(piInfo.usage_supported, false);
-  assert.equal(piInfo.cc_switch_supported, false);
+  assert.equal(piInfo.cc_switch_supported, true);
+  const cursorInfo = first.agents.find((a) => a.agent_id === "cursor")!;
+  assert.equal(cursorInfo.usage_supported, false);
+  assert.equal(cursorInfo.cc_switch_supported, false);
   assert.ok((claudeInfo.install_methods as unknown[]).length > 0);
   assert.equal(piInfo.installed, false);
   const probesAfterFirst = h.probeCalls.n;
@@ -1112,7 +1115,12 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(providers.providers.find((p) => p.id === "official-claude")!.official, true);
   assert.equal(providers.providers.find((p) => p.id === "official-claude")!.current, true);
   assert.ok(!JSON.stringify(providers).includes(PROVIDER_KEY));
-  assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "pi" })).supported, false);
+  const piProviders = await unary<ProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "pi" });
+  assert.equal(piProviders.supported, true);
+  assert.equal(piProviders.capabilities?.requires_model, true);
+  const cursorProviders = await unary<ProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "cursor" });
+  assert.equal(cursorProviders.supported, false);
+  assert.equal(cursorProviders.capabilities, null);
 
   assert.ok(!rawDbBytes(h.stateDb.dbPath).includes(PROVIDER_KEY), "no key copied into state.db");
   assert.ok(h.logStore.list({ limit: 1000 }).entries.every((e) => !JSON.stringify(e).includes(PROVIDER_KEY) && !JSON.stringify(e).includes(ENV_SECRET)), "no env value in logs");
