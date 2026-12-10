@@ -52,7 +52,7 @@ function session(id: string, agent: string, cwd: string, updated: string, device
 function quota(patch: Partial<DriveQuotaView> = {}): DriveQuotaView {
   return {
     enabled: true,
-    rpc_direct_max_bytes: 8 * MiB,
+    rpc_direct_max_bytes: 10 * MiB,
     quota_bytes: 1024 * MiB,
     used_bytes: 0,
     reserved_bytes: 0,
@@ -476,14 +476,14 @@ describe("attachment transfer planning (client-experience-proposal §3.2)", () =
     expect(planTransfer(2 * MiB, { rpcMaxBytes: 1 * MiB, quota: quota() })).toEqual({ kind: "drive" })
   })
 
-  it("falls back to the control plane hint, then 8 MiB", () => {
+  it("falls back to the control plane hint, then 10 MiB", () => {
     expect(rpcCap({ quota: quota({ rpc_direct_max_bytes: 4 * MiB }) })).toBe(4 * MiB)
-    expect(rpcCap({})).toBe(8 * MiB)
+    expect(rpcCap({})).toBe(10 * MiB)
   })
 
   it("checks drive limits when the file is picked", () => {
-    expect(planTransfer(9 * MiB, { quota: null })).toMatchObject({ kind: "reject", reason: "drive_disabled" })
-    expect(planTransfer(9 * MiB, { quota: quota({ enabled: false }) })).toMatchObject({ kind: "reject", reason: "drive_disabled" })
+    expect(planTransfer(11 * MiB, { quota: null })).toMatchObject({ kind: "reject", reason: "drive_disabled" })
+    expect(planTransfer(11 * MiB, { quota: quota({ enabled: false }) })).toMatchObject({ kind: "reject", reason: "drive_disabled" })
     expect(planTransfer(200 * MiB, { quota: quota() })).toMatchObject({ kind: "reject", reason: "too_large", limit: 100 * MiB })
     expect(planTransfer(50 * MiB, { quota: quota({ remaining_bytes: 10 * MiB }) })).toMatchObject({ kind: "reject", reason: "quota" })
     expect(planTransfer(0, { quota: quota() })).toMatchObject({ kind: "reject", reason: "empty" })

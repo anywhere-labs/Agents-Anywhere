@@ -6,6 +6,12 @@
 
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord } from "@/lib/types/v3"
+import {
+  bytesOfReadResult,
+  concatBytes,
+  DOWNLOAD_MAX_BYTES,
+  RPC_READ_CHUNK_BYTES,
+} from "@/lib/workbench/file-preview-utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -35,15 +41,8 @@ export function sentPreview(path: string): string | undefined {
   return sentPreviews.get(path)
 }
 
-const IMAGE_READ_MAX = 8 * 1024 * 1024
+const IMAGE_READ_MAX = DOWNLOAD_MAX_BYTES
 const deviceImages = new Map<string, Promise<string | null>>()
-
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
 
 function evictDeviceImageEntry(key: string) {
   const pending = deviceImages.get(key)
@@ -86,22 +85,34 @@ export function loadDeviceImage(
     deviceImages.set(key, hit)
     return hit
   }
-  let task!: Promise<string | null>
-  task = (async () => {
+  const task: Promise<string | null> = (async () => {
     try {
-      const res = await manager.readFile(device, path, { maxBytes: IMAGE_READ_MAX })
-      if (!res.eof) {
-        if (deviceImages.get(key) === task) deviceImages.delete(key)
-        return null
+      const first = await manager.readFile(device, path, { maxBytes: RPC_READ_CHUNK_BYTES })
+      if (first.size > IMAGE_READ_MAX) return null
+      const chunks: Uint8Array[] = [bytesOfReadResult(first)]
+      let offset = first.offset + first.bytes_read
+      let lastEof = first.eof
+      while (!lastEof && offset < first.size && offset < IMAGE_READ_MAX) {
+        const next = await manager.readFile(device, path, {
+          offsetBytes: offset,
+          maxBytes: RPC_READ_CHUNK_BYTES,
+        })
+        if (next.bytes_read === 0) break
+        chunks.push(bytesOfReadResult(next))
+        offset += next.bytes_read
+        lastEof = next.eof
       }
-      const bytes = res.encoding === "base64" ? base64ToBytes(res.content) : new TextEncoder().encode(res.content)
+      if (!lastEof) return null
+      const bytes = concatBytes(chunks)
       return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" }))
     } catch {
-      if (deviceImages.get(key) === task) deviceImages.delete(key)
       return null
     }
   })()
   deviceImages.set(key, task)
+  void task.then((url) => {
+    if (!url && deviceImages.get(key) === task) deviceImages.delete(key)
+  })
   while (deviceImages.size > MAX_DEVICE_IMAGES) {
     const oldestKey = deviceImages.keys().next().value
     if (oldestKey === undefined || oldestKey === key) break

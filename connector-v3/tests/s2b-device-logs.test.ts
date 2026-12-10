@@ -234,7 +234,7 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(renamedInfo.device_color, "emerald");
   assert.equal(renamedInfo.node_version, process.version);
   assert.equal(typeof renamedInfo.uptime_seconds, "number");
-  assert.equal(renamedInfo.max_rpc_file_bytes, MAX_FS_READ_BYTES);
+  assert.equal(renamedInfo.max_rpc_file_bytes, MAX_ATTACHMENT_BYTES);
 
   // 2. Projects: ensure, update, recent vs manual reorder, archive, delete
   const projA = await call<{ cwd: string; name?: string }, { id: string; name: string; sort_key: string }>(

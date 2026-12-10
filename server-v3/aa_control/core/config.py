@@ -219,7 +219,7 @@ class DriveConfig:
     default_max_file_bytes: int = 2048 * MIB
     default_ttl_seconds: int = 7 * DAY_SECONDS
     max_ttl_seconds: int = 30 * DAY_SECONDS
-    rpc_direct_max_bytes: int = 8 * MIB
+    rpc_direct_max_bytes: int = 10 * MIB
     upload_url_ttl_seconds: int = 900
     download_url_ttl_seconds: int = 300
     cleanup_interval_seconds: float = 300.0
@@ -641,7 +641,7 @@ def _parse_drive_env() -> DriveConfig:
     max_file_mb = int(os.environ.get("AA_CONTROL_DRIVE_MAX_FILE_MB", "2048"))
     ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_DEFAULT_TTL_DAYS", "7"))
     max_ttl_days = int(os.environ.get("AA_CONTROL_DRIVE_MAX_TTL_DAYS", "30"))
-    rpc_max_bytes = int(os.environ.get("AA_CONTROL_DRIVE_RPC_MAX_BYTES", str(8 * MIB)))
+    rpc_max_bytes = int(os.environ.get("AA_CONTROL_DRIVE_RPC_MAX_BYTES", str(10 * MIB)))
 
     s3: S3ObjectStoreConfig | None = None
     endpoint = os.environ.get("AA_CONTROL_S3_ENDPOINT", "").strip()

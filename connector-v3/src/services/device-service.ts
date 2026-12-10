@@ -26,7 +26,7 @@ import {
   fsWrite,
   gitDiff,
   gitStatus,
-  MAX_FS_READ_BYTES,
+  MAX_ATTACHMENT_BYTES,
   pushDriveFile,
   resolveUserPath,
   saveAttachment,
@@ -324,7 +324,7 @@ export class DeviceService {
       os_release: os.release(),
       node_version: process.version,
       uptime_seconds: Math.max(0, Math.floor(process.uptime())),
-      max_rpc_file_bytes: MAX_FS_READ_BYTES,
+      max_rpc_file_bytes: MAX_ATTACHMENT_BYTES,
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
       allow_mcp: this.stateDb.getEffectiveAllowMcp(binding),
@@ -841,7 +841,7 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
+      "Save a base64-encoded attachment (up to 10 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.",
     input: {
       filename: z.string().min(1),
       data_base64: z.string(),

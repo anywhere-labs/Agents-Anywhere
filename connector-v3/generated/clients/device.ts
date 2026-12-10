@@ -1771,7 +1771,7 @@ export class DeviceClient {
   }
 
   /**
-   * Save a base64-encoded attachment (up to 8 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.
+   * Save a base64-encoded attachment (up to 10 MiB decoded) with 0600 permissions inside <cwd>/.agents-anywhere/attachments when cwd is given, or under the Connector data directory.
    */
   public save_attachment(
     filename: string,

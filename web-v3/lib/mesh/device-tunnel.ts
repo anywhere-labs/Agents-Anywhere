@@ -200,7 +200,7 @@ interface PooledTunnel {
 
 const TUNNEL_FRESH_MARGIN_MS = 60_000
 
-const DEFAULT_MAX_RPC_FILE_BYTES = 8 * 1024 * 1024
+const DEFAULT_MAX_RPC_FILE_BYTES = 10 * 1024 * 1024
 
 function toWebSocketUrl(url: string): string {
   if (url.startsWith("https://")) return `wss://${url.slice("https://".length)}`
@@ -2284,14 +2284,16 @@ export class DeviceTunnelManager {
 
   async saveAttachment(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { name: string; base64: string; mime?: string; session_id?: string; cwd?: string }
+    payload: { name: string; base64: string; mime?: string; session_id?: string; cwd?: string },
+    options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{ id: string; path: string; name: string; mime: string; size: number }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).save_attachment(
         payload.name,
         payload.base64,
         payload.session_id,
-        payload.cwd
+        payload.cwd,
+        options
       )
       return {
         id: res.sha256.slice(0, 16),
@@ -2315,7 +2317,8 @@ export class DeviceTunnelManager {
       download_url?: string
       iv_base64url?: string
       aad?: string
-    }
+    },
+    options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{ path: string; name: string; mime: string; size: number }> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new DeviceClient(mesh, device.id).fetch_drive_file(
@@ -2324,7 +2327,8 @@ export class DeviceTunnelManager {
         payload.sha256,
         payload.file_key,
         payload.iv_base64url,
-        payload.aad
+        payload.aad,
+        options
       )
       return {
         path: res.path,
