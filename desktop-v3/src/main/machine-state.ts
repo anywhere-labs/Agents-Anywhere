@@ -17,7 +17,7 @@ export type DesktopInstallation = {
   dataDir?: string;
 };
 
-/** Standalone v3 desktop install discovery record (`contracts/aa-v3/desktop-install.md`). */
+/** Standalone v3 desktop install discovery record (`docs/v3/desktop-install.md`). */
 export type DesktopV3InstallRecord = {
   v: 1;
   appId: string;
@@ -37,7 +37,7 @@ export type DesktopV3InstallRecord = {
 export const machineStatePath = (home = os.userInfo().homedir): string =>
   path.join(home, ".agents-anywhere", "connector-runtime.json");
 
-/** Canonical v3-exclusive Desktop installation discovery path (`contracts/aa-v3/desktop-install.md`). */
+/** Canonical v3-exclusive Desktop installation discovery path (`docs/v3/desktop-install.md`). */
 export const desktopV3InstallPath = (home = os.userInfo().homedir): string =>
   path.join(home, ".agents-anywhere", "desktop-v3.json");
 
@@ -153,7 +153,7 @@ function stripUpdatedAt(record: Record<string, unknown>): Record<string, unknown
  * Publishes Desktop installation metadata to:
  * 1. `~/.agents-anywhere/connector-runtime.json` (`contracts/local-machine/2.0`, preserving
  *    Connector IDs, runtime ownership, onboarding state, and unknown fields), and
- * 2. `~/.agents-anywhere/desktop-v3.json` (`contracts/aa-v3/desktop-install.md`, v3-exclusive
+ * 2. `~/.agents-anywhere/desktop-v3.json` (`docs/v3/desktop-install.md`, v3-exclusive
  *    install & silent-launch capability record immune to legacy v2 overwrites).
  *
  * Unpackaged development launches (`packaged: false`) never overwrite a live packaged installation.
