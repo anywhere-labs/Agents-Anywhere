@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
+  ExternalLinkIcon,
   FolderIcon,
   LoaderCircleIcon,
   RotateCwIcon,
@@ -18,6 +19,7 @@ import {
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
+import { CopyButton } from "@/components/copy-button"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -32,6 +34,7 @@ import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { openExternalUrl } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -42,6 +45,17 @@ import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+
+export function isBuiltInLaunchCustomized(
+  entry: Pick<AgentEntry, "custom" | "customized"> | null,
+  loaded: Pick<GeneratedAgentSettings, "command" | "args" | "env_keys"> | null
+): boolean {
+  if (!entry || entry.custom) return false
+  if (loaded) {
+    return loaded.command !== null || loaded.args !== null || loaded.env_keys.length > 0
+  }
+  return Boolean(entry.customized)
+}
 
 function buildLaunchForm(entry: AgentEntry | null, loaded?: GeneratedAgentSettings | null) {
   const commandOverride =
@@ -135,7 +149,9 @@ function AgentSettingsBody({
   const name = entry?.name ?? agent.name
 
   const [loadedSettings, setLoadedSettings] = useState<GeneratedAgentSettings | null>(null)
-  const targetSettingsKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}` : null
+  const [settingsError, setSettingsError] = useState<string | null>(null)
+  const [settingsRetryNonce, setSettingsRetryNonce] = useState(0)
+  const targetSettingsKey = open && managed && tunnelManager && device && online ? `${device.id}:${agent.id}:${settingsRetryNonce}` : null
   const [loadedSettingsKey, setLoadedSettingsKey] = useState<string | null>(null)
   const loadingSettings = targetSettingsKey !== null && loadedSettingsKey !== targetSettingsKey
   const [form, setForm] = useState(() => buildLaunchForm(entry))
@@ -149,6 +165,7 @@ function AgentSettingsBody({
   const [restarting, setRestarting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const [section, setSection] = useState<AgentSection | null>(null)
@@ -161,10 +178,14 @@ function AgentSettingsBody({
       .getAgentSettings(device, agent.id)
       .then((res) => {
         if (!alive) return
+        setSettingsError(null)
         setLoadedSettings(res)
         setForm(buildLaunchForm(entry, res))
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (!alive) return
+        setSettingsError(inspectRpcError(err).message)
+      })
       .finally(() => {
         if (alive) setLoadedSettingsKey(targetSettingsKey)
       })
@@ -192,13 +213,10 @@ function AgentSettingsBody({
   const scratchCustomized =
     effectiveScratchDirs.length !== defaultScratchDirs.length ||
     effectiveScratchDirs.some((dir, idx) => dir !== defaultScratchDirs[idx])
+  const launchCustomized = isBuiltInLaunchCustomized(entry, loadedSettings)
   const customized = Boolean(
-    loadedSettings
-      ? loadedSettings.command !== null ||
-          loadedSettings.args !== null ||
-          loadedSettings.env_keys.length > 0 ||
-          loadedSettings.provider_id !== null
-      : entry?.customized
+    !entry?.custom &&
+      (launchCustomized || (loadedSettings ? loadedSettings.provider_id !== null : entry?.customized))
   )
 
   const dirty =
@@ -208,14 +226,27 @@ function AgentSettingsBody({
       joinArgs(splitArgs(form.args)) !== joinArgs(savedArgs) ||
       hasEnvChanges(env))
 
-  const update = async (patch: Omit<AgentUpdate, "id">) => {
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && dirty && !saving) {
+      setConfirmDiscard(true)
+      return
+    }
+    onOpenChange(nextOpen)
+  }
+
+  const update = async (
+    patch: Omit<AgentUpdate, "id">
+  ): Promise<{ entry: AgentEntry; settings: GeneratedAgentSettings | null } | null> => {
     if (!tunnelManager || !device) return null
     try {
       const next = await tunnelManager.updateAgent(device, { id: agent.id, ...patch })
       onEntry(next)
       const fresh = await tunnelManager.getAgentSettings(device, agent.id).catch(() => null)
-      if (fresh) setLoadedSettings(fresh)
-      return next
+      if (fresh) {
+        setSettingsError(null)
+        setLoadedSettings(fresh)
+      }
+      return { entry: next, settings: fresh }
     } catch (err) {
       const info = inspectRpcError(err)
       toast.error(
@@ -238,10 +269,10 @@ function AgentSettingsBody({
   const saveScratchDirs = async (nextDirs: string[] | null) => {
     if (!tunnelManager || !device) return
     setSavingScratch(true)
-    const next = await update({ scratch_dirs: nextDirs })
+    const res = await update({ scratch_dirs: nextDirs })
     setSavingScratch(false)
-    if (!next) return
-    const resolvedDirs = next.scratch_dirs ?? []
+    if (!res) return
+    const resolvedDirs = res.entry.scratch_dirs ?? []
     deviceInfoCache.patchAgentScratchDirs(tunnelManager, device.id, agent.id, resolvedDirs)
     void refreshDeviceProjects(device.id)
     toast.success(t("common.saved"))
@@ -250,6 +281,10 @@ function AgentSettingsBody({
   const addScratchDir = async (rawPath: string) => {
     const trimmed = rawPath.trim()
     if (!trimmed) return
+    if (effectiveScratchDirs.some((dir) => dir.trim() === trimmed)) {
+      toast.error(t("agent.scratchDirsDuplicate"))
+      return
+    }
     const next = [...effectiveScratchDirs, trimmed]
     setNewScratchDir("")
     await saveScratchDirs(next)
@@ -259,10 +294,10 @@ function AgentSettingsBody({
     if (!tunnelManager || !device || nextDir === effectiveAgyStorageDir) return
     setPendingAgyStorageDir(nextDir)
     setSavingAgyStorageDir(true)
-    const next = await update({ agy_app_data_dir: nextDir })
+    const res = await update({ agy_app_data_dir: nextDir })
     setSavingAgyStorageDir(false)
     setPendingAgyStorageDir(null)
-    if (!next) return
+    if (!res) return
     toast.success(t("common.saved"))
   }
 
@@ -281,7 +316,7 @@ function AgentSettingsBody({
     const envPatch: Record<string, string | null> = { ...env.set }
     for (const key of env.removed) envPatch[key] = null
     const nextArgs = splitArgs(form.args)
-    const next = await update({
+    const res = await update({
       ...(entry.custom && form.name.trim() !== entry.name ? { name: form.name.trim() } : {}),
       ...(nextCmd !== savedCommandOverride ? { command: nextCmd ? nextCmd : null } : {}),
       ...(joinArgs(nextArgs) !== joinArgs(savedArgs)
@@ -290,21 +325,17 @@ function AgentSettingsBody({
       ...(Object.keys(envPatch).length ? { env: envPatch } : {}),
     })
     setSaving(false)
-    if (!next) return
-    const fresh = await tunnelManager?.getAgentSettings(device!, agent.id).catch(() => null)
-    if (fresh) setLoadedSettings(fresh)
-    setForm(buildLaunchForm(next, fresh ?? undefined))
+    if (!res) return
+    setForm(buildLaunchForm(res.entry, res.settings ?? undefined))
     setEnv(NO_ENV_CHANGES)
-    toast.success(next.restart_required ? t("agent.savedRestart") : t("common.saved"))
+    toast.success(res.entry.restart_required ? t("agent.savedRestart") : t("common.saved"))
   }
 
   const reset = async () => {
     setConfirmReset(false)
-    const next = await update({ reset: true, existing_env_keys: savedEnvKeys })
-    if (!next) return
-    const fresh = await tunnelManager?.getAgentSettings(device!, agent.id).catch(() => null)
-    if (fresh) setLoadedSettings(fresh)
-    setForm(buildLaunchForm(next, fresh ?? undefined))
+    const res = await update({ reset: true, existing_env_keys: savedEnvKeys })
+    if (!res) return
+    setForm(buildLaunchForm(res.entry, res.settings ?? undefined))
     setEnv(NO_ENV_CHANGES)
     toast.success(t("common.saved"))
   }
@@ -350,6 +381,7 @@ function AgentSettingsBody({
 
   const subtitleParts = [
     entry?.version ? `v${entry.version}` : null,
+    entry?.protocol ? entry.protocol.toUpperCase() : null,
     entry?.custom ? t("agent.custom") : null,
     customized ? t("agent.customized") : null,
   ].filter(Boolean)
@@ -371,7 +403,7 @@ function AgentSettingsBody({
     <>
       <SplitDialog
         open={open}
-        onOpenChange={onOpenChange}
+        onOpenChange={handleDialogOpenChange}
         title={name}
         heading={
           <span className="flex min-w-0 items-center gap-3">
@@ -431,7 +463,7 @@ function AgentSettingsBody({
                           id="agent-name"
                           value={form.name}
                           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                          maxLength={128}
+                          maxLength={80}
                           autoComplete="off"
                         />
                       </div>
@@ -450,23 +482,41 @@ function AgentSettingsBody({
               <Group title={managed ? t("agent.running") : undefined}>
                 <Card>
                   {managed && (
-                    <Row label={processLabel} hint={processHint}>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={!entry || !entry.enabled || restarting || !online}
-                        onClick={() => void restart()}
-                      >
-                        {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
-                        {t("agent.restartNow")}
-                      </Button>
-                    </Row>
+                    <div className="py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="min-w-0 flex-1">
+                          <p className={entry?.status === "error" ? "text-sm font-medium text-destructive" : "text-sm text-foreground"}>
+                            {processLabel}
+                          </p>
+                          {processHint && (
+                            <p className="mt-0.5 text-xs break-words text-destructive/90">{processHint}</p>
+                          )}
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={!entry || !entry.enabled || restarting || !online}
+                          onClick={() => void restart()}
+                        >
+                          {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
+                          {t("agent.restartNow")}
+                        </Button>
+                      </div>
+                    </div>
                   )}
                   <Row label={t("agentSignIn.row")}>
                     <Button variant="outline" size="sm" disabled={!online} onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}>
                       {t("agentSignIn.action")}
                     </Button>
                   </Row>
+                  {entry?.website && (
+                    <Row label={t("agent.docs")}>
+                      <Button variant="outline" size="sm" onClick={() => openExternalUrl(entry.website!)}>
+                        <ExternalLinkIcon className="size-3.5" />
+                        {t("agent.docs")}
+                      </Button>
+                    </Row>
+                  )}
                 </Card>
               </Group>
               {managed && entry && agent.id === "antigravity" && (
@@ -531,6 +581,8 @@ function AgentSettingsBody({
                         <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
                         <Skeleton className="size-4 rounded-full bg-foreground/10" />
                       </div>
+                    ) : effectiveScratchDirs.length === 0 ? (
+                      <p className="py-2.5 text-xs text-muted-foreground">{t("agent.scratchDirsEmpty")}</p>
                     ) : (
                       effectiveScratchDirs.map((dir) => (
                         <div key={dir} className="flex items-center justify-between gap-3 py-2.5">
@@ -553,7 +605,7 @@ function AgentSettingsBody({
                         </div>
                       ))
                     )}
-                    <div className="flex items-center gap-2 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2 py-2.5">
                       <Input
                         value={newScratchDir}
                         onChange={(e) => setNewScratchDir(e.target.value)}
@@ -567,7 +619,7 @@ function AgentSettingsBody({
                         placeholder={t("agent.scratchDirsPlaceholder")}
                         aria-label={t("agent.scratchDirs")}
                         disabled={!online || savingScratch}
-                        className="h-8 flex-1 font-mono text-xs"
+                        className="h-8 min-w-44 flex-1 font-mono text-sm"
                         spellCheck={false}
                         autoComplete="off"
                       />
@@ -644,8 +696,8 @@ function AgentSettingsBody({
           {shown === "launch" && entry && (
             <Group
               action={
-                customized && (
-                  <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setConfirmReset(true)}>
+                launchCustomized && (
+                  <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={!online || saving} onClick={() => setConfirmReset(true)}>
                     {t("agent.reset")}
                   </Button>
                 )
@@ -668,13 +720,38 @@ function AgentSettingsBody({
                       <Skeleton className="h-8 w-3/4 rounded-full bg-foreground/10" />
                     </div>
                   </div>
+                ) : settingsError && !loadedSettings ? (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                    <span className="min-w-0 flex-1 break-words text-destructive">
+                      {t("agent.settingsLoadFailed", { error: settingsError })}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={!online}
+                      onClick={() => {
+                        setSettingsError(null)
+                        setSettingsRetryNonce((n) => n + 1)
+                      }}
+                    >
+                      {t("wb.retry")}
+                    </Button>
+                  </div>
                 ) : (
                   <>
                     {entry.builtin && entry.program && (
                       <Row label={t("agent.detectedProgram")}>
-                        <code className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={entry.program}>
-                          {entry.program}
-                        </code>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <code className="max-w-xs truncate font-mono text-xs text-muted-foreground" title={entry.program}>
+                            {entry.program}
+                          </code>
+                          <CopyButton
+                            value={entry.program}
+                            copyLabel={t("common.copy")}
+                            copyFailedLabel={t("common.copyFailed")}
+                          />
+                        </div>
                       </Row>
                     )}
                     <div className="space-y-1.5 py-3">
@@ -753,6 +830,19 @@ function AgentSettingsBody({
         confirmLabel={t("agent.reset")}
         cancelLabel={t("common.cancel")}
         onConfirm={() => void reset()}
+      />
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title={t("agent.unsavedDiscardTitle")}
+        description={t("agent.unsavedDiscardDesc")}
+        confirmLabel={t("agent.unsavedDiscardAction")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        onConfirm={() => {
+          setConfirmDiscard(false)
+          onOpenChange(false)
+        }}
       />
     </>
   )

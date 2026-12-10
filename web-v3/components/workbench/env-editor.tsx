@@ -9,6 +9,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { isImeComposing } from "@/lib/ui/ime"
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
@@ -42,6 +43,14 @@ export function EnvEditor({ saved, draft, onDraft }: { saved: readonly string[];
     onDraft({ set, removed: saved.includes(key) ? [...draft.removed, key] : draft.removed })
   }
 
+  const handleEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e)) return
+    if (e.key === "Enter") {
+      e.preventDefault()
+      if (added.key.trim()) add()
+    }
+  }
+
   return (
     <div className="space-y-2 py-3">
       <p className="text-sm text-foreground">{t("agent.env")}</p>
@@ -62,6 +71,7 @@ export function EnvEditor({ saved, draft, onDraft }: { saved: readonly string[];
         <Input
           value={added.key}
           onChange={(e) => setAdded((n) => ({ ...n, key: e.target.value }))}
+          onKeyDown={handleEnter}
           placeholder={t("agent.envName")}
           aria-label={t("agent.envName")}
           className="h-8 w-40 font-mono text-sm"
@@ -71,6 +81,7 @@ export function EnvEditor({ saved, draft, onDraft }: { saved: readonly string[];
           type="password"
           value={added.value}
           onChange={(e) => setAdded((n) => ({ ...n, value: e.target.value }))}
+          onKeyDown={handleEnter}
           placeholder={t("agent.envValue")}
           aria-label={t("agent.envValue")}
           className="h-8 min-w-40 flex-1 font-mono text-sm"
@@ -81,7 +92,9 @@ export function EnvEditor({ saved, draft, onDraft }: { saved: readonly string[];
           {t("agent.envAdd")}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">{t("agent.envHint")}</p>
+      <p className="text-xs text-muted-foreground">
+        {added.key.trim() ? t("agent.envDraftPending") : t("agent.envHint")}
+      </p>
     </div>
   )
 }

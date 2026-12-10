@@ -1902,6 +1902,7 @@ export class DeviceTunnelManager {
         const existingKeys =
           update.existing_env_keys ??
           (await client.get_settings(update.id).then((s) => s.env_keys).catch(() => []))
+        // Reset only launch overrides (command, args, env_keys); never wipe gateway, CC Switch provider, or scratch dirs.
         const res = await client.update_settings(
           update.id,
           undefined,
@@ -1909,10 +1910,10 @@ export class DeviceTunnelManager {
           null,
           undefined,
           existingKeys.length > 0 ? existingKeys : undefined,
-          null,
-          null,
+          undefined,
+          undefined,
           update.restart_if_running ?? true,
-          null
+          undefined
         )
         latestSettings = res.settings
       } else {
