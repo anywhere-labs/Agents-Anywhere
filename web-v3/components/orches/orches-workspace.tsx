@@ -38,6 +38,7 @@ import { Composer, writeDraft, type ComposerCommand } from "@/components/convers
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
+import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
@@ -121,7 +122,7 @@ const FORMAT_OPTIONS: readonly { value: ModelFormat; label: string }[] = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
 ]
 
-const newTabId = () => `otab:${crypto.randomUUID()}`
+const newTabId = () => `otab:${randomUuid()}`
 
 const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
   <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>

@@ -16,6 +16,7 @@
 import { Mesh, Router, UnavailableError, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
+import { randomUuid } from "@/lib/crypto/webcrypto"
 import {
   AapClientError,
   connectAapWeb,
@@ -354,7 +355,7 @@ export function slugAgentId(name: string): string {
     .replace(/^[^a-z0-9]+/, "")
     .replace(/[-_.]+$/, "")
     .slice(0, 64)
-  return slug || `custom-${crypto.randomUUID().slice(0, 8)}`
+  return slug || `custom-${randomUuid().slice(0, 8)}`
 }
 
 export class DeviceTunnelManager {
@@ -1176,7 +1177,7 @@ export class DeviceTunnelManager {
         }
       }
       const res = await aap.createSession({
-        client_request_id: `req_${crypto.randomUUID()}`,
+        client_request_id: `req_${randomUuid()}`,
         agent: payload.agent,
         ...(payload.cwd ? { cwd: payload.cwd } : {}),
         ...(payload.title ? { title: payload.title } : {}),
@@ -1398,7 +1399,7 @@ export class DeviceTunnelManager {
       if (content) {
         const sent = await aap.send({
           session_id: id,
-          client_msg_id: `msg_${crypto.randomUUID()}`,
+          client_msg_id: `msg_${randomUuid()}`,
           parts: [{ type: "text", text: content }],
           delivery: "auto",
         })

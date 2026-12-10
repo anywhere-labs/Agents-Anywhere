@@ -2,6 +2,8 @@
 // to `/new` without polluting localStorage or writing temp files to disk.
 // Uses peek + explicit discard (plus TTL pruning) so React 19 StrictMode double effects stay safe.
 
+import { randomUuid } from "@/lib/crypto/webcrypto"
+
 export interface ContextHandoffPayload {
   file: File
   prompt: string
@@ -26,7 +28,7 @@ function pruneExpired(now = Date.now()): void {
 export function stashContextHandoff(payload: Omit<ContextHandoffPayload, "createdAt">): string {
   const now = Date.now()
   pruneExpired(now)
-  const id = `ho_${typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2, 12)}`
+  const id = `ho_${randomUuid()}`
   store.set(id, { ...payload, createdAt: now })
   return id
 }

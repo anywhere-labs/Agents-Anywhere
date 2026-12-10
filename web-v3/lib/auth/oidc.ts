@@ -2,6 +2,7 @@
 // AA v3 is strictly an OAuth/OIDC client — it does NOT provide IdP/OAuth provider services.
 
 import { ControlApiError, fetchAuthConfig, fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
+import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
@@ -68,14 +69,7 @@ function randomBase64Url(length = 32): string {
 }
 
 async function pkceChallenge(verifier: string): Promise<string> {
-  if (!crypto.subtle) {
-    throw new Error("WebCrypto is unavailable on insecure origins; use HTTPS or localhost")
-  }
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
-  let binary = ""
-  const bytes = new Uint8Array(digest)
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  return sha256Base64Url(verifier)
 }
 
 export function oidcCallbackUri(): string {

@@ -2,6 +2,7 @@
 // Supports simple password auth (local mode), OIDC client Bearer tokens (oidc mode),
 // Cloud Drive presigned S3 transfers, Assistant sync/SSE/KEK-DEK/Tokens, and MCP grants.
 
+import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import type {
   AdminDrivePolicyResponse,
   AssistantConversationDetail,
@@ -1384,15 +1385,6 @@ export function approveMcpAuthorization(
       device_ids: params.deviceIds,
     }),
   })
-}
-
-async function sha256Base64Url(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input)
-  const digest = await crypto.subtle.digest("SHA-256", bytes)
-  let binary = ""
-  const arr = new Uint8Array(digest)
-  for (let i = 0; i < arr.length; i++) binary += String.fromCharCode(arr[i])
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
 function randomBase64Url(numBytes = 32): string {
