@@ -20,7 +20,6 @@ import {
   ImageIcon,
   Loader2Icon,
   PlusIcon,
-  SlashIcon,
   SquareIcon,
 } from "lucide-react"
 
@@ -98,6 +97,24 @@ export function writeDraft(key: string, text: string) {
   } catch {
     // Storage unavailable: the draft lives for this page only.
   }
+}
+
+/** Steep typographic forward slash (~69°) — Lucide's 45° `SlashIcon` looks too diagonal for a `/command` icon. */
+function CommandSlashIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn("size-4", className)}
+    >
+      <path d="M15 4 9 20" />
+    </svg>
+  )
 }
 
 /** A command-like token at the start ("/comp", "/git:commit"), not a path ("/Users/…"). */
@@ -650,7 +667,7 @@ export const Composer = memo(function Composer({
                             requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
                           }}
                         >
-                          <SlashIcon />
+                          <CommandSlashIcon />
                           {t("composer.commands")}
                         </DropdownMenuItem>
                       )}

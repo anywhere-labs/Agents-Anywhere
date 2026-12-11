@@ -37,6 +37,7 @@ export const enWorkbench = {
   // New conversation
   "newConv.title": "New conversation",
   "newConv.subtitle": "Pick a device, an agent and a working directory, then write your first message.",
+  "newConv.subtitleSingleDevice": "Pick an agent and a working directory, then write your first message.",
   "newConv.device": "Device",
   "newConv.agent": "Agent",
   "newConv.directory": "Directory",

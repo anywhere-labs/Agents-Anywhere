@@ -37,6 +37,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   // 新对话
   "newConv.title": "新对话",
   "newConv.subtitle": "选好设备、Agent 和工作目录，然后写下第一条消息。",
+  "newConv.subtitleSingleDevice": "选好 Agent 和工作目录，然后写下第一条消息。",
   "newConv.device": "设备",
   "newConv.agent": "Agent",
   "newConv.directory": "目录",

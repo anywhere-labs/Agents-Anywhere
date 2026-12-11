@@ -105,6 +105,7 @@ export interface DesktopSettings {
   openAtLogin?: boolean
   silentLaunch?: boolean
   keychainNoticeAcknowledged?: boolean
+  allowDevTools?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
 }

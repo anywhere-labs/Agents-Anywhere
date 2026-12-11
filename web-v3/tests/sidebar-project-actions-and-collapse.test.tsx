@@ -123,10 +123,12 @@ describe("WorkbenchSidebar active project actions & smooth section disclosure", 
     expect(sidebarSrc).toContain("<EllipsisIcon")
   })
 
-  it("identifies duplicate-name and pinned projects with a colored device dot instead of a device-name subtitle", () => {
+  it("eliminates all two-line project/session rows in favor of colored device dots (including pinned sessions)", () => {
     expect(sidebarSrc).toContain("(duplicateProjectNames.has(displayName) || Boolean(project.pinned))")
     expect(sidebarSrc).toContain('data-slot="project-device-dot"')
-    expect(sidebarSrc).not.toContain("identityParts.push(project.deviceName)")
+    expect(sidebarSrc).toContain('data-slot="session-device-dot"')
+    expect(sidebarSrc).not.toContain("identityLine")
+    expect(sidebarSrc).not.toContain("identityParts")
   })
 
   it("shows the matching running spinner on collapsed project rows that contain a running session", () => {

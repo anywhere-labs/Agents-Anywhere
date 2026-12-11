@@ -63,6 +63,7 @@ import {
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
 import { resolveWindowChromeColors } from "./window-chrome.js";
+import { lockWindowZoom } from "./window-zoom.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -481,8 +482,11 @@ function createWindow(): BrowserWindow {
       spellcheck: true,
       // Enable native macOS elastic rubber-band overscroll matching Chrome/Safari defaults.
       scrollBounce: true,
+      zoomFactor: 1,
     },
   });
+
+  lockWindowZoom(win.webContents);
 
   win.once("ready-to-show", () => {
     if (initialBounds.maximized) win.maximize();
@@ -594,6 +598,26 @@ function showWindow(route?: string): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+function openMainWindowDevTools(): void {
+  showWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const open = (): void => {
+    if (win.isDestroyed()) return;
+    const wc = win.webContents;
+    if (wc.isDevToolsOpened()) {
+      wc.devToolsWebContents?.focus();
+    } else {
+      wc.openDevTools();
+    }
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", open);
+  } else {
+    open();
+  }
 }
 
 function openSettingsInWindow(): void {
@@ -790,8 +814,10 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   if (!tray) return;
   const s = state ?? supervisor.getState();
   const u = updates?.getState();
+  const allowDevTools = Boolean(settings.get().allowDevTools);
   const signature = JSON.stringify([
     currentLocale(),
+    allowDevTools,
     s.ownership,
     s.status?.online ?? false,
     s.status?.mode ?? null,
@@ -837,6 +863,14 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
           }
         : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
       { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
+      ...(allowDevTools
+        ? [
+            {
+              label: tr("打开浏览器调试工具", "Open DevTools"),
+              click: () => openMainWindowDevTools(),
+            },
+          ]
+        : []),
       { type: "separator" },
       { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => void quitFlow.requestQuit({ confirm: true }) },
     ]),
@@ -911,11 +945,9 @@ function createMenu(): void {
       submenu: [
         { role: "reload" },
         { role: "forceReload" },
-        ...(!app.isPackaged || process.env.AA_DEBUG === "1" ? [{ role: "toggleDevTools" as const }] : []),
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        ...(!app.isPackaged || process.env.AA_DEBUG === "1" || Boolean(settings.get().allowDevTools)
+          ? [{ role: "toggleDevTools" as const }]
+          : []),
         { type: "separator" },
         { role: "togglefullscreen" },
       ],
@@ -1067,9 +1099,20 @@ function installIpc(): void {
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
     }
-    if (updated.locale !== prev.locale) {
+    if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
       createMenu();
       refreshTray(undefined, true);
+    }
+    if (
+      Boolean(prev.allowDevTools) &&
+      !updated.allowDevTools &&
+      app.isPackaged &&
+      process.env.AA_DEBUG !== "1" &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.webContents.isDevToolsOpened()
+    ) {
+      mainWindow.webContents.closeDevTools();
     }
     if (typedPatch.openAtLogin !== undefined || typedPatch.silentLaunch !== undefined) {
       const targetOpenAtLogin =

@@ -210,6 +210,8 @@ export interface DesktopSettings {
   silentLaunch?: boolean;
   /** macOS only: persisted once the user acknowledges the pre-Keychain notice and access succeeds. */
   keychainNoticeAcknowledged?: boolean;
+  /** Developer option: expose launching browser DevTools from the system tray and View menu. */
+  allowDevTools?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
   loginItemSupported?: boolean;
   /** Runtime-computed (not persisted): macOS Login Items awaits user approval in System Settings. */
