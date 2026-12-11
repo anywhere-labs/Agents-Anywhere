@@ -620,7 +620,7 @@ export const SidePanel = memo(function SidePanel({
         )}
       </div>
       <StatusCapsuleScope>
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div data-slot="panel-body" className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <ScopedStatusCapsule className="top-2" />
         {tabs.map((tab) => {
           const active = tab.id === activeId

@@ -101,6 +101,16 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   const latestRemoteLayoutRef = useRef<SessionLayout | null>(null)
   const pendingTabOpsRef = useRef(0)
   const appliedRevRef = useRef<{ key: string; revision: number }>({ key: "", revision: -1 })
+  const hydratedSessionKeyRef = useRef<string>("")
+  const [routeSeq, setRouteSeq] = useState(0)
+
+  useEffect(() => {
+    return bridge.on("chrome.route", (msg) => {
+      if (msg.kind === "panel") {
+        setRouteSeq((n) => n + 1)
+      }
+    })
+  }, [bridge])
 
   useEffect(() => {
     panelTabsRef.current = tabs
@@ -111,6 +121,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     pendingTabOpsRef.current = 0
     latestRemoteLayoutRef.current = null
     appliedRevRef.current = { key: panelSessionKey, revision: -1 }
+    hydratedSessionKeyRef.current = ""
     const cached = sessionId ? readCachedSessionPanel(panelSessionKey) : null
     const seeded = mergeSessionPanelTabs(null, cached)
     panelTabsRef.current = seeded.tabs
@@ -127,15 +138,16 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     ) => {
       latestRemoteLayoutRef.current = nextLayout
       const nextRev = typeof nextLayout.revision === "number" ? nextLayout.revision : -1
-      if (!opts?.force) {
-        if (pendingTabOpsRef.current > 0) return
-        if (
-          nextRev >= 0 &&
-          appliedRevRef.current.key === panelSessionKey &&
-          nextRev < appliedRevRef.current.revision
-        ) {
-          return
-        }
+      // Never regress to a strictly older revision, even during forced hydration.
+      if (
+        nextRev >= 0 &&
+        appliedRevRef.current.key === panelSessionKey &&
+        nextRev < appliedRevRef.current.revision
+      ) {
+        return
+      }
+      if (!opts?.force && pendingTabOpsRef.current > 0) {
+        return
       }
       if (nextRev >= 0) {
         const currentRev =
@@ -463,7 +475,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
 
   // Apply explicit native `chrome.route` deep-link intents (file / subagent / terminal / diff / files).
   // Opening the panel with `tab: "restore"` or empty `tab` preserves the device-synced tab strip untouched.
-  const routeIntentKey = `${panelSessionKey}|${route.tab ?? ""}|${route.path ?? ""}|${route.slot_id ?? ""}|${route.terminal_id ?? ""}`
+  const routeIntentKey = `${panelSessionKey}|${routeSeq}|${route.tab ?? ""}|${route.path ?? ""}|${route.slot_id ?? ""}|${route.terminal_id ?? ""}`
   const appliedIntentRef = useRef<string>("")
   const applyRouteIntent = useCallback(() => {
     const tab = route.tab
@@ -530,6 +542,13 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     tunnelManager,
   ])
 
+  const latestRouteIntentKeyRef = useRef<string>(routeIntentKey)
+  const applyRouteIntentRef = useRef(applyRouteIntent)
+  useEffect(() => {
+    latestRouteIntentKeyRef.current = routeIntentKey
+    applyRouteIntentRef.current = applyRouteIntent
+  }, [applyRouteIntent, routeIntentKey])
+
   // Hydrate authoritative session `aa/layout`, `cwd`, and live `slots`, and watch `aap.v1.Sessions/watch`
   // so tabs opened/closed/reordered on Web or Desktop appear here in real time (without stealing local focus).
   useEffect(() => {
@@ -559,7 +578,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         if (sessionRes?.session?.cwd) setSessionCwd(sessionRes.session.cwd)
         const remoteLayout = extractLayout(sessionRes?.session)
         if (remoteLayout) {
-          applyAuthoritativeLayout(remoteLayout, { force: true })
+          applyAuthoritativeLayout(remoteLayout)
         } else if (panelTabsRef.current.length === 0) {
           setLocalFocus(DEFAULT_PANEL_TABS[0]?.id ?? null, [...DEFAULT_PANEL_TABS])
         }
@@ -575,9 +594,12 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       } catch {
         // Panel still works with cached tabs & fallback directory when session lookup is unavailable.
       }
-      if (alive && appliedIntentRef.current !== routeIntentKey) {
-        appliedIntentRef.current = routeIntentKey
-        applyRouteIntent()
+      if (!alive) return
+      hydratedSessionKeyRef.current = panelSessionKey
+      const pendingKey = latestRouteIntentKeyRef.current
+      if (appliedIntentRef.current !== pendingKey) {
+        appliedIntentRef.current = pendingKey
+        applyRouteIntentRef.current()
       }
     })()
 
@@ -621,15 +643,17 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       ac.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyAuthoritativeLayout, bridge, sessionId, tunnelDevice, tunnelManager])
+  }, [applyAuthoritativeLayout, bridge, panelSessionKey, sessionId, tunnelDevice, tunnelManager])
 
-  // Apply subsequent native route intents while the panel is already open on the same session.
+  // Apply subsequent native route intents ONLY after initial `get_session` hydration has settled,
+  // so clicking a file in chat never races against initial hydration and gets overwritten locally.
   useEffect(() => {
     if (!route.tab || route.tab === "restore") return
+    if (hydratedSessionKeyRef.current !== panelSessionKey) return
     if (appliedIntentRef.current === routeIntentKey) return
     appliedIntentRef.current = routeIntentKey
     applyRouteIntent()
-  }, [applyRouteIntent, route.tab, routeIntentKey])
+  }, [applyRouteIntent, panelSessionKey, route.tab, routeIntentKey])
 
   // Tapping native `+` dispatches `chrome.action_trigger` (`action_id: "panel.new_tab"`).
   useEffect(() => {
@@ -694,6 +718,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   return (
     <main
       data-embed-view="panel"
+      data-active-tab={activeTabKind}
       className="aa-mobile-embed-sheet bg-background text-foreground flex h-dvh w-full flex-col"
     >
       <SidePanel
