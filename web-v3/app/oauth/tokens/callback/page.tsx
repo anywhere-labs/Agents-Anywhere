@@ -51,7 +51,7 @@ function TokensCallbackInner() {
         })
         await refreshTokens()
         toast.success(t("assistant.tokensConnected"))
-        router.replace(res.returnTo || "/orches")
+        router.replace(res.returnTo || "/?settings=providers")
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       }
@@ -64,7 +64,7 @@ function TokensCallbackInner() {
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6 text-center">
         <p className="text-base font-medium">{t("tokens.connectFailed")}</p>
         <p className="max-w-md text-sm text-muted-foreground">{visibleError}</p>
-        <Button nativeButton={false} render={<Link href="/orches?settings=orches" />}>
+        <Button nativeButton={false} render={<Link href="/?settings=providers" />}>
           {t("common.back")}
         </Button>
       </div>

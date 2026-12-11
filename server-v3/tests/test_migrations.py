@@ -101,4 +101,36 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert "user_model_providers" in set(inspect(conn).get_table_names())
 
+        # Incremental v3_7 -> v3_8 -> v3_7 -> head check (v2 multi-protocol providers & Tokens model overrides).
+        command.downgrade(cfg, "v3_7")
+        prov_cols_v3_7 = {col["name"] for col in inspect(conn).get_columns("user_model_providers")}
+        tok_cols_v3_7 = {col["name"] for col in inspect(conn).get_columns("assistant_tokens_connections")}
+        assert "endpoints_json" not in prov_cols_v3_7
+        assert "models_meta_json" not in prov_cols_v3_7
+        assert "model_overrides_json" not in tok_cols_v3_7
+
+        command.upgrade(cfg, "v3_8")
+        prov_cols_v3_8 = {col["name"] for col in inspect(conn).get_columns("user_model_providers")}
+        tok_cols_v3_8 = {col["name"] for col in inspect(conn).get_columns("assistant_tokens_connections")}
+        assert {
+            "schema_version",
+            "model_mode",
+            "endpoints_json",
+            "models_meta_json",
+            "models_fetched_at",
+        } <= prov_cols_v3_8
+        assert "model_overrides_json" in tok_cols_v3_8
+
+        command.downgrade(cfg, "v3_7")
+        assert "endpoints_json" not in {col["name"] for col in inspect(conn).get_columns("user_model_providers")}
+        assert "model_overrides_json" not in {
+            col["name"] for col in inspect(conn).get_columns("assistant_tokens_connections")
+        }
+
+        command.upgrade(cfg, "head")
+        assert "endpoints_json" in {col["name"] for col in inspect(conn).get_columns("user_model_providers")}
+        assert "model_overrides_json" in {
+            col["name"] for col in inspect(conn).get_columns("assistant_tokens_connections")
+        }
+
     sync_engine.dispose()

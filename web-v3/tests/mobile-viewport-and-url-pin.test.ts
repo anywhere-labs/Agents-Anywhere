@@ -466,7 +466,7 @@ describe("mobile/PWA single-entry history guard", () => {
     const settingsSrc = readFileSync(path.join(rootDir, "components/workbench/settings-dialog.tsx"), "utf8")
     expect(settingsSrc).not.toContain("pinMobileAddressBar")
     expect(settingsSrc).not.toContain("useIsMobileWeb")
-    expect(settingsSrc).toContain('{isDesktopApp() && (\n            <Group title={t("settings.group.system")}>')
+    expect(settingsSrc).toContain("{desktop && <DesktopStartupGroup />}")
 
     const shellSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-shell.tsx"), "utf8")
     expect(shellSrc).toContain("MobileSingleHistoryGuard")

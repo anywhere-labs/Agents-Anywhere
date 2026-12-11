@@ -12,7 +12,8 @@
  *   - Rejects non-loopback `Host` headers (DNS-rebinding defense).
  *   - Restricts CORS to explicit local origins (`app://aa`, loopback `http://127.0.0.1:*` / `localhost:*`).
  *   - Requires constant-time Bearer token auth (`aamcp_local_...`, stored in `state.db` & `0600` `local-mcp.json`).
- *   - Dynamically enforces `allowMcp` and NEVER permits access in `encrypted` mode.
+ *   - Dynamically enforces `allowMcp` for loopback `127.0.0.1` access (in `encrypted` mode, Cloud MCP
+ *     remains strictly blocked by `DeviceGate` while loopback Local MCP is independently controlled).
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -744,16 +745,9 @@ export async function handleLocalMcpJsonRpc(
     });
   }
 
-  // Enforce dynamic MCP policy (including encrypted-mode hard denial) for every operational call.
+  // Enforce dynamic local MCP policy (`allow_mcp`) for every operational call.
   if (!ctx.isMcpAllowed()) {
-    const mode = ctx.getMode();
-    return rpcError(
-      reqId,
-      -32003,
-      mode === "encrypted"
-        ? "MCP access is not allowed in encrypted mode"
-        : "MCP access is disabled on this device",
-    );
+    return rpcError(reqId, -32003, "MCP access is disabled on this device");
   }
 
   if (method === "tools/list") {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,15 +10,17 @@ import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMe
 import { LocalRouter, Mesh, Router, findRouterBinary } from "meshcall";
 
 import { resolveSpawnCommand } from "../src/common/executable.js";
-import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
 import { AgentProcess, type AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import {
   DshAgentAdapter,
   connectDshBridge,
   parseDshBridgeArgs,
+  probeDshBridgeInstallation,
   readDshBridgeEndpoints,
   resolveDshStartupTimeoutMs,
 } from "../src/runtime/agents/dsh-bridge.js";
+import { CacheDb } from "../src/storage/cache-db.js";
 
 function generateApiKey(id: string): { token: string; id: string; keyHash: string } {
   const secret = randomBytes(32).toString("hex");
@@ -1071,4 +1073,140 @@ test("AgentProcess honors factory.resolveStartupTimeoutMs unless startupTimeoutM
   });
   await assert.rejects(explicitProc.start(resolvedSpec.spec), /did not finish starting/);
   assert.deepEqual(seenTimeouts, [60_000]);
+});
+
+test("probeDshBridgeInstallation validates proof files, rejects stale launchers, and recognizes live endpoints", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-install-probe-"));
+  const home = path.join(root, "dsh-agent-bridge");
+  const binDir = path.join(home, "bin");
+  const endpointsDir = path.join(home, "endpoints");
+  await mkdir(binDir, { recursive: true });
+  await mkdir(endpointsDir, { recursive: true });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // 1. Empty home -> missing_proof
+  const empty = await probeDshBridgeInstallation({ home });
+  assert.equal(empty.path, undefined);
+  assert.equal(empty.reason, "missing_proof");
+
+  // 2. Stale launcher shell script alone (without dsh-agent-bridge.json) -> still rejected as missing_proof
+  const launcherFile = path.join(binDir, process.platform === "win32" ? "dsh-agent-bridge.cmd" : "dsh-agent-bridge");
+  await writeFile(launcherFile, "#!/bin/sh\necho stale\n");
+  if (process.platform !== "win32") await chmod(launcherFile, 0o755);
+  const staleScriptOnly = await probeDshBridgeInstallation({ home });
+  assert.equal(staleScriptOnly.path, undefined);
+  assert.equal(staleScriptOnly.reason, "missing_proof");
+
+  // 3. Malformed dsh-agent-bridge.json -> invalid_launch_info
+  const infoPath = path.join(binDir, "dsh-agent-bridge.json");
+  await writeFile(infoPath, "{broken-json");
+  const malformed = await probeDshBridgeInstallation({ home });
+  assert.equal(malformed.path, undefined);
+  assert.equal(malformed.reason, "invalid_launch_info");
+
+  // 4. Schema valid but missing plugin script (args[0]) -> missing_plugin_script
+  const missingScript = path.join(root, "deleted-stdio.mjs");
+  await writeFile(
+    infoPath,
+    JSON.stringify({ version: 1, command: process.execPath, args: [missingScript, "--home", home], env: {} }),
+  );
+  const missingScriptProbe = await probeDshBridgeInstallation({ home });
+  assert.equal(missingScriptProbe.path, undefined);
+  assert.equal(missingScriptProbe.reason, "missing_plugin_script");
+
+  // 5. Script exists, but DSH runtime command was removed -> missing_runtime
+  const realScript = path.join(root, "stdio.mjs");
+  await writeFile(
+    realScript,
+    "if (process.argv.includes('--version')) { process.stdout.write('1.1.0\\n'); process.exit(0); }\n",
+  );
+  await writeFile(
+    infoPath,
+    JSON.stringify({ version: 1, command: path.join(root, "missing-dsh-binary"), args: [realScript], env: {} }),
+  );
+  const missingRuntimeProbe = await probeDshBridgeInstallation({ home });
+  assert.equal(missingRuntimeProbe.path, undefined);
+  assert.equal(missingRuntimeProbe.reason, "missing_runtime");
+
+  // 6. Both runtime and plugin script exist -> valid_launch_info with parsed version
+  await writeFile(
+    infoPath,
+    JSON.stringify({ version: 1, command: process.execPath, args: [realScript, "--home", home], env: {} }),
+  );
+  const validProbe = await probeDshBridgeInstallation({ home });
+  assert.equal(validProbe.path, launcherFile);
+  assert.equal(validProbe.version, "1.1.0");
+  assert.equal(validProbe.reason, "valid_launch_info");
+
+  // 7. Integration with scanAgents(catalog: [dsh]) via DSH_AGENT_BRIDGE_HOME
+  const cacheDir = path.join(root, "cache");
+  await mkdir(cacheDir, { recursive: true });
+  const cacheDb = new CacheDb(cacheDir);
+  t.after(() => cacheDb.close());
+  const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
+
+  const scannedValid = await scanAgents({
+    catalog: dshCatalog,
+    customAgents: [],
+    cacheDb,
+    forceRefresh: true,
+    env: { ...process.env, DSH_AGENT_BRIDGE_HOME: home },
+  });
+  assert.equal(scannedValid[0]?.installed, true);
+  assert.equal(scannedValid[0]?.version, "1.1.0");
+  assert.equal(scannedValid[0]?.program, launcherFile);
+
+  // Removing the plugin script makes scanAgents report installed: false even while launcherFile remains.
+  await rm(realScript, { force: true });
+  const scannedBroken = await scanAgents({
+    catalog: dshCatalog,
+    customAgents: [],
+    cacheDb,
+    forceRefresh: true,
+    env: { ...process.env, DSH_AGENT_BRIDGE_HOME: home },
+  });
+  assert.equal(scannedBroken[0]?.installed, false);
+  assert.equal(scannedBroken[0]?.program, null);
+
+  // 8. Live AAP endpoint record proves installation even without a valid dsh-agent-bridge.json
+  await rm(infoPath, { force: true });
+  await writeFile(
+    path.join(endpointsDir, "live-instance.json"),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: "live-instance",
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: "ws://127.0.0.1:45555",
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: "mk_test_secret",
+      bridge_version: "1.1.0",
+    }),
+  );
+  const liveProbe = await probeDshBridgeInstallation({ home });
+  assert.equal(liveProbe.path, launcherFile);
+  assert.equal(liveProbe.version, "1.1.0");
+  assert.equal(liveProbe.reason, "live_endpoint");
+
+  // Dead PID endpoint record does NOT count as live proof.
+  await writeFile(
+    path.join(endpointsDir, "live-instance.json"),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: "live-instance",
+      pid: 999_999_999,
+      started_at: new Date().toISOString(),
+      router_url: "ws://127.0.0.1:45555",
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: "mk_test_secret",
+      bridge_version: "1.1.0",
+    }),
+  );
+  const deadEndpointProbe = await probeDshBridgeInstallation({ home });
+  assert.equal(deadEndpointProbe.path, undefined);
+  assert.equal(deadEndpointProbe.reason, "missing_proof");
 });

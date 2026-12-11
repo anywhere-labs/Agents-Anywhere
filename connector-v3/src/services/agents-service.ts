@@ -7,7 +7,7 @@ import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "..
 import { inheritedEnv } from "../common/child-env.js";
 import { resolveScratchDir } from "../common/paths.js";
 import type { CacheDb } from "../storage/cache-db.js";
-import type { AgyAppDataDir, StateDb } from "../storage/state-db.js";
+import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
 import {
   AGENT_ID_PATTERN,
   agentCanSignOut,
@@ -30,6 +30,7 @@ import {
 import {
   CcSwitchError,
   PROVIDER_API_FORMATS,
+  REASONING_EFFORTS,
   ccSwitchAppOf,
   providerCapabilitiesForApp,
   type CcSwitchApp,
@@ -37,7 +38,10 @@ import {
   type CcSwitchStore,
   type ProviderApiFormat,
   type ProviderAppCapabilities,
+  type ProviderModelSpec,
+  type ReasoningEffort,
 } from "../runtime/agents/cc-switch.js";
+import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 
@@ -212,6 +216,29 @@ export const SignOutResultSchema = z
 
 export const ProviderApiFormatSchema = z.enum(PROVIDER_API_FORMATS);
 
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
+
+export const ProviderModelSpecSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    reasoning: ReasoningEffortSchema.nullable().optional(),
+  })
+  .meta({ id: "ProviderModelSpec" });
+
+export const AppliedBindingSummarySchema = z
+  .object({
+    name: z.string(),
+    base_url: z.string(),
+    /** First 8 hex chars of sha256(apiKey) — never the raw API key. */
+    key_fingerprint: z.string().max(16),
+    format: ProviderApiFormatSchema,
+    models: z.array(z.string()),
+    model_names: z.record(z.string(), z.string()).optional(),
+    model_reasoning: z.record(z.string(), ReasoningEffortSchema).optional(),
+  })
+  .meta({ id: "AppliedBindingSummary" });
+
 export const ProviderAppCapabilitiesSchema = z
   .object({
     supported_formats: z.array(ProviderApiFormatSchema),
@@ -231,11 +258,18 @@ export const CcSwitchProviderInfoSchema = z
     api_format: ProviderApiFormatSchema.nullable().optional(),
     model: z.string().nullable(),
     models: z.array(z.string()).optional(),
+    model_specs: z.array(ProviderModelSpecSchema).optional(),
     /** The key itself never leaves the device. */
     has_key: z.boolean(),
     official: z.boolean(),
     current: z.boolean(),
     website: z.string().nullable(),
+    /** Model Gateway binding metadata when this entry was applied from a cloud/account Profile. */
+    source_provider_id: z.string().nullable().optional(),
+    source_format: ProviderApiFormatSchema.nullable().optional(),
+    applied_hash: z.string().nullable().optional(),
+    applied_summary: AppliedBindingSummarySchema.nullable().optional(),
+    applied_at: z.string().nullable().optional(),
   })
   .meta({ id: "CcSwitchProviderInfo" });
 
@@ -246,11 +280,43 @@ export const ListProvidersResponseSchema = z
     supported: z.boolean(),
     /** Provider database (`~/.cc-switch/cc-switch.db`) exists on this device. */
     available: z.boolean(),
+    /** True when CC Switch's local proxy takeover is actively managing this agent. */
+    proxy_active: z.boolean().optional(),
     selected_provider_id: z.string().nullable(),
     providers: z.array(CcSwitchProviderInfoSchema),
     capabilities: ProviderAppCapabilitiesSchema.nullable().optional(),
   })
   .meta({ id: "ListProvidersResponse" });
+
+export const ProviderBindingInfoSchema = z
+  .object({
+    agent_id: z.string(),
+    local_provider_id: z.string(),
+    source_provider_id: z.string(),
+    source_format: ProviderApiFormatSchema,
+    applied_hash: z.string(),
+    applied_summary: AppliedBindingSummarySchema,
+    applied_at: z.string(),
+    is_current: z.boolean(),
+  })
+  .meta({ id: "ProviderBindingInfo" });
+
+export const ProviderBindingAgentStateSchema = z
+  .object({
+    agent_id: z.string(),
+    installed: z.boolean(),
+    current_provider_id: z.string().nullable(),
+    proxy_active: z.boolean(),
+    capabilities: ProviderAppCapabilitiesSchema,
+  })
+  .meta({ id: "ProviderBindingAgentState" });
+
+export const ListProviderBindingsResponseSchema = z
+  .object({
+    bindings: z.array(ProviderBindingInfoSchema),
+    agents: z.array(ProviderBindingAgentStateSchema),
+  })
+  .meta({ id: "ListProviderBindingsResponse" });
 
 export const RemoveProviderResponseSchema = z
   .object({ provider_id: z.string(), removed: z.boolean() })
@@ -1202,7 +1268,32 @@ export class AgentsService {
 
   // ── Model providers (CC Switch compatible store + native config sync) ─────────────────────────────────────────
 
-  private providerInfo(p: CcSwitchProvider) {
+  private formatBindingSummary(summary: AppliedBindingSummary, fallbackFormat: ProviderApiFormat) {
+    const format: ProviderApiFormat = isValidApiFormat(summary.format) ? summary.format : fallbackFormat;
+    let modelReasoning: Record<string, ReasoningEffort> | undefined;
+    if (summary.model_reasoning) {
+      const cleaned: Record<string, ReasoningEffort> = {};
+      for (const [k, v] of Object.entries(summary.model_reasoning)) {
+        if (isValidReasoningEffort(v)) cleaned[k] = v;
+      }
+      if (Object.keys(cleaned).length > 0) modelReasoning = cleaned;
+    }
+    return {
+      name: summary.name,
+      base_url: summary.base_url,
+      key_fingerprint: summary.key_fingerprint,
+      format,
+      models: [...summary.models],
+      ...(summary.model_names && Object.keys(summary.model_names).length > 0
+        ? { model_names: { ...summary.model_names } }
+        : {}),
+      ...(modelReasoning ? { model_reasoning: modelReasoning } : {}),
+    };
+  }
+
+  private providerInfo(p: CcSwitchProvider, binding?: ProviderBindingRecord | null, fallbackFormat: ProviderApiFormat = "openai-completions") {
+    const sourceFormat: ProviderApiFormat | null =
+      binding && isValidApiFormat(binding.sourceFormat) ? binding.sourceFormat : binding ? fallbackFormat : null;
     return {
       id: p.id,
       name: p.name,
@@ -1210,10 +1301,16 @@ export class AgentsService {
       api_format: p.apiFormat ?? null,
       model: p.model ?? null,
       models: p.models ?? [],
+      ...(p.modelSpecs && p.modelSpecs.length > 0 ? { model_specs: p.modelSpecs } : {}),
       has_key: p.hasKey,
       official: p.official,
       current: p.current,
       website: p.website ?? null,
+      source_provider_id: binding?.sourceProviderId ?? null,
+      source_format: sourceFormat,
+      applied_hash: binding?.appliedHash ?? null,
+      applied_summary: binding ? this.formatBindingSummary(binding.appliedSummary, sourceFormat ?? fallbackFormat) : null,
+      applied_at: binding?.appliedAt ?? null,
     };
   }
 
@@ -1249,25 +1346,95 @@ export class AgentsService {
         agent_id,
         supported: false,
         available: false,
+        proxy_active: false,
         selected_provider_id: null,
         providers: [],
         capabilities: null,
       };
     }
     try {
+      const caps = providerCapabilitiesForApp(app);
       const listed = this.ccSwitch.list(app);
+      const proxyActive = this.ccSwitch.isProxyTakeoverActive(app);
+      const bindingByLocalId = new Map(
+        this.stateDb.listProviderBindingsForAgent(agent_id).map((b) => [b.localProviderId, b]),
+      );
       const selected = listed.providers.find((p) => p.current)?.id ?? null;
       return {
         agent_id,
         supported: true,
         available: listed.available,
+        proxy_active: proxyActive,
         selected_provider_id: selected,
-        providers: listed.providers.map((p) => this.providerInfo(p)),
-        capabilities: this.providerCapabilitiesInfo(providerCapabilitiesForApp(app)),
+        providers: listed.providers.map((p) => this.providerInfo(p, bindingByLocalId.get(p.id), caps.defaultFormat)),
+        capabilities: this.providerCapabilitiesInfo(caps),
       };
     } catch (err) {
       throw toMeshError(err);
     }
+  }
+
+  @query({
+    description:
+      "List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.",
+    output: ListProviderBindingsResponseSchema,
+  })
+  async list_provider_bindings(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const scanById = new Map(scan.map((entry) => [entry.agent_id, entry]));
+    const supportedAgents = this.hub
+      .knownAgentIds()
+      .map((agentId) => {
+        const app = ccSwitchAppOf(agentId);
+        return app ? { agentId, app } : null;
+      })
+      .filter((x): x is { agentId: string; app: CcSwitchApp } => x !== null);
+
+    const ccApps = [...new Set(supportedAgents.map((a) => a.app))];
+    let inspected: ReturnType<CcSwitchStore["inspectApps"]> = {
+      currentIds: {},
+      existingIdsByApp: {},
+      proxyActive: {},
+    };
+    try {
+      inspected = this.ccSwitch.inspectApps(ccApps);
+    } catch {
+      // Keep empty inspection state if CC Switch DB is temporarily unreadable.
+    }
+
+    const appByAgentId = new Map(supportedAgents.map((a) => [a.agentId, a.app]));
+    const bindings = [];
+    for (const record of this.stateDb.listProviderBindings()) {
+      const app = appByAgentId.get(record.agentId);
+      if (!app) continue;
+      const existingIds = inspected.existingIdsByApp[app];
+      if (!existingIds || !existingIds.has(record.localProviderId)) continue;
+      const caps = providerCapabilitiesForApp(app);
+      const sourceFormat: ProviderApiFormat = isValidApiFormat(record.sourceFormat)
+        ? record.sourceFormat
+        : caps.defaultFormat;
+      bindings.push({
+        agent_id: record.agentId,
+        local_provider_id: record.localProviderId,
+        source_provider_id: record.sourceProviderId,
+        source_format: sourceFormat,
+        applied_hash: record.appliedHash,
+        applied_summary: this.formatBindingSummary(record.appliedSummary, sourceFormat),
+        applied_at: record.appliedAt,
+        is_current: inspected.currentIds[app] === record.localProviderId,
+      });
+    }
+
+    const agents = supportedAgents.map(({ agentId, app }) => ({
+      agent_id: agentId,
+      installed: scanById.get(agentId)?.installed ?? false,
+      current_provider_id: inspected.currentIds[app] ?? null,
+      proxy_active: Boolean(inspected.proxyActive[app]),
+      capabilities: this.providerCapabilitiesInfo(providerCapabilitiesForApp(app)),
+    }));
+
+    return { bindings, agents };
   }
 
   @mutates({
@@ -1330,6 +1497,11 @@ export class AgentsService {
       model: z.string().optional(),
       api_format: ProviderApiFormatSchema.optional(),
       models: z.array(z.string()).optional(),
+      model_specs: z.array(ProviderModelSpecSchema).optional(),
+      source_provider_id: z.string().min(1).max(128).optional(),
+      source_format: ProviderApiFormatSchema.optional(),
+      applied_hash: z.string().min(1).max(128).optional(),
+      applied_summary: AppliedBindingSummarySchema.optional(),
     },
     output: CcSwitchProviderInfoSchema,
   })
@@ -1342,10 +1514,16 @@ export class AgentsService {
     model: string | undefined,
     api_format: ProviderApiFormat | undefined,
     models: string[] | undefined,
+    model_specs: ProviderModelSpec[] | undefined,
+    source_provider_id: string | undefined,
+    source_format: ProviderApiFormat | undefined,
+    applied_hash: string | undefined,
+    applied_summary: z.infer<typeof AppliedBindingSummarySchema> | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     const app = this.requireProviderApp(agent_id);
+    const caps = providerCapabilitiesForApp(app);
     try {
       const saved = this.ccSwitch.save(
         app,
@@ -1356,16 +1534,32 @@ export class AgentsService {
           ...(model !== undefined ? { model } : {}),
           ...(api_format !== undefined ? { apiFormat: api_format } : {}),
           ...(models !== undefined ? { models } : {}),
+          ...(model_specs !== undefined ? { modelSpecs: model_specs } : {}),
         },
         provider_id,
       );
+      let binding: ProviderBindingRecord | null = null;
+      if (source_provider_id && applied_hash && applied_summary) {
+        const effectiveFormat = source_format ?? applied_summary.format ?? saved.apiFormat ?? caps.defaultFormat;
+        binding = this.stateDb.upsertProviderBinding({
+          agentId: agent_id,
+          localProviderId: saved.id,
+          sourceProviderId: source_provider_id,
+          sourceFormat: effectiveFormat,
+          appliedHash: applied_hash,
+          appliedSummary: applied_summary,
+        });
+      } else if (provider_id !== undefined) {
+        // Explicit local edit without Model Gateway binding detaches the entry so it becomes device-only.
+        this.stateDb.deleteProviderBinding(agent_id, saved.id);
+      }
       if (provider_id && saved.current) {
         this.cacheDb.invalidateSubscriptionUsage(agent_id);
         this.cacheDb.invalidateAgentCaps(agent_id);
         await this.hub.onAgentSettingsChanged(agent_id, { force: true });
         this.hub.notifyAgentChanged(agent_id);
       }
-      return this.providerInfo(saved);
+      return this.providerInfo(saved, binding, caps.defaultFormat);
     } catch (err) {
       throw toMeshError(err);
     }
@@ -1383,6 +1577,9 @@ export class AgentsService {
     const app = this.requireProviderApp(agent_id);
     try {
       const { removed } = this.ccSwitch.remove(app, provider_id);
+      if (removed) {
+        this.stateDb.deleteProviderBinding(agent_id, provider_id);
+      }
       return { provider_id, removed };
     } catch (err) {
       throw toMeshError(err);

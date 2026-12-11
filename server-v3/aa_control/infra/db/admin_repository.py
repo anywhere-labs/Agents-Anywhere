@@ -627,6 +627,7 @@ class AdminRepository:
                 schema.assistant_conversations,
                 schema.assistant_key_envelopes,
                 schema.assistant_tokens_connections,
+                schema.user_model_providers,
             ):
                 await conn.execute(delete(tbl).where(tbl.c.user_id == user_id))
             await conn.execute(delete(schema.users).where(schema.users.c.id == user_id))

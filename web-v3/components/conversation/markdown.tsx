@@ -73,35 +73,41 @@ function usePlugins(text: string): PluginConfig {
   )
 }
 
-const translations: Partial<StreamdownTranslations> = {
-  close: '关闭',
-  copied: '已复制',
-  copyCode: '复制代码',
-  copyLink: '复制链接',
-  copyTable: '复制表格',
-  copyTableAsCsv: '复制为 CSV',
-  copyTableAsMarkdown: '复制为 Markdown',
-  copyTableAsTsv: '复制为 TSV',
-  downloadDiagram: '下载图表',
-  downloadDiagramAsMmd: '下载为 MMD',
-  downloadDiagramAsPng: '下载为 PNG',
-  downloadDiagramAsSvg: '下载为 SVG',
-  downloadFile: '下载文件',
-  downloadImage: '下载图片',
-  downloadTable: '下载表格',
-  downloadTableAsCsv: '下载为 CSV',
-  downloadTableAsMarkdown: '下载为 Markdown',
-  errorMermaid: '图表渲染失败',
-  exitFullscreen: '退出全屏',
-  externalLinkWarning: '即将打开外部链接',
-  imageNotAvailable: '图片不可用',
-  mermaidAriaLabel: 'Mermaid 图表',
-  openExternalLink: '打开外部链接',
-  openLink: '打开链接',
-  resetView: '重置视图',
-  viewFullscreen: '全屏查看',
-  zoomIn: '放大',
-  zoomOut: '缩小',
+function useStreamdownTranslations(): Partial<StreamdownTranslations> | undefined {
+  const { locale, t } = useI18n()
+  return useMemo(() => {
+    if (locale !== 'zh-CN') return undefined
+    return {
+      close: t('md.close'),
+      copied: t('md.copied'),
+      copyCode: t('md.copyCode'),
+      copyLink: t('md.copyLink'),
+      copyTable: t('md.copyTable'),
+      copyTableAsCsv: t('md.copyTableAsCsv'),
+      copyTableAsMarkdown: t('md.copyTableAsMarkdown'),
+      copyTableAsTsv: t('md.copyTableAsTsv'),
+      downloadDiagram: t('md.downloadDiagram'),
+      downloadDiagramAsMmd: t('md.downloadDiagramAsMmd'),
+      downloadDiagramAsPng: t('md.downloadDiagramAsPng'),
+      downloadDiagramAsSvg: t('md.downloadDiagramAsSvg'),
+      downloadFile: t('md.downloadFile'),
+      downloadImage: t('md.downloadImage'),
+      downloadTable: t('md.downloadTable'),
+      downloadTableAsCsv: t('md.downloadTableAsCsv'),
+      downloadTableAsMarkdown: t('md.downloadTableAsMarkdown'),
+      errorMermaid: t('md.errorMermaid'),
+      exitFullscreen: t('md.exitFullscreen'),
+      externalLinkWarning: t('md.externalLinkWarning'),
+      imageNotAvailable: t('md.imageNotAvailable'),
+      mermaidAriaLabel: t('md.mermaidAriaLabel'),
+      openExternalLink: t('md.openExternalLink'),
+      openLink: t('md.openLink'),
+      resetView: t('md.resetView'),
+      viewFullscreen: t('md.viewFullscreen'),
+      zoomIn: t('md.zoomIn'),
+      zoomOut: t('md.zoomOut'),
+    }
+  }, [locale, t])
 }
 
 function MarkdownCodeBlock({ code, language }: { code: string; language: string }) {
@@ -366,7 +372,7 @@ function MarkdownImpl({
   imageComponent?: React.ComponentType<React.ComponentProps<'img'> & ExtraProps>
 }) {
   const env = useThreadEnv()
-  const { locale } = useI18n()
+  const streamdownTranslations = useStreamdownTranslations()
   // One-way mount latch: if a block mounts with `animate={false}` (restoring an already-running session's
   // pre-existing bulk output), keep animation off for this mount because flipping Streamdown's `animated`
   // from false -> true resets block counters and replays all existing text from char 0.
@@ -385,7 +391,7 @@ function MarkdownImpl({
       plugins={plugins}
       remarkPlugins={remarkPlugins}
       components={resolvedComponents}
-      translations={locale === 'zh-CN' ? translations : undefined}
+      translations={streamdownTranslations}
       animated={animated}
       isAnimating={streaming}
       lineNumbers={false}

@@ -113,6 +113,15 @@ const TABS = ["overview", "conversations", "terminals", "files", "previews", "lo
 type Tab = (typeof TABS)[number]
 const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
 
+function resolveDeviceSettingsDeepLink(raw: string | null): DeviceSection | null {
+  if (!raw) return null
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === "general" || normalized === "1") return "general"
+  if (normalized === "encryption" || normalized === "remote" || normalized === "security") return "encryption"
+  if (normalized === "permissions" || normalized === "mcp" || normalized === "external") return "permissions"
+  return "general"
+}
+
 function uptime(seconds: number, zh: boolean): string {
   const d = Math.floor(seconds / 86400)
   const h = Math.floor((seconds % 86400) / 3600)
@@ -313,7 +322,6 @@ function DeviceWorkbenchPageInner() {
     activeAccount,
     sessions,
     deviceProjectsMap,
-    preferences,
     devicesLoaded,
     meshError,
     retryMesh,
@@ -364,6 +372,7 @@ function DeviceWorkbenchPageInner() {
   const searchTabParam = searchParams.get("tab")
   const searchCwdParam = searchParams.get("cwd")
   const searchSettingsParam = searchParams.get("settings")
+  const initialDeepLinkSection = resolveDeviceSettingsDeepLink(searchSettingsParam)
   const searchKey = `${searchTabParam ?? ""}|${searchCwdParam ?? ""}|${searchSettingsParam ?? ""}`
   const initialTab = searchTabParam ?? "overview"
   const [seenSearchKey, setSeenSearchKey] = useState(searchKey)
@@ -374,9 +383,11 @@ function DeviceWorkbenchPageInner() {
         ? "conversations"
         : "overview"
   )
-  const [settingsOpen, setSettingsOpen] = useState(initialTab === "security" || searchSettingsParam === "1")
+  const [settingsOpen, setSettingsOpen] = useState(
+    initialTab === "security" || initialDeepLinkSection !== null
+  )
   const [settingsSection, setSettingsSection] = useState<DeviceSection | null>(
-    initialTab === "security" ? "encryption" : null
+    initialDeepLinkSection ?? (initialTab === "security" ? "encryption" : null)
   )
   const [filter, setFilter] = useState("")
   const [cwdFilter, setCwdFilter] = useState<string | null>(searchCwdParam)
@@ -397,11 +408,24 @@ function DeviceWorkbenchPageInner() {
         setSettingsOpen(true)
       }
     }
-    if (searchSettingsParam === "1") {
+    if (initialDeepLinkSection !== null) {
+      setSettingsSection(initialDeepLinkSection)
       setSettingsOpen(true)
     }
     setCwdFilter(searchCwdParam)
   }
+
+  // Strip `?settings=...` immediately via `router.replace` so refreshing the page never re-opens the dialog.
+  useEffect(() => {
+    if (!searchSettingsParam) return
+    const next = new URLSearchParams(searchParams.toString())
+    next.delete("settings")
+    const qs = next.toString()
+    router.replace(
+      `/devices/${encodeURIComponent(deviceId)}${qs ? `?${qs}` : ""}`,
+      { scroll: false }
+    )
+  }, [deviceId, router, searchParams, searchSettingsParam])
 
   const projectRecords = useMemo(
     () => deviceProjectsMap[deviceId] ?? EMPTY_PROJECT_RECORDS,

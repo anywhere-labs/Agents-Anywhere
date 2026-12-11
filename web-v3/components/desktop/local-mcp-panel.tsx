@@ -1,7 +1,7 @@
 "use client"
 
-// Reusable local MCP control & external client connection card (SSoT for Device Settings › Permissions
-// and Settings › Local on Desktop). Supports offline mode and normal cloud mode; never rendered for encrypted mode.
+// Reusable local MCP control & external client connection card (SSoT for Device Settings › External Control
+// on Desktop). Supports offline mode, standard protection, and loopback-only encrypted mode.
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { ChevronDownIcon, EyeIcon, EyeOffIcon, RefreshCwIcon } from "lucide-react"

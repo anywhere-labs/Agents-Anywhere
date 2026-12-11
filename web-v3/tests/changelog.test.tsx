@@ -162,10 +162,10 @@ describe("compile-time structured changelog pipeline", () => {
 })
 
 describe("Settings › ChangelogSection", () => {
-  it("maps changelog, about, and releases anchors to the changelog settings section", () => {
-    expect(settingsSectionFrom("changelog")).toBe("changelog")
-    expect(settingsSectionFrom("#about")).toBe("changelog")
-    expect(settingsSectionFrom("releases")).toBe("changelog")
+  it("maps changelog, about, and releases anchors to the About settings section", () => {
+    expect(settingsSectionFrom("changelog")).toBe("about")
+    expect(settingsSectionFrom("#about")).toBe("about")
+    expect(settingsSectionFrom("releases")).toBe("about")
   })
 
   it("renders a clean empty state when no version entries are compiled yet", () => {

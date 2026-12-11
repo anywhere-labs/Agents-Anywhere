@@ -41,7 +41,7 @@ export interface GlobalSettings {
   deviceName: string | null;
   /** Semantic device indicator color id (e.g. "emerald", "blue"), or `null` for default hash color. */
   deviceColor: string | null;
-  /** Local/default MCP access preference (default `true`; forced `false` in `encrypted` mode). */
+  /** Local/default MCP access preference (default `true`; in `encrypted` mode, gates only loopback Local MCP). */
   allowMcp: boolean;
 }
 
@@ -155,6 +155,26 @@ export interface PairedClientRecord {
   platform: string | null;
   pairedAt: string;
   lastSeenAt: string | null;
+}
+
+export interface AppliedBindingSummary {
+  name: string;
+  base_url: string;
+  key_fingerprint: string;
+  format: string;
+  models: string[];
+  model_names?: Record<string, string>;
+  model_reasoning?: Record<string, string>;
+}
+
+export interface ProviderBindingRecord {
+  agentId: string;
+  localProviderId: string;
+  sourceProviderId: string;
+  sourceFormat: string;
+  appliedHash: string;
+  appliedSummary: AppliedBindingSummary;
+  appliedAt: string;
 }
 
 type SqlRow = Record<string, unknown>;
@@ -376,6 +396,19 @@ export class StateDb {
         id TEXT PRIMARY KEY,
         dismissed_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS provider_bindings (
+        agent_id TEXT NOT NULL,
+        local_provider_id TEXT NOT NULL,
+        source_provider_id TEXT NOT NULL,
+        source_format TEXT NOT NULL,
+        applied_hash TEXT NOT NULL,
+        applied_summary_json TEXT NOT NULL,
+        applied_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, local_provider_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_provider_bindings_source
+        ON provider_bindings (source_provider_id);
     `);
     if (!this.getKv<boolean>(WINDOWS_PROJECT_PATHS_MIGRATION)) {
       this.transaction(() => {
@@ -512,10 +545,15 @@ export class StateDb {
     };
   }
 
-  /** Effective MCP policy across offline (`binding == null`), normal, and encrypted modes. */
+  /**
+   * Effective MCP policy across offline (`binding == null`), normal, and encrypted modes.
+   *
+   * Note: in `encrypted` mode, `RemoteMesh` `DeviceGate` still unconditionally rejects Cloud MCP
+   * and control-plane fanout before consulting `allowMcp`; `allowMcp` only gates loopback
+   * `127.0.0.1` Local MCP on this machine.
+   */
   getEffectiveAllowMcp(binding?: ProfileBindingData | null): boolean {
     if (binding) {
-      if (binding.mode === "encrypted") return false;
       return binding.allowMcp;
     }
     return this.getSettings().allowMcp;
@@ -1592,6 +1630,104 @@ export class StateDb {
     const res = this.db
       .prepare("DELETE FROM paired_clients WHERE profile_id = ? AND client_pub_key = ?")
       .run(profileId, clientPubKey);
+    return Number(res.changes) > 0;
+  }
+
+  // --- Model Gateway provider bindings (no raw secrets ever stored here) ---
+
+  private mapProviderBinding(row: SqlRow): ProviderBindingRecord {
+    const summary = parseJson<AppliedBindingSummary>(row.applied_summary_json, {
+      name: "",
+      base_url: "",
+      key_fingerprint: "",
+      format: String(row.source_format),
+      models: [],
+    });
+    return {
+      agentId: String(row.agent_id),
+      localProviderId: String(row.local_provider_id),
+      sourceProviderId: String(row.source_provider_id),
+      sourceFormat: String(row.source_format),
+      appliedHash: String(row.applied_hash),
+      appliedSummary: summary,
+      appliedAt: String(row.applied_at),
+    };
+  }
+
+  listProviderBindings(): ProviderBindingRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM provider_bindings ORDER BY applied_at DESC, agent_id ASC, local_provider_id ASC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapProviderBinding(r));
+  }
+
+  listProviderBindingsForAgent(agentId: string): ProviderBindingRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM provider_bindings WHERE agent_id = ? ORDER BY applied_at DESC, local_provider_id ASC")
+      .all(agentId) as SqlRow[];
+    return rows.map((r) => this.mapProviderBinding(r));
+  }
+
+  getProviderBinding(agentId: string, localProviderId: string): ProviderBindingRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM provider_bindings WHERE agent_id = ? AND local_provider_id = ?")
+      .get(agentId, localProviderId) as SqlRow | undefined;
+    return row ? this.mapProviderBinding(row) : null;
+  }
+
+  upsertProviderBinding(input: {
+    agentId: string;
+    localProviderId: string;
+    sourceProviderId: string;
+    sourceFormat: string;
+    appliedHash: string;
+    appliedSummary: AppliedBindingSummary;
+    appliedAt?: string;
+  }): ProviderBindingRecord {
+    const appliedAt = input.appliedAt ?? nowIso();
+    // Strictly sanitize summary so no extraneous fields can leak into state.db.
+    const sanitizedSummary: AppliedBindingSummary = {
+      name: input.appliedSummary.name,
+      base_url: input.appliedSummary.base_url,
+      key_fingerprint: input.appliedSummary.key_fingerprint.slice(0, 16),
+      format: input.appliedSummary.format,
+      models: [...input.appliedSummary.models],
+      ...(input.appliedSummary.model_names && Object.keys(input.appliedSummary.model_names).length > 0
+        ? { model_names: { ...input.appliedSummary.model_names } }
+        : {}),
+      ...(input.appliedSummary.model_reasoning && Object.keys(input.appliedSummary.model_reasoning).length > 0
+        ? { model_reasoning: { ...input.appliedSummary.model_reasoning } }
+        : {}),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO provider_bindings (
+           agent_id, local_provider_id, source_provider_id, source_format,
+           applied_hash, applied_summary_json, applied_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(agent_id, local_provider_id) DO UPDATE SET
+           source_provider_id = excluded.source_provider_id,
+           source_format = excluded.source_format,
+           applied_hash = excluded.applied_hash,
+           applied_summary_json = excluded.applied_summary_json,
+           applied_at = excluded.applied_at`,
+      )
+      .run(
+        input.agentId,
+        input.localProviderId,
+        input.sourceProviderId,
+        input.sourceFormat,
+        input.appliedHash,
+        JSON.stringify(sanitizedSummary),
+        appliedAt,
+      );
+    return this.getProviderBinding(input.agentId, input.localProviderId)!;
+  }
+
+  deleteProviderBinding(agentId: string, localProviderId: string): boolean {
+    const res = this.db
+      .prepare("DELETE FROM provider_bindings WHERE agent_id = ? AND local_provider_id = ?")
+      .run(agentId, localProviderId);
     return Number(res.changes) > 0;
   }
 }

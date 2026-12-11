@@ -239,7 +239,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return
     const url = new URL(window.location.href)
-    const rawSettings = url.searchParams.get("settings")
+    const isDeviceRoute = pathname.startsWith("/devices/")
+    const rawSettings = isDeviceRoute ? null : url.searchParams.get("settings")
     const rawSignIn = url.searchParams.get("sign-in")
     const rawOnboarding = url.searchParams.get("onboarding")
     if (!rawSettings && !rawSignIn && !rawOnboarding) return

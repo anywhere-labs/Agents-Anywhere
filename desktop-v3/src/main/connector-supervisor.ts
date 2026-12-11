@@ -49,7 +49,7 @@ import type {
   DeviceMode,
 } from "../shared/bridge.js";
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.3";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.4";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -103,7 +103,7 @@ export interface ConnectorSupervisorOptions {
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
   env: () => NodeJS.ProcessEnv;
-  /** Expected Connector version for attach compatibility (default `3.0.0-beta.3`). */
+  /** Expected Connector version for attach compatibility (default `3.0.0-beta.4`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];
@@ -231,6 +231,8 @@ export class ConnectorSupervisor extends EventEmitter {
   #restartTimer: NodeJS.Timeout | null = null;
   #restartAttempts = 0;
   #conflictLockNonce: string | null = null;
+  #attachedPid: number | null = null;
+  #attachedNonce: string | null = null;
 
   #generation = 0;
   #stopping = false;
@@ -399,6 +401,8 @@ export class ConnectorSupervisor extends EventEmitter {
 
     this.#ownership = "attached";
     this.#conflict = null;
+    this.#attachedPid = probed.pid;
+    this.#attachedNonce = discovery.instance_nonce;
     this.#status = probed;
     this.#lastObservedDeviceId = probed.device_id;
     this.#lastError = null;
@@ -585,6 +589,8 @@ export class ConnectorSupervisor extends EventEmitter {
 
     this.#ownership = "managed";
     this.#conflict = null;
+    this.#attachedPid = null;
+    this.#attachedNonce = null;
     this.#status = status;
     this.#lastObservedDeviceId = status.device_id;
     this.#lastError = null;
@@ -675,15 +681,10 @@ export class ConnectorSupervisor extends EventEmitter {
         if (signal.aborted || this.#stopping || generation !== this.#generation) return;
       }
 
-      // If an external Connector shut down while attached, clear attached state cleanly.
+      // If an external Connector shut down while attached (e.g. DSH plugin yielding its embedded
+      // Connector to Desktop), wait cleanly for its lock to release and take over as `managed`.
       if (!signal.aborted && !this.#stopping && generation === this.#generation && this.#ownership === "attached") {
-        await this.#teardownStreamsAndMesh();
-        this.#ownership = "stopped";
-        this.#status = null;
-        this.#localConnection = null;
-        this.#pendingPairings = [];
-        this.#emitLocalConnection();
-        this.#emitState();
+        void this.#handleAttachedDisconnect(generation);
         return;
       }
 
@@ -970,6 +971,8 @@ export class ConnectorSupervisor extends EventEmitter {
 
       this.#ownership = "stopped";
       this.#conflict = null;
+      this.#attachedPid = null;
+      this.#attachedNonce = null;
       this.#status = null;
       this.#localConnection = null;
       this.#pendingPairings = [];
@@ -1039,6 +1042,8 @@ export class ConnectorSupervisor extends EventEmitter {
 
       this.#ownership = "stopped";
       this.#conflict = null;
+      this.#attachedPid = null;
+      this.#attachedNonce = null;
       this.#status = null;
       this.#localConnection = null;
       this.#pendingPairings = [];
@@ -1047,6 +1052,50 @@ export class ConnectorSupervisor extends EventEmitter {
       this.#emitLocalConnection();
       this.#emitState();
     });
+  }
+
+  async #handleAttachedDisconnect(generation: number): Promise<void> {
+    const prevPid = this.#attachedPid;
+    const prevNonce = this.#attachedNonce;
+    this.#attachedPid = null;
+    this.#attachedNonce = null;
+
+    await this.#teardownStreamsAndMesh();
+    if (this.#stopping || generation !== this.#generation) return;
+
+    this.#ownership = "stopped";
+    this.#status = null;
+    this.#localConnection = null;
+    this.#pendingPairings = [];
+    this.#emitLocalConnection();
+    this.#emitState();
+
+    if (this.options.autoRestart === false) return;
+
+    // Wait briefly for a gracefully shutting-down external Connector to release `connector.lock`
+    // so taking over does not race into a spurious `lock_held_unresponsive` conflict prompt.
+    if (prevNonce !== null || prevPid !== null) {
+      const deadline = Date.now() + STOP_TIMEOUT_MS;
+      const lockPath = path.join(this.dataDir, "connector.lock");
+      while (!this.#stopping && generation === this.#generation && Date.now() < deadline) {
+        if (!existsSync(lockPath)) break;
+        const lock = readLock(this.dataDir);
+        if (!lock || (prevNonce && lock.instance_nonce !== prevNonce)) break;
+        if (prevPid !== null && prevPid !== process.pid && !isPidAlive(prevPid)) break;
+        const discovery = readDiscovery(this.dataDir);
+        if (discovery) {
+          const alive = await this.#probeDiscovery(discovery, 400);
+          if (alive) break;
+        }
+        await delay(50);
+      }
+    }
+
+    if (this.#stopping || generation !== this.#generation) return;
+    await this.#exclusive(async () => {
+      if (this.#stopping || generation !== this.#generation) return;
+      await this.#startInternal();
+    }).catch(() => undefined);
   }
 
   #clearTimers(): void {

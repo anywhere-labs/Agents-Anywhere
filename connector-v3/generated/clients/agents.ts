@@ -1448,10 +1448,32 @@ export interface ListProvidersResponseCcSwitchProviderInfo {
   api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
   model: string | null;
   models?: Array<string>;
+  model_specs?: Array<ProviderModelSpec>;
   has_key: boolean;
   official: boolean;
   current: boolean;
   website: string | null;
+  source_provider_id?: string | null;
+  source_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  applied_hash?: string | null;
+  applied_summary?: AppliedBindingSummary | null;
+  applied_at?: string | null;
+}
+
+export interface ProviderModelSpec {
+  id: string;
+  name?: string;
+  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | null;
+}
+
+export interface AppliedBindingSummary {
+  name: string;
+  base_url: string;
+  key_fingerprint: string;
+  format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  models: Array<string>;
+  model_names?: Record<string, string>;
+  model_reasoning?: Record<string, "off" | "minimal" | "low" | "medium" | "high">;
 }
 
 export interface ProviderAppCapabilities {
@@ -1466,6 +1488,7 @@ export interface ListProvidersResponse {
   agent_id: string;
   supported: boolean;
   available: boolean;
+  proxy_active?: boolean;
   selected_provider_id: string | null;
   providers: Array<ListProvidersResponseCcSwitchProviderInfo>;
   capabilities?: ProviderAppCapabilities | null;
@@ -1481,6 +1504,9 @@ export const ListProvidersResponseSchema: JsonSchema = {
       "type": "boolean"
     },
     "available": {
+      "type": "boolean"
+    },
+    "proxy_active": {
       "type": "boolean"
     },
     "selected_provider_id": {
@@ -1557,6 +1583,12 @@ export const ListProvidersResponseSchema: JsonSchema = {
             "type": "string"
           }
         },
+        "model_specs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSpec"
+          }
+        },
         "has_key": {
           "type": "boolean"
         },
@@ -1567,6 +1599,50 @@ export const ListProvidersResponseSchema: JsonSchema = {
           "type": "boolean"
         },
         "website": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applied_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "applied_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppliedBindingSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applied_at": {
           "type": [
             "string",
             "null"
@@ -1582,6 +1658,330 @@ export const ListProvidersResponseSchema: JsonSchema = {
         "official",
         "current",
         "website"
+      ]
+    },
+    "ProviderModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "AppliedBindingSummary": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_names": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "model_reasoning": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "base_url",
+        "key_fingerprint",
+        "format",
+        "models"
+      ]
+    },
+    "ProviderAppCapabilities": {
+      "type": "object",
+      "properties": {
+        "supported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ]
+          }
+        },
+        "default_format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "supports_multi_model": {
+          "type": "boolean"
+        },
+        "requires_model": {
+          "type": "boolean"
+        },
+        "cc_switch_compatible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported_formats",
+        "default_format",
+        "supports_multi_model",
+        "requires_model",
+        "cc_switch_compatible"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceListProviderBindingsRequest {
+}
+
+export interface ProviderBindingInfo {
+  agent_id: string;
+  local_provider_id: string;
+  source_provider_id: string;
+  source_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  applied_hash: string;
+  applied_summary: AppliedBindingSummary;
+  applied_at: string;
+  is_current: boolean;
+}
+
+export interface ProviderBindingAgentState {
+  agent_id: string;
+  installed: boolean;
+  current_provider_id: string | null;
+  proxy_active: boolean;
+  capabilities: ProviderAppCapabilities;
+}
+
+export interface ListProviderBindingsResponse {
+  bindings: Array<ProviderBindingInfo>;
+  agents: Array<ProviderBindingAgentState>;
+}
+
+export const ListProviderBindingsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "bindings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderBindingInfo"
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderBindingAgentState"
+      }
+    }
+  },
+  "required": [
+    "bindings",
+    "agents"
+  ],
+  "$defs": {
+    "ProviderBindingInfo": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "local_provider_id": {
+          "type": "string"
+        },
+        "source_provider_id": {
+          "type": "string"
+        },
+        "source_format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "applied_hash": {
+          "type": "string"
+        },
+        "applied_summary": {
+          "$ref": "#/$defs/AppliedBindingSummary"
+        },
+        "applied_at": {
+          "type": "string"
+        },
+        "is_current": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent_id",
+        "local_provider_id",
+        "source_provider_id",
+        "source_format",
+        "applied_hash",
+        "applied_summary",
+        "applied_at",
+        "is_current"
+      ]
+    },
+    "AppliedBindingSummary": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_names": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "model_reasoning": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "base_url",
+        "key_fingerprint",
+        "format",
+        "models"
+      ]
+    },
+    "ProviderBindingAgentState": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "current_provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy_active": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ProviderAppCapabilities"
+        }
+      },
+      "required": [
+        "agent_id",
+        "installed",
+        "current_provider_id",
+        "proxy_active",
+        "capabilities"
       ]
     },
     "ProviderAppCapabilities": {
@@ -1678,6 +2078,11 @@ export interface AgentsServiceSaveProviderRequest {
   model?: string;
   api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
   models?: Array<string>;
+  model_specs?: Array<ProviderModelSpec>;
+  source_provider_id?: string;
+  source_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  applied_hash?: string;
+  applied_summary?: AppliedBindingSummary;
 }
 
 export interface CcSwitchProviderInfo {
@@ -1687,10 +2092,16 @@ export interface CcSwitchProviderInfo {
   api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
   model: string | null;
   models?: Array<string>;
+  model_specs?: Array<ProviderModelSpec>;
   has_key: boolean;
   official: boolean;
   current: boolean;
   website: string | null;
+  source_provider_id?: string | null;
+  source_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  applied_hash?: string | null;
+  applied_summary?: AppliedBindingSummary | null;
+  applied_at?: string | null;
 }
 
 export const CcSwitchProviderInfoSchema: JsonSchema = {
@@ -1736,6 +2147,12 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
         "type": "string"
       }
     },
+    "model_specs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProviderModelSpec"
+      }
+    },
     "has_key": {
       "type": "boolean"
     },
@@ -1746,6 +2163,50 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
       "type": "boolean"
     },
     "website": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_provider_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_format": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "applied_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "applied_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AppliedBindingSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "applied_at": {
       "type": [
         "string",
         "null"
@@ -1761,7 +2222,103 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
     "official",
     "current",
     "website"
-  ]
+  ],
+  "$defs": {
+    "ProviderModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "AppliedBindingSummary": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "key_fingerprint": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model_names": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "model_reasoning": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "base_url",
+        "key_fingerprint",
+        "format",
+        "models"
+      ]
+    }
+  }
 };
 
 export interface AgentsServiceRemoveProviderRequest {
@@ -2291,6 +2848,20 @@ export class AgentsClient {
   }
 
   /**
+   * List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.
+   */
+  public list_provider_bindings(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ListProviderBindingsResponse> {
+    return this.rpc.unary<AgentsServiceListProviderBindingsRequest, ListProviderBindingsResponse>(
+      "aa.v3.Agents",
+      "list_provider_bindings",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ListProviderBindingsResponseSchema },
+    );
+  }
+
+  /**
    * Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
    */
   public switch_provider(
@@ -2323,6 +2894,11 @@ export class AgentsClient {
     model?: string,
     api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai",
     models?: Array<string>,
+    model_specs?: Array<ProviderModelSpec>,
+    source_provider_id?: string,
+    source_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai",
+    applied_hash?: string,
+    applied_summary?: AppliedBindingSummary,
     options?: Omit<CallOptions, "instance">,
   ): Promise<CcSwitchProviderInfo> {
     return this.rpc.unary<AgentsServiceSaveProviderRequest, CcSwitchProviderInfo>(
@@ -2337,6 +2913,11 @@ export class AgentsClient {
         model: model,
         api_format: api_format,
         models: models,
+        model_specs: model_specs,
+        source_provider_id: source_provider_id,
+        source_format: source_format,
+        applied_hash: applied_hash,
+        applied_summary: applied_summary,
       },
       { ...options, instance: this.#instance, responseSchema: CcSwitchProviderInfoSchema },
     );

@@ -54,19 +54,22 @@ import {
   type OrchesPendingToolConfirm,
 } from "@/lib/assistant/timeline-adapter"
 import {
+  buildTokensProfile,
   DEFAULT_DEVICE_CLIENT_ID,
   defaultThinkingForModel,
   disconnectAccountTokens,
   fetchManagedTokensKey,
-  fetchTokensModels,
+  fetchTokensCatalog,
   launchTokensAuthorize,
   loadAccountTokens,
   pickDefaultTokensModel,
   pollTokensDeviceOnce,
   refreshLocalTokensGrant,
   revokeTokensGrant,
+  saveAccountTokensOverrides,
   startTokensDeviceFlow,
   TokensAuthError,
+  type TokensCatalogResult,
   type TokensModelItem,
 } from "@/lib/assistant/tokens"
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
@@ -75,6 +78,14 @@ import { resetMcpSessions } from "@/lib/assistant/mcp-client"
 import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import {
+  buildLegacyByokMigrationPlans,
+  deriveOrchesModelsFromProfiles,
+  EMPTY_TOKENS_OVERRIDES,
+  localAccountProviderToProfile,
+  type ModelProviderProfile,
+  type OrchesSelectableModel,
+} from "@/lib/providers/gateway"
 import {
   buildLocalAccountProvider,
   pushAllLocalProvidersToCloud,
@@ -97,6 +108,7 @@ import {
 import type {
   AssistantKeyEnvelopeView,
   AssistantTokensView,
+  TokensModelOverrides,
 } from "@/lib/types/v3"
 import { titleFromMessage } from "@/lib/workbench/title"
 
@@ -203,8 +215,14 @@ export interface AssistantContextValue {
     newPassword?: string
   ) => Promise<{ wipedConversations: number; wipedDriveFiles: number; wipedProviders: number }>
   disableEncryption: (confirmWipe: boolean) => Promise<void>
-  // Account-level local-first model providers (shared encryption envelope)
+  // Account-level local-first model providers (shared encryption envelope) & unified Model Gateway
   accountProviders: LocalAccountProvider[]
+  modelProfiles: ModelProviderProfile[]
+  tokensProfile: ModelProviderProfile | null
+  tokensCatalog: TokensCatalogResult | null
+  tokensOverrides: TokensModelOverrides
+  saveTokensOverrides: (overrides: TokensModelOverrides) => Promise<void>
+  orchesSelectableModels: OrchesSelectableModel[]
   providersHydrated: boolean
   lockedCloudProvidersCount: number
   providersSyncing: boolean
@@ -380,6 +398,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
   const [tokensSource, setTokensSource] = useState<TokensConnectionSource>(null)
+  const [tokensCatalog, setTokensCatalog] = useState<TokensCatalogResult | null>(null)
+  const [localTokensOverrides, setLocalTokensOverrides] = useState<TokensModelOverrides | null>(null)
   const [tokensModels, setTokensModels] = useState<TokensModelItem[]>([])
   const [tokensLoading, setTokensLoading] = useState(false)
   const [tokensError, setTokensError] = useState<TokensErrorState | null>(null)
@@ -501,10 +521,42 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [preferences.assistantTokensModelConfigs]
   )
 
-  const enabledTokensModels = useMemo<TokensModelItem[]>(
-    () => tokensModels.filter((m) => tokensModelConfigs[m.id]?.enabled !== false),
-    [tokensModelConfigs, tokensModels]
+  const tokensOverrides = useMemo<TokensModelOverrides>(() => {
+    if (tokensSource === "server" && tokensStatus?.model_overrides) {
+      return tokensStatus.model_overrides
+    }
+    return localTokensOverrides ?? EMPTY_TOKENS_OVERRIDES
+  }, [localTokensOverrides, tokensSource, tokensStatus])
+
+  const tokensProfile = useMemo<ModelProviderProfile | null>(() => {
+    if (!tokensStatus?.connected || !tokensSource) return null
+    return buildTokensProfile({
+      status: tokensStatus,
+      source: tokensSource,
+      catalog: tokensCatalog,
+      overrides: tokensOverrides,
+      legacyModelConfigs: tokensModelConfigs,
+    })
+  }, [tokensCatalog, tokensModelConfigs, tokensOverrides, tokensSource, tokensStatus])
+
+  const modelProfiles = useMemo<ModelProviderProfile[]>(() => {
+    const custom = accountProviders.map(localAccountProviderToProfile)
+    return tokensProfile ? [tokensProfile, ...custom] : custom
+  }, [accountProviders, tokensProfile])
+
+  const orchesSelectableModels = useMemo<OrchesSelectableModel[]>(
+    () => deriveOrchesModelsFromProfiles(modelProfiles),
+    [modelProfiles]
   )
+
+  const enabledTokensModels = useMemo<TokensModelItem[]>(() => {
+    const disabledMap = tokensOverrides.models
+    return tokensModels.filter((m) => {
+      const ov = disabledMap[m.id]
+      if (ov?.enabled !== undefined) return ov.enabled
+      return tokensModelConfigs[m.id]?.enabled !== false
+    })
+  }, [tokensModelConfigs, tokensModels, tokensOverrides.models])
 
   const approvalMode: AssistantApprovalMode = preferences.assistantApprovalMode ?? "ask"
 
@@ -617,11 +669,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setTokensStatus(serverStatus)
         setTokensSource("server")
         try {
-          const models = await fetchTokensModels(serverStatus.tokens_url, serverStatus.key)
-          setTokensModels(models)
+          const catalog = await fetchTokensCatalog(serverStatus.tokens_url, serverStatus.key)
+          setTokensCatalog(catalog)
+          setTokensModels(catalog.legacyItems)
           setTokensError(null)
-          await ensureTokensDefaultModel(models, true)
+          await ensureTokensDefaultModel(catalog.legacyItems, true)
         } catch (err) {
+          setTokensCatalog(null)
           setTokensModels([])
           setTokensError({
             message: err instanceof Error ? err.message : String(err),
@@ -638,10 +692,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setTokensStatus(localConnectionToView(activeLocal))
         setTokensSource("local")
         try {
-          const models = await fetchTokensModels(activeLocal.tokensUrl, activeLocal.key)
-          setTokensModels(models)
+          const catalog = await fetchTokensCatalog(activeLocal.tokensUrl, activeLocal.key)
+          setTokensCatalog(catalog)
+          setTokensModels(catalog.legacyItems)
           setTokensError(null)
-          await ensureTokensDefaultModel(models, true)
+          await ensureTokensDefaultModel(catalog.legacyItems, true)
           return
         } catch (err) {
           // If the managed key was rotated on Tokens, try one serialized grant refresh to re-fetch it.
@@ -665,12 +720,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
               activeLocal = { ...activeLocal, key: freshKey }
               await vault.saveLocalTokensConnection(effectiveAccountId, activeLocal)
               setTokensStatus(localConnectionToView(activeLocal))
-              const models = await fetchTokensModels(activeLocal.tokensUrl, freshKey)
-              setTokensModels(models)
+              const catalog = await fetchTokensCatalog(activeLocal.tokensUrl, freshKey)
+              setTokensCatalog(catalog)
+              setTokensModels(catalog.legacyItems)
               setTokensError(null)
-              await ensureTokensDefaultModel(models, true)
+              await ensureTokensDefaultModel(catalog.legacyItems, true)
               return
             } catch (refreshErr) {
+              setTokensCatalog(null)
               setTokensModels([])
               setTokensError({
                 message: refreshErr instanceof Error ? refreshErr.message : String(refreshErr),
@@ -679,6 +736,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
               return
             }
           }
+          setTokensCatalog(null)
           setTokensModels([])
           setTokensError({
             message: err instanceof Error ? err.message : String(err),
@@ -692,11 +750,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (serverStatus) {
         setTokensStatus(serverStatus)
         setTokensSource(null)
+        setTokensCatalog(null)
         setTokensModels([])
         setTokensError(null)
       } else {
         setTokensStatus(null)
         setTokensSource(null)
+        setTokensCatalog(null)
         setTokensModels([])
         setTokensError(
           serverError && !desktopMode
@@ -848,11 +908,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           setTokensDeviceFlow(null)
 
           try {
-            const models = await fetchTokensModels(savedConn.tokensUrl, savedConn.key)
-            setTokensModels(models)
+            const catalog = await fetchTokensCatalog(savedConn.tokensUrl, savedConn.key)
+            setTokensCatalog(catalog)
+            setTokensModels(catalog.legacyItems)
             setTokensError(null)
-            await ensureTokensDefaultModel(models, true)
+            await ensureTokensDefaultModel(catalog.legacyItems, true)
           } catch (err) {
+            setTokensCatalog(null)
             setTokensModels([])
             setTokensError({
               message: err instanceof Error ? err.message : String(err),
@@ -1018,7 +1080,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     orchesEnabledRef.current = orchesEnabled
   }, [activeAccount, getFreshAccessToken, makeVfs, orchesEnabled, refreshTokens, syncNow, syncProvidersNow])
 
-  // Hydrate shared account encryption, local-first model providers, and shared SSE stream
+  // Hydrate shared account encryption, local-first model providers, Tokens Anywhere, and shared SSE stream
   // (always active regardless of whether experimental Orches Assistant is opted in).
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
@@ -1038,6 +1100,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         encryptionEnabledRef.current = false
         setDekBytes(null)
         dekRef.current = null
+        setTokensStatus(null)
+        setTokensSource(null)
+        setTokensCatalog(null)
+        setLocalTokensOverrides(null)
+        setTokensModels([])
+        setTokensError(null)
+        setTokensDeviceFlow(null)
       })
       return () => {
         abort.abort()
@@ -1049,12 +1118,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     })
 
     ;(async () => {
-      const [localProvs, cachedDek] = await Promise.all([
+      const [localProvs, cachedDek, savedLocalOverrides] = await Promise.all([
         vault.listAccountProviders(effectiveAccountId, false),
         acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
+        vault.getLocalTokensOverrides(effectiveAccountId).catch(() => null),
       ])
       if (abort.signal.aborted) return
       setAccountProviders(localProvs)
+      setLocalTokensOverrides(savedLocalOverrides)
       setProvidersHydrated(true)
 
       if (!acct) {
@@ -1066,6 +1137,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         dekRef.current = null
         setLockedCloudProvidersCount(0)
         setProvidersSyncError(null)
+        await refreshTokensRef.current()
         return
       }
 
@@ -1098,7 +1170,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
 
       if (abort.signal.aborted) return
-      await syncProvidersNowRef.current()
+      await Promise.allSettled([syncProvidersNowRef.current(), refreshTokensRef.current()])
       if (orchesEnabledRef.current && !abort.signal.aborted) {
         void syncNowRef.current()
       }
@@ -1106,7 +1178,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      // Live SSE stream from server-v3 Redis Pub/Sub (shared for encryption, providers, and Orches).
+      // Live SSE stream from server-v3 Redis Pub/Sub (shared for encryption, providers, Tokens, and Orches).
       const HEALTHY_SSE_RESET_MS = 10_000
       let sseAttempt = 0
       while (!abort.signal.aborted) {
@@ -1140,7 +1212,6 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                   if (orchesEnabledRef.current) await syncNowRef.current()
                 })().catch(() => undefined)
               } else if (msg.event === "assistant_tokens") {
-                if (!orchesEnabledRef.current) return
                 void refreshTokensRef.current()
               }
             },
@@ -1175,7 +1246,54 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [effectiveAccountId, activeAccountId, activeServerUrl])
 
-  // Hydrate Orches Assistant conversations, VFS & Tokens Anywhere only when opted in.
+  // One-shot silent migration of legacy Orches `assistantByokModels` into unified Model Gateway Profiles.
+  const byokMigratedForRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!effectiveAccountId || !providersHydrated) return
+    const legacyList = preferences.assistantByokModels ?? []
+    if (legacyList.length === 0) return
+    if (byokMigratedForRef.current === effectiveAccountId) return
+    byokMigratedForRef.current = effectiveAccountId
+
+    let cancelled = false
+    void (async () => {
+      const existingProfiles = accountProvidersRef.current.map(localAccountProviderToProfile)
+      const plans = buildLegacyByokMigrationPlans(legacyList, existingProfiles)
+      const legacyIdToProfileId = new Map<string, string>()
+
+      for (const plan of plans) {
+        if (cancelled) return
+        const created = await saveAccountProvider({
+          name: plan.name,
+          apiKey: plan.defaultApiKey,
+          modelMode: "manual",
+          endpoints: plan.endpoints,
+          modelEntries: plan.models,
+        })
+        if (created) {
+          for (const oldId of plan.legacyIds) {
+            legacyIdToProfileId.set(oldId, created.id)
+          }
+        }
+      }
+      if (cancelled) return
+      const cur = assistantModelRef.current
+      let nextModel: AssistantModelPref | undefined
+      if (cur?.source === "byok" && cur.byokId && legacyIdToProfileId.has(cur.byokId)) {
+        nextModel = { ...cur, byokId: legacyIdToProfileId.get(cur.byokId) }
+      }
+      await updatePreferences({
+        assistantByokModels: [],
+        ...(nextModel ? { assistantModel: nextModel } : {}),
+      }).catch(() => undefined)
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [effectiveAccountId, preferences.assistantByokModels, providersHydrated, saveAccountProvider, updatePreferences])
+
+  // Hydrate Orches Assistant conversations & VFS only when opted in.
   useEffect(() => {
     const abort = new AbortController()
     const acct = activeAccountRef.current
@@ -1188,11 +1306,6 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         setActiveConversationId(null)
         setRunsById({})
         setDraftError(null)
-        setTokensStatus(null)
-        setTokensSource(null)
-        setTokensModels([])
-        setTokensError(null)
-        setTokensDeviceFlow(null)
         setVfsFiles([])
       })
       return () => {
@@ -1230,13 +1343,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       const vfs = makeVfsRef.current()
       if (vfs) setVfsFiles(await vfs.listFiles())
 
-      if (!acct) {
-        await refreshTokensRef.current()
-        return
-      }
-
+      if (!acct) return
       if (abort.signal.aborted) return
-      await Promise.allSettled([refreshTokensRef.current(), syncNowRef.current()])
+      await syncNowRef.current().catch(() => undefined)
     })()
 
     return () => {
@@ -1512,11 +1621,21 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
 
       const modelPref = preferences.assistantModel
+      const liveProfileMatch =
+        modelPref?.source === "byok"
+          ? (orchesSelectableModels.find(
+              (m) =>
+                (modelPref.byokId && m.profileId === modelPref.byokId && m.id === modelPref.model) ||
+                (m.baseUrl === modelPref.baseUrl.replace(/\/+$/, "") && m.id === modelPref.model)
+            ) ?? null)
+          : null
+      const effectiveFormat = liveProfileMatch?.format ?? modelPref?.format
+      const effectiveBaseUrl = liveProfileMatch?.baseUrl ?? modelPref?.baseUrl
       const apiKey =
         modelPref?.source === "tokens"
           ? (tokensStatus?.key ?? "")
-          : (modelPref?.apiKey ?? "")
-      if (!modelPref || !apiKey) {
+          : (liveProfileMatch?.apiKey || modelPref?.apiKey || "")
+      if (!modelPref || !effectiveFormat || !effectiveBaseUrl || !apiKey) {
         const msg = t("assistant.noModelTitle")
         return { outcome: "error", conversationId: options?.conversationId ?? null, error: msg, restoredInput: trimmed }
       }
@@ -1620,11 +1739,11 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
 
       const choice: AssistantModelChoice = {
-        format: modelPref.format,
-        baseUrl: modelPref.baseUrl,
+        format: effectiveFormat,
+        baseUrl: effectiveBaseUrl,
         model: modelPref.model,
         apiKey,
-        name: modelPref.modelName,
+        name: liveProfileMatch?.name ?? modelPref.modelName,
         thinking: modelPref.thinking,
         webSearch: modelPref.webSearch,
       }
@@ -1916,6 +2035,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       ensureBuiltInCloudMcp,
       makeVfs,
       maybeGenerateAutoTitle,
+      orchesSelectableModels,
       preferences,
       preferences.assistantExperimental.jsExecution,
       preferences.assistantLocalMcpEnabled,
@@ -2232,6 +2352,30 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     updatePreferences,
   ])
 
+  const saveTokensOverrides = useCallback(
+    async (nextOverrides: TokensModelOverrides) => {
+      if (!effectiveAccountId) return
+      const payload: TokensModelOverrides = {
+        models: nextOverrides.models,
+        disabled_formats: nextOverrides.disabled_formats,
+        manual_models: nextOverrides.manual_models,
+        updated_at: Date.now(),
+      }
+      if (tokensSource === "server" && activeAccount) {
+        const token = await getFreshAccessToken()
+        const updated = await saveAccountTokensOverrides(activeAccount.serverUrl, token, payload)
+        setTokensStatus(updated)
+      } else {
+        await vault.saveLocalTokensOverrides(effectiveAccountId, payload)
+        setLocalTokensOverrides(payload)
+      }
+      if (Object.keys(tokensModelConfigsRef.current).length > 0) {
+        await updatePreferences({ assistantTokensModelConfigs: {} }).catch(() => undefined)
+      }
+    },
+    [activeAccount, effectiveAccountId, getFreshAccessToken, tokensSource, updatePreferences]
+  )
+
   const setActiveModel = useCallback(
     async (pref: AssistantModelPref | null) => {
       await updatePreferences({ assistantModel: pref })
@@ -2482,6 +2626,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       resetEncryption,
       disableEncryption,
       accountProviders,
+      modelProfiles,
+      tokensProfile,
+      tokensCatalog,
+      tokensOverrides,
+      saveTokensOverrides,
+      orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
       providersSyncing,
@@ -2557,6 +2707,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       resetEncryption,
       disableEncryption,
       accountProviders,
+      modelProfiles,
+      tokensProfile,
+      tokensCatalog,
+      tokensOverrides,
+      saveTokensOverrides,
+      orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
       providersSyncing,

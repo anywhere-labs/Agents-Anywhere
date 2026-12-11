@@ -451,10 +451,10 @@ test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access,
   const onlineAgain = await call<LocalAdminStatus>("online", {});
   assert.equal(onlineAgain.mode, "encrypted");
 
-  await assert.rejects(
-    () => call("set_mcp", { allow: true }),
-    (err: unknown) => reasonOf(err) === "mcp_requires_normal_mode",
-  );
+  // Encrypted mode allows enabling loopback Local MCP (Cloud MCP remains blocked by DeviceGate).
+  const encMcpOn = await call<{ allow_mcp: boolean; mcp_url: string | null }>("set_mcp", { allow: true });
+  assert.equal(encMcpOn.allow_mcp, true);
+  assert.ok(encMcpOn.mcp_url?.startsWith("http://127.0.0.1:"));
   assert.equal((await call<{ allow_mcp: boolean }>("set_mcp", { allow: false })).allow_mcp, false);
 
   const switched = await call<LocalAdminStatus>("switch_mode", { mode: "normal" });

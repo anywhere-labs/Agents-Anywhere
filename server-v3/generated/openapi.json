@@ -2263,6 +2263,16 @@
             ],
             "title": "Key"
           },
+          "model_overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokensModelOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prefix": {
             "anyOf": [
               {
@@ -4492,6 +4502,172 @@
         "title": "PreviewSummaryView",
         "type": "object"
       },
+      "ProfileEndpointInput": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "base_url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Base Url",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "base_url"
+        ],
+        "title": "ProfileEndpointInput",
+        "type": "object"
+      },
+      "ProfileEndpointView": {
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "has_key": {
+            "default": false,
+            "title": "Has Key",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "format",
+          "base_url"
+        ],
+        "title": "ProfileEndpointView",
+        "type": "object"
+      },
+      "ProfileModelEntryModel": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "formats": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "anthropic-messages",
+                    "openai-completions",
+                    "openai-responses",
+                    "google-generative-ai"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formats"
+          },
+          "id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProfileModelEntryModel",
+        "type": "object"
+      },
       "PublicAnnouncementResponse": {
         "properties": {
           "announcement": {
@@ -4951,6 +5127,21 @@
             "title": "Encrypted",
             "type": "boolean"
           },
+          "endpoints": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileEndpointInput"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoints"
+          },
           "hash": {
             "maxLength": 64,
             "minLength": 1,
@@ -4981,13 +5172,43 @@
             ],
             "title": "Model"
           },
+          "model_entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileModelEntryModel"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Entries"
+          },
+          "model_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Mode"
+          },
           "models": {
             "anyOf": [
               {
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 200,
+                "maxItems": 300,
                 "type": "array"
               },
               {
@@ -4995,6 +5216,18 @@
               }
             ],
             "title": "Models"
+          },
+          "models_fetched_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Fetched At"
           },
           "name": {
             "anyOf": [
@@ -5019,6 +5252,19 @@
               }
             ],
             "title": "Nonce"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "maximum": 2.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
           },
           "updated_at": {
             "minimum": 0.0,
@@ -5373,6 +5619,102 @@
           "expires_at"
         ],
         "title": "RouterTokenEntry",
+        "type": "object"
+      },
+      "TokensModelOverrideEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning"
+          }
+        },
+        "title": "TokensModelOverrideEntry",
+        "type": "object"
+      },
+      "TokensModelOverrides": {
+        "additionalProperties": false,
+        "properties": {
+          "disabled_formats": {
+            "items": {
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Disabled Formats",
+            "type": "array"
+          },
+          "manual_models": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileModelEntryModel"
+            },
+            "maxItems": 200,
+            "title": "Manual Models",
+            "type": "array"
+          },
+          "models": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TokensModelOverrideEntry"
+            },
+            "title": "Models",
+            "type": "object"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "title": "TokensModelOverrides",
         "type": "object"
       },
       "UpdateAdminPreviewPolicyRequest": {
@@ -5765,6 +6107,20 @@
             "title": "Encrypted",
             "type": "boolean"
           },
+          "endpoints": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileEndpointView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoints"
+          },
           "has_key": {
             "default": false,
             "title": "Has Key",
@@ -5800,6 +6156,35 @@
             ],
             "title": "Model"
           },
+          "model_entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileModelEntryModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Entries"
+          },
+          "model_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Mode"
+          },
           "models": {
             "anyOf": [
               {
@@ -5813,6 +6198,17 @@
               }
             ],
             "title": "Models"
+          },
+          "models_fetched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Fetched At"
           },
           "name": {
             "anyOf": [
@@ -5835,6 +6231,11 @@
               }
             ],
             "title": "Nonce"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
           },
           "updated_at": {
             "title": "Updated At",
@@ -8708,6 +9109,65 @@
           }
         },
         "summary": "Put Assistant Tokens",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/tokens/overrides": {
+      "put": {
+        "operationId": "put_assistant_tokens_overrides_assistant_tokens_overrides_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokensModelOverrides"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTokensView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Assistant Tokens Overrides",
         "tags": [
           "assistant"
         ]

@@ -14,8 +14,11 @@ import { clientTrustTier, forgetSecret, openSecret, sealSecret } from "@/lib/pla
 import type {
   AuthMode,
   ClientDeviceTrustRecord,
+  ProfileModelEntry,
+  ProfileModelMode,
   ProviderApiFormat,
   SessionListPayload,
+  TokensModelOverrides,
   UserView,
 } from "@/lib/types/v3"
 
@@ -78,6 +81,14 @@ export interface LocalAssistantConversation {
   settings: Record<string, unknown> | null
 }
 
+export interface LocalAccountProviderEndpoint {
+  format: ProviderApiFormat
+  baseUrl: string
+  /** Optional dedicated API key for this protocol (empty/undefined shares top-level `apiKey`). */
+  apiKey?: string
+  enabled: boolean
+}
+
 export interface LocalAccountProvider {
   key: string
   accountId: string
@@ -88,6 +99,12 @@ export interface LocalAccountProvider {
   apiKey: string
   model?: string
   models: string[]
+  /** Schema v2 Model Gateway fields (optional on legacy v1 rows). */
+  schemaVersion?: number
+  modelMode?: ProfileModelMode
+  endpoints?: LocalAccountProviderEndpoint[]
+  modelEntries?: ProfileModelEntry[]
+  modelsFetchedAt?: number
   updatedAt: number
   deleted?: boolean
   hash: string
@@ -395,6 +412,42 @@ const mcpServerTokenSecret = (serverId: string) => `preferences.mcp.${serverId}.
 const localTokensKeySecret = (accountId: string) => `assistant.${accountId}.tokens.key`
 const localTokensRefreshSecret = (accountId: string) => `assistant.${accountId}.tokens.refresh`
 const accountProviderKeySecret = (accountId: string, id: string) => `account_provider.${accountId}.${id}.api_key`
+const accountProviderEndpointKeySecret = (accountId: string, id: string, format: ProviderApiFormat) =>
+  `account_provider.${accountId}.${id}.ep.${format}.api_key`
+const ALL_PROVIDER_KEY_FORMATS: readonly ProviderApiFormat[] = [
+  "anthropic-messages",
+  "openai-responses",
+  "openai-completions",
+  "google-generative-ai",
+]
+
+async function openAccountProviderSecrets(row: LocalAccountProvider): Promise<LocalAccountProvider> {
+  if (row.deleted) return { ...row, apiKey: "", ...(row.endpoints ? { endpoints: [] } : {}) }
+  const apiKey = row.apiKey
+    ? ((await openSecret(accountProviderKeySecret(row.accountId, row.id), row.apiKey).catch(() => "")) ?? "")
+    : ""
+  if (!row.endpoints || row.endpoints.length === 0) {
+    return { ...row, apiKey }
+  }
+  const endpoints = await Promise.all(
+    row.endpoints.map(async (ep) => {
+      if (!ep.apiKey) return { ...ep, apiKey: undefined }
+      const opened =
+        (await openSecret(accountProviderEndpointKeySecret(row.accountId, row.id, ep.format), ep.apiKey).catch(
+          () => ""
+        )) ?? ""
+      return { ...ep, ...(opened ? { apiKey: opened } : { apiKey: undefined }) }
+    })
+  )
+  return { ...row, apiKey, endpoints }
+}
+
+async function forgetAccountProviderSecrets(accountId: string, id: string): Promise<void> {
+  await Promise.all([
+    forgetSecret(accountProviderKeySecret(accountId, id)),
+    ...ALL_PROVIDER_KEY_FORMATS.map((fmt) => forgetSecret(accountProviderEndpointKeySecret(accountId, id, fmt))),
+  ])
+}
 
 async function storeClientIdentity(record: ClientIdentityRecord): Promise<void> {
   const privateKey = (await sealSecret(CLIENT_KEY_SECRET, record.privateKey)) ?? record.privateKey
@@ -639,24 +692,14 @@ export const vault = {
   async listAccountProviders(accountId: string, includeDeleted = false): Promise<LocalAccountProvider[]> {
     const all = await backend.listAll<LocalAccountProvider>("account_providers")
     const filtered = all.filter((p) => p.accountId === accountId && (includeDeleted || !p.deleted))
-    const opened = await Promise.all(
-      filtered.map(async (row) => {
-        if (row.deleted || !row.apiKey) return { ...row, apiKey: "" }
-        const apiKey =
-          (await openSecret(accountProviderKeySecret(row.accountId, row.id), row.apiKey).catch(() => "")) ?? ""
-        return { ...row, apiKey }
-      })
-    )
+    const opened = await Promise.all(filtered.map((row) => openAccountProviderSecrets(row)))
     return opened.sort((a, b) => b.updatedAt - a.updatedAt)
   },
 
   async getAccountProvider(accountId: string, id: string): Promise<LocalAccountProvider | null> {
     const row = await backend.get<LocalAccountProvider>("account_providers", `${accountId}::${id}`)
     if (!row) return null
-    if (row.deleted || !row.apiKey) return { ...row, apiKey: "" }
-    const apiKey =
-      (await openSecret(accountProviderKeySecret(row.accountId, row.id), row.apiKey).catch(() => "")) ?? ""
-    return { ...row, apiKey }
+    return openAccountProviderSecrets(row)
   },
 
   async saveAccountProvider(provider: LocalAccountProvider): Promise<void> {
@@ -667,16 +710,46 @@ export const vault = {
     } else {
       await forgetSecret(secretKey)
     }
+
+    let storedEndpoints: LocalAccountProviderEndpoint[] | undefined
+    if (provider.deleted) {
+      await Promise.all(
+        ALL_PROVIDER_KEY_FORMATS.map((fmt) =>
+          forgetSecret(accountProviderEndpointKeySecret(provider.accountId, provider.id, fmt))
+        )
+      )
+      storedEndpoints = undefined
+    } else if (provider.endpoints) {
+      const formatsWithKey = new Set<ProviderApiFormat>()
+      storedEndpoints = await Promise.all(
+        provider.endpoints.map(async (ep) => {
+          if (ep.apiKey && ep.apiKey.trim()) {
+            formatsWithKey.add(ep.format)
+            const epSecretKey = accountProviderEndpointKeySecret(provider.accountId, provider.id, ep.format)
+            const sealed = (await sealSecret(epSecretKey, ep.apiKey.trim())) ?? ep.apiKey.trim()
+            return { ...ep, apiKey: sealed }
+          }
+          return { ...ep, apiKey: undefined }
+        })
+      )
+      await Promise.all(
+        ALL_PROVIDER_KEY_FORMATS.filter((fmt) => !formatsWithKey.has(fmt)).map((fmt) =>
+          forgetSecret(accountProviderEndpointKeySecret(provider.accountId, provider.id, fmt))
+        )
+      )
+    }
+
     await backend.put("account_providers", `${provider.accountId}::${provider.id}`, {
       ...provider,
       key: `${provider.accountId}::${provider.id}`,
       apiKey: storedApiKey,
+      ...(storedEndpoints !== undefined ? { endpoints: storedEndpoints } : {}),
     })
   },
 
   async deleteAccountProviderRecord(accountId: string, id: string): Promise<void> {
     await backend.del("account_providers", `${accountId}::${id}`)
-    await forgetSecret(accountProviderKeySecret(accountId, id))
+    await forgetAccountProviderSecrets(accountId, id)
   },
 
   async clearEncryptedAccountProviders(accountId: string): Promise<void> {
@@ -786,6 +859,18 @@ export const vault = {
     ])
   },
 
+  async getLocalTokensOverrides(accountId: string): Promise<TokensModelOverrides | null> {
+    return backend.get<TokensModelOverrides>("meta", `local_tokens_overrides::${accountId}`)
+  },
+
+  async saveLocalTokensOverrides(accountId: string, overrides: TokensModelOverrides): Promise<void> {
+    await backend.put("meta", `local_tokens_overrides::${accountId}`, overrides)
+  },
+
+  async clearLocalTokensOverrides(accountId: string): Promise<void> {
+    await backend.del("meta", `local_tokens_overrides::${accountId}`)
+  },
+
   // ── Preferences ──
 
   async getPreferences(): Promise<UserPreferences> {
@@ -891,7 +976,7 @@ export const vault = {
     await Promise.all([
       ...(saved?.assistantByokModels ?? []).map((m) => forgetSecret(byokModelApiKeySecret(m.id))),
       ...(saved?.assistantMcpServers ?? []).map((s) => forgetSecret(mcpServerTokenSecret(s.id))),
-      ...savedProviders.map((p) => forgetSecret(accountProviderKeySecret(p.accountId, p.id))),
+      ...savedProviders.map((p) => forgetAccountProviderSecrets(p.accountId, p.id)),
       forgetSecret(localTokensKeySecret("local::offline")),
       forgetSecret(localTokensRefreshSecret("local::offline")),
     ])

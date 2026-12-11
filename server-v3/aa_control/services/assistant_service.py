@@ -40,12 +40,15 @@ from aa_control.core.models import (
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
     ListUserProvidersResponse,
+    ProfileEndpointView,
+    ProfileModelEntryModel,
     PutAssistantConversationRequest,
     PutAssistantKeyEnvelopeRequest,
     PutAssistantTokensRequest,
     PutUserProviderRequest,
     ResetAssistantEncryptionRequest,
     ResetAssistantEncryptionResponse,
+    TokensModelOverrides,
     UserProviderRecordView,
 )
 from aa_control.core.utc import unix_ms_to_iso
@@ -560,6 +563,15 @@ class AssistantService:
             raise ValidationError("tokens_url is not in the server's configured Tokens Anywhere sites")
         return cleaned
 
+    def _parse_tokens_overrides(self, raw: str | None) -> TokensModelOverrides | None:
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+            return TokensModelOverrides.model_validate(data)
+        except Exception:
+            return None
+
     def _tokens_view(
         self,
         row: AssistantTokensConnectionRow | None,
@@ -588,6 +600,7 @@ class AssistantService:
             tokens_url=row.tokens_url or self._cfg.tokens.base_url,
             client_id=self._cfg.tokens.client_id,
             available_sites=available_sites,
+            model_overrides=self._parse_tokens_overrides(row.model_overrides_json),
         )
 
     async def get_tokens(self, user_id: str) -> AssistantTokensView:
@@ -681,6 +694,82 @@ class AssistantService:
             return self._tokens_view(replaced, key=key, kept=False)
 
         return self._tokens_view(row, key=existing_key, kept=True)
+
+    async def put_tokens_overrides(
+        self,
+        *,
+        user_id: str,
+        req: TokensModelOverrides,
+    ) -> AssistantTokensView:
+        if len(req.models) > 500:
+            raise ValidationError("too many model overrides (max 500)", code="provider_invalid")
+        cleaned_models: dict[str, dict[str, Any]] = {}
+        for mid, entry in req.models.items():
+            clean_id = mid.strip()[:256]
+            if not clean_id:
+                continue
+            item: dict[str, Any] = {}
+            if entry.enabled is not None:
+                item["enabled"] = bool(entry.enabled)
+            if entry.name is not None and entry.name.strip():
+                item["name"] = entry.name.strip()[:120]
+            if entry.reasoning is not None:
+                item["reasoning"] = entry.reasoning
+            if item:
+                cleaned_models[clean_id] = item
+
+        seen_formats: list[str] = []
+        for fmt in req.disabled_formats:
+            if fmt not in seen_formats:
+                seen_formats.append(fmt)
+
+        cleaned_manual: list[dict[str, Any]] = []
+        seen_manual: set[str] = set()
+        for entry in req.manual_models:
+            clean_id = entry.id.strip()[:256]
+            if not clean_id or clean_id in seen_manual:
+                continue
+            seen_manual.add(clean_id)
+            m_dict: dict[str, Any] = {
+                "id": clean_id,
+                "enabled": bool(entry.enabled),
+                "source": "manual",
+            }
+            if entry.name and entry.name.strip():
+                m_dict["name"] = entry.name.strip()[:120]
+            if entry.formats:
+                m_dict["formats"] = list(dict.fromkeys(entry.formats))
+            if entry.reasoning is not None:
+                m_dict["reasoning"] = entry.reasoning
+            cleaned_manual.append(m_dict)
+
+        payload_dict = {
+            "models": cleaned_models,
+            "disabled_formats": seen_formats,
+            "manual_models": cleaned_manual,
+            "updated_at": req.updated_at if req.updated_at is not None else int(time.time() * 1000),
+        }
+        updated = await self._repo.update_assistant_tokens_overrides(
+            user_id=user_id,
+            model_overrides_json=serialize_json_compact(payload_dict),
+        )
+        if updated is None:
+            raise NotFoundError("Tokens Anywhere is not connected for this account")
+
+        key: str | None = None
+        try:
+            key = decrypt_tokens_secret(self._tokens_secret(), updated.key_enc)
+        except TokensDecryptError:
+            key = None
+
+        await self._redis.publish_assistant_event(
+            user_id,
+            AssistantStreamEvent(
+                event="assistant_tokens",
+                payload={"connected": True, "overrides_updated": True},
+            ),
+        )
+        return self._tokens_view(updated, key=key)
 
     async def delete_tokens(
         self,
@@ -791,6 +880,7 @@ class AssistantService:
         if row.deleted:
             return UserProviderRecordView(
                 id=row.provider_id,
+                schema_version=row.schema_version,
                 encrypted=False,
                 deleted=True,
                 updated_at=row.updated_at,
@@ -801,6 +891,7 @@ class AssistantService:
         if row.encrypted:
             return UserProviderRecordView(
                 id=row.provider_id,
+                schema_version=row.schema_version,
                 encrypted=True,
                 deleted=False,
                 updated_at=row.updated_at,
@@ -812,15 +903,74 @@ class AssistantService:
                 nonce=row.nonce,
                 ciphertext=row.ciphertext,
             )
+        secret = self._tokens_secret()
         raw_api_key: str | None = None
         if row.api_key_enc:
             try:
-                raw_api_key = decrypt_tokens_secret(self._tokens_secret(), row.api_key_enc)
+                raw_api_key = decrypt_tokens_secret(secret, row.api_key_enc)
             except TokensDecryptError:
                 raw_api_key = None
+
+        endpoints: list[ProfileEndpointView] | None = None
+        if row.endpoints_json:
+            try:
+                raw_eps = json.loads(row.endpoints_json)
+            except Exception:
+                raw_eps = []
+            parsed_eps: list[ProfileEndpointView] = []
+            for ep in raw_eps if isinstance(raw_eps, list) else []:
+                if not isinstance(ep, dict):
+                    continue
+                fmt = ep.get("format")
+                burl = ep.get("base_url")
+                if not fmt or not burl:
+                    continue
+                ep_key: str | None = None
+                ep_enc = ep.get("api_key_enc")
+                if isinstance(ep_enc, str) and ep_enc:
+                    try:
+                        ep_key = decrypt_tokens_secret(secret, ep_enc)
+                    except TokensDecryptError:
+                        ep_key = None
+                parsed_eps.append(
+                    ProfileEndpointView(
+                        format=fmt,
+                        base_url=str(burl),
+                        api_key=ep_key,
+                        has_key=bool(ep_key or raw_api_key),
+                    )
+                )
+            endpoints = parsed_eps
+        elif row.base_url and row.api_format:
+            endpoints = [
+                ProfileEndpointView(
+                    format=row.api_format,  # type: ignore[arg-type]
+                    base_url=row.base_url,
+                    api_key=None,
+                    has_key=bool(raw_api_key),
+                )
+            ]
+
         models = json.loads(row.models_json) if row.models_json else []
+        model_entries: list[ProfileModelEntryModel] | None = None
+        if row.models_meta_json:
+            try:
+                raw_meta = json.loads(row.models_meta_json)
+                if isinstance(raw_meta, list):
+                    model_entries = [ProfileModelEntryModel.model_validate(item) for item in raw_meta]
+            except Exception:
+                model_entries = None
+        if model_entries is None:
+            model_entries = [
+                ProfileModelEntryModel(id=str(m), enabled=True, source="manual")
+                for m in models
+                if isinstance(m, str) and m.strip()
+            ]
+
+        has_any_key = bool(raw_api_key) or any(e.has_key for e in (endpoints or []))
         return UserProviderRecordView(
             id=row.provider_id,
+            schema_version=row.schema_version,
             encrypted=False,
             deleted=False,
             updated_at=row.updated_at,
@@ -830,9 +980,13 @@ class AssistantService:
             base_url=row.base_url,
             api_format=row.api_format,  # type: ignore[arg-type]
             api_key=raw_api_key,
-            has_key=bool(raw_api_key),
+            has_key=has_any_key,
             model=row.model,
             models=models,
+            model_mode=row.model_mode or "manual",  # type: ignore[arg-type]
+            endpoints=endpoints,
+            model_entries=model_entries,
+            models_fetched_at=row.models_fetched_at,
         )
 
     async def list_providers(self, user_id: str) -> ListUserProvidersResponse:
@@ -852,12 +1006,17 @@ class AssistantService:
         pid = validate_provider_id(provider_id)
         envelope = await self._repo.get_assistant_key_envelope(user_id)
 
+        schema_version = req.schema_version or (2 if (req.endpoints is not None or req.model_entries is not None) else 1)
         name: str | None = None
         base_url: str | None = None
         api_format: str | None = None
         api_key_enc: str | None = None
         model: str | None = None
         models_json: str | None = None
+        model_mode: str | None = None
+        endpoints_json: str | None = None
+        models_meta_json: str | None = None
+        models_fetched_at: int | None = None
         key_version: int | None = None
         dek_epoch: int | None = None
         nonce: str | None = None
@@ -871,7 +1030,18 @@ class AssistantService:
                 )
             if any(
                 val is not None
-                for val in (req.name, req.base_url, req.api_format, req.api_key, req.model, req.models)
+                for val in (
+                    req.name,
+                    req.base_url,
+                    req.api_format,
+                    req.api_key,
+                    req.model,
+                    req.models,
+                    req.model_mode,
+                    req.endpoints,
+                    req.model_entries,
+                    req.models_fetched_at,
+                )
             ):
                 raise ValidationError(
                     "encrypted providers must not include plaintext fields",
@@ -909,36 +1079,108 @@ class AssistantService:
             if any(val is not None for val in (req.key_version, req.dek_epoch, req.nonce, req.ciphertext)):
                 raise ValidationError("plaintext providers must not include encryption fields")
             cleaned_name = (req.name or "").strip()
-            cleaned_url = (req.base_url or "").strip()
             if not cleaned_name:
                 raise ValidationError("provider name is required", code="provider_invalid")
-            if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
-                raise ValidationError("provider base_url must start with http:// or https://", code="provider_invalid")
-            if req.api_format is None:
-                raise ValidationError("provider api_format is required", code="provider_invalid")
             name = cleaned_name[:120]
-            base_url = cleaned_url[:2048]
-            api_format = req.api_format
+            secret = self._tokens_secret()
             raw_key = (req.api_key or "").strip()
             if raw_key:
-                api_key_enc = encrypt_tokens_secret(self._tokens_secret(), raw_key)
-            cleaned_model = (req.model or "").strip()
-            model = cleaned_model[:256] if cleaned_model else None
-            deduped_models: list[str] = []
-            seen: set[str] = set()
-            if model:
-                seen.add(model)
-                deduped_models.append(model)
-            for item in req.models or []:
-                trimmed = item.strip()[:256]
-                if trimmed and trimmed not in seen:
-                    seen.add(trimmed)
-                    deduped_models.append(trimmed)
-            models_json = serialize_json_compact(deduped_models)
+                api_key_enc = encrypt_tokens_secret(secret, raw_key)
+
+            if req.endpoints is not None:
+                if len(req.endpoints) == 0:
+                    raise ValidationError("at least one endpoint is required", code="provider_invalid")
+                seen_formats: set[str] = set()
+                stored_eps: list[dict[str, Any]] = []
+                for ep in req.endpoints:
+                    if ep.format in seen_formats:
+                        raise ValidationError(
+                            f"duplicate endpoint format: {ep.format}",
+                            code="provider_invalid",
+                        )
+                    seen_formats.add(ep.format)
+                    ep_url = ep.base_url.strip()
+                    if not (ep_url.startswith("http://") or ep_url.startswith("https://")):
+                        raise ValidationError(
+                            "endpoint base_url must start with http:// or https://",
+                            code="provider_invalid",
+                        )
+                    ep_key_raw = (ep.api_key or "").strip()
+                    ep_key_enc = encrypt_tokens_secret(secret, ep_key_raw) if ep_key_raw else None
+                    stored_eps.append(
+                        {
+                            "format": ep.format,
+                            "base_url": ep_url[:2048],
+                            "api_key_enc": ep_key_enc,
+                        }
+                    )
+                schema_version = 2
+                endpoints_json = serialize_json_compact(stored_eps)
+                # Back-fill legacy v1 columns from the primary endpoint for older clients
+                base_url = str(stored_eps[0]["base_url"])
+                api_format = str(stored_eps[0]["format"])
+            else:
+                cleaned_url = (req.base_url or "").strip()
+                if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
+                    raise ValidationError(
+                        "provider base_url must start with http:// or https://",
+                        code="provider_invalid",
+                    )
+                if req.api_format is None:
+                    raise ValidationError("provider api_format is required", code="provider_invalid")
+                base_url = cleaned_url[:2048]
+                api_format = req.api_format
+
+            model_mode = req.model_mode or "manual"
+            models_fetched_at = req.models_fetched_at
+
+            if req.model_entries is not None:
+                schema_version = 2
+                stored_entries: list[dict[str, Any]] = []
+                seen_entry_ids: set[str] = set()
+                enabled_ids: list[str] = []
+                for entry in req.model_entries:
+                    cid = entry.id.strip()[:256]
+                    if not cid or cid in seen_entry_ids:
+                        continue
+                    seen_entry_ids.add(cid)
+                    item: dict[str, Any] = {
+                        "id": cid,
+                        "enabled": bool(entry.enabled),
+                    }
+                    if entry.name and entry.name.strip():
+                        item["name"] = entry.name.strip()[:120]
+                    if entry.formats:
+                        item["formats"] = list(dict.fromkeys(entry.formats))
+                    if entry.reasoning is not None:
+                        item["reasoning"] = entry.reasoning
+                    if entry.source is not None:
+                        item["source"] = entry.source
+                    stored_entries.append(item)
+                    if entry.enabled:
+                        enabled_ids.append(cid)
+                models_meta_json = serialize_json_compact(stored_entries)
+                models_json = serialize_json_compact(enabled_ids)
+                model = enabled_ids[0] if enabled_ids else None
+            else:
+                cleaned_model = (req.model or "").strip()
+                model = cleaned_model[:256] if cleaned_model else None
+                deduped_models: list[str] = []
+                seen: set[str] = set()
+                if model:
+                    seen.add(model)
+                    deduped_models.append(model)
+                for item_str in req.models or []:
+                    trimmed = item_str.strip()[:256]
+                    if trimmed and trimmed not in seen:
+                        seen.add(trimmed)
+                        deduped_models.append(trimmed)
+                models_json = serialize_json_compact(deduped_models)
 
         saved = await self._repo.upsert_user_provider(
             user_id=user_id,
             provider_id=pid,
+            schema_version=schema_version,
             encrypted=req.encrypted,
             updated_at=req.updated_at,
             content_hash=req.hash.strip(),
@@ -949,6 +1191,10 @@ class AssistantService:
             api_key_enc=api_key_enc,
             model=model,
             models_json=models_json,
+            model_mode=model_mode,
+            endpoints_json=endpoints_json,
+            models_meta_json=models_meta_json,
+            models_fetched_at=models_fetched_at,
             key_version=key_version,
             dek_epoch=dek_epoch,
             nonce=nonce,

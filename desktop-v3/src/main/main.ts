@@ -98,10 +98,12 @@ import {
 import {
   applyOsLoginItem,
   hasSilentLaunchArg,
+  HIDDEN_LAUNCH_ARG,
   readOsLoginItemState,
   shouldShowWindowOnSecondInstance,
   shouldStartSilently,
 } from "./startup-launch.js";
+import { buildQuitDialogContent, QuitFlowController } from "./quit-flow.js";
 import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
@@ -178,6 +180,7 @@ let sideBrowser: SideBrowserManager;
 let updates: DesktopUpdateService | null = null;
 let lastMenuUpdateSignature = "";
 let factoryResetRunning = false;
+let quitFlow: QuitFlowController;
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -496,7 +499,7 @@ function createWindow(): BrowserWindow {
 
   win.on("close", (event) => {
     scheduleBoundsSave(win);
-    if (quitting) return;
+    if (quitting || quitFlow?.isQuitting) return;
     // Keep Connector running in the background (tray); closing only hides the window.
     // On macOS, keep the Dock icon visible so Cmd+Tab & Dock click restore the window naturally.
     event.preventDefault();
@@ -683,7 +686,7 @@ async function handleConflictPrompt(conflict: DesktopConflictInfo): Promise<void
     if (result.response === 0) {
       await supervisor.resolveConflict("replace");
     } else {
-      app.quit();
+      await quitFlow.requestQuit({ confirm: false });
     }
   } finally {
     conflictDialogOpen = false;
@@ -816,7 +819,7 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
         : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
       { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
       { type: "separator" },
-      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => app.quit() },
+      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => void quitFlow.requestQuit({ confirm: true }) },
     ]),
   );
 }
@@ -862,7 +865,11 @@ function createMenu(): void {
               { role: "hideOthers" },
               { role: "unhide" },
               { type: "separator" },
-              { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), accelerator: "Cmd+Q", click: () => app.quit() },
+              {
+                label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`),
+                accelerator: "Cmd+Q",
+                click: () => void quitFlow.requestQuit({ confirm: true }),
+              },
             ],
           } satisfies MenuItemConstructorOptions,
         ]
@@ -871,7 +878,12 @@ function createMenu(): void {
       label: tr("文件", "File"),
       submenu: [
         { label: tr("关闭窗口", "Close Window"), accelerator: "CmdOrCtrl+W", click: () => mainWindow?.close() },
-        ...(isMac ? [] : [{ type: "separator" as const }, { label: tr("退出", "Quit"), click: () => app.quit() }]),
+        ...(isMac
+          ? []
+          : [
+              { type: "separator" as const },
+              { label: tr("退出", "Quit"), click: () => void quitFlow.requestQuit({ confirm: true }) },
+            ]),
       ],
     },
     { role: "editMenu" },
@@ -1378,6 +1390,11 @@ async function recordDesktopInstallation(): Promise<void> {
         appPath: app.getAppPath(),
         packaged: app.isPackaged,
         platform: process.platform,
+        appId: APP_USER_MODEL_ID,
+        scheme: DEEP_LINK_SCHEME,
+        version: app.getVersion(),
+        silentLaunchArgs: [HIDDEN_LAUNCH_ARG],
+        dataDir: resolveConnectorDataDir(),
       }),
     );
   } catch (error) {
@@ -1530,9 +1547,12 @@ if (!app.requestSingleInstanceLock()) {
       onConflict: (conflict) => void handleConflictPrompt(conflict),
       onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
       onPairingLockout: (ev) => handlePairingLockout(ev),
-      onQuitRequested: () => app.quit(),
+      onQuitRequested: () => void quitFlow.requestQuit({ confirm: false }),
     });
 
+    powerMonitor.on("shutdown", () => {
+      void quitFlow.handleSystemShutdown();
+    });
     powerMonitor.on("resume", () => {
       supervisor?.checkTunnelFreshness();
       void updates?.checkNowIfOverdue();
@@ -1620,25 +1640,49 @@ if (!app.requestSingleInstanceLock()) {
     updates.startBackgroundSchedule();
   });
 
+  quitFlow = new QuitFlowController({
+    platform: process.platform,
+    isInstallingUpdate: () => updates?.getState().status === "installing",
+    confirmQuit: async () => {
+      const ownership = supervisor?.getState().ownership ?? "stopped";
+      const options = buildQuitDialogContent(tr, ownership);
+      // A hidden window must not own a tray-triggered confirmation dialog.
+      const result =
+        mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+          ? await dialog.showMessageBox(mainWindow, options)
+          : await dialog.showMessageBox(options);
+      return result.response === 1;
+    },
+    performShutdown: async () => {
+      quitting = true;
+      keychainNoticeGate?.cancel();
+      if (updates?.getState().status !== "installing") {
+        updates?.dispose();
+      }
+      tray?.destroy();
+      tray = null;
+      sideBrowser?.disposeAll();
+      cleanupTempPreviewDir();
+      flushBoundsSave(mainWindow);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.destroy();
+        mainWindow = null;
+      }
+      if (!supervisorStopped && supervisor) {
+        supervisorStopped = true;
+        await supervisor.stopForQuit().catch(() => undefined);
+      }
+    },
+    quitApp: () => app.quit(),
+  });
+
   app.on("activate", () => showWindow());
   app.on("window-all-closed", () => {
     // Stay resident in tray while Connector stays running.
   });
   app.on("before-quit", (event) => {
-    quitting = true;
-    keychainNoticeGate?.cancel();
-    if (updates?.getState().status !== "installing") {
-      updates?.dispose();
-    }
-    sideBrowser?.disposeAll();
-    cleanupTempPreviewDir();
-    flushBoundsSave(mainWindow);
-    if (supervisorStopped || !supervisor) return;
+    if (quitFlow.shouldAllowImmediateQuit()) return;
     event.preventDefault();
-    supervisorStopped = true;
-    void supervisor
-      .stopForQuit()
-      .catch(() => undefined)
-      .finally(() => app.quit());
+    void quitFlow.handleBeforeQuit();
   });
 }

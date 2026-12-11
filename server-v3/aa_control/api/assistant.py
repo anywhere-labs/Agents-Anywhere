@@ -27,6 +27,7 @@ from aa_control.core.models import (
     PutAssistantTokensRequest,
     ResetAssistantEncryptionRequest,
     ResetAssistantEncryptionResponse,
+    TokensModelOverrides,
     UserView,
 )
 from aa_control.services.assistant_service import AssistantService
@@ -203,6 +204,18 @@ async def put_assistant_tokens(
     for k, v in _NO_STORE_HEADERS.items():
         response.headers[k] = v
     return await assistant.put_tokens(user_id=user.id, req=payload)
+
+
+@router.put("/tokens/overrides", response_model=AssistantTokensView)
+async def put_assistant_tokens_overrides(
+    payload: TokensModelOverrides,
+    response: Response,
+    user: Annotated[UserView, Depends(current_own_session_user)],
+    assistant: Annotated[AssistantService, Depends(get_assistant_service)],
+) -> AssistantTokensView:
+    for k, v in _NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    return await assistant.put_tokens_overrides(user_id=user.id, req=payload)
 
 
 @router.delete("/tokens", response_model=DeleteAssistantTokensResponse)

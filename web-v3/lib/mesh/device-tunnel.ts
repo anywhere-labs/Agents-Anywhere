@@ -100,6 +100,7 @@ import type {
   AgentEntry,
   AgentUpdate,
   DeviceMode,
+  DeviceProviderBindings,
   DeviceRecord,
   DeviceSettings,
   DeviceStatus,
@@ -2181,6 +2182,7 @@ export class DeviceTunnelManager {
       return {
         app: res.agent_id,
         available: res.available,
+        ...(res.proxy_active !== undefined ? { proxy_active: res.proxy_active } : {}),
         providers: res.providers.map((p) => ({
           id: p.id,
           name: p.name,
@@ -2188,13 +2190,31 @@ export class DeviceTunnelManager {
           ...(p.api_format ? { api_format: p.api_format } : {}),
           ...(p.model ? { model: p.model } : {}),
           ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
+          ...(p.model_specs && p.model_specs.length > 0 ? { model_specs: p.model_specs } : {}),
           has_key: p.has_key,
           official: p.official,
           current: p.current,
           ...(p.website ? { website: p.website } : {}),
+          ...(p.source_provider_id !== undefined ? { source_provider_id: p.source_provider_id } : {}),
+          ...(p.source_format !== undefined ? { source_format: p.source_format } : {}),
+          ...(p.applied_hash !== undefined ? { applied_hash: p.applied_hash } : {}),
+          ...(p.applied_summary !== undefined ? { applied_summary: p.applied_summary } : {}),
+          ...(p.applied_at !== undefined ? { applied_at: p.applied_at } : {}),
         })),
         ...(res.selected_provider_id ? { selected: res.selected_provider_id } : {}),
         ...(res.capabilities !== undefined ? { capabilities: res.capabilities } : {}),
+      }
+    })
+  }
+
+  async listProviderBindings(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<DeviceProviderBindings> {
+    return this.withRefresh(device, async (mesh) => {
+      const res = await new AgentsClient(mesh, device.id).list_provider_bindings()
+      return {
+        bindings: res.bindings,
+        agents: res.agents,
       }
     })
   }
@@ -2212,7 +2232,12 @@ export class DeviceTunnelManager {
         input.api_key,
         input.model,
         input.api_format,
-        input.models
+        input.models,
+        input.model_specs,
+        input.source_provider_id,
+        input.source_format,
+        input.applied_hash,
+        input.applied_summary
       )
       return {
         id: p.id,
@@ -2221,10 +2246,16 @@ export class DeviceTunnelManager {
         ...(p.api_format ? { api_format: p.api_format } : {}),
         ...(p.model ? { model: p.model } : {}),
         ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
+        ...(p.model_specs && p.model_specs.length > 0 ? { model_specs: p.model_specs } : {}),
         has_key: p.has_key,
         official: p.official,
         current: p.current,
         ...(p.website ? { website: p.website } : {}),
+        ...(p.source_provider_id !== undefined ? { source_provider_id: p.source_provider_id } : {}),
+        ...(p.source_format !== undefined ? { source_format: p.source_format } : {}),
+        ...(p.applied_hash !== undefined ? { applied_hash: p.applied_hash } : {}),
+        ...(p.applied_summary !== undefined ? { applied_summary: p.applied_summary } : {}),
+        ...(p.applied_at !== undefined ? { applied_at: p.applied_at } : {}),
       }
     })
   }

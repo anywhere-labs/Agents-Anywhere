@@ -7,11 +7,26 @@ import {
   deleteAssistantTokens,
   fetchAssistantTokens,
   putAssistantTokens,
+  putAssistantTokensOverrides,
 } from "@/lib/api/control-http"
 import { sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import { controlFetchUrl, desktopBridge, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
+import {
+  ALL_PROVIDER_FORMATS,
+  normalizeBaseUrl,
+  normalizeProfileModelEntries,
+  TOKENS_PROFILE_ID,
+  type ModelProviderProfile,
+  type ProfileEndpoint,
+} from "@/lib/providers/gateway"
 import type { AssistantModelPref } from "@/lib/storage/idb"
+import type {
+  AssistantTokensView,
+  ProfileModelEntry,
+  ProviderApiFormat,
+  TokensModelOverrides,
+} from "@/lib/types/v3"
 
 export type ModelFormat = AssistantModelPref["format"]
 
@@ -520,6 +535,14 @@ export async function loadAccountTokens(serverUrl: string, userToken: string) {
   return fetchAssistantTokens(serverUrl, userToken)
 }
 
+export async function saveAccountTokensOverrides(
+  serverUrl: string,
+  userToken: string,
+  overrides: TokensModelOverrides
+) {
+  return putAssistantTokensOverrides(serverUrl, userToken, overrides)
+}
+
 export async function disconnectAccountTokens(
   serverUrl: string,
   userToken: string,
@@ -576,6 +599,32 @@ interface RawTokensModel {
   endpoints?: { type: string; protocol: string; base_url: string }[]
 }
 
+export interface TokensCatalogResult {
+  endpoints: ProfileEndpoint[]
+  models: ProfileModelEntry[]
+  legacyItems: TokensModelItem[]
+  fetchedAt: number
+}
+
+function mapTokensEndpointType(type: string | undefined, protocol: string | undefined): ProviderApiFormat | null {
+  const t = (type ?? "").toLowerCase()
+  const p = (protocol ?? "").toLowerCase()
+  if (t === "messages" || p === "anthropic" || p === "anthropic-messages") return "anthropic-messages"
+  if (t === "responses" || p === "openai-responses") return "openai-responses"
+  if (t === "chat_completions" || p === "openai" || p === "openai-completions") return "openai-completions"
+  if (
+    t === "gemini" ||
+    t === "google_genai" ||
+    t === "generate_content" ||
+    p === "gemini" ||
+    p === "google-generative-ai" ||
+    p === "google_genai"
+  ) {
+    return "google-generative-ai"
+  }
+  return null
+}
+
 function pickTokensModel(m: RawTokensModel): TokensModelItem | null {
   if (NOT_CHAT_RE.test(m.id)) return null
   const eps = m.endpoints ?? []
@@ -615,10 +664,15 @@ function pickTokensModel(m: RawTokensModel): TokensModelItem | null {
   return null
 }
 
-export async function fetchTokensModels(
+/**
+ * Fetch the full multi-protocol Tokens Anywhere catalog (`/v1/models?protocol=any`),
+ * preserving EVERY advertised protocol endpoint (Anthropic Messages, OpenAI Responses,
+ * OpenAI Chat Completions, Google Gemini) and each model's full `formats[]` set.
+ */
+export async function fetchTokensCatalog(
   tokensUrl: string,
   apiKey: string
-): Promise<TokensModelItem[]> {
+): Promise<TokensCatalogResult> {
   const base = tokensUrl.replace(/\/+$/, "")
   const url = `${base}/v1/models?protocol=any`
   await ensureDesktopAllowedOrigin(url)
@@ -633,9 +687,163 @@ export async function fetchTokensModels(
   }
   const data = (await res.json().catch(() => ({}))) as { data?: RawTokensModel[] }
   if (!res.ok) throw new Error(`Failed to list Tokens models (${res.status})`)
-  return (data.data ?? [])
-    .map(pickTokensModel)
-    .filter((item): item is TokensModelItem => item !== null)
+
+  const rawList = data.data ?? []
+  const endpointByFormat = new Map<ProviderApiFormat, string>()
+  const models: ProfileModelEntry[] = []
+  const legacyItems: TokensModelItem[] = []
+  const seenIds = new Set<string>()
+
+  for (const raw of rawList) {
+    if (!raw.id || NOT_CHAT_RE.test(raw.id) || seenIds.has(raw.id)) continue
+    const formats: ProviderApiFormat[] = []
+    for (const ep of raw.endpoints ?? []) {
+      const fmt = mapTokensEndpointType(ep.type, ep.protocol)
+      if (!fmt || !ep.base_url?.trim()) continue
+      const cleanUrl = normalizeBaseUrl(ep.base_url)
+      if (!endpointByFormat.has(fmt)) endpointByFormat.set(fmt, cleanUrl)
+      if (!formats.includes(fmt)) formats.push(fmt)
+    }
+    if (formats.length === 0) continue
+    seenIds.add(raw.id)
+    models.push({
+      id: raw.id,
+      name: prettyModelName(raw.id),
+      formats,
+      enabled: true,
+      source: "auto",
+    })
+    const legacy = pickTokensModel(raw)
+    if (legacy) legacyItems.push(legacy)
+  }
+
+  const endpoints: ProfileEndpoint[] = ALL_PROVIDER_FORMATS.filter((fmt) =>
+    endpointByFormat.has(fmt)
+  ).map((fmt) => ({
+    format: fmt,
+    baseUrl: endpointByFormat.get(fmt)!,
+    enabled: true,
+  }))
+
+  return {
+    endpoints,
+    models: normalizeProfileModelEntries(models),
+    legacyItems,
+    fetchedAt: Date.now(),
+  }
+}
+
+export async function fetchTokensModels(
+  tokensUrl: string,
+  apiKey: string
+): Promise<TokensModelItem[]> {
+  const catalog = await fetchTokensCatalog(tokensUrl, apiKey)
+  return catalog.legacyItems
+}
+
+/**
+ * Assemble the unified first-class `ModelProviderProfile` for a connected Tokens Anywhere account,
+ * merging discovered endpoints/models with synced user `model_overrides`.
+ */
+export function buildTokensProfile(params: {
+  status: AssistantTokensView
+  source: "server" | "local"
+  catalog: TokensCatalogResult | null
+  overrides?: TokensModelOverrides | null
+  legacyModelConfigs?: Record<string, { enabled?: boolean; thinking?: AssistantModelPref["thinking"] }>
+}): ModelProviderProfile | null {
+  const { status, source, catalog, legacyModelConfigs } = params
+  if (!status.connected || !status.key) return null
+
+  const overrides: TokensModelOverrides = {
+    models: { ...(params.overrides?.models ?? {}) },
+    disabled_formats: [...(params.overrides?.disabled_formats ?? [])],
+    manual_models: [...(params.overrides?.manual_models ?? [])],
+    ...(params.overrides?.updated_at !== undefined ? { updated_at: params.overrides.updated_at } : {}),
+  }
+
+  // Fallback endpoints if catalog hasn't loaded yet (or failed): advertise standard Tokens endpoints
+  const origin = normalizeBaseUrl(status.tokens_url)
+  const discoveredEndpoints: ProfileEndpoint[] =
+    catalog && catalog.endpoints.length > 0
+      ? catalog.endpoints
+      : [
+          { format: "anthropic-messages", baseUrl: origin, enabled: true },
+          { format: "openai-responses", baseUrl: `${origin}/v1`, enabled: true },
+          { format: "openai-completions", baseUrl: `${origin}/v1`, enabled: true },
+        ]
+
+  const disabledSet = new Set<ProviderApiFormat>(overrides.disabled_formats)
+  const endpoints: ProfileEndpoint[] = discoveredEndpoints.map((ep) => ({
+    ...ep,
+    enabled: !disabledSet.has(ep.format),
+  }))
+
+  const mergedModels: ProfileModelEntry[] = []
+  const seen = new Set<string>()
+  for (const m of catalog?.models ?? []) {
+    seen.add(m.id)
+    const ov = overrides.models[m.id]
+    const legacy = legacyModelConfigs?.[m.id]
+    const enabled = ov?.enabled !== undefined ? ov.enabled : legacy?.enabled !== undefined ? legacy.enabled : true
+    const name = ov?.name?.trim() || m.name
+    const reasoning =
+      ov?.reasoning !== undefined
+        ? ov.reasoning ?? undefined
+        : legacy?.thinking
+          ? legacy.thinking
+          : m.reasoning
+    mergedModels.push({
+      ...m,
+      ...(name ? { name } : {}),
+      ...(reasoning ? { reasoning } : {}),
+      enabled,
+      source: "auto",
+    })
+  }
+
+  for (const manual of overrides.manual_models) {
+    const id = manual.id?.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    mergedModels.push({
+      ...manual,
+      id,
+      enabled: manual.enabled !== false,
+      source: "manual",
+    })
+  }
+
+  const connectedMs = status.connected_at ? Date.parse(status.connected_at) : Date.now()
+  const updatedMs = Math.max(
+    Number.isFinite(connectedMs) ? connectedMs : Date.now(),
+    overrides.updated_at ?? 0,
+    catalog?.fetchedAt ?? 0
+  )
+
+  return {
+    id: TOKENS_PROFILE_ID,
+    kind: "tokens-anywhere",
+    name: "Tokens Anywhere",
+    defaultApiKey: status.key,
+    endpoints,
+    modelMode: "auto",
+    models: normalizeProfileModelEntries(mergedModels),
+    ...(catalog?.fetchedAt ? { modelsFetchedAt: catalog.fetchedAt } : {}),
+    updatedAt: updatedMs,
+    syncedHash: source === "server" ? "tokens-managed" : null,
+    encrypted: false,
+    tokensMeta: {
+      tokensUrl: status.tokens_url,
+      siteHost: tokensHostLabel(status.tokens_url),
+      source,
+      connectedAt: status.connected_at,
+      refreshedAt: status.refreshed_at,
+      availableSites: resolveAvailableTokensSites(status),
+      clientId: status.client_id,
+      overrides,
+    },
+  }
 }
 
 export const REASONING_MODEL_RE =
