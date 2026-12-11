@@ -1327,6 +1327,11 @@ html[data-mobile-embed="true"] [data-slot="dialog-content"] {
   ) !important;
 }
 
+/* Softer iOS-native corner radius on user message bubbles matching the 24pt Liquid Glass composer. */
+html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot="bubble-content"] {
+  border-radius: 20px;
+}
+
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;

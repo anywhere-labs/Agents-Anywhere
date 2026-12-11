@@ -4,7 +4,7 @@
 // Bubble, Attachment and the step patterns. Items become turns (turns.ts); each turn is one scroller item, anchored on
 // the person's message as Chat says. Who scrolls is the caller's: the web wraps these in Message Scroller, the renderer
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
@@ -189,13 +189,50 @@ const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: Turn
 
 // ── The person's message ───────────────────────────────────────────────────────────────────────────────────────────
 
+const MOBILE_USER_FOLD_TRIGGER_LINES = 6
+const MOBILE_USER_FOLD_VISIBLE_LINES = 5
+
 function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
-  // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
-  const long = text.length > 900 || text.split('\n').length > 14
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
+  // Desktop keeps character/newline heuristic; mobile embed measures exact rendered lines
+  // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
+  const desktopLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>({
+    long: false,
+    collapsedMaxPx: 145,
+  })
+  const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const [expanded, setExpanded] = useState(false)
+
+  useLayoutEffect(() => {
+    if (!isMobileEmbed || !text) return
+    const el = textMeasureRef.current
+    if (!el) return
+    const measure = () => {
+      const style = window.getComputedStyle(el)
+      const parsedLH = parseFloat(style.lineHeight)
+      const fontSize = parseFloat(style.fontSize) || 17
+      const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+      const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
+      const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+      setMobileFoldMetrics((prev) =>
+        prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
+          ? prev
+          : { long: isLong, collapsedMaxPx }
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isMobileEmbed, text])
+
+  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopLong
   const authorName =
     !message.author && !message.author_platform
       ? null
@@ -248,13 +285,24 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
               ])
             }}
           >
-            <BubbleContent
-              className={cn(
-                'px-4 py-2.5 text-reading whitespace-pre-wrap',
-                !expanded && long && 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]'
-              )}
-            >
-              {text}
+            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">
+              <div
+                ref={textMeasureRef}
+                className={cn(
+                  !expanded &&
+                    long &&
+                    (isMobileEmbed
+                      ? 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_68%,transparent)]'
+                      : 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]')
+                )}
+                style={
+                  !expanded && long && isMobileEmbed
+                    ? { maxHeight: `${mobileFoldMetrics.collapsedMaxPx}px` }
+                    : undefined
+                }
+              >
+                {text}
+              </div>
             </BubbleContent>
           </Bubble>
         )}
