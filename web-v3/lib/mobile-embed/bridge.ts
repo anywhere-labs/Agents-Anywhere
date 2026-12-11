@@ -186,6 +186,7 @@ export interface MobileHttpResponse {
   status: number
   headers: Record<string, string>
   bodyBase64: string
+  bodyBlobUrl?: string
   error?: string
 }
 
@@ -422,6 +423,7 @@ export class MobileBridge {
           status: msg.status,
           headers: msg.headers ?? {},
           bodyBase64: msg.body_base64 ?? "",
+          ...(msg.body_blob_url ? { bodyBlobUrl: msg.body_blob_url } : {}),
           ...(msg.error ? { error: msg.error } : {}),
         })
       }

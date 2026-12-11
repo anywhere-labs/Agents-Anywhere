@@ -135,8 +135,20 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       // Native iOS / Android hosts render the Liquid Glass ApprovalDock; the WebView thread only shows a compact waiting badge.
       approvals: "host",
       reduceMotion: theme.reduce_motion,
-      imageSrc: (path) => imageCacheRef.current.get(path) ?? "",
+      imageSrc: (path, mime) => {
+        if (bridge.transport === "ios" && deviceId && path) {
+          const query = new URLSearchParams({ path })
+          if (mime) query.set("mime", mime)
+          return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+        }
+        return imageCacheRef.current.get(path) ?? ""
+      },
       loadImage: async (path, mime) => {
+        if (bridge.transport === "ios" && deviceId && path) {
+          const query = new URLSearchParams({ path })
+          if (mime) query.set("mime", mime)
+          return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+        }
         const cached = imageCacheRef.current.get(path)
         if (cached) return cached
         if (!tunnelManager || !tunnelDevice) return null

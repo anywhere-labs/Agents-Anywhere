@@ -112,19 +112,37 @@ export function applyThemeToDocument(theme: BridgeTheme): void {
   if (typeof document === "undefined") return
   const root = document.documentElement
   const dark = theme.scheme === "dark"
-  root.dataset.mobileEmbed = "true"
-  root.classList.toggle("dark", dark)
-  root.style.colorScheme = dark ? "dark" : "light"
-  root.style.setProperty("--aa-inset-top", `${Math.max(0, theme.insets.top)}px`)
-  root.style.setProperty("--aa-inset-bottom", `${Math.max(0, theme.insets.bottom)}px`)
-  root.style.setProperty("--aa-inset-left", `${Math.max(0, theme.insets.left)}px`)
-  root.style.setProperty("--aa-inset-right", `${Math.max(0, theme.insets.right)}px`)
+  if (root.dataset.mobileEmbed !== "true") {
+    root.dataset.mobileEmbed = "true"
+  }
+  if (root.classList.contains("dark") !== dark) {
+    root.classList.toggle("dark", dark)
+  }
+  const desiredColorScheme = dark ? "dark" : "light"
+  if (root.style.colorScheme !== desiredColorScheme) {
+    root.style.colorScheme = desiredColorScheme
+  }
+  const setVarIfChanged = (name: string, value: string) => {
+    if (root.style.getPropertyValue(name) !== value) {
+      root.style.setProperty(name, value)
+    }
+  }
+  setVarIfChanged("--aa-inset-top", `${Math.max(0, theme.insets.top)}px`)
+  setVarIfChanged("--aa-inset-bottom", `${Math.max(0, theme.insets.bottom)}px`)
+  setVarIfChanged("--aa-inset-left", `${Math.max(0, theme.insets.left)}px`)
+  setVarIfChanged("--aa-inset-right", `${Math.max(0, theme.insets.right)}px`)
   const scale = Number.isFinite(theme.font_scale) && theme.font_scale > 0 ? theme.font_scale : 1
-  root.style.setProperty("--aa-font-scale", String(scale))
-  if (theme.reduce_motion) root.dataset.reduceMotion = "true"
-  else delete root.dataset.reduceMotion
-  if (theme.high_contrast) root.dataset.highContrast = "true"
-  else delete root.dataset.highContrast
+  setVarIfChanged("--aa-font-scale", String(scale))
+  if (theme.reduce_motion) {
+    if (root.dataset.reduceMotion !== "true") root.dataset.reduceMotion = "true"
+  } else if (root.dataset.reduceMotion !== undefined) {
+    delete root.dataset.reduceMotion
+  }
+  if (theme.high_contrast) {
+    if (root.dataset.highContrast !== "true") root.dataset.highContrast = "true"
+  } else if (root.dataset.highContrast !== undefined) {
+    delete root.dataset.highContrast
+  }
 }
 
 function readInitialThemeFromDocument(): BridgeTheme {
@@ -225,7 +243,21 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
 
   const applyTheme = useCallback((next: BridgeTheme) => {
     applyThemeToDocument(next)
-    setTheme(next)
+    // Only trigger a root React Context re-render when React-consumed theme properties change.
+    // `insets.bottom` / `insets.left` / `insets.right` are pure CSS custom properties (`--aa-inset-*`),
+    // so keyboard / composer / dock height transitions update CSS directly with zero React tree churn.
+    setTheme((prev) => {
+      if (
+        prev.scheme === next.scheme &&
+        prev.font_scale === next.font_scale &&
+        prev.reduce_motion === next.reduce_motion &&
+        prev.high_contrast === next.high_contrast &&
+        prev.insets.top === next.insets.top
+      ) {
+        return prev
+      }
+      return next
+    })
   }, [])
 
   const registerDeviceRecord = useCallback((device: DeviceRecord) => {

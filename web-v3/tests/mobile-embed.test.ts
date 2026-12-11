@@ -493,6 +493,38 @@ describe("MobileControlHttpAdapter (relative-path HTTP proxy)", () => {
       bridge.dispose()
     }
   })
+
+  it("fetches large HTTP bodies via body_blob_url with zero Base64 decoding", async () => {
+    const { bridge, sent } = makeTestBridge()
+    const adapter = new MobileControlHttpAdapter(bridge)
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true, items: 42 }), { status: 200 }))
+
+    try {
+      const reqPromise = adapter.request("/drive/entries?path=%2F")
+      await vi.waitFor(() => expect(sent).toHaveLength(1))
+      const req = sent[0]!
+      if (req.type === "http.request") {
+        bridge.receive({
+          v: 3,
+          type: "http.response",
+          req_id: req.req_id,
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body_base64: "",
+          body_blob_url: "aa-app://blob/test-token-123",
+        })
+      }
+      const res = await reqPromise
+      expect(res.ok).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledWith("aa-app://blob/test-token-123", undefined)
+      expect(JSON.parse(await res.text())).toEqual({ ok: true, items: 42 })
+    } finally {
+      fetchSpy.mockRestore()
+      bridge.dispose()
+    }
+  })
 })
 
 describe("MobileNativeUiAdapter (native overlays & nav takeover)", () => {

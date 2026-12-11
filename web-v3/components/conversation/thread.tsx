@@ -380,7 +380,10 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
             env.haptic?.('light')
             if (isNativeMobileBridgeActive()) {
               const immediate = env.imageSrc(part.path, part.mime, part.name)
-              if (immediate) {
+              if (immediate && immediate.startsWith('aa-app://')) {
+                // Native host already cached this image in `NativeBlobStore`; skip Base64 round-trip completely.
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              } else if (immediate) {
                 void blobUrlToBase64(immediate).then((dataBase64) => {
                   nativeImageViewer({
                     title: part.name,
@@ -390,6 +393,10 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
                 })
               } else if (env.loadImage) {
                 void env.loadImage(part.path, part.mime).then(async (url) => {
+                  if (url && url.startsWith('aa-app://')) {
+                    nativeImageViewer({ title: part.name, path: resolvedPath })
+                    return
+                  }
                   const dataBase64 = url ? await blobUrlToBase64(url) : null
                   nativeImageViewer({
                     title: part.name,

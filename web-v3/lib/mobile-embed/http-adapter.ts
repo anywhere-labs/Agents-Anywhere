@@ -103,7 +103,14 @@ export class MobileControlHttpAdapter {
     if (resp.error && resp.status === 0) {
       throw new Error(resp.error)
     }
-    const text = base64ToUtf8(resp.bodyBase64)
+    let text: string
+    if (resp.bodyBlobUrl) {
+      // Zero-Base64 binary bypass over iOS `WKURLSchemeHandler` (`aa-app://blob/<token>`).
+      const blobResp = await fetch(resp.bodyBlobUrl, init.signal ? { signal: init.signal } : undefined)
+      text = await blobResp.text()
+    } else {
+      text = base64ToUtf8(resp.bodyBase64)
+    }
     return {
       ok: resp.status >= 200 && resp.status < 300,
       status: resp.status,

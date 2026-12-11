@@ -251,6 +251,7 @@ export interface HttpResponseMessage {
   status: number
   headers: Record<string, string>
   body_base64: string
+  body_blob_url?: string
   error?: string
 }
 
