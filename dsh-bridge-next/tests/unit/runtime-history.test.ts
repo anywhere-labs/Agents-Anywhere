@@ -4,6 +4,7 @@ import type { SessionLogSnapshot } from '@deepseek-ai/dsh-session-query'
 import { createProjection, projectHistory, replayHistory } from '../../src/host/dsh-runtime/history.js'
 import { contentHash, sessionId, itemId } from '../../src/host/dsh-runtime/identity.js'
 import { RuntimeRouter } from '../../src/host/dsh-runtime/router.js'
+import { RuntimeConfiguration } from '../../src/host/dsh-runtime/configuration.js'
 import { isHiddenOrigin, sessionVisible } from '../../src/host/dsh-runtime/visibility.js'
 import { visibleReasoningEfforts } from '../../src/host/dsh-runtime/catalogs.js'
 import { decodeModelSelection, decodePermissionSelection, modelSelectionId, permissionSelectionId } from '../../src/host/dsh-runtime/selections.js'
@@ -441,12 +442,14 @@ test('multi-page list and snapshot captures release on final page or timer expir
   assert.equal(router.hasHistoryPage, false)
 })
 
-test('session visibility hides subagent and side conversations while keeping ordinary sessions', () => {
+test('session visibility hides subagent and side conversations while keeping ordinary and rewind sessions', () => {
   const archived = new Set<string>()
   assert.equal(isHiddenOrigin(undefined), false)
+  assert.equal(isHiddenOrigin('rewind'), false)
   assert.equal(isHiddenOrigin('subagent'), true)
   assert.equal(isHiddenOrigin('side'), true)
   assert.equal(sessionVisible({ id: 'main', hasUserMessage: true }, archived), true)
+  assert.equal(sessionVisible({ id: 'rewound', origin: 'rewind', hasUserMessage: true }, archived), true)
   assert.equal(sessionVisible({ id: 'sub', origin: 'subagent', hasUserMessage: true }, archived), false)
   assert.equal(sessionVisible({ id: 'side', origin: 'side', hasUserMessage: true }, archived), false)
 })
@@ -587,4 +590,46 @@ test('apply_patch enriches completed add, update, delete, and stopped partial co
   const failedItem = projectHistory(log(failedEvents), 'platform').find(item => item.type === 'tool')!
   assert.equal(failedItem.content.kind, 'tool_call')
   assert.equal(failedItem.content.changes, undefined)
+})
+
+test('RuntimeConfiguration.state reads cold 0.3.x projections via getProjections without projections.restore', async () => {
+  const snapshot = log([...start])
+  const openedData = { readonlyMarker: true }
+  const openedCalls: unknown[][] = []
+  const getProjectionsCalls: unknown[][] = []
+  const projections = {
+    getProjections: (subject: unknown, keys: readonly string[]) => {
+      getProjectionsCalls.push([subject, keys])
+      return {
+        asOfSeq: 1,
+        values: {
+          modelSelection: { next: { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' } },
+          permissions: { currentValue: 'workspace-write' },
+          agentPreset: 'standard',
+        },
+        meta: { modelSelection: {}, permissions: {}, agentPreset: {} },
+      }
+    },
+    getProjectionsFromCache: () => undefined,
+  }
+  const sessionData = {
+    open: async (id: unknown, options: unknown) => {
+      openedCalls.push([id, options])
+      return openedData
+    },
+  }
+  const ctx = {
+    sessions: { get: () => undefined },
+    sessionQuery: { readSession: async () => snapshot },
+    get: (key: string) => (key === 'sessionProjections' ? projections : key === 'sessionData' ? sessionData : undefined),
+  }
+  const config = new RuntimeConfiguration(ctx as never)
+  const state = await config.state('native' as never, snapshot)
+  assert.deepEqual(openedCalls, [['native', { mode: 'read' }]])
+  assert.equal(getProjectionsCalls.length, 1)
+  assert.equal(getProjectionsCalls[0]![0], openedData)
+  assert.equal(state.metadata.agentPreset, 'standard')
+  assert.equal(state.metadata.modelSelection?.model, 'deepseek-reasoner')
+  assert.equal(state.metadata.permissionPreset?.id, 'workspace-write')
+  assert.equal(state.metadata.configurationSeq, 1)
 })
