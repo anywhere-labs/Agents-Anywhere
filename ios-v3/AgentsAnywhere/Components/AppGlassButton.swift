@@ -65,6 +65,8 @@ struct AppGlassButton: View {
         } else {
             button
                 .buttonStyle(.glass)
+                .tint(AppTheme.secondaryFill(colorScheme))
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
         }
     }
 

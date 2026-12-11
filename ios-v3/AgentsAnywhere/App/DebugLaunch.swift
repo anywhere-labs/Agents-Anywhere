@@ -79,8 +79,10 @@ enum DebugLaunch {
         if env["AA_DEBUG_OPEN_SETTINGS"] == "1" {
             model.showingSettings = true
         }
-        if let devSettingsID = env["AA_DEBUG_OPEN_DEVICE_SETTINGS"], !devSettingsID.isEmpty {
-            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: devSettingsID, initialSection: .general)
+        if let devSettingsSpec = env["AA_DEBUG_OPEN_DEVICE_SETTINGS"], !devSettingsSpec.isEmpty {
+            let parts = devSettingsSpec.split(separator: ":", maxSplits: 1).map(String.init)
+            let section = parts.count > 1 ? DeviceSettingsSection(rawValue: parts[1]) : nil
+            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: parts[0], initialSection: section)
         }
         if let pairID = env["AA_DEBUG_OPEN_PAIRING"], !pairID.isEmpty {
             Task { @MainActor in

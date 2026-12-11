@@ -34,6 +34,7 @@ private struct SettingsPageChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .listStyle(.insetGrouped)
+            .webAlignedListStyle()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -50,40 +51,53 @@ extension View {
     }
 }
 
+/// Clean Web-v3-aligned monochrome settings row (`18pt` outline Lucide icon + title + optional muted value),
+/// matching Web v3's restrained Settings sidebar without colorful icon-box clutter.
 struct SettingsRow: View {
     let title: String
     let symbol: String
     var value: String? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        if let value, !value.isEmpty {
-            LabeledContent {
+        HStack(spacing: 12) {
+            AppSymbol(symbol, size: 18)
+                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                .frame(width: 22, alignment: .center)
+            Text(title)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if let value, !value.isEmpty {
                 Text(value)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-            } label: {
-                Label(title, appSymbol: symbol)
             }
-        } else {
-            Label(title, appSymbol: symbol)
         }
+        .padding(.vertical, 2)
     }
 }
 
 // MARK: - Root Settings Sheet
 
 private enum SettingsSubpageRoute: String, Hashable {
+    case account
+    case providers
+    case drive
+    case apps
+    case syncPin
+    case general
     case appearance
+    case chatFontSize
     case language
     case chatDetail
     case sendWhileRunning
     case newSessionComposer
     case notifications
-    case providers
-    case account
-    case drive
-    case apps
     case encryption
     case privacy
     case about
@@ -94,207 +108,170 @@ struct AccountSettingsSheet: View {
     var onRequestPushPermission: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(SidebarPreferences.sessionListKey) private var showsSessionList = false
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var path: [SettingsSubpageRoute] = []
-    @State private var confirmsSignOut = false
     @State private var driveQuotaSummary: String?
     @State private var didApplyDebugSubpage = false
+    @State private var webHost: PrewarmedSettingsWebHost
+
+    init(model: AppModel, onRequestPushPermission: @escaping () -> Void = {}) {
+        self.model = model
+        self.onRequestPushPermission = onRequestPushPermission
+        _webHost = State(initialValue: PrewarmedSettingsWebHost(model: model))
+    }
+
+    private func providersRoute(tab: String) -> BridgeRoute {
+        let encodedDevices: JSONValue? = {
+            guard let data = try? JSONEncoder().encode(model.devices),
+                  let val = try? JSONDecoder().decode(JSONValue.self, from: data)
+            else { return nil }
+            return val
+        }()
+        return BridgeRoute(
+            kind: "providers",
+            tab: tab,
+            userID: model.currentUser?.id,
+            devices: encodedDevices
+        )
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
+            WebAlignedList {
+                // Standalone iOS-Settings-style Account Hero Card (taps into `账号`)
                 if let me = model.currentUser {
                     Section {
-                        HStack(spacing: 16) {
-                            AccountAvatarView(displayName: me.label, size: 60)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(me.label)
-                                    .font(.title3.weight(.semibold))
-                                if !me.email.isEmpty {
-                                    Text(me.email)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                                HStack(spacing: 6) {
-                                    Text(me.isAdmin == true ? "管理员" : "成员")
-                                    if let plan = me.plan, !plan.isEmpty {
-                                        Text("· \(plan.uppercased())")
+                        NavigationLink(value: SettingsSubpageRoute.account) {
+                            HStack(spacing: 14) {
+                                AccountAvatarView(displayName: me.label, size: 52)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(me.label)
+                                        .font(.title3.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !me.email.isEmpty {
+                                        Text(me.email)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    if let subtitle = accountHeroSubtitle(for: me) {
+                                        Text(subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
                                 }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
                             }
-                            Spacer(minLength: 0)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 12)
                     }
-                    .listRowSeparator(.hidden)
-                }
 
-                // Group 1 (when signed in): 账号与云端 (`account`, `providers`, `drive`, `apps`)
-                // Per v3-client-design-and-pitfalls §7.1: placed ABOVE「此应用」when signed in, hidden when signed out.
-                if model.currentUser != nil {
-                    Section {
-                        NavigationLink(value: SettingsSubpageRoute.account) {
-                            SettingsRow(
-                                title: "账号",
-                                symbol: "person.crop.circle",
-                                value: URL(string: model.serverURLText)?.host ?? model.serverURLText
-                            )
-                        }
-
+                    // Group 1 (when signed in): 账号与云端 — monochrome Lucide outline icons
+                    Section("账号与云端") {
                         NavigationLink(value: SettingsSubpageRoute.providers) {
-                            SettingsRow(
-                                title: "模型凭据",
-                                symbol: "sparkles"
-                            )
+                            SettingsRow(title: "模型凭据", symbol: "layers")
                         }
 
                         NavigationLink(value: SettingsSubpageRoute.drive) {
-                            SettingsRow(
-                                title: "云端服务",
-                                symbol: "cloud",
-                                value: driveQuotaSummary
-                            )
+                            SettingsRow(title: "云端服务", symbol: "cloud", value: driveQuotaSummary)
                         }
 
                         NavigationLink(value: SettingsSubpageRoute.apps) {
-                            SettingsRow(
-                                title: "授权应用",
-                                symbol: "key"
-                            )
+                            SettingsRow(title: "授权应用", symbol: "key")
                         }
-                    } header: {
-                        Text("账号与云端")
-                    } footer: {
-                        Text("在这里统一保存模型密钥，随时一键配置到各台在线电脑上的 Agent。")
+
+                        NavigationLink(value: SettingsSubpageRoute.syncPin) {
+                            SettingsRow(title: "同步加密（PIN）", symbol: "lock")
+                        }
                     }
                 }
 
-                // Group 2: 此应用 (`general`, `notifications`, `advanced`, `about`)
-                Section("此应用 · 通用") {
-                    NavigationLink(value: SettingsSubpageRoute.appearance) {
-                        SettingsRow(
-                            title: "外观",
-                            symbol: "circle.lefthalf.filled",
-                            value: model.appearance.title
-                        )
+                // Group 2: 此应用 — client-local settings, always visible offline & online
+                Section {
+                    NavigationLink(value: SettingsSubpageRoute.general) {
+                        SettingsRow(title: "通用", symbol: "sliders.horizontal")
                     }
 
-                    NavigationLink(value: SettingsSubpageRoute.language) {
-                        SettingsRow(
-                            title: "语言",
-                            symbol: "globe",
-                            value: SettingsLanguagePage.currentLanguage
-                        )
-                    }
-
-                    NavigationLink(value: SettingsSubpageRoute.chatDetail) {
-                        SettingsRow(
-                            title: "步骤展开程度",
-                            symbol: "slider.horizontal.2",
-                            value: model.chatDetail.title
-                        )
-                    }
-
-                    NavigationLink(value: SettingsSubpageRoute.sendWhileRunning) {
-                        SettingsRow(
-                            title: "运行中发送方式",
-                            symbol: "bolt",
-                            value: model.sendWhileRunning.title
-                        )
-                    }
-
-                    NavigationLink(value: SettingsSubpageRoute.newSessionComposer) {
-                        SettingsRow(
-                            title: "新对话输入框位置",
-                            symbol: "bubble.left",
-                            value: model.newSessionComposerPlacement.title
-                        )
-                    }
-
-                    Toggle(isOn: Binding(
-                        get: { !showsSessionList },
-                        set: { showsSessionList = !$0 }
-                    )) {
-                        Label("项目分组侧边栏", appSymbol: "folder")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .tint(.green)
-                }
-
-                Section("通知与高级") {
                     NavigationLink(value: SettingsSubpageRoute.notifications) {
-                        SettingsRow(
-                            title: "通知",
-                            symbol: "bell",
-                            value: pushShortSummary
-                        )
+                        SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
                         let pinnedCount = model.trust.allRecords().count
                         SettingsRow(
-                            title: "设备信任与密钥",
-                            symbol: "lock",
-                            value: pinnedCount > 0 ? "\(pinnedCount) 台已批准" : "未配对"
+                            title: "高级",
+                            symbol: "wrench",
+                            value: pinnedCount > 0 ? "\(pinnedCount) 台已批准" : nil
                         )
-                    }
-
-                    Toggle(isOn: $model.autoReorderSessionOnSend) {
-                        Label("发送后自动前移对话", appSymbol: "arrow.up")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .tint(.green)
-
-                    Toggle(isOn: $model.autoReorderProjectOnSend) {
-                        Label("发送后自动前移项目", appSymbol: "pin")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .tint(.green)
-                }
-
-                Section("关于") {
-                    NavigationLink(value: SettingsSubpageRoute.privacy) {
-                        SettingsRow(title: PrivacyPolicyCopy.title, symbol: "hand.raised")
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.about) {
                         SettingsRow(
-                            title: "关于与更新日志",
+                            title: "关于",
                             symbol: "info.circle",
                             value: SettingsAboutPage.version
                         )
                     }
-                }
-
-                if model.currentUser != nil {
-                    Section {
-                        Button(role: .destructive) {
-                            confirmsSignOut = true
-                        } label: {
-                            SettingsRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.forward")
-                                .foregroundStyle(.red)
-                        }
-                    } footer: {
-                        Text("Agents Anywhere · \(SettingsAboutPage.version)")
-                            .font(.footnote)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 16)
-                    }
+                } header: {
+                    Text("此应用")
+                } footer: {
+                    Text("Agents Anywhere · \(SettingsAboutPage.version)")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 16)
                 }
             }
-            .listStyle(.insetGrouped)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .background {
+                if model.currentUser != nil {
+                    // Pre-warm WebView for `模型凭据` / `同步加密（PIN）` as soon as Settings opens.
+                    SettingsWebPrewarmAnchor(
+                        host: webHost,
+                        initialRoute: providersRoute(tab: "providers")
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                SheetCloseToolbar { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { dismiss() }
+                }
             }
             .navigationDestination(for: SettingsSubpageRoute.self) { route in
                 switch route {
+                case .account:
+                    AccountAndQuotaSettingsPage(model: model, onSignedOut: { dismiss() })
+                case .providers:
+                    EmbeddedProvidersSettingsPage(
+                        host: webHost,
+                        route: providersRoute(tab: "providers"),
+                        title: "模型凭据"
+                    )
+                case .drive:
+                    DriveStorageSettingsPage(model: model, onOpenDrive: {
+                        model.destination = .drive(path: "/")
+                        dismiss()
+                    })
+                case .apps:
+                    AuthorizedAppsSettingsPage(model: model)
+                case .syncPin:
+                    EmbeddedProvidersSettingsPage(
+                        host: webHost,
+                        route: providersRoute(tab: "syncPin"),
+                        title: "同步加密（PIN）"
+                    )
+                case .general:
+                    GeneralSettingsPage(model: model)
                 case .appearance:
                     AppearanceSettingsPage(model: model)
+                case .chatFontSize:
+                    ChatFontSizeSettingsPage(model: model)
                 case .language:
                     SettingsLanguagePage()
                 case .chatDetail:
@@ -308,17 +285,6 @@ struct AccountSettingsSheet: View {
                         model: model,
                         onRequestPushPermission: onRequestPushPermission
                     )
-                case .providers:
-                    EmbeddedProvidersSettingsPage(model: model)
-                case .account:
-                    AccountAndQuotaSettingsPage(model: model)
-                case .drive:
-                    DriveStorageSettingsPage(model: model, onOpenDrive: {
-                        model.destination = .drive(path: "/")
-                        dismiss()
-                    })
-                case .apps:
-                    AuthorizedAppsSettingsPage(model: model)
                 case .encryption:
                     EncryptionAndTrustSettingsPage(model: model)
                 case .privacy:
@@ -334,25 +300,19 @@ struct AccountSettingsSheet: View {
                 }
                 await preloadDriveSummary()
             }
-            .alert("退出登录？", isPresented: $confirmsSignOut) {
-                Button("取消", role: .cancel) {}
-                Button("退出登录", role: .destructive) {
-                    Task {
-                        await model.signOut()
-                        dismiss()
-                    }
-                }
-            } message: {
-                Text("当前账号在本设备保存的登录凭据将被移除。你的服务器账号、连接设备与历史对话不会受影响。")
-            }
             .task {
+                webHost.configureDismiss { dismiss() }
                 #if DEBUG
                 if !didApplyDebugSubpage,
                    let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SETTINGS_SUBPAGE"],
                    let target = SettingsSubpageRoute(rawValue: raw)
                 {
                     didApplyDebugSubpage = true
-                    path = [target]
+                    if [.appearance, .chatFontSize, .language, .chatDetail, .sendWhileRunning, .newSessionComposer].contains(target) {
+                        path = [.general, target]
+                    } else {
+                        path = [target]
+                    }
                 }
                 #endif
                 await preloadDriveSummary()
@@ -360,12 +320,28 @@ struct AccountSettingsSheet: View {
         }
         .environment(\.closeSettings, { dismiss() })
         .appSheetPresentation(.expanded)
+        .onDisappear {
+            webHost.teardown()
+        }
+    }
+
+    private func accountHeroSubtitle(for user: UserView) -> String? {
+        var parts: [String] = []
+        if let host = URL(string: model.serverURLText)?.host, !host.isEmpty {
+            parts.append(host)
+        } else {
+            parts.append(user.isAdmin == true ? "管理员" : "成员")
+        }
+        if let plan = user.plan, !plan.isEmpty {
+            parts.append(plan.uppercased())
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var pushShortSummary: String {
         guard model.pushEnabledByUser else { return "已关闭" }
         if model.pushState.lastError != nil { return "需检查" }
-        if model.pushState.activeRoute == .disabled { return "服务端未开启" }
+        if model.pushState.activeRoute == .disabled { return "未开启" }
         return "已开启"
     }
 
@@ -381,25 +357,435 @@ struct AccountSettingsSheet: View {
     }
 }
 
-// MARK: - 1. 常规子页面
+// MARK: - 0. 通用（显示、聊天字体大小、对话与工作台偏好）
+
+private struct GeneralSettingsPage: View {
+    @Bindable var model: AppModel
+    @AppStorage(SidebarPreferences.sessionListKey) private var showsSessionList = false
+
+    var body: some View {
+        WebAlignedList {
+            Section("显示与外观") {
+                NavigationLink(value: SettingsSubpageRoute.appearance) {
+                    SettingsRow(
+                        title: "显示与亮度",
+                        symbol: "circle.lefthalf.filled",
+                        value: model.appearance.title
+                    )
+                }
+
+                NavigationLink(value: SettingsSubpageRoute.chatFontSize) {
+                    SettingsRow(
+                        title: "聊天字体大小",
+                        symbol: "textformat.size",
+                        value: "\(model.chatFontSize.title) · \(model.chatFontSize.percentageLabel)"
+                    )
+                }
+
+                NavigationLink(value: SettingsSubpageRoute.language) {
+                    SettingsRow(
+                        title: "语言",
+                        symbol: "globe",
+                        value: SettingsLanguagePage.currentLanguage
+                    )
+                }
+            }
+
+            Section("对话与工作台") {
+                NavigationLink(value: SettingsSubpageRoute.newSessionComposer) {
+                    SettingsRow(
+                        title: "新对话输入框位置",
+                        symbol: "bubble.left",
+                        value: model.newSessionComposerPlacement.title
+                    )
+                }
+
+                NavigationLink(value: SettingsSubpageRoute.chatDetail) {
+                    SettingsRow(
+                        title: "步骤展开程度",
+                        symbol: "slider.horizontal.2",
+                        value: model.chatDetail.title
+                    )
+                }
+
+                NavigationLink(value: SettingsSubpageRoute.sendWhileRunning) {
+                    SettingsRow(
+                        title: "运行中发送方式",
+                        symbol: "bolt",
+                        value: model.sendWhileRunning.title
+                    )
+                }
+
+                Toggle(isOn: Binding(
+                    get: { !showsSessionList },
+                    set: { showsSessionList = !$0 }
+                )) {
+                    SettingsRow(title: "项目分组侧边栏", symbol: "folder")
+                }
+                .tint(.green)
+
+                Toggle(isOn: $model.autoReorderSessionOnSend) {
+                    SettingsRow(title: "发送后自动前移对话", symbol: "arrow.up")
+                }
+                .tint(.green)
+
+                Toggle(isOn: $model.autoReorderProjectOnSend) {
+                    SettingsRow(title: "发送后自动前移项目", symbol: "pin")
+                }
+                .tint(.green)
+            }
+        }
+        .settingsPage("通用")
+    }
+}
+
+// MARK: - 1. 显示与外观（Apple Settings 风格对比图与实时预览）
 
 private struct AppearanceSettingsPage: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isAutomatic: Bool {
+        model.appearance == .system
+    }
+
+    private var effectiveDark: Bool {
+        switch model.appearance {
+        case .dark: true
+        case .light: false
+        case .system: systemScheme == .dark
+        }
+    }
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
-                ForEach(AppAppearance.allCases) { option in
-                    InlineSelectionButton(
-                        title: option.title,
-                        isSelected: model.appearance == option
+                HStack(spacing: 20) {
+                    AppearanceDevicePreviewTile(
+                        title: "浅色",
+                        isDarkPreview: false,
+                        isSelected: !effectiveDark
                     ) {
-                        model.appearance = option
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+                            model.appearance = .light
+                        }
+                    }
+
+                    AppearanceDevicePreviewTile(
+                        title: "深色",
+                        isDarkPreview: true,
+                        isSelected: effectiveDark
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+                            model.appearance = .dark
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+
+                Toggle(isOn: Binding(
+                    get: { isAutomatic },
+                    set: { auto in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0)) {
+                            if auto {
+                                model.appearance = .system
+                            } else {
+                                model.appearance = (systemScheme == .dark) ? .dark : .light
+                            }
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动跟随系统")
+                        Text(isAutomatic ? "随 iOS 系统浅色/深色外观自动切换" : "已锁定为\(effectiveDark ? "深色" : "浅色")外观")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.green)
+            } header: {
+                Text("外观")
+            } footer: {
+                Text("深色模式采用纯黑画布与高对比度卡片，网页对话与原生液态玻璃界面保持统一配色。")
+            }
+        }
+        .settingsPage("显示与亮度")
+    }
+}
+
+private struct AppearanceDevicePreviewTile: View {
+    let title: String
+    let isDarkPreview: Bool
+    let isSelected: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var hostScheme
+
+    var body: some View {
+        let previewScheme: ColorScheme = isDarkPreview ? .dark : .light
+        Button(action: action) {
+            VStack(spacing: 12) {
+                // Miniature iPhone mockup matching Web v3 monochrome canvas + Liquid Glass composer
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(AppTheme.appBackground(previewScheme))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(
+                                    isSelected ? AppTheme.primaryText(hostScheme) : AppTheme.borderStrong(previewScheme),
+                                    lineWidth: isSelected ? 2 : 1
+                                )
+                        }
+
+                    VStack(spacing: 7) {
+                        // Dynamic Island pill
+                        Capsule()
+                            .fill(isDarkPreview ? Color(white: 0.16) : Color(white: 0.12))
+                            .frame(width: 28, height: 6)
+                            .padding(.top, 7)
+
+                        // Mini nav bar
+                        HStack {
+                            Circle()
+                                .fill(AppTheme.secondaryFill(previewScheme))
+                                .frame(width: 12, height: 12)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(AppTheme.primaryText(previewScheme).opacity(0.8))
+                                .frame(width: 34, height: 4)
+                            Spacer()
+                            Capsule()
+                                .fill(AppTheme.secondaryFill(previewScheme))
+                                .frame(width: 22, height: 12)
+                        }
+                        .padding(.horizontal, 8)
+
+                        // Mini User bubble (right)
+                        HStack {
+                            Spacer(minLength: 20)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(AppTheme.cardFill(previewScheme))
+                                .frame(width: 52, height: 16)
+                        }
+                        .padding(.horizontal, 8)
+
+                        // Mini Assistant lines (left)
+                        VStack(alignment: .leading, spacing: 4) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(AppTheme.primaryText(previewScheme).opacity(0.85))
+                                .frame(width: 68, height: 4)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(AppTheme.secondaryText(previewScheme).opacity(0.65))
+                                .frame(width: 54, height: 4)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(AppTheme.cardFill(previewScheme))
+                                .frame(height: 18)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+
+                        Spacer(minLength: 0)
+
+                        // Mini Liquid Glass composer pill
+                        HStack {
+                            Circle()
+                                .fill(AppTheme.secondaryText(previewScheme).opacity(0.4))
+                                .frame(width: 8, height: 8)
+                            Spacer()
+                            Circle()
+                                .fill(AppTheme.primaryControlBackground(previewScheme))
+                                .frame(width: 10, height: 10)
+                        }
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(
+                            AppTheme.mutedFill(previewScheme),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(AppTheme.border(previewScheme), lineWidth: 0.75)
+                        )
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                    }
+                }
+                .frame(width: 96, height: 152)
+                .scaleEffect(isSelected ? 1.03 : 0.98)
+
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+
+                ZStack {
+                    Circle()
+                        .stroke(
+                            isSelected ? AppTheme.primaryControlBackground(hostScheme) : AppTheme.mutedForeground(hostScheme).opacity(0.45),
+                            lineWidth: 1.5
+                        )
+                        .frame(width: 22, height: 22)
+                    if isSelected {
+                        Circle()
+                            .fill(AppTheme.primaryControlBackground(hostScheme))
+                            .frame(width: 22, height: 22)
+                        AppSymbol("checkmark", size: 12)
+                            .foregroundStyle(AppTheme.primaryControlForeground(hostScheme))
                     }
                 }
             }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .settingsPage("外观")
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title)外观\(isSelected ? "，已选中" : "")")
+    }
+}
+
+// MARK: - 1b. 聊天字体大小（Apple Dynamic Type 滑块 + 实时对话预览）
+
+private struct ChatFontSizeSettingsPage: View {
+    @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var previewBodySize: CGFloat {
+        CGFloat(16.0 * model.chatFontSize.scaleMultiplier)
+    }
+
+    private var previewCodeSize: CGFloat {
+        CGFloat(13.5 * model.chatFontSize.scaleMultiplier)
+    }
+
+    var body: some View {
+        WebAlignedList {
+            // Live Conversation Preview Card
+            Section("效果预览") {
+                VStack(alignment: .leading, spacing: 14) {
+                    // User message bubble
+                    HStack {
+                        Spacer(minLength: 36)
+                        Text("帮我检查今天的代码改动，并运行单元测试。")
+                            .font(.system(size: previewBodySize))
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+
+                    // Assistant message with inline code
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("已完成检查，主要变化如下：")
+                            .font(.system(size: previewBodySize, weight: .medium))
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Text("1. 所有测试全部通过，可以安全合并到主分支。")
+                            .font(.system(size: previewBodySize))
+                            .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Text("yarn typecheck && swift test")
+                            .font(.system(size: previewCodeSize, design: .monospaced))
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.appBackground(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(AppTheme.border(colorScheme), lineWidth: 0.75)
+                            )
+                    }
+                }
+                .padding(.vertical, 8)
+                .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0), value: model.chatFontSize)
+            }
+
+            // Apple Dynamic Type Style Stepped Slider + Direct Size Pills
+            Section {
+                VStack(spacing: 14) {
+                    HStack {
+                        Text("当前大小")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(model.chatFontSize.title)（\(model.chatFontSize.percentageLabel)）")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    }
+
+                    HStack(spacing: 14) {
+                        Text("A")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        Slider(
+                            value: Binding(
+                                get: { Double(model.chatFontSize.stepIndex) },
+                                set: { next in
+                                    let idx = Int(next.rounded())
+                                    let target = ChatFontSize.from(stepIndex: idx)
+                                    if target != model.chatFontSize {
+                                        UISelectionFeedbackGenerator().selectionChanged()
+                                        model.chatFontSize = target
+                                    }
+                                }
+                            ),
+                            in: 0...Double(ChatFontSize.allCases.count - 1),
+                            step: 1
+                        )
+                        .tint(AppTheme.primaryControlBackground(colorScheme))
+
+                        Text("A")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(.primary)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(ChatFontSize.allCases) { option in
+                            let selected = (model.chatFontSize == option)
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
+                                    model.chatFontSize = option
+                                }
+                            } label: {
+                                Text(option.title)
+                                    .font(.caption.weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? AppTheme.primaryControlForeground(colorScheme) : .secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        selected ? AppTheme.primaryControlBackground(colorScheme) : AppTheme.secondaryFill(colorScheme).opacity(0.6),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+
+                if model.chatFontSize != .standard {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
+                            model.chatFontSize = .standard
+                        }
+                    } label: {
+                        Text("恢复标准大小（100%）")
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                }
+            } footer: {
+                Text("仅调节聊天对话内容的字号比例，并与 iOS 系统「字体大小」动态叠加生效。")
+            }
+        }
+        .settingsPage("聊天字体大小")
     }
 }
 
@@ -407,7 +793,7 @@ private struct SettingsLanguagePage: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 LabeledContent("当前语言", value: Self.currentLanguage)
                 Button("前往系统设置切换语言") {
@@ -429,16 +815,66 @@ private struct SettingsLanguagePage: View {
 
 private struct ChatStepDetailSettingsPage: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        List {
+        WebAlignedList {
+            Section("预览") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        AppSymbol("terminal", size: 14)
+                            .foregroundStyle(.secondary)
+                        Text(model.chatDetail == .minimal ? "已完成 3 项操作" : "运行 swift test 验证桥接转换")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("0.1s")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if model.chatDetail == .compact || model.chatDetail == .normal || model.chatDetail == .verbose {
+                        HStack(spacing: 6) {
+                            AppSymbol("doc.text", size: 12)
+                                .foregroundStyle(.secondary)
+                            Text("已修改 TerminalStreamBridge.swift (+37/-24)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if model.chatDetail == .normal || model.chatDetail == .verbose {
+                        Text("✔ Test run with 22 tests passed.")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.appBackground(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    if model.chatDetail == .verbose {
+                        Text("思考过程：检查 Connector raw UTF-8 帧与前端 base64 解码路径，确认在桥接层双向转换最稳妥…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(.vertical, 6)
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: model.chatDetail)
+            }
+
             Section {
                 ForEach(ChatStepDetail.allCases) { level in
                     InlineSelectionButton(
                         title: level.title,
                         isSelected: model.chatDetail == level
                     ) {
-                        model.chatDetail = level
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
+                            model.chatDetail = level
+                        }
                     }
                 }
             } footer: {
@@ -451,16 +887,62 @@ private struct ChatStepDetailSettingsPage: View {
 
 private struct SendWhileRunningSettingsPage: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        List {
+        WebAlignedList {
+            Section("发送行为示意") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.mini)
+                        Text("Agent 正在执行当前任务…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if model.sendWhileRunning == .queue {
+                        HStack(spacing: 8) {
+                            AppSymbol("clock", size: 13)
+                                .foregroundStyle(.secondary)
+                            Text("下一条消息排入队列，当前步骤结束后自动执行")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else {
+                        HStack(spacing: 8) {
+                            AppSymbol("bolt", size: 13)
+                                .foregroundStyle(.orange)
+                            Text("新消息立即插入当前轮次，实时纠正执行方向")
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .padding(.vertical, 6)
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: model.sendWhileRunning)
+            }
+
             Section {
                 ForEach(SendWhileRunningMode.allCases) { mode in
                     InlineSelectionButton(
                         title: mode.title,
                         isSelected: model.sendWhileRunning == mode
                     ) {
-                        model.sendWhileRunning = mode
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
+                            model.sendWhileRunning = mode
+                        }
                     }
                 }
             } footer: {
@@ -473,17 +955,48 @@ private struct SendWhileRunningSettingsPage: View {
 
 private struct NewSessionComposerSettingsPage: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
+                HStack(spacing: 20) {
+                    NewSessionPlacementPreviewTile(
+                        title: "跟随内容居中",
+                        isCentered: true,
+                        isSelected: model.newSessionComposerPlacement == .centered
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
+                            model.newSessionComposerPlacement = .centered
+                        }
+                    }
+
+                    NewSessionPlacementPreviewTile(
+                        title: "固定在底部",
+                        isCentered: false,
+                        isSelected: model.newSessionComposerPlacement == .bottom
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
+                            model.newSessionComposerPlacement = .bottom
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+
                 ForEach(NewSessionComposerPlacement.allCases) { placement in
                     InlineSelectionButton(
                         title: placement.title,
                         detail: placement.detail,
                         isSelected: model.newSessionComposerPlacement == placement
                     ) {
-                        model.newSessionComposerPlacement = placement
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
+                            model.newSessionComposerPlacement = placement
+                        }
                     }
                 }
             } footer: {
@@ -491,6 +1004,94 @@ private struct NewSessionComposerSettingsPage: View {
             }
         }
         .settingsPage("新对话输入框位置")
+    }
+}
+
+private struct NewSessionPlacementPreviewTile: View {
+    let title: String
+    let isCentered: Bool
+    let isSelected: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(AppTheme.appBackground(colorScheme))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(
+                                    isSelected ? AppTheme.primaryText(colorScheme) : AppTheme.borderStrong(colorScheme),
+                                    lineWidth: isSelected ? 2 : 1
+                                )
+                        }
+
+                    VStack(spacing: 6) {
+                        Capsule()
+                            .fill(AppTheme.secondaryText(colorScheme).opacity(0.3))
+                            .frame(width: 26, height: 5)
+                            .padding(.top, 7)
+
+                        Spacer(minLength: 0)
+
+                        // Title + 2-row selector pills
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(AppTheme.primaryText(colorScheme).opacity(0.85))
+                            .frame(width: 34, height: 5)
+                        HStack(spacing: 4) {
+                            Capsule()
+                                .stroke(AppTheme.borderStrong(colorScheme), lineWidth: 1)
+                                .frame(width: 36, height: 11)
+                            Capsule()
+                                .stroke(AppTheme.borderStrong(colorScheme), lineWidth: 1)
+                                .frame(width: 30, height: 11)
+                        }
+                        Capsule()
+                            .stroke(AppTheme.borderStrong(colorScheme), lineWidth: 1)
+                            .frame(width: 44, height: 11)
+
+                        if isCentered {
+                            miniComposerBar
+                                .padding(.top, 6)
+                            Spacer(minLength: 0)
+                        } else {
+                            Spacer(minLength: 0)
+                            miniComposerBar
+                                .padding(.bottom, 8)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .frame(width: 96, height: 152)
+                .scaleEffect(isSelected ? 1.03 : 0.98)
+
+                Text(title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var miniComposerBar: some View {
+        HStack {
+            Circle()
+                .fill(AppTheme.secondaryText(colorScheme).opacity(0.5))
+                .frame(width: 7, height: 7)
+            Spacer()
+            Circle()
+                .fill(AppTheme.primaryControlBackground(colorScheme))
+                .frame(width: 10, height: 10)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 18)
+        .background(AppTheme.mutedFill(colorScheme), in: Capsule())
+        .overlay(Capsule().stroke(AppTheme.border(colorScheme), lineWidth: 0.75))
     }
 }
 
@@ -504,7 +1105,7 @@ private struct NotificationsSettingsPage: View {
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 Toggle(isOn: Binding(
                     get: { model.pushEnabledByUser },
@@ -631,15 +1232,20 @@ private struct NotificationsSettingsPage: View {
     }
 }
 
-// MARK: - 3. 模型供应商内嵌 WebView 子页面 (`chrome.route.kind == "providers"`)
+// MARK: - 3. 模型凭据 / 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
 
 private struct EmbeddedProvidersSettingsPage: View {
-    @Bindable var model: AppModel
+    let host: PrewarmedSettingsWebHost
+    let route: BridgeRoute
+    let title: String
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        EmbeddedProvidersWebContainer(model: model)
-            .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("模型供应商")
+        PrewarmedSettingsSectionWebContainer(host: host, route: route)
+            .ignoresSafeArea(edges: [.top, .bottom])
+            .background(AppTheme.appBackground(colorScheme))
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 EmbeddedProvidersCloseToolbar()
@@ -657,283 +1263,103 @@ private struct EmbeddedProvidersCloseToolbar: ToolbarContent {
     }
 }
 
-private struct EmbeddedProvidersWebContainer: UIViewControllerRepresentable {
-    let model: AppModel
-
-    func makeUIViewController(context: Context) -> EmbeddedProvidersViewController {
-        EmbeddedProvidersViewController(model: model)
-    }
-
-    func updateUIViewController(_ uiViewController: EmbeddedProvidersViewController, context: Context) {
-        uiViewController.syncDevicesIfReady()
-    }
-}
-
-private final class EmbeddedProvidersViewController: UIViewController {
-    private let model: AppModel
-    private let auxHost = NativeWebViewHost(opaqueBackground: true)
-    private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
-    private var webView: WKWebView?
-    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
-    private var contentMounted = false
-    private var fallbackRevealWorkItem: DispatchWorkItem?
-
-    static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
-
-    init(model: AppModel) {
-        self.model = model
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = Self.webCanvasBackgroundColor
-
-        loadingSpinner.hidesWhenStopped = true
-        loadingSpinner.color = .secondaryLabel
-        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(loadingSpinner)
-        NSLayoutConstraint.activate([
-            loadingSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            loadingSpinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        ])
-        loadingSpinner.startAnimating()
-
-        bindBridge()
-
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
-            self.webView?.backgroundColor = Self.webCanvasBackgroundColor
-            self.webView?.scrollView.backgroundColor = Self.webCanvasBackgroundColor
-            self.webView?.underPageBackgroundColor = Self.webCanvasBackgroundColor
-            self.pushThemeAndRoute()
-        }
-    }
-
-    override func viewIsAppearing(_ animated: Bool) {
-        super.viewIsAppearing(animated)
-        attachWebViewIfNeeded()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        attachWebViewIfNeeded()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        attachWebViewIfNeeded()
-        pushThemeOnly()
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isMovingFromParent || isBeingDismissed || navigationController?.isBeingDismissed == true {
-            fallbackRevealWorkItem?.cancel()
-            fallbackRevealWorkItem = nil
-            loadingSpinner.stopAnimating()
-            auxHost.onMessage = nil
-            auxHost.onReady = nil
-            auxHost.teardownAuxiliaryWebView()
-            webView = nil
-        }
-    }
-
-    func syncDevicesIfReady() {
-        guard auxHost.isReady else { return }
-        pushRoute()
-    }
-
-    private func attachWebViewIfNeeded() {
-        guard webView == nil, view.bounds.width > 0 else { return }
-        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
-        let insets = BridgeInsets(
-            top: 0,
-            bottom: Double(view.safeAreaInsets.bottom),
-            left: Double(view.safeAreaInsets.left),
-            right: Double(view.safeAreaInsets.right)
-        )
-        let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: insets, initialFontScale: scale)
-        wv.frame = view.bounds
-        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        wv.scrollView.topEdgeEffect.isHidden = true
-        wv.scrollView.bounces = true
-        wv.scrollView.alwaysBounceVertical = true
-        // Keep `wv` unoccluded and `alpha = 1` so WebKit never enters visual-idle throttling;
-        // `wv` itself uses `opaqueBackground: true` (`#000000` / `#FFFFFF`), and `loadingSpinner` sits cleanly above it.
-        wv.alpha = 1
-        view.insertSubview(wv, belowSubview: loadingSpinner)
-        setContentScrollView(wv.scrollView, for: .top)
-        self.webView = wv
-        pushThemeAndRoute()
-    }
-
-    private func markMounted() {
-        guard !contentMounted else { return }
-        contentMounted = true
-        fallbackRevealWorkItem?.cancel()
-        fallbackRevealWorkItem = nil
-        loadingSpinner.stopAnimating()
-    }
-
-    private func pushThemeOnly() {
-        guard isViewLoaded else { return }
-        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
-        let insets = BridgeInsets(
-            top: 0,
-            bottom: Double(view.safeAreaInsets.bottom),
-            left: Double(view.safeAreaInsets.left),
-            right: Double(view.safeAreaInsets.right)
-        )
-        auxHost.send(.chromeTheme(BridgeTheme(
-            scheme: scheme,
-            insets: insets,
-            fontScale: scale,
-            reduceMotion: UIAccessibility.isReduceMotionEnabled,
-            highContrast: UIAccessibility.isDarkerSystemColorsEnabled
-        )))
-        let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
-        auxHost.send(.chromeLocale(lang))
-    }
-
-    private func pushRoute() {
-        let encodedDevices: JSONValue? = {
-            guard let data = try? JSONEncoder().encode(model.devices),
-                  let val = try? JSONDecoder().decode(JSONValue.self, from: data)
-            else { return nil }
-            return val
-        }()
-        auxHost.send(.chromeRoute(BridgeRoute(
-            kind: "providers",
-            userID: model.currentUser?.id,
-            devices: encodedDevices
-        )))
-    }
-
-    private func pushThemeAndRoute() {
-        pushThemeOnly()
-        pushRoute()
-    }
-
-    private func bindBridge() {
-        auxHost.onReady = { [weak self] in
-            guard let self else { return }
-            self.pushThemeAndRoute()
-            let fallback = DispatchWorkItem { [weak self] in
-                self?.markMounted()
-            }
-            self.fallbackRevealWorkItem?.cancel()
-            self.fallbackRevealWorkItem = fallback
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
-        }
-
-        auxHost.onMessage = { [weak self] message in
-            guard let self else { return }
-            switch message {
-            case .chromeActions:
-                self.markMounted()
-            case .haptic(let kind):
-                self.overlays.triggerHaptic(kind)
-            case .copy(let text):
-                UIPasteboard.general.string = text
-                self.overlays.triggerHaptic("success")
-            case .navOpenLink(let url), .navOpenPreview(let url):
-                self.overlays.presentSafari(urlString: url)
-            case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive, let anchor):
-                self.overlays.presentConfirm(
-                    reqID: reqID,
-                    title: title,
-                    message: msg,
-                    confirmLabel: confirmLabel,
-                    cancelLabel: cancelLabel,
-                    destructive: destructive,
-                    anchor: anchor,
-                    host: self.auxHost
-                )
-            case .uiMenu(let reqID, let title, let options, let anchor):
-                self.overlays.presentMenu(reqID: reqID, title: title, options: options, anchor: anchor, host: self.auxHost)
-            case .uiPrompt(let reqID, let title, let msg, let placeholder, let initialValue, let confirmLabel):
-                self.overlays.presentPrompt(
-                    reqID: reqID,
-                    title: title,
-                    message: msg,
-                    placeholder: placeholder,
-                    initialValue: initialValue,
-                    confirmLabel: confirmLabel,
-                    host: self.auxHost
-                )
-            case .uiToast(let message, let tone):
-                self.overlays.presentToast(message: message, tone: tone)
-            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
-                self.overlays.forwardHTTPRequest(
-                    reqID: reqID,
-                    method: method,
-                    path: path,
-                    headers: headers,
-                    bodyBase64: bodyBase64,
-                    host: self.auxHost
-                )
-            case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
-                Task {
-                    do {
-                        let res = try await self.model.tunnels.invokeWhitelistedUnary(
-                            deviceID: deviceID, service: service, method: method, payload: payload
-                        )
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
-                    } catch {
-                        let mapped = BridgeErrorMapper.wireError(for: error)
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
-                    }
-                }
-            default:
-                break
-            }
-        }
-    }
-}
-
 // MARK: - 4. 账户与配额、云盘存储、已授权应用 (`account`, `drive`, `apps`)
 
 private struct AccountAndQuotaSettingsPage: View {
     @Bindable var model: AppModel
+    var onSignedOut: () -> Void = {}
 
     @State private var authConfig: AuthConfigResponse?
     @State private var driveQuota: DriveQuotaResponse?
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var copiedServer = false
+    @State private var confirmsSignOut = false
 
     var body: some View {
-        List {
+        WebAlignedList {
             if let me = model.currentUser {
-                Section("账户信息") {
-                    LabeledContent("显示名称", value: me.label)
-                    if !me.email.isEmpty {
-                        LabeledContent("邮箱", value: me.email)
+                Section {
+                    HStack(spacing: 14) {
+                        AccountAvatarView(displayName: me.label, size: 46)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(me.label)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if !me.email.isEmpty {
+                                Text(me.email)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if let issuer = authConfig?.oidc?.issuer, let url = URL(string: issuer) {
+                            Link(destination: url) {
+                                Label("管理账号", appSymbol: "arrow.up.right.square")
+                                    .font(.footnote.weight(.medium))
+                            }
+                        }
                     }
+                    .padding(.vertical, 4)
+
                     LabeledContent("角色", value: me.isAdmin == true ? "管理员" : "成员")
                     if let plan = me.plan, !plan.isEmpty {
                         LabeledContent("套餐", value: plan.uppercased())
                     }
                     LabeledContent(
-                        "认证方式",
-                        value: authConfig?.authMode == "oidc" ? "单点登录 (OIDC)" : "账号密码"
+                        "登录方式",
+                        value: authConfig?.authMode == "oidc" ? "单点登录" : "账号密码"
                     )
-                    if let issuer = authConfig?.oidc?.issuer, let url = URL(string: issuer) {
-                        Link(destination: url) {
-                            Label("前往账号中心管理资料", appSymbol: "arrow.up.right")
+                }
+            }
+
+            Section("额度") {
+                if isLoading && driveQuota == nil && model.currentUser?.entitlements == nil {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载额度…")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let loadError, driveQuota == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("无法读取额度：\(loadError)")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Button("重试") {
+                            Task { await loadDetails() }
                         }
+                        .font(.footnote.weight(.medium))
+                    }
+                } else {
+                    if let maxDev = model.currentUser?.entitlements?["aa.max_devices"]?.intValue {
+                        LabeledContent("可连接的设备", value: maxDev <= 0 ? "不限" : "\(maxDev)")
+                    }
+                    if let quota = driveQuota, quota.enabled {
+                        LabeledContent(
+                            "云盘空间",
+                            value: quota.quotaBytes > 0
+                                ? ByteCountFormatter.string(fromByteCount: quota.quotaBytes, countStyle: .file)
+                                : "不限"
+                        )
+                        let days = max(1, Int(round(Double(quota.defaultTTLSeconds) / 86400.0)))
+                        LabeledContent("文件保留时间", value: "\(days) 天")
+                        LabeledContent(
+                            "单个文件上限",
+                            value: quota.maxFileBytes > 0
+                                ? ByteCountFormatter.string(fromByteCount: quota.maxFileBytes, countStyle: .file)
+                                : "不限"
+                        )
+                    } else {
+                        LabeledContent("云盘空间", value: "未启用")
                     }
                 }
             }
 
-            Section("服务器连接") {
-                LabeledContent("状态", value: model.devicesError == nil ? "已连接" : "重连中")
-                if !model.serverURLText.isEmpty {
+            if !model.serverURLText.isEmpty {
+                Section("服务器") {
+                    LabeledContent("连接状态", value: model.devicesError == nil ? "已连接" : "重连中")
                     Text(model.serverURLText)
                         .font(.callout.monospaced())
                         .textSelection(.enabled)
@@ -952,49 +1378,43 @@ private struct AccountAndQuotaSettingsPage: View {
                 }
             }
 
-            Section("账户配额") {
-                if isLoading && driveQuota == nil && model.currentUser?.entitlements == nil {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text("正在加载配额…")
-                            .foregroundStyle(.secondary)
-                    }
-                } else if let loadError, driveQuota == nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("无法读取配额：\(loadError)")
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                        Button("重试") {
-                            Task { await loadDetails() }
+            if model.currentUser != nil {
+                Section {
+                    Button {
+                        confirmsSignOut = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            AppSymbol("rectangle.portrait.and.arrow.forward", size: 18)
+                                .foregroundStyle(.red)
+                                .frame(width: 22, alignment: .center)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("退出账号")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                                Text("退出此设备上的云端账号，本地缓存与连接记录将被清除。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        .font(.footnote.weight(.medium))
+                        .padding(.vertical, 2)
                     }
-                } else {
-                    if let maxDev = model.currentUser?.entitlements?["aa.max_devices"]?.intValue {
-                        LabeledContent("最大设备数", value: maxDev <= 0 ? "不限" : "\(maxDev) 台")
-                    }
-                    if let quota = driveQuota, quota.enabled {
-                        LabeledContent(
-                            "云盘总容量",
-                            value: quota.quotaBytes > 0
-                                ? ByteCountFormatter.string(fromByteCount: quota.quotaBytes, countStyle: .file)
-                                : "不限"
-                        )
-                        LabeledContent(
-                            "单文件上限",
-                            value: quota.maxFileBytes > 0
-                                ? ByteCountFormatter.string(fromByteCount: quota.maxFileBytes, countStyle: .file)
-                                : "不限"
-                        )
-                        let days = max(1, Int(round(Double(quota.defaultTTLSeconds) / 86400.0)))
-                        LabeledContent("默认文件保留期", value: "\(days) 天")
-                    } else {
-                        LabeledContent("云盘服务", value: "未启用")
-                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .settingsPage("账户与配额")
+        .settingsPage("账号")
+        .alert("退出账号？", isPresented: $confirmsSignOut) {
+            Button("取消", role: .cancel) {}
+            Button("退出账号", role: .destructive) {
+                Task {
+                    await model.signOut()
+                    onSignedOut()
+                }
+            }
+        } message: {
+            Text("当前账号在本设备保存的登录凭据将被移除。你的服务器账号、连接设备与历史对话不会受影响。")
+        }
         .task {
             await loadDetails()
         }
@@ -1029,7 +1449,7 @@ private struct DriveStorageSettingsPage: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 if isLoading && quota == nil {
                     HStack(spacing: 10) {
@@ -1089,7 +1509,7 @@ private struct DriveStorageSettingsPage: View {
                 Text("云盘用于跨设备大文件中转与工作区附件暂存，到期文件会自动清理。")
             }
         }
-        .settingsPage("云盘存储")
+        .settingsPage("云端服务")
         .task {
             await loadQuota()
         }
@@ -1124,7 +1544,7 @@ private struct AuthorizedAppsSettingsPage: View {
     @State private var isRevoking = false
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 if isLoading && grants.isEmpty {
                     HStack(spacing: 10) {
@@ -1173,7 +1593,7 @@ private struct AuthorizedAppsSettingsPage: View {
                 Text("通过 OAuth 授权的工具仅能在所选权限范围内操作未开启端到端加密的设备。")
             }
         }
-        .settingsPage("已授权应用")
+        .settingsPage("授权应用")
         .task {
             await loadGrants()
         }
@@ -1244,7 +1664,7 @@ private struct EncryptionAndTrustSettingsPage: View {
     @State private var copiedKeyNotice = false
 
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 if !clientPublicKey.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -1362,7 +1782,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
         }
-        .settingsPage("加密与信任")
+        .settingsPage("高级")
         .onAppear(perform: reload)
         .alert(
             "取消信任「\(unpairingTarget?.deviceNameHint ?? unpairingTarget?.deviceID ?? "该设备")」？",
@@ -1418,7 +1838,7 @@ private struct EncryptionAndTrustSettingsPage: View {
 
 private struct SettingsAboutPage: View {
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 LabeledContent("版本", value: Self.version)
                 LabeledContent(
@@ -1443,6 +1863,10 @@ private struct SettingsAboutPage: View {
             }
 
             Section {
+                NavigationLink(value: SettingsSubpageRoute.privacy) {
+                    SettingsRow(title: PrivacyPolicyCopy.title, symbol: "hand.raised")
+                }
+
                 NavigationLink {
                     ScrollView {
                         Text(lucideLicense)
@@ -1458,7 +1882,7 @@ private struct SettingsAboutPage: View {
                 }
             }
         }
-        .settingsPage("关于与更新")
+        .settingsPage("关于")
     }
 
     private func aboutHighlight(title: String, detail: String) -> some View {

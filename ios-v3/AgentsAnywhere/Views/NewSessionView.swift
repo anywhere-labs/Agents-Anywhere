@@ -1286,7 +1286,7 @@ struct DeviceDirectoryBrowserSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            WebAlignedList {
                 Section {
                     HStack(spacing: 8) {
                         AppSymbol("folder.fill", size: 16)
@@ -1334,6 +1334,8 @@ struct DeviceDirectoryBrowserSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .webAlignedListStyle()
             .navigationTitle(device.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

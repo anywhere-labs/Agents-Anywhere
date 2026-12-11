@@ -9,6 +9,7 @@ struct AddDeviceGuideSheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     private var unpairedEncryptedDevices: [ListDevicesResponseDeviceRecord] {
         model.devices.filter { $0.modeHint == "encrypted" && !model.isDevicePaired($0.id) }
@@ -62,7 +63,7 @@ struct AddDeviceGuideSheet: View {
                                 .font(.footnote.weight(.medium))
                             }
                             .padding(12)
-                            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         AppGlassButton("获取桌面应用", systemImage: "arrow.up.right.square") {
                             if let url = URL(string: "https://agents-anywhere.com") {
@@ -96,7 +97,7 @@ struct AddDeviceGuideSheet: View {
                             .buttonStyle(.plain)
                         }
                         .padding(14)
-                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                 }
                 .padding(22)

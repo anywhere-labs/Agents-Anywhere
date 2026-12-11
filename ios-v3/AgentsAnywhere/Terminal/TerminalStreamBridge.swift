@@ -91,27 +91,30 @@ final class TerminalStreamBridge {
                 ]))
                 return
             }
+            let rawCols = TerminalWireFrameMapper.intValue(raw["cols"])
+            let rawRows = TerminalWireFrameMapper.intValue(raw["rows"])
+            let rawResume = TerminalWireFrameMapper.intValue(raw["resume_seq"])
+            let safeCols = rawCols.flatMap { (1...1000).contains($0) ? $0 : nil }
+            let safeRows = rawRows.flatMap { (1...1000).contains($0) ? $0 : nil }
+            let safeResume = rawResume.flatMap { $0 >= 0 ? $0 : nil }
+            let rawMode = raw["mode"]?.stringValue
+            let safeMode = (rawMode == "control" || rawMode == "view") ? rawMode : nil
             attach(
                 terminalID: terminalID,
                 deviceID: deviceID,
-                mode: raw["mode"]?.stringValue,
-                cols: raw["cols"]?.intValue.map(Int.init),
-                rows: raw["rows"]?.intValue.map(Int.init),
-                resumeSeq: raw["resume_seq"]?.intValue.map(Int.init),
+                mode: safeMode,
+                cols: safeCols,
+                rows: safeRows,
+                resumeSeq: safeResume,
                 label: raw["label"]?.stringValue ?? "iOS",
                 tunnels: tunnels,
                 send: send
             )
 
         case "term.input", "term.resize", "term.claim", "term.release":
-            let kind = String(type.dropFirst("term.".count))
-            var payload = raw.objectValue ?? [:]
-            payload.removeValue(forKey: "v")
-            payload.removeValue(forKey: "type")
-            payload.removeValue(forKey: "terminal_id")
-            payload.removeValue(forKey: "device_id")
-            payload["type"] = .string(kind)
-            sendInput(.object(payload), to: terminalID)
+            if let mapped = TerminalWireFrameMapper.outboundConnectorFrame(type: type, raw: raw) {
+                sendInput(mapped, to: terminalID)
+            }
 
         case "term.detach":
             detach(terminalID: terminalID)
@@ -180,15 +183,34 @@ final class TerminalStreamBridge {
 
         session.task = Task { [weak self] in
             do {
-                let client = try await tunnels.terminalsClient(for: deviceID)
-                let call = try await client.attach(
-                    terminalID: terminalID,
-                    mode: mode,
-                    cols: cols,
-                    rows: rows,
-                    resumeSeq: resumeSeq,
-                    label: label
-                )
+                let call: DuplexCall<TerminalInputFrame, TerminalOutputFrame>
+                do {
+                    let client = try await tunnels.terminalsClient(for: deviceID)
+                    call = try await client.attach(
+                        terminalID: terminalID,
+                        mode: mode,
+                        cols: cols,
+                        rows: rows,
+                        resumeSeq: resumeSeq,
+                        label: label
+                    )
+                } catch {
+                    let mapped = BridgeErrorMapper.wireError(for: error)
+                    if mapped.code == "unauthenticated" || mapped.code == "unavailable" {
+                        _ = try await tunnels.tunnel(for: deviceID, forceRefresh: true)
+                        let client = try await tunnels.terminalsClient(for: deviceID)
+                        call = try await client.attach(
+                            terminalID: terminalID,
+                            mode: mode,
+                            cols: cols,
+                            rows: rows,
+                            resumeSeq: resumeSeq,
+                            label: label
+                        )
+                    } else {
+                        throw error
+                    }
+                }
                 guard !Task.isCancelled, !session.detachedLocally else {
                     await call.cancel()
                     return
@@ -204,10 +226,9 @@ final class TerminalStreamBridge {
 
                 for try await frame in call {
                     if Task.isCancelled || session.detachedLocally { break }
-                    guard var obj = frame.objectValue else { continue }
-                    let kind = obj.removeValue(forKey: "type")?.stringValue ?? "output"
-                    obj["terminal_id"] = .string(terminalID)
-                    send(.termFrame(type: "term.\(kind)", payload: obj))
+                    if let translated = TerminalWireFrameMapper.inboundBridgeFrame(from: frame, terminalID: terminalID) {
+                        send(.termFrame(type: translated.type, payload: translated.payload))
+                    }
                 }
 
                 if !session.detachedLocally {

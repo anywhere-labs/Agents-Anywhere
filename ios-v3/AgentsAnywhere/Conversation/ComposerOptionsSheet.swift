@@ -157,7 +157,7 @@ struct ComposerOptionsSheet: View {
     private func selectionDetailPage(_ sel: AAPSelection) -> some View {
         let options = sel.options ?? []
         let current = sel.stringValue ?? sel.values?.first ?? ""
-        return List {
+        return WebAlignedList {
             Section {
                 ForEach(options, id: \.value) { opt in
                     InlineSelectionButton(
@@ -177,6 +177,7 @@ struct ComposerOptionsSheet: View {
                 }
             }
         }
+        .webAlignedListStyle()
         .navigationTitle(sel.label)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -184,16 +185,14 @@ struct ComposerOptionsSheet: View {
 
 private struct ComposerOptionSurface: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let dark = colorScheme == .dark
         RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(
-                (dark ? Color(white: 0.17) : Color.white)
-                    .opacity(reduceTransparency || contrast == .increased ? 1 : 0.92)
-            )
+            .fill(AppTheme.cardFill(colorScheme))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(AppTheme.border(colorScheme), lineWidth: 0.75)
+            }
     }
 }
 

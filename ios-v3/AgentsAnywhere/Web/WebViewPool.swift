@@ -2,6 +2,7 @@ import AAClientCore
 import MeshCall
 import Observation
 import QuartzCore
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -52,10 +53,23 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     /// Computes the Web `rem` font scale anchored on iOS's native 17pt `.body` typography reference
     /// (`--reading-size: 0.9375rem` = 15px at scale 1.0 → `17px` at default Dynamic Type `17 / 15 = 1.133`),
-    /// scaling proportionally with `UITraitPreferredContentSizeCategory`.
-    static func bodyAnchoredWebFontScale(for traitCollection: UITraitCollection) -> Double {
+    /// scaling proportionally with `UITraitPreferredContentSizeCategory` and optional user chat multiplier.
+    static func bodyAnchoredWebFontScale(
+        for traitCollection: UITraitCollection,
+        multiplier: Double = 1.0
+    ) -> Double {
         let bodyPoints = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection)
-        return Double(((bodyPoints / 15.0) * 1000).rounded() / 1000)
+        let scaled = (bodyPoints / 15.0) * max(0.75, min(1.6, multiplier))
+        return Double((scaled * 1000).rounded() / 1000)
+    }
+
+    func updateSafeTopCSSVariable(_ safeTop: Double) {
+        guard let webView, isReady else { return }
+        let px = Int(max(0, safeTop.rounded()))
+        webView.evaluateJavaScript(
+            "document.documentElement.style.setProperty('--aa-safe-top', '\(px)px');",
+            completionHandler: nil
+        )
     }
 
     /// Creates the single WKWebView ONLY once the host view is in a window (prevents UIKit delayed-touch crashes).
@@ -104,6 +118,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         scrollView.keyboardDismissMode = .interactive
         scrollView.scrollsToTop = true
         scrollView.bouncesZoom = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.isDirectionalLockEnabled = true
         scrollView.minimumZoomScale = 1
         scrollView.maximumZoomScale = 1
         scrollView.topEdgeEffect.style = .soft
@@ -410,5 +427,454 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
     init(target: any WKScriptMessageHandler) { self.target = target }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+/// Sheet-scoped pre-warmed WebView host shared across a native `NavigationStack`'s root list and its pushed
+/// headerless Web section pages (`DeviceSettingsSheet` and `AccountSettingsSheet`).
+///
+/// Boots ONE opaque `WKWebView` the instant the sheet opens (parked behind the root list so WebKit hydrates
+/// at full priority without visual-idle throttling) and reparents it instantaneously into pushed Level-1 pages
+/// with zero cold-start spinner and zero interference with iOS's interactive edge swipe-back gesture.
+@MainActor
+final class PrewarmedSettingsWebHost {
+    let model: AppModel
+    private let auxHost = NativeWebViewHost(opaqueBackground: true)
+    private var overlays: NativeOverlayCoordinator?
+    private weak var presenterVC: UIViewController?
+    private weak var parkingContainer: UIView?
+    private var activeStreams: [String: Task<Void, Never>] = [:]
+    private var lastRoute: BridgeRoute?
+    private var onDismissSheet: (() -> Void)?
+    private(set) var isMounted = false
+    private var onMountCallbacks: [() -> Void] = []
+
+    static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
+
+    init(model: AppModel) {
+        self.model = model
+        bindBridge()
+    }
+
+    var webView: WKWebView? { auxHost.webView }
+
+    func configureDismiss(_ action: @escaping () -> Void) {
+        onDismissSheet = action
+    }
+
+    func notifyWhenMounted(_ callback: @escaping () -> Void) {
+        if isMounted {
+            callback()
+        } else {
+            onMountCallbacks.append(callback)
+        }
+    }
+
+    /// Ensures the shared `WKWebView` is created and pre-warmed with an initial route while parked behind the root list.
+    func prewarm(in container: UIView, traitCollection: UITraitCollection, initialRoute: BridgeRoute) {
+        parkingContainer = container
+        lastRoute = initialRoute
+        let wv = ensureConfiguredWebView(traitCollection: traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+        if wv.superview == nil {
+            wv.frame = container.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(wv)
+        }
+        pushTheme(traitCollection: traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+        pushRoute(initialRoute)
+    }
+
+    /// Reparents the already-hot `WKWebView` into a pushed Level-1 ViewController and flips its active section immediately.
+    func attach(
+        to vc: UIViewController,
+        below overlayView: UIView,
+        route: BridgeRoute
+    ) {
+        presenterVC = vc
+        overlays = NativeOverlayCoordinator(presenter: vc, model: model)
+        lastRoute = route
+        let wv = ensureConfiguredWebView(
+            traitCollection: vc.traitCollection,
+            bottomInset: Double(vc.view.safeAreaInsets.bottom)
+        )
+        if wv.superview !== vc.view {
+            wv.removeFromSuperview()
+            wv.frame = vc.view.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            vc.view.insertSubview(wv, belowSubview: overlayView)
+        }
+        wv.scrollView.setContentOffset(.zero, animated: false)
+        vc.setContentScrollView(wv.scrollView, for: .top)
+        pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
+        pushRoute(route)
+    }
+
+    /// Moves the hot `WKWebView` back into the root parking container after a Level-1 page finishes popping,
+    /// keeping the WebContent process & React data cache warm for instant subsequent section taps.
+    func parkIfOwned(by vc: UIViewController) {
+        guard presenterVC === vc else { return }
+        presenterVC = nil
+        overlays = nil
+        guard let wv = auxHost.webView else { return }
+        if let parking = parkingContainer, wv.superview === vc.view {
+            wv.removeFromSuperview()
+            wv.frame = parking.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            parking.addSubview(wv)
+        }
+    }
+
+    func updateTheme(traitCollection: UITraitCollection, bottomInset: Double) {
+        if let wv = auxHost.webView {
+            wv.backgroundColor = Self.webCanvasBackgroundColor
+            wv.scrollView.backgroundColor = Self.webCanvasBackgroundColor
+            wv.underPageBackgroundColor = Self.webCanvasBackgroundColor
+        }
+        pushTheme(traitCollection: traitCollection, bottomInset: bottomInset)
+    }
+
+    func syncRoute(_ route: BridgeRoute) {
+        lastRoute = route
+        guard auxHost.isReady else { return }
+        pushRoute(route)
+    }
+
+    func teardown() {
+        for task in activeStreams.values { task.cancel() }
+        activeStreams.removeAll()
+        onMountCallbacks.removeAll()
+        presenterVC = nil
+        overlays = nil
+        parkingContainer = nil
+        auxHost.onMessage = nil
+        auxHost.onReady = nil
+        auxHost.teardownAuxiliaryWebView()
+        isMounted = false
+    }
+
+    private func ensureConfiguredWebView(traitCollection: UITraitCollection, bottomInset: Double) -> WKWebView {
+        if let existing = auxHost.webView {
+            return existing
+        }
+        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let insets = BridgeInsets(top: 0, bottom: bottomInset, left: 0, right: 0)
+        let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: insets, initialFontScale: scale)
+        wv.scrollView.isScrollEnabled = true
+        wv.scrollView.bounces = true
+        wv.scrollView.alwaysBounceVertical = true
+        wv.scrollView.alwaysBounceHorizontal = false
+        wv.scrollView.showsHorizontalScrollIndicator = false
+        wv.scrollView.isDirectionalLockEnabled = true
+        wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.scrollView.backgroundColor = Self.webCanvasBackgroundColor
+        wv.underPageBackgroundColor = Self.webCanvasBackgroundColor
+        wv.alpha = 1
+        return wv
+    }
+
+    private func pushTheme(traitCollection: UITraitCollection, bottomInset: Double) {
+        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let insets = BridgeInsets(top: 0, bottom: bottomInset, left: 0, right: 0)
+        auxHost.send(.chromeTheme(BridgeTheme(
+            scheme: scheme,
+            insets: insets,
+            fontScale: scale,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled,
+            highContrast: UIAccessibility.isDarkerSystemColorsEnabled
+        )))
+        let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
+        auxHost.send(.chromeLocale(lang))
+    }
+
+    private func pushRoute(_ route: BridgeRoute) {
+        auxHost.send(.chromeRoute(route))
+    }
+
+    private func markMounted() {
+        guard !isMounted else { return }
+        isMounted = true
+        let callbacks = onMountCallbacks
+        onMountCallbacks.removeAll()
+        for cb in callbacks { cb() }
+    }
+
+    private func bindBridge() {
+        auxHost.onReady = { [weak self] in
+            guard let self else { return }
+            if let vc = self.presenterVC {
+                self.pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
+            } else if let container = self.parkingContainer {
+                self.pushTheme(traitCollection: container.traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+            }
+            if let route = self.lastRoute {
+                self.pushRoute(route)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.markMounted()
+            }
+        }
+
+        auxHost.onMessage = { [weak self] msg in
+            guard let self else { return }
+            switch msg {
+            case .chromeActions:
+                self.markMounted()
+
+            case .haptic(let kind):
+                self.overlays?.triggerHaptic(kind)
+
+            case .copy(let text):
+                UIPasteboard.general.string = text
+                self.overlays?.triggerHaptic("success")
+
+            case .navOpenPanel(let tab, _, _, _):
+                if tab == "close" {
+                    self.onDismissSheet?()
+                }
+
+            case .navOpenLink(let url), .navOpenPreview(let url):
+                self.overlays?.presentSafari(urlString: url)
+
+            case .navPairDevice(let deviceID):
+                if let dev = self.model.devices.first(where: { $0.id == deviceID }) {
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        self.model.pairingDeviceTarget = dev
+                    }
+                }
+
+            case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):
+                self.overlays?.presentConfirm(
+                    reqID: reqID,
+                    title: title,
+                    message: message,
+                    confirmLabel: confirmLabel,
+                    cancelLabel: cancelLabel,
+                    destructive: destructive,
+                    anchor: anchor,
+                    host: self.auxHost
+                )
+
+            case .uiMenu(let reqID, let title, let options, let anchor):
+                self.overlays?.presentMenu(reqID: reqID, title: title, options: options, anchor: anchor, host: self.auxHost)
+
+            case .uiPrompt(let reqID, let title, let message, let placeholder, let initialValue, let confirmLabel):
+                self.overlays?.presentPrompt(
+                    reqID: reqID,
+                    title: title,
+                    message: message,
+                    placeholder: placeholder,
+                    initialValue: initialValue,
+                    confirmLabel: confirmLabel,
+                    host: self.auxHost
+                )
+
+            case .uiToast(let message, let tone):
+                self.overlays?.presentToast(message: message, tone: tone)
+
+            case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
+                Task {
+                    do {
+                        let res = try await self.model.tunnels.invokeWhitelistedUnary(
+                            deviceID: deviceID, service: service, method: method, payload: payload
+                        )
+                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
+                    } catch {
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
+                    }
+                }
+
+            case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
+                self.activeStreams.removeValue(forKey: streamID)?.cancel()
+                self.activeStreams[streamID] = Task {
+                    do {
+                        let stream = try await self.model.tunnels.openWhitelistedServerStream(
+                            deviceID: deviceID, service: service, method: method, payload: payload
+                        )
+                        for try await item in stream {
+                            if Task.isCancelled { break }
+                            self.auxHost.send(.rpcStreamFrame(streamID: streamID, item: item))
+                        }
+                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
+                    } catch {
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
+                    }
+                    self.activeStreams.removeValue(forKey: streamID)
+                }
+
+            case .rpcStreamCancel(let streamID):
+                self.activeStreams.removeValue(forKey: streamID)?.cancel()
+
+            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
+                if let overlays = self.overlays {
+                    overlays.forwardHTTPRequest(
+                        reqID: reqID,
+                        method: method,
+                        path: path,
+                        headers: headers,
+                        bodyBase64: bodyBase64,
+                        host: self.auxHost
+                    )
+                } else {
+                    // Prewarm phase before any Level-1 VC is pushed: forward HTTP directly through AuthSession.
+                    Task {
+                        do {
+                            let bodyData = bodyBase64.flatMap { Data(base64Encoded: $0) }
+                            let res = try await self.model.auth.authenticatedProxyRequest(
+                                method: method,
+                                relativePath: path,
+                                headers: headers,
+                                body: bodyData
+                            )
+                            self.auxHost.send(.httpResponse(
+                                reqID: reqID,
+                                status: res.status,
+                                headers: res.headers,
+                                bodyBase64: res.body.base64EncodedString(),
+                                error: nil
+                            ))
+                        } catch {
+                            let mapped = BridgeErrorMapper.wireError(for: error)
+                            self.auxHost.send(.httpResponse(
+                                reqID: reqID,
+                                status: 0,
+                                headers: [:],
+                                bodyBase64: "",
+                                error: mapped.message
+                            ))
+                        }
+                    }
+                }
+
+            default:
+                break
+            }
+        }
+    }
+}
+
+/// Invisible full-bounds parking host placed behind a sheet's root list so its `PrewarmedSettingsWebHost`
+/// finishes loading & hydrating Web data while the user looks at Level 0, yielding instant 0ms Level-1 pushes.
+struct SettingsWebPrewarmAnchor: UIViewRepresentable {
+    let host: PrewarmedSettingsWebHost
+    let initialRoute: BridgeRoute
+
+    func makeUIView(context: Context) -> ParkingContainerView {
+        ParkingContainerView(host: host, initialRoute: initialRoute)
+    }
+
+    func updateUIView(_ uiView: ParkingContainerView, context: Context) {
+        uiView.prewarmIfPossible()
+    }
+
+    final class ParkingContainerView: UIView {
+        private let host: PrewarmedSettingsWebHost
+        private let initialRoute: BridgeRoute
+        private var didPrewarm = false
+
+        init(host: PrewarmedSettingsWebHost, initialRoute: BridgeRoute) {
+            self.host = host
+            self.initialRoute = initialRoute
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            prewarmIfPossible()
+        }
+
+        func prewarmIfPossible() {
+            guard !didPrewarm, bounds.width > 0, bounds.height > 0 else { return }
+            didPrewarm = true
+            host.prewarm(in: self, traitCollection: traitCollection, initialRoute: initialRoute)
+        }
+    }
+}
+
+/// Reusable pushed Level-1 ViewController hosting a `PrewarmedSettingsWebHost` for any headerless Web settings section.
+struct PrewarmedSettingsSectionWebContainer: UIViewControllerRepresentable {
+    let host: PrewarmedSettingsWebHost
+    let route: BridgeRoute
+
+    func makeUIViewController(context: Context) -> PrewarmedSettingsSectionViewController {
+        PrewarmedSettingsSectionViewController(host: host, route: route)
+    }
+
+    func updateUIViewController(_ uiViewController: PrewarmedSettingsSectionViewController, context: Context) {
+        uiViewController.updateRoute(route)
+    }
+}
+
+final class PrewarmedSettingsSectionViewController: UIViewController {
+    private let host: PrewarmedSettingsWebHost
+    private var route: BridgeRoute
+    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+
+    init(host: PrewarmedSettingsWebHost, route: BridgeRoute) {
+        self.host = host
+        self.route = route
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = PrewarmedSettingsWebHost.webCanvasBackgroundColor
+
+        loadingSpinner.hidesWhenStopped = true
+        loadingSpinner.color = .secondaryLabel
+        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingSpinner)
+        NSLayoutConstraint.activate([
+            loadingSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingSpinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        if !host.isMounted {
+            loadingSpinner.startAnimating()
+        }
+        host.notifyWhenMounted { [weak self] in
+            self?.loadingSpinner.stopAnimating()
+        }
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.view.backgroundColor = PrewarmedSettingsWebHost.webCanvasBackgroundColor
+            self.host.updateTheme(traitCollection: self.traitCollection, bottomInset: Double(self.view.safeAreaInsets.bottom))
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        host.attach(to: self, below: loadingSpinner, route: route)
+        if host.isMounted {
+            loadingSpinner.stopAnimating()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        host.updateTheme(traitCollection: traitCollection, bottomInset: Double(view.safeAreaInsets.bottom))
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isMovingFromParent {
+            host.parkIfOwned(by: self)
+        }
+    }
+
+    func updateRoute(_ next: BridgeRoute) {
+        route = next
+        host.syncRoute(next)
     }
 }

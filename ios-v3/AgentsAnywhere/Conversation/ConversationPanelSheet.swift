@@ -245,6 +245,7 @@ final class ConversationPanelViewController: UIViewController {
         switch raw {
         case "changes": return "diff"
         case "slot": return "subagent"
+        case "", "restore": return "restore"
         default: return raw
         }
     }

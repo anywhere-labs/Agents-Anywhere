@@ -26,6 +26,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var dynamicTitle: String?
     private var dynamicSubtitle: String?
     private var dynamicActions: [NativeBarAction] = []
+    private var isChromeModalOpen = false
+    private var lastSyncedSafeTop: Int = -1
     private var activeStreams: [String: Task<Void, Never>] = [:]
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
@@ -178,10 +180,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         withObservationTracking {
             _ = model.devices
             _ = model.devicesLoaded
+            _ = model.chatFontSize
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.updateNavigationBar()
+                self.pushThemeAndInsets()
                 self.observeAppModelDevices()
             }
         }
@@ -221,11 +225,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         case .device, .drive:
             setContentScrollView(nil, for: .top)
             navigationController?.setNavigationBarHidden(true, animated: false)
-            floatingNavBar.isHidden = false
-            view.bringSubviewToFront(floatingNavBar)
+            floatingNavBar.isHidden = isChromeModalOpen
+            if !isChromeModalOpen {
+                view.bringSubviewToFront(floatingNavBar)
+            }
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
-                sv.topEdgeEffect.isHidden = false
+                sv.topEdgeEffect.isHidden = isChromeModalOpen
             }
         case .newSession:
             setContentScrollView(nil, for: .top)
@@ -260,6 +266,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicTitle = nil
             self.dynamicSubtitle = nil
             self.dynamicActions = []
+            self.isChromeModalOpen = false
             self.terminalBridge.detachAll()
             for task in activeStreams.values { task.cancel() }
             activeStreams.removeAll()
@@ -557,13 +564,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
 
             let panelButton = UIBarButtonItem(
-                image: AppSymbolImage.named("sidebar.right", pointSize: 19),
+                image: AppSymbolImage.named("panel.bottom", pointSize: 19),
                 primaryAction: UIAction(title: "工作区面板") { [weak self] _ in
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     self?.presentPanelSheet(PanelSheetRequest(
                         deviceID: deviceID,
                         sessionID: sessionID,
-                        initialTab: "files",
+                        initialTab: "restore",
                         path: nil,
                         slotID: nil,
                         terminalID: nil
@@ -613,7 +620,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 primaryAction: UIAction(title: "设备设置") { [weak self] _ in
                     guard let self else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: .general)
+                    self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
                 }
             )
             settingsItem.accessibilityLabel = "设备设置"
@@ -1057,7 +1064,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private func pushThemeAndInsets() {
         guard isViewLoaded else { return }
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let fontMultiplier: Double = {
+            if case .conversation = currentDestination {
+                return model.chatFontSize.scaleMultiplier
+            }
+            return 1.0
+        }()
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(
+            for: traitCollection,
+            multiplier: fontMultiplier
+        )
         webHost.send(.chromeTheme(BridgeTheme(
             scheme: scheme,
             insets: currentInsets(),
@@ -1068,6 +1084,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         webHost.send(.chromeLocale(lang))
         webHost.send(.chromePrefs(model.chromePrefsPayload()))
+        let safeTopPx = Int(max(0, view.safeAreaInsets.top.rounded()))
+        if webHost.isReady && safeTopPx != lastSyncedSafeTop {
+            lastSyncedSafeTop = safeTopPx
+            webHost.updateSafeTopCSSVariable(Double(safeTopPx))
+        }
     }
 
     // MARK: - `aa.native/3` Bridge Dispatch
@@ -1075,6 +1096,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private func bindBridge() {
         webHost.onReady = { [weak self] in
             guard let self else { return }
+            self.lastSyncedSafeTop = -1
             UIView.animate(withDuration: 0.14) {
                 self.webView?.alpha = 1
             }
@@ -1116,6 +1138,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicSubtitle = subtitle
             self.dynamicActions = actions
             self.updateNavigationBar()
+
+        case .chromeModal(let open):
+            self.isChromeModalOpen = open
+            self.updateTopScrollEdgeMode()
 
         case .aapLoadOlder(_, _, let beforeSeq, let epoch):
             guard let conv = conversationModel else { return }

@@ -37,6 +37,50 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum ChatFontSize: String, CaseIterable, Identifiable {
+    case small
+    case standard
+    case large
+    case extraLarge
+    case huge
+
+    var id: String { rawValue }
+    static let storageKey = "aa.v3.chatFontSize"
+
+    var title: String {
+        switch self {
+        case .small: "偏小"
+        case .standard: "标准"
+        case .large: "偏大"
+        case .extraLarge: "较大"
+        case .huge: "特大"
+        }
+    }
+
+    var scaleMultiplier: Double {
+        switch self {
+        case .small: 0.88
+        case .standard: 1.0
+        case .large: 1.12
+        case .extraLarge: 1.24
+        case .huge: 1.38
+        }
+    }
+
+    var percentageLabel: String {
+        "\(Int((scaleMultiplier * 100).rounded()))%"
+    }
+
+    var stepIndex: Int {
+        Self.allCases.firstIndex(of: self) ?? 1
+    }
+
+    static func from(stepIndex: Int) -> ChatFontSize {
+        let clamped = max(0, min(allCases.count - 1, stepIndex))
+        return allCases[clamped]
+    }
+}
+
 enum ChatStepDetail: String, CaseIterable, Identifiable {
     case minimal
     case compact
@@ -147,6 +191,8 @@ final class AppModel {
     var devicesError: String?
     var mergedSessions: [MergedSessionItem] = []
     var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:]
+    var deviceSortModes: [String: SessionSortMode] = [:]
+    var deviceScratchRoots: [String: String] = [:]
 
     var destination: MainDestination = .newSession()
     var showingSettings = false
@@ -156,6 +202,14 @@ final class AppModel {
     var pushState = PushSyncState()
     var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true {
         didSet { broadcastChromePrefs() }
+    }
+
+    var chatFontSize: ChatFontSize = ChatFontSize(
+        rawValue: UserDefaults.standard.string(forKey: ChatFontSize.storageKey) ?? "standard"
+    ) ?? .standard {
+        didSet {
+            UserDefaults.standard.set(chatFontSize.rawValue, forKey: ChatFontSize.storageKey)
+        }
     }
 
     var chatDetail: ChatStepDetail = ChatStepDetail(
@@ -442,6 +496,8 @@ final class AppModel {
         self.devices = []
         self.mergedSessions = []
         self.deviceProjects = [:]
+        self.deviceSortModes = [:]
+        self.deviceScratchRoots = [:]
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil
@@ -519,42 +575,133 @@ final class AppModel {
 
     // MARK: - Project & Session Mutations (Optimistic + Real Device / AAP RPCs)
 
+    func sidebarSections(
+        deviceIDs: [String],
+        filterDeviceID: String = "all",
+        filterAgentID: String = "all",
+        globalSortOverride: SessionSortMode? = nil
+    ) -> (pinned: [ResolvedSidebarProject], regular: [ResolvedSidebarProject], recentTemporary: [MergedSessionItem]) {
+        let mappedProjects = deviceProjects.mapValues { records in
+            records.map(SidebarProjectInput.init(record:))
+        }
+        return SidebarTree.buildProjects(
+            deviceIDs: deviceIDs,
+            sessions: mergedSessions,
+            projectsByDevice: mappedProjects,
+            sortModeByDevice: deviceSortModes,
+            scratchRootByDevice: deviceScratchRoots,
+            globalSortOverride: globalSortOverride,
+            filterDeviceID: filterDeviceID,
+            filterAgentID: filterAgentID,
+            homeLabel: "主目录"
+        )
+    }
+
     var sidebarProjectGroups: [SidebarProjectGroup] {
-        var groups: [SidebarProjectGroup] = []
-        var seenKeys = Set<String>()
+        let sections = sidebarSections(deviceIDs: devices.map(\.id))
+        return (sections.pinned + sections.regular).map { proj in
+            SidebarProjectGroup(
+                id: proj.id,
+                projectID: proj.projectID,
+                deviceID: proj.deviceID,
+                name: proj.name,
+                cwd: proj.cwd,
+                pinned: proj.pinned
+            )
+        }
+    }
 
-        for (deviceID, list) in deviceProjects {
-            for proj in list where !proj.archived {
-                let key = "\(deviceID)::\(proj.cwd)"
-                guard seenKeys.insert(key).inserted else { continue }
-                groups.append(SidebarProjectGroup(
-                    id: "\(deviceID)::\(proj.id)",
-                    projectID: proj.id,
-                    deviceID: deviceID,
-                    name: proj.name,
-                    cwd: proj.cwd,
-                    pinned: proj.pinned
-                ))
+    func ensureProjectID(deviceID: String, cwd: String, name: String) async throws -> String {
+        if let existing = deviceProjects[deviceID]?.first(where: { !$0.archived && SidebarTree.projectCwdOf($0.cwd) == SidebarTree.projectCwdOf(cwd) }) {
+            return existing.id
+        }
+        let created = try await createProject(deviceID: deviceID, cwd: cwd, name: name)
+        return created.id
+    }
+
+    func reorderProject(
+        _ project: ResolvedSidebarProject,
+        within list: [ResolvedSidebarProject],
+        toIndex: Int
+    ) async throws {
+        let samePartition = list.filter { $0.deviceID == project.deviceID && $0.pinned == project.pinned }
+        guard let fromIndex = samePartition.firstIndex(where: { $0.id == project.id }),
+              toIndex >= 0, toIndex < samePartition.count, fromIndex != toIndex
+        else { return }
+
+        let targetID = try await ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
+        var without = samePartition
+        without.remove(at: fromIndex)
+        let insertAt = min(toIndex, without.count)
+        let prevProj = insertAt > 0 ? without[insertAt - 1] : nil
+        let nextProj = insertAt < without.count ? without[insertAt] : nil
+        let prevID: String? = if let prevProj {
+            try await ensureProjectID(deviceID: prevProj.deviceID, cwd: prevProj.cwd, name: prevProj.name)
+        } else { nil }
+        let nextID: String? = if let nextProj {
+            try await ensureProjectID(deviceID: nextProj.deviceID, cwd: nextProj.cwd, name: nextProj.name)
+        } else { nil }
+
+        let client = try await tunnels.deviceClient(for: project.deviceID)
+        _ = try await client.reorderProject(id: targetID, prevID: prevID, nextID: nextID)
+        if !project.pinned && deviceSortModes[project.deviceID] != .manual {
+            deviceSortModes[project.deviceID] = .manual
+            _ = try? await client.updateSettings(sortMode: "manual")
+        }
+        await refreshDeviceProjects(deviceID: project.deviceID)
+    }
+
+    func reorderSession(
+        _ session: MergedSessionItem,
+        within list: [MergedSessionItem],
+        toIndex: Int
+    ) async throws {
+        let samePartition = list.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
+        guard let fromIndex = samePartition.firstIndex(where: { $0.id == session.id }),
+              toIndex >= 0, toIndex < samePartition.count, fromIndex != toIndex
+        else { return }
+
+        var without = samePartition
+        without.remove(at: fromIndex)
+        let insertAt = min(toIndex, without.count)
+        let prevID = insertAt > 0 ? without[insertAt - 1].id : nil
+        let nextID = insertAt < without.count ? without[insertAt].id : nil
+
+        let client = try await tunnels.deviceClient(for: session.deviceID)
+        _ = try await client.reorderSession(sessionID: session.id, prevID: prevID, nextID: nextID)
+        if !session.pinned && deviceSortModes[session.deviceID] != .manual {
+            deviceSortModes[session.deviceID] = .manual
+            _ = try? await client.updateSettings(sortMode: "manual")
+        }
+        await refreshDeviceSessionsDirect(deviceID: session.deviceID)
+    }
+
+    func setDeviceSortMode(deviceID: String, mode: SessionSortMode) async {
+        deviceSortModes[deviceID] = mode
+        do {
+            let client = try await tunnels.deviceClient(for: deviceID)
+            _ = try await client.updateSettings(sortMode: mode.rawValue)
+            await refreshDeviceProjects(deviceID: deviceID)
+            if mode == .manual {
+                await refreshDeviceSessionsDirect(deviceID: deviceID)
             }
+        } catch {
+            // Keep optimistic state if offline.
         }
+    }
 
-        for session in mergedSessions where !session.cwd.isEmpty {
-            let key = "\(session.deviceID)::\(session.cwd)"
-            guard seenKeys.insert(key).inserted else { continue }
-            let name = session.cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? session.cwd
-            groups.append(SidebarProjectGroup(
-                id: key,
-                projectID: nil,
-                deviceID: session.deviceID,
-                name: name,
-                cwd: session.cwd,
-                pinned: false
-            ))
-        }
-
-        return groups.sorted { lhs, rhs in
-            if lhs.pinned != rhs.pinned { return lhs.pinned && !rhs.pinned }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+    func refreshDeviceSessionsDirect(deviceID: String) async {
+        do {
+            let sessionsClient = try await tunnels.aapSessions(for: deviceID)
+            let (sessions, _) = try await sessionsClient.getSessions(summaryOnly: true)
+            let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
+            let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
+            let slice = DeviceSessionSlice(projects: projects, sessions: items)
+            merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
+            await cache?.saveSessionSlice(slice, deviceID: deviceID)
+            mergedSessions = merger.mergedSessions(sortMode: sortMode)
+        } catch {
+            refreshSessionLists()
         }
     }
 
@@ -686,10 +833,34 @@ final class AppModel {
     func refreshDeviceProjects(deviceID: String) async {
         do {
             let client = try await tunnels.deviceClient(for: deviceID)
-            let resp = try await client.listProjects(includeArchived: false)
+            let resp = try await client.listProjects(includeArchived: true)
             deviceProjects[deviceID] = resp.projects
         } catch {
             // Keep existing project list on transient offline state.
+        }
+    }
+
+    func refreshDeviceMetadata(deviceID: String) async {
+        do {
+            let client = try await tunnels.deviceClient(for: deviceID)
+            async let infoTask = client.info()
+            async let projectsTask = client.listProjects(includeArchived: true)
+            if let info = try? await infoTask {
+                deviceScratchRoots[deviceID] = info.scratchRoot
+                let parsedMode: SessionSortMode = (info.settings.sortMode == "manual") ? .manual : .recent
+                deviceSortModes[deviceID] = parsedMode
+                if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
+                    if !info.deviceName.isEmpty { devices[idx].name = info.deviceName }
+                    if let c = info.deviceColor { devices[idx].color = c }
+                }
+                if parsedMode == .manual {
+                    Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
+                }
+            }
+            let projResp = try await projectsTask
+            deviceProjects[deviceID] = projResp.projects
+        } catch {
+            // Keep existing metadata on transient offline state.
         }
     }
 
@@ -746,7 +917,7 @@ final class AppModel {
                 await cache?.saveDevices(list)
                 refreshSessionLists()
                 for device in list where isDeviceAccessible(device) {
-                    Task { await self.refreshDeviceProjects(deviceID: device.id) }
+                    Task { await self.refreshDeviceMetadata(deviceID: device.id) }
                 }
             }
         case "upsert":
@@ -759,7 +930,7 @@ final class AppModel {
                 await tunnels.updateModeHint(deviceID: updated.id, modeHint: updated.modeHint)
                 await cache?.saveDevices(devices)
                 if isDeviceAccessible(updated) {
-                    Task { await self.refreshDeviceProjects(deviceID: updated.id) }
+                    Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
                 }
             }
         case "remove":

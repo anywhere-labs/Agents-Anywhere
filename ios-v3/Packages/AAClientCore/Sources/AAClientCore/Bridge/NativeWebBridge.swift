@@ -312,6 +312,7 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case haptic(kind: String)
     case copy(text: String)
     case chromeActions(title: String?, subtitle: String?, actions: [NativeBarAction])
+    case chromeModal(open: Bool)
     case aapLoadOlder(deviceID: String, sessionID: String, beforeTurnSeq: Int?, epoch: String?)
     case aapInteract(deviceID: String, sessionID: String, interactionID: String, actionID: String, input: JSONValue?)
     case aapOpenSlot(deviceID: String, sessionID: String, slotID: String)
@@ -373,6 +374,9 @@ public enum WebToNativeMessage: Sendable, Hashable {
                 subtitle: raw["subtitle"]?.stringValue,
                 actions: actions
             )
+
+        case "chrome.modal":
+            return .chromeModal(open: raw["open"]?.boolValue ?? false)
 
         case "aap.load_older":
             guard let deviceID = raw["device_id"]?.stringValue, let sessionID = raw["session_id"]?.stringValue else { return nil }

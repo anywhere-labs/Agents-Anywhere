@@ -59,9 +59,14 @@ struct SidebarView: View {
     @State private var renameText = ""
     @State private var deletingItem: MergedSessionItem?
 
-    @State private var renamingProject: SidebarProjectGroup?
+    @State private var renamingProject: ResolvedSidebarProject?
     @State private var projectRenameText = ""
-    @State private var deletingProject: SidebarProjectGroup?
+    @State private var deletingProject: ResolvedSidebarProject?
+    @State private var dropTargetProjectID: String?
+
+    private var expandAnimation: Animation? {
+        reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)
+    }
 
     private static let horizontalPadding: CGFloat = 10
     private static let projectSessionPreviewLimit = 8
@@ -184,11 +189,21 @@ struct SidebarView: View {
             TextField("项目显示名称", text: $projectRenameText)
             Button("取消", role: .cancel) { renamingProject = nil }
             Button("保存名称") {
-                if let proj = renamingProject, let projectID = proj.projectID {
+                if let proj = renamingProject {
                     let trimmed = projectRenameText.trimmingCharacters(in: .whitespacesAndNewlines)
                     renamingProject = nil
                     if !trimmed.isEmpty {
-                        Task { try? await model.updateProject(deviceID: proj.deviceID, projectID: projectID, name: trimmed) }
+                        Task {
+                            let pid: String?
+                            if let existing = proj.projectID {
+                                pid = existing
+                            } else {
+                                pid = try? await model.ensureProjectID(deviceID: proj.deviceID, cwd: proj.cwd, name: proj.name)
+                            }
+                            if let pid {
+                                try? await model.updateProject(deviceID: proj.deviceID, projectID: pid, name: trimmed)
+                            }
+                        }
                     }
                 }
             }
@@ -216,32 +231,27 @@ struct SidebarView: View {
 
     private var homePane: some View {
         let excluded = remoteEncryptedDeviceIDs
-        let allHomeSessions = model.mergedSessions.filter { session in
-            guard !excluded.contains(session.deviceID) else { return false }
+        let homeDeviceIDs = model.devices.map(\.id).filter { !excluded.contains($0) }
+        let sections = model.sidebarSections(
+            deviceIDs: homeDeviceIDs,
+            filterDeviceID: filterDeviceID,
+            filterAgentID: filterAgentID
+        )
+        let pinnedProjects = sections.pinned
+        let regularProjects = sections.regular
+        let allHomeProjects = pinnedProjects + regularProjects
+        let recentUnassigned = sections.recentTemporary
+
+        let pinnedSessions = model.mergedSessions.filter { session in
+            guard !excluded.contains(session.deviceID), session.pinned else { return false }
             if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
             if filterAgentID != "all" && session.agent != filterAgentID { return false }
             return true
         }
-        let allHomeProjects = model.sidebarProjectGroups.filter { proj in
-            guard !excluded.contains(proj.deviceID) else { return false }
-            if filterDeviceID != "all" && proj.deviceID != filterDeviceID { return false }
-            if filterAgentID != "all" {
-                return allHomeSessions.contains { $0.deviceID == proj.deviceID && $0.cwd == proj.cwd }
-            }
-            return true
-        }
-
-        let pinnedProjects = allHomeProjects.filter(\.pinned)
-        let regularProjects = allHomeProjects.filter { !$0.pinned }
-        let pinnedSessions = allHomeSessions.filter(\.pinned)
-        let unpinnedSessions = allHomeSessions.filter { !$0.pinned }
         let hasPinned = !pinnedProjects.isEmpty || !pinnedSessions.isEmpty
 
-        let projectKeys = Set(allHomeProjects.map { "\($0.deviceID)::\($0.cwd)" })
-        let recentUnassigned = unpinnedSessions.filter { !projectKeys.contains("\($0.deviceID)::\($0.cwd)") }
-
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 // 1. Top Primary Group (`+ 新对话` outlined capsule + `云盘`)
                 SidebarNewConversationCapsule(isSelected: isNewSessionSelected) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -261,7 +271,8 @@ struct SidebarView: View {
                 // 2. `工作设备` Section
                 SidebarCollapsibleSectionHeader(
                     title: "工作设备",
-                    isExpanded: $devicesExpanded
+                    isExpanded: $devicesExpanded,
+                    reduceMotion: reduceMotion
                 ) {
                     SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
                         model.showingAddDevice = true
@@ -270,92 +281,107 @@ struct SidebarView: View {
                 .padding(.top, 12)
 
                 if devicesExpanded {
-                    if let err = model.devicesError, model.devices.isEmpty {
-                        Text(err)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
-                    } else if model.devices.isEmpty && !model.devicesLoaded {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.mini)
-                            Text("正在连接设备…")
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let err = model.devicesError, model.devices.isEmpty {
+                            Text(err)
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                    } else if model.devices.isEmpty {
-                        Text("还没有已连接的工作设备")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 4)
+                        } else if model.devices.isEmpty && !model.devicesLoaded {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.mini)
+                                Text("正在连接设备…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                    } else {
-                        ForEach(model.devices, id: \.id) { device in
-                            let isRemoteEnc = remoteEncryptedDeviceIDs.contains(device.id)
-                            let isSelected: Bool = {
-                                if case .device(let id) = model.destination { return id == device.id }
-                                return false
-                            }()
-                            SidebarDeviceCapsuleRow(
-                                device: device,
-                                isPaired: model.isDevicePaired(device.id),
-                                isDowngradeProblem: model.isDeviceDowngraded(device),
-                                showsDrillChevron: isRemoteEnc,
-                                isSelected: isSelected,
-                                onTap: {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    if isRemoteEnc {
-                                        openEncryptedDrill(deviceID: device.id)
-                                    } else {
+                        } else if model.devices.isEmpty {
+                            Text("还没有已连接的工作设备")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                        } else {
+                            ForEach(model.devices, id: \.id) { device in
+                                let isRemoteEnc = remoteEncryptedDeviceIDs.contains(device.id)
+                                let isSelected: Bool = {
+                                    if case .device(let id) = model.destination { return id == device.id }
+                                    return false
+                                }()
+                                SidebarDeviceCapsuleRow(
+                                    device: device,
+                                    isPaired: model.isDevicePaired(device.id),
+                                    isDowngradeProblem: model.isDeviceDowngraded(device),
+                                    showsDrillChevron: isRemoteEnc,
+                                    isSelected: isSelected,
+                                    onTap: {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        if isRemoteEnc {
+                                            openEncryptedDrill(deviceID: device.id)
+                                        } else {
+                                            onSelectDestination(.device(deviceID: device.id))
+                                        }
+                                    },
+                                    onOpenDevicePage: {
                                         onSelectDestination(.device(deviceID: device.id))
+                                    },
+                                    onNewConversation: {
+                                        onSelectDestination(.newSession(deviceID: device.id))
+                                    },
+                                    onOpenSettings: {
+                                        model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
+                                    },
+                                    onPair: {
+                                        model.pairingDeviceTarget = device
                                     }
-                                },
-                                onOpenDevicePage: {
-                                    onSelectDestination(.device(deviceID: device.id))
-                                },
-                                onNewConversation: {
-                                    onSelectDestination(.newSession(deviceID: device.id))
-                                },
-                                onOpenSettings: {
-                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: .general)
-                                },
-                                onPair: {
-                                    model.pairingDeviceTarget = device
-                                }
-                            )
+                                )
+                            }
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // 3. `置顶` Section (`showAge = false` matching `web-v3`)
+                // 3. `置顶` Section (`showAge = false`, shows device color dot on pinned items)
                 if hasPinned {
                     SidebarCollapsibleSectionHeader(
                         title: "置顶",
-                        isExpanded: $pinnedExpanded
+                        isExpanded: $pinnedExpanded,
+                        reduceMotion: reduceMotion
                     ) {}
                     .padding(.top, 12)
 
                     if pinnedExpanded {
-                        ForEach(pinnedProjects) { project in
-                            projectBlock(
-                                project: project,
-                                allProjectsInScope: allHomeProjects,
-                                sessions: unpinnedSessions.filter { $0.deviceID == project.deviceID && $0.cwd == project.cwd },
-                                hideDeviceDisambiguation: false
-                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(pinnedProjects) { project in
+                                projectBlock(
+                                    project: project,
+                                    partitionProjects: pinnedProjects,
+                                    allProjectsInScope: allHomeProjects,
+                                    hideDeviceDisambiguation: false,
+                                    forceDeviceDot: homeNonEncryptedDevices.count > 1
+                                )
+                            }
+                            ForEach(pinnedSessions, id: \.compositeKey) { session in
+                                sessionRow(
+                                    session,
+                                    siblingSessions: pinnedSessions,
+                                    showAge: false,
+                                    indented: false,
+                                    showsDeviceDot: homeNonEncryptedDevices.count > 1
+                                )
+                            }
                         }
-                        ForEach(pinnedSessions, id: \.compositeKey) { session in
-                            sessionRow(session, showAge: false, indented: false)
-                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
 
-                // 4. `项目` Section (with `ListFilter` beside title + `+` create project + collapse chevron)
+                // 4. `项目` Section (3-dot filter button + `+` create project + collapse chevron)
                 SidebarCollapsibleSectionHeader(
                     title: "项目",
                     isExpanded: $projectsExpanded,
+                    reduceMotion: reduceMotion,
                     leadingAccessory: {
                         projectFilterMenu
                     },
@@ -370,45 +396,52 @@ struct SidebarView: View {
                 .padding(.top, 12)
 
                 if projectsExpanded {
-                    if regularProjects.isEmpty && recentUnassigned.isEmpty && !hasPinned {
-                        if hasActiveFilter {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("没有符合当前筛选条件的项目或对话")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                Button("清除筛选条件") {
-                                    filterDeviceID = "all"
-                                    filterAgentID = "all"
+                    VStack(alignment: .leading, spacing: 2) {
+                        if regularProjects.isEmpty && recentUnassigned.isEmpty && !hasPinned {
+                            if hasActiveFilter {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("没有符合当前筛选条件的项目或对话")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                    Button("清除筛选条件") {
+                                        withAnimation(expandAnimation) {
+                                            filterDeviceID = "all"
+                                            filterAgentID = "all"
+                                        }
+                                    }
+                                    .font(.footnote.weight(.medium))
                                 }
-                                .font(.footnote.weight(.medium))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                        } else {
-                            Text("暂无项目，点按上方「新对话」即可开始")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                        }
-                    } else {
-                        ForEach(regularProjects) { project in
-                            projectBlock(
-                                project: project,
-                                allProjectsInScope: allHomeProjects,
-                                sessions: unpinnedSessions.filter { $0.deviceID == project.deviceID && $0.cwd == project.cwd },
-                                hideDeviceDisambiguation: false
-                            )
+                            } else {
+                                Text("暂无项目，点按上方「新对话」即可开始")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                            }
+                        } else {
+                            ForEach(regularProjects) { project in
+                                projectBlock(
+                                    project: project,
+                                    partitionProjects: regularProjects,
+                                    allProjectsInScope: allHomeProjects,
+                                    hideDeviceDisambiguation: false,
+                                    forceDeviceDot: false
+                                )
+                            }
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // 5. `最近` Section (unassigned sessions grouped by calendar day + mark-all-read)
+                // 5. `最近` Section (temporary conversations grouped by calendar day + mark-all-read)
                 if !recentUnassigned.isEmpty {
                     let hasUnread = recentUnassigned.contains(where: \.unread)
                     SidebarCollapsibleSectionHeader(
                         title: "最近",
-                        isExpanded: $recentExpanded
+                        isExpanded: $recentExpanded,
+                        reduceMotion: reduceMotion
                     ) {
                         if hasUnread {
                             SidebarHeaderIconButton(symbol: "checkmark.done", accessibilityLabel: "全部标为已读") {
@@ -420,7 +453,10 @@ struct SidebarView: View {
                     .padding(.top, 12)
 
                     if recentExpanded {
-                        recentDayBucketedList(recentUnassigned)
+                        VStack(alignment: .leading, spacing: 2) {
+                            recentDayBucketedList(recentUnassigned, showsDeviceDot: homeNonEncryptedDevices.count > 1)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
             }
@@ -434,7 +470,7 @@ struct SidebarView: View {
         .refreshable {
             model.refreshSessionLists()
             for dev in model.devices where model.isDeviceAccessible(dev) {
-                await model.refreshDeviceProjects(deviceID: dev.id)
+                await model.refreshDeviceMetadata(deviceID: dev.id)
             }
         }
     }
@@ -447,7 +483,7 @@ struct SidebarView: View {
         let device = targetID.flatMap { id in model.devices.first(where: { $0.id == id }) }
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 SidebarCapsuleMenuRow(
                     title: "返回工作台",
                     symbol: "arrow.left",
@@ -496,7 +532,7 @@ struct SidebarView: View {
                                     Label("打开设备页", systemImage: "desktopcomputer")
                                 }
                                 Button {
-                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: .encryption)
+                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
                                 } label: {
                                     Label("设备设置", systemImage: "gearshape")
                                 }
@@ -563,34 +599,42 @@ struct SidebarView: View {
                         }
                         .padding(.top, 2)
 
-                        let devSessions = model.mergedSessions.filter { $0.deviceID == device.id }
-                        let devProjects = model.sidebarProjectGroups.filter { $0.deviceID == device.id }
-                        let devPinnedProjects = devProjects.filter(\.pinned)
-                        let devRegularProjects = devProjects.filter { !$0.pinned }
-                        let devPinnedSessions = devSessions.filter(\.pinned)
-                        let devUnpinned = devSessions.filter { !$0.pinned }
-                        let devProjectKeys = Set(devProjects.map { "\($0.deviceID)::\($0.cwd)" })
-                        let devRecent = devUnpinned.filter { !devProjectKeys.contains("\($0.deviceID)::\($0.cwd)") }
+                        let devSections = model.sidebarSections(deviceIDs: [device.id])
+                        let devPinnedProjects = devSections.pinned
+                        let devRegularProjects = devSections.regular
+                        let devAllProjects = devPinnedProjects + devRegularProjects
+                        let devPinnedSessions = model.mergedSessions.filter { $0.deviceID == device.id && $0.pinned }
+                        let devRecent = devSections.recentTemporary
 
                         if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
-                            SidebarCollapsibleSectionHeader(title: "置顶", isExpanded: $pinnedExpanded) {}
+                            SidebarCollapsibleSectionHeader(title: "置顶", isExpanded: $pinnedExpanded, reduceMotion: reduceMotion) {}
                                 .padding(.top, 10)
                             if pinnedExpanded {
-                                ForEach(devPinnedProjects) { proj in
-                                    projectBlock(
-                                        project: proj,
-                                        allProjectsInScope: devProjects,
-                                        sessions: devUnpinned.filter { $0.cwd == proj.cwd },
-                                        hideDeviceDisambiguation: true
-                                    )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(devPinnedProjects) { proj in
+                                        projectBlock(
+                                            project: proj,
+                                            partitionProjects: devPinnedProjects,
+                                            allProjectsInScope: devAllProjects,
+                                            hideDeviceDisambiguation: true,
+                                            forceDeviceDot: false
+                                        )
+                                    }
+                                    ForEach(devPinnedSessions, id: \.compositeKey) { session in
+                                        sessionRow(
+                                            session,
+                                            siblingSessions: devPinnedSessions,
+                                            showAge: false,
+                                            indented: false,
+                                            showsDeviceDot: false
+                                        )
+                                    }
                                 }
-                                ForEach(devPinnedSessions, id: \.compositeKey) { session in
-                                    sessionRow(session, showAge: false, indented: false)
-                                }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
                             }
                         }
 
-                        SidebarCollapsibleSectionHeader(title: "项目", isExpanded: $projectsExpanded) {
+                        SidebarCollapsibleSectionHeader(title: "项目", isExpanded: $projectsExpanded, reduceMotion: reduceMotion) {
                             if isOnline {
                                 SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "在此设备创建项目") {
                                     createsProjectTargetDeviceID = device.id
@@ -601,29 +645,36 @@ struct SidebarView: View {
                         .padding(.top, 10)
 
                         if projectsExpanded {
-                            if devRegularProjects.isEmpty && devRecent.isEmpty && devPinnedSessions.isEmpty {
-                                Text(isOnline ? "这台设备上还没有项目或对话" : "设备离线，上线后将同步加密对话列表")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                            } else {
-                                ForEach(devRegularProjects) { proj in
-                                    projectBlock(
-                                        project: proj,
-                                        allProjectsInScope: devProjects,
-                                        sessions: devUnpinned.filter { $0.cwd == proj.cwd },
-                                        hideDeviceDisambiguation: true
-                                    )
+                            VStack(alignment: .leading, spacing: 2) {
+                                if devRegularProjects.isEmpty && devRecent.isEmpty && devPinnedSessions.isEmpty {
+                                    Text(isOnline ? "这台设备上还没有项目或对话" : "设备离线，上线后将同步加密对话列表")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                } else {
+                                    ForEach(devRegularProjects) { proj in
+                                        projectBlock(
+                                            project: proj,
+                                            partitionProjects: devRegularProjects,
+                                            allProjectsInScope: devAllProjects,
+                                            hideDeviceDisambiguation: true,
+                                            forceDeviceDot: false
+                                        )
+                                    }
                                 }
                             }
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
 
                         if !devRecent.isEmpty {
-                            SidebarCollapsibleSectionHeader(title: "最近", isExpanded: $recentExpanded) {}
+                            SidebarCollapsibleSectionHeader(title: "最近", isExpanded: $recentExpanded, reduceMotion: reduceMotion) {}
                                 .padding(.top, 10)
                             if recentExpanded {
-                                recentDayBucketedList(devRecent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    recentDayBucketedList(devRecent, showsDeviceDot: false)
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
@@ -642,16 +693,23 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func projectBlock(
-        project: SidebarProjectGroup,
-        allProjectsInScope: [SidebarProjectGroup],
-        sessions: [MergedSessionItem],
-        hideDeviceDisambiguation: Bool
+        project: ResolvedSidebarProject,
+        partitionProjects: [ResolvedSidebarProject],
+        allProjectsInScope: [ResolvedSidebarProject],
+        hideDeviceDisambiguation: Bool,
+        forceDeviceDot: Bool
     ) -> some View {
         let isExpanded = !collapsedProjects.contains(project.id)
         let hasDuplicateName = !hideDeviceDisambiguation && allProjectsInScope.contains {
             $0.id != project.id && $0.name.caseInsensitiveCompare(project.name) == .orderedSame
         }
-        let deviceName = hasDuplicateName ? model.devices.first(where: { $0.id == project.deviceID })?.name : nil
+        let showDeviceDot = forceDeviceDot || hasDuplicateName
+        let device = model.devices.first(where: { $0.id == project.deviceID })
+        let deviceOnline = device?.presence == "online"
+        let sessions = project.sessions
+
+        let sameDevicePartition = partitionProjects.filter { $0.deviceID == project.deviceID && $0.pinned == project.pinned }
+        let partIndex = sameDevicePartition.firstIndex(where: { $0.id == project.id })
 
         let showAll = expandedSessionProjects.contains(project.id)
         let partitioned = partitionProjectSessions(sessions, showAll: showAll)
@@ -659,25 +717,35 @@ struct SidebarView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    withAnimation(expandAnimation) {
                         if isExpanded { collapsedProjects.insert(project.id) }
                         else { collapsedProjects.remove(project.id) }
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        AppSymbol(isExpanded ? "folder.fill" : "folder", size: 18)
+                        AppSymbol(isExpanded ? "folder.fill" : "folder", size: 17)
                             .foregroundStyle(.secondary)
                         Text(project.name)
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let deviceName {
-                            Text("· \(deviceName)")
-                                .font(.footnote)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
+                        if showDeviceDot, let device {
+                            Circle()
+                                .fill(
+                                    device.presence == "online"
+                                        ? DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme)
+                                        : Color.secondary.opacity(0.45)
+                                )
+                                .frame(width: 6, height: 6)
                         }
                         Spacer(minLength: 0)
+                        if !isExpanded && project.hasRunning {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.secondary)
+                                .frame(width: 14, height: 14)
+                                .padding(.trailing, 2)
+                        }
                     }
                     .padding(.leading, 12)
                     .padding(.trailing, 4)
@@ -698,20 +766,65 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("在 \(project.name) 中新建对话")
             }
+            .overlay(alignment: .top) {
+                if dropTargetProjectID == project.id {
+                    Capsule()
+                        .fill(Color.primary)
+                        .frame(height: 2)
+                        .padding(.horizontal, 12)
+                }
+            }
+            .draggable(project.id) {
+                HStack(spacing: 8) {
+                    AppSymbol("folder", size: 16)
+                    Text(project.name).font(.body.weight(.medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AppTheme.cardFill(colorScheme), in: Capsule())
+            }
+            .dropDestination(for: String.self) { items, _ in
+                dropTargetProjectID = nil
+                guard deviceOnline,
+                      let draggedID = items.first,
+                      draggedID != project.id,
+                      let source = sameDevicePartition.first(where: { $0.id == draggedID }),
+                      let targetIdx = partIndex
+                else { return false }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                Task {
+                    try? await model.reorderProject(source, within: sameDevicePartition, toIndex: targetIdx)
+                }
+                return true
+            } isTargeted: { targeted in
+                if targeted {
+                    dropTargetProjectID = project.id
+                } else if dropTargetProjectID == project.id {
+                    dropTargetProjectID = nil
+                }
+            }
             .contextMenu {
                 Button {
                     onSelectDestination(.newSession(deviceID: project.deviceID, agentID: nil, cwd: project.cwd))
                 } label: {
                     Label("在此项目新建对话", systemImage: "plus")
                 }
-                if let projectID = project.projectID {
+                if deviceOnline {
                     Button {
                         Task {
-                            try? await model.updateProject(
-                                deviceID: project.deviceID,
-                                projectID: projectID,
-                                pinned: !project.pinned
-                            )
+                            let pid: String?
+                            if let existing = project.projectID {
+                                pid = existing
+                            } else {
+                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
+                            }
+                            if let pid {
+                                try? await model.updateProject(
+                                    deviceID: project.deviceID,
+                                    projectID: pid,
+                                    pinned: !project.pinned
+                                )
+                            }
                         }
                     } label: {
                         Label(project.pinned ? "取消置顶项目" : "置顶项目", systemImage: project.pinned ? "pin.slash" : "pin")
@@ -722,37 +835,99 @@ struct SidebarView: View {
                     } label: {
                         Label("重命名项目", systemImage: "pencil")
                     }
+                    if let idx = partIndex, sameDevicePartition.count > 1 {
+                        Divider()
+                        if idx > 0 {
+                            Button {
+                                Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: idx - 1) }
+                            } label: {
+                                Label("上移", systemImage: "arrow.up")
+                            }
+                            if idx > 1 {
+                                Button {
+                                    Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: 0) }
+                                } label: {
+                                    Label("移至顶部", systemImage: "arrow.up.to.line")
+                                }
+                            }
+                        }
+                        if idx < sameDevicePartition.count - 1 {
+                            Button {
+                                Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: idx + 1) }
+                            } label: {
+                                Label("下移", systemImage: "arrow.down")
+                            }
+                            if idx < sameDevicePartition.count - 2 {
+                                Button {
+                                    Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: sameDevicePartition.count - 1) }
+                                } label: {
+                                    Label("移至底部", systemImage: "arrow.down.to.line")
+                                }
+                            }
+                        }
+                    }
                     Divider()
-                    Button(role: .destructive) {
-                        deletingProject = project
+                    Button {
+                        UIPasteboard.general.string = project.cwd
                     } label: {
-                        Label("从列表移除项目", systemImage: "trash")
+                        Label("复制路径", systemImage: "doc.on.doc")
+                    }
+                    Button {
+                        Task {
+                            let pid: String?
+                            if let existing = project.projectID {
+                                pid = existing
+                            } else {
+                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
+                            }
+                            if let pid {
+                                try? await model.updateProject(deviceID: project.deviceID, projectID: pid, archived: true)
+                            }
+                        }
+                    } label: {
+                        Label("归档项目", systemImage: "archivebox")
+                    }
+                    if project.projectID != nil {
+                        Button(role: .destructive) {
+                            deletingProject = project
+                        } label: {
+                            Label("从列表移除项目", systemImage: "trash")
+                        }
                     }
                 }
             }
 
             if isExpanded {
-                ForEach(partitioned.visible, id: \.compositeKey) { session in
-                    sessionRow(session, showAge: true, indented: true)
-                }
-
-                if partitioned.overflowCount > 0 || showAll && sessions.count > Self.projectSessionPreviewLimit {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                            if showAll { expandedSessionProjects.remove(project.id) }
-                            else { expandedSessionProjects.insert(project.id) }
-                        }
-                    } label: {
-                        Text(showAll ? "收起会话" : "展开其余 \(partitioned.overflowCount) 条会话")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 24)
-                            .padding(.trailing, 12)
-                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                            .contentShape(Capsule())
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(partitioned.visible, id: \.compositeKey) { session in
+                        sessionRow(
+                            session,
+                            siblingSessions: sessions,
+                            showAge: true,
+                            indented: true,
+                            showsDeviceDot: false
+                        )
                     }
-                    .buttonStyle(.plain)
+
+                    if partitioned.overflowCount > 0 || (showAll && sessions.count > Self.projectSessionPreviewLimit) {
+                        Button {
+                            withAnimation(expandAnimation) {
+                                if showAll { expandedSessionProjects.remove(project.id) }
+                                else { expandedSessionProjects.insert(project.id) }
+                            }
+                        } label: {
+                            Text(showAll ? "收起对话" : "展开其余 \(partitioned.overflowCount) 条对话")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 24)
+                                .padding(.trailing, 12)
+                                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
@@ -774,7 +949,7 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func recentDayBucketedList(_ sessions: [MergedSessionItem]) -> some View {
+    private func recentDayBucketedList(_ sessions: [MergedSessionItem], showsDeviceDot: Bool) -> some View {
         let capped: [MergedSessionItem] = showsAllRecent
             ? sessions
             : Array(sessions.prefix(Self.recentSessionPreviewLimit))
@@ -789,15 +964,23 @@ struct SidebarView: View {
                 .padding(.bottom, 2)
 
             ForEach(bucket.items, id: \.compositeKey) { session in
-                sessionRow(session, showAge: true, indented: false)
+                sessionRow(
+                    session,
+                    siblingSessions: sessions,
+                    showAge: true,
+                    indented: false,
+                    showsDeviceDot: showsDeviceDot
+                )
             }
         }
 
         if !showsAllRecent && sessions.count > Self.recentSessionPreviewLimit {
             Button {
-                showsAllRecent = true
+                withAnimation(expandAnimation) {
+                    showsAllRecent = true
+                }
             } label: {
-                Text("展开其余 \(sessions.count - Self.recentSessionPreviewLimit) 条会话")
+                Text("展开其余 \(sessions.count - Self.recentSessionPreviewLimit) 条对话")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
@@ -807,7 +990,13 @@ struct SidebarView: View {
         }
     }
 
-    private func sessionRow(_ session: MergedSessionItem, showAge: Bool, indented: Bool) -> some View {
+    private func sessionRow(
+        _ session: MergedSessionItem,
+        siblingSessions: [MergedSessionItem],
+        showAge: Bool,
+        indented: Bool,
+        showsDeviceDot: Bool
+    ) -> some View {
         let isSelected: Bool = {
             if case .conversation(let d, let s) = model.destination {
                 return d == session.deviceID && s == session.sessionID
@@ -815,12 +1004,19 @@ struct SidebarView: View {
             return false
         }()
         let dev = model.devices.first { $0.id == session.deviceID }
+        let deviceOnline = dev?.presence == "online"
+        let samePartition = siblingSessions.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
+        let partIndex = samePartition.firstIndex(where: { $0.id == session.id })
+
         return SidebarSessionCapsuleRow(
             session: session,
             device: dev,
             showAge: showAge,
             indented: indented,
+            showsDeviceDot: showsDeviceDot,
             isSelected: isSelected,
+            canMoveUp: deviceOnline && (partIndex ?? 0) > 0,
+            canMoveDown: deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
             onOpen: {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await model.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
@@ -828,6 +1024,22 @@ struct SidebarView: View {
             },
             onTogglePinned: {
                 Task { await model.toggleSessionPinned(session) }
+            },
+            onMoveUp: {
+                guard let idx = partIndex, idx > 0 else { return }
+                Task { try? await model.reorderSession(session, within: samePartition, toIndex: idx - 1) }
+            },
+            onMoveDown: {
+                guard let idx = partIndex, idx < samePartition.count - 1 else { return }
+                Task { try? await model.reorderSession(session, within: samePartition, toIndex: idx + 1) }
+            },
+            onMoveToTop: {
+                guard let idx = partIndex, idx > 0 else { return }
+                Task { try? await model.reorderSession(session, within: samePartition, toIndex: 0) }
+            },
+            onMoveToBottom: {
+                guard let idx = partIndex, idx < samePartition.count - 1 else { return }
+                Task { try? await model.reorderSession(session, within: samePartition, toIndex: samePartition.count - 1) }
             },
             onRename: {
                 renameText = session.title
@@ -839,7 +1051,7 @@ struct SidebarView: View {
         )
     }
 
-    // MARK: - Project Filter Menu (`ListFilter` icon right next to `项目` label)
+    // MARK: - Project Filter Menu (3-dot `ellipsis` icon right next to `项目` label)
 
     private var projectFilterMenu: some View {
         Menu {
@@ -861,29 +1073,39 @@ struct SidebarView: View {
                     }
                 }
             }
-            Section("排序方式") {
-                Picker("排序方式", selection: $model.sortMode) {
-                    Text("最近活动").tag(SessionSortMode.recent)
-                    Text("手动排序").tag(SessionSortMode.manual)
+            if filterDeviceID != "all" || homeNonEncryptedDevices.count == 1 {
+                let targetID = filterDeviceID != "all" ? filterDeviceID : (homeNonEncryptedDevices.first?.id ?? "")
+                if !targetID.isEmpty {
+                    Section("排序方式") {
+                        Picker("排序方式", selection: Binding(
+                            get: { model.deviceSortModes[targetID] ?? .recent },
+                            set: { next in Task { await model.setDeviceSortMode(deviceID: targetID, mode: next) } }
+                        )) {
+                            Text("最近活动").tag(SessionSortMode.recent)
+                            Text("手动排序").tag(SessionSortMode.manual)
+                        }
+                    }
                 }
             }
             if hasActiveFilter {
                 Divider()
                 Button("清除筛选") {
-                    filterDeviceID = "all"
-                    filterAgentID = "all"
+                    withAnimation(expandAnimation) {
+                        filterDeviceID = "all"
+                        filterAgentID = "all"
+                    }
                 }
             }
         } label: {
             ZStack(alignment: .topTrailing) {
-                AppSymbol("line.3.horizontal.decrease", size: 15)
+                AppSymbol("ellipsis", size: 15)
                     .foregroundStyle(hasActiveFilter ? .primary : .secondary)
                     .frame(width: 28, height: 28)
                 if hasActiveFilter {
                     Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 6, height: 6)
-                        .offset(x: 1, y: 2)
+                        .fill(Color.primary)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -2, y: 4)
                 }
             }
             .contentShape(Rectangle())
@@ -932,7 +1154,7 @@ struct SidebarView: View {
            model.isDevicePaired(deviceID) {
             Task {
                 await model.refreshEncryptedDeviceSessions(deviceID: deviceID)
-                await model.refreshDeviceProjects(deviceID: deviceID)
+                await model.refreshDeviceMetadata(deviceID: deviceID)
             }
         }
     }
@@ -1016,26 +1238,33 @@ private struct SidebarCapsuleMenuRow: View {
 private struct SidebarCollapsibleSectionHeader<LeadingAccessory: View, TrailingActions: View>: View {
     let title: String
     @Binding var isExpanded: Bool
+    var reduceMotion: Bool = false
     @ViewBuilder var leadingAccessory: () -> LeadingAccessory
     @ViewBuilder var trailingActions: () -> TrailingActions
 
     init(
         title: String,
         isExpanded: Binding<Bool>,
+        reduceMotion: Bool = false,
         @ViewBuilder leadingAccessory: @escaping () -> LeadingAccessory = { EmptyView() },
         @ViewBuilder trailingActions: @escaping () -> TrailingActions
     ) {
         self.title = title
         self._isExpanded = isExpanded
+        self.reduceMotion = reduceMotion
         self.leadingAccessory = leadingAccessory
         self.trailingActions = trailingActions
     }
 
+    private func toggleExpanded() {
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
+            isExpanded.toggle()
+        }
+    }
+
     var body: some View {
         HStack(spacing: 4) {
-            Button {
-                isExpanded.toggle()
-            } label: {
+            Button(action: toggleExpanded) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -1048,12 +1277,15 @@ private struct SidebarCollapsibleSectionHeader<LeadingAccessory: View, TrailingA
 
             trailingActions()
 
-            SidebarHeaderIconButton(
-                symbol: isExpanded ? "chevron.down" : "chevron.right",
-                accessibilityLabel: isExpanded ? "收起\(title)" : "展开\(title)"
-            ) {
-                isExpanded.toggle()
+            Button(action: toggleExpanded) {
+                AppSymbol("chevron.right", size: 15)
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "收起\(title)" : "展开\(title)")
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 32)
@@ -1162,9 +1394,16 @@ private struct SidebarSessionCapsuleRow: View {
     let device: ListDevicesResponseDeviceRecord?
     let showAge: Bool
     let indented: Bool
+    let showsDeviceDot: Bool
     let isSelected: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
     let onOpen: () -> Void
     let onTogglePinned: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveToTop: () -> Void
+    let onMoveToBottom: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
 
@@ -1184,7 +1423,7 @@ private struct SidebarSessionCapsuleRow: View {
                     SessionAgentBadgedIcon(
                         agent: session.agent,
                         device: device,
-                        showsDeviceDot: showAge,
+                        showsDeviceDot: showsDeviceDot,
                         size: 18
                     )
 
@@ -1246,6 +1485,25 @@ private struct SidebarSessionCapsuleRow: View {
         }
         Button(action: onRename) {
             Label("重命名", systemImage: "pencil")
+        }
+        if canMoveUp || canMoveDown {
+            Divider()
+            if canMoveUp {
+                Button(action: onMoveUp) {
+                    Label("上移", systemImage: "arrow.up")
+                }
+                Button(action: onMoveToTop) {
+                    Label("移至顶部", systemImage: "arrow.up.to.line")
+                }
+            }
+            if canMoveDown {
+                Button(action: onMoveDown) {
+                    Label("下移", systemImage: "arrow.down")
+                }
+                Button(action: onMoveToBottom) {
+                    Label("移至底部", systemImage: "arrow.down.to.line")
+                }
+            }
         }
         Divider()
         Button {
@@ -1432,6 +1690,8 @@ private struct SidebarCreateProjectSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .webAlignedListStyle()
             .navigationTitle("添加项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
