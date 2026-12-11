@@ -119,7 +119,6 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     [deviceId, route.encrypted]
   )
 
-  const canAnswer = !readonly && !meta.stale
   const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
 
   const env = useMemo<ThreadEnv>(
@@ -133,7 +132,8 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           myUserId: route.user_id ?? null,
           t,
         }),
-      approvals: canAnswer ? "inline" : "host",
+      // Native iOS / Android hosts render the Liquid Glass ApprovalDock; the WebView thread only shows a compact waiting badge.
+      approvals: "host",
       reduceMotion: theme.reduce_motion,
       imageSrc: (path) => imageCacheRef.current.get(path) ?? "",
       loadImage: async (path, mime) => {
@@ -195,7 +195,6 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     }),
     [
       bridge,
-      canAnswer,
       controller,
       currentPlatform,
       deviceId,
