@@ -36,7 +36,7 @@ struct ComposerLogicTests {
             role: "model",
             value: .string("opus-4.6"),
             options: [
-                AAPSelectionOption(value: "opus-4.6", label: "Claude Opus 4.6", shortLabel: "Opus 4.6", description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "opus-4.6", label: "Claude Opus 4.6 (recommended)", shortLabel: nil, description: nil, group: "Anthropic", tone: nil, badges: nil),
             ]
         )
         let thought = makeSelection(
@@ -72,11 +72,50 @@ struct ComposerLogicTests {
         #expect(p.thought?.id == "effort")
         #expect(p.mode?.id == "permission")
         #expect(p.rest.map(\.id) == ["agent_mode", "plan_toggle"])
-        #expect(p.navModelPillLabel == "Opus 4.6")
-        #expect(p.composerModelParts?.model == "Opus 4.6")
-        #expect(p.composerModelParts?.thought == "高")
+        #expect(p.navModelPillLabel == "Claude Opus 4.6")
+        #expect(p.composerModelParts(agentLabel: "Claude Code")?.model == "Claude Opus 4.6")
+        #expect(p.composerModelParts(agentLabel: "Claude Code")?.thought == "高")
         #expect(p.activeModeLevel == ComposerModeLevel.all)
         #expect(p.activeModeLevel?.isElevatedWarning == true)
+
+        // Thought level "default" must be omitted from the chip label (1:1 with Web v3).
+        let defaultThought = makeSelection(
+            id: "effort",
+            role: "thought_level",
+            value: .string("default"),
+            options: [
+                AAPSelectionOption(value: "default", label: "默认", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "high", label: "高", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let pDefault = ComposerSelectionPartition.partition([model, defaultThought])
+        #expect(pDefault.composerModelParts(agentLabel: "Claude Code")?.thought == nil)
+    }
+
+    @Test("ComposerSelectionDiff applies saved picks and computes changedPicks 1:1 with Web v3")
+    func selectionDiffAndPicks() {
+        let baseline = [
+            makeSelection(
+                id: "model",
+                role: "model",
+                value: .string("m1"),
+                options: [
+                    AAPSelectionOption(value: "m1", label: "Model 1", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                    AAPSelectionOption(value: "m2", label: "Model 2", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                ]
+            ),
+            makeSelection(id: "plan_mode", role: "other", kind: "toggle", value: .bool(false)),
+        ]
+        let picks: [String: JSONValue] = [
+            "model": .string("m2"),
+            "stale": .string("ignored"),
+        ]
+        let shown = ComposerSelectionDiff.withPicks(baseline, picks: picks)
+        #expect(shown[0].stringValue == "m2")
+        #expect(shown[1].boolValue == false)
+
+        let changed = ComposerSelectionDiff.changedPicks(baseline: baseline, shown: shown, explicitPicks: picks)
+        #expect(changed == ["model": .string("m2")])
     }
 
     @Test("Chip layout solver folds permission icon before model pill")
@@ -129,6 +168,8 @@ struct ComposerLogicTests {
 
         #expect(SlashCommandMatcher.activeQuery(in: "/") == "")
         #expect(SlashCommandMatcher.activeQuery(in: "/com") == "com")
+        #expect(SlashCommandMatcher.activeQuery(in: "/git:commit") == "git:commit")
+        #expect(SlashCommandMatcher.activeQuery(in: "/Users/foo") == nil)
         #expect(SlashCommandMatcher.activeQuery(in: "/compact now") == nil)
         #expect(SlashCommandMatcher.activeQuery(in: "hello /compact") == nil)
 

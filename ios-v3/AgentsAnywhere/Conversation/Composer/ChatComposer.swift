@@ -22,6 +22,7 @@ struct ChatComposer: View {
     var canQueue: Bool = true
     var canSteer: Bool = false
     var sendWhileRunning: SendWhileRunningMode = .queue
+    var agentLabel: String = "Agent"
     var placeholder: String = "询问 Agents…"
     let maximumEditorHeight: CGFloat
     let controls: ChatControlMetrics
@@ -120,6 +121,7 @@ struct ChatComposer: View {
 
                         ComposerLayout(
                             expanded: draft.isExpanded,
+                            hasAttachments: !draft.attachments.isEmpty,
                             maximumEditorHeight: maximumEditorHeight,
                             controls: controls
                         ) {
@@ -294,9 +296,21 @@ struct ChatComposer: View {
                 if hasModel {
                     modelTriggerChip(compact: layout.compactModel)
                         .layoutPriority(1)
-                } else if isLoadingSelections {
-                    ProgressView()
-                        .controlSize(.mini)
+                } else if isLoadingSelections && selections.isEmpty {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(agentLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, 4)
+                } else {
+                    Text(agentLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .lineLimit(1)
                         .padding(.leading, 4)
                 }
 
@@ -329,7 +343,7 @@ struct ChatComposer: View {
                             Circle()
                                 .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
                         )
-                } else if let parts = partition.composerModelParts {
+                } else if let parts = partition.composerModelParts(agentLabel: agentLabel) {
                     HStack(spacing: 5) {
                         Text(parts.model)
                             .font(.callout.weight(.medium))
@@ -337,7 +351,7 @@ struct ChatComposer: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let thought = parts.thought {
-                            Text("· \(thought)")
+                            Text(thought)
                                 .font(.callout)
                                 .foregroundStyle(AppTheme.secondaryText(colorScheme))
                                 .lineLimit(1)
@@ -365,22 +379,22 @@ struct ChatComposer: View {
     }
 
     private var modelAccessibilityLabel: String {
-        guard let parts = partition.composerModelParts else { return "模型与思考设置" }
-        if let t = parts.thought { return "模型：\(parts.model)，思考强度：\(t)" }
+        guard let parts = partition.composerModelParts(agentLabel: agentLabel) else { return "模型" }
+        if let t = parts.thought { return "模型：\(parts.model)，\(t)" }
         return "模型：\(parts.model)"
     }
 
     private func permissionModeMenu(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
         let level = ComposerModeLevel.resolve(value: current)
-        let label = ComposerSelectionPartition.shortLabel(for: mode)
+        let label = ComposerSelectionPartition.displayLabel(for: mode)
         let tintColor: Color = level.isElevatedWarning
             ? Color.orange
             : AppTheme.secondaryText(colorScheme)
         let options = mode.options ?? []
 
         return Menu {
-            Section(mode.label) {
+            Section("\(agentLabel) 可以做什么") {
                 ForEach(options, id: \.value) { opt in
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -481,12 +495,18 @@ struct ChatComposer: View {
                             size: showsSingleStopAction ? 13 : 17
                         )
                         .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                        .foregroundStyle(
+                            primarySendEnabled
+                                ? AppTheme.primaryControlForeground(colorScheme)
+                                : AppTheme.secondaryText(colorScheme).opacity(0.65)
+                        )
                     }
                 }
                 .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
                 .background(
-                    AppTheme.primaryControlBackground(colorScheme).opacity(primarySendEnabled ? 1 : 0.28),
+                    primarySendEnabled
+                        ? AppTheme.primaryControlBackground(colorScheme)
+                        : AppTheme.secondaryFill(colorScheme),
                     in: Circle()
                 )
                 .contentShape(Circle())

@@ -88,6 +88,21 @@ private struct NewSessionLastStartRecord: Codable {
     var deviceID: String?
     var agentByDevice: [String: String] = [:]
     var directoryByDevice: [String: String] = [:]
+    var configByDeviceAgent: [String: [String: JSONValue]] = [:]
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceID, agentByDevice, directoryByDevice, configByDeviceAgent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try c.decodeIfPresent(String.self, forKey: .deviceID)
+        agentByDevice = try c.decodeIfPresent([String: String].self, forKey: .agentByDevice) ?? [:]
+        directoryByDevice = try c.decodeIfPresent([String: String].self, forKey: .directoryByDevice) ?? [:]
+        configByDeviceAgent = try c.decodeIfPresent([String: [String: JSONValue]].self, forKey: .configByDeviceAgent) ?? [:]
+    }
 }
 
 private enum NewSessionLastStartStore {
@@ -122,6 +137,7 @@ final class NewSessionController {
     var inventoryErrors: [String: String] = [:]
 
     var contextSelections: [AAPSelection] = []
+    var baselineSelections: [AAPSelection] = []
     var contextCommands: [AAPCommand] = []
     var draftSelectionValues: [String: JSONValue] = [:]
     var isInspecting = false
@@ -136,6 +152,7 @@ final class NewSessionController {
 
     private var lastStart = NewSessionLastStartStore.load()
     private var draftSaveTask: Task<Void, Never>?
+    private var baselineKey: String = ""
 
     init(appModel: AppModel) {
         self.appModel = appModel
@@ -190,14 +207,21 @@ final class NewSessionController {
         return true
     }
 
-    var resolvedSelections: [AAPSelection] {
-        contextSelections.map { sel in
-            var copy = sel
-            if let override = draftSelectionValues[sel.id] {
-                copy.value = override
-            }
-            return copy
+    private var activeDeviceAgentKey: String? {
+        guard !selectedDeviceID.isEmpty, !selectedAgentID.isEmpty else { return nil }
+        return "\(selectedDeviceID):\(selectedAgentID)"
+    }
+
+    private func loadPersistedSelectionOverrides() {
+        if let key = activeDeviceAgentKey {
+            draftSelectionValues = lastStart.configByDeviceAgent[key] ?? [:]
+        } else {
+            draftSelectionValues = [:]
         }
+    }
+
+    var resolvedSelections: [AAPSelection] {
+        ComposerSelectionDiff.withPicks(contextSelections, picks: draftSelectionValues)
     }
 
     func applyPreset(deviceID: String?, agentID: String?, cwd: String?) async {
@@ -265,6 +289,7 @@ final class NewSessionController {
                             ?? ""
                     }
                 }
+                loadPersistedSelectionOverrides()
                 await refreshInspectContext()
             }
         } catch {
@@ -276,8 +301,9 @@ final class NewSessionController {
         guard selectedDeviceID != deviceID else { return }
         selectedDeviceID = deviceID
         errorMessage = nil
-        draftSelectionValues.removeAll()
         contextSelections = []
+        baselineSelections = []
+        baselineKey = ""
         directoryChoice = .deserialize(lastStart.directoryByDevice[deviceID])
         selectedAgentID = lastStart.agentByDevice[deviceID] ?? ""
         rememberCurrentSelection()
@@ -288,8 +314,10 @@ final class NewSessionController {
                     ?? cachedAgents.first?.id
                     ?? ""
             }
+            loadPersistedSelectionOverrides()
             await refreshInspectContext()
         } else {
+            loadPersistedSelectionOverrides()
             await loadInventory(deviceID: deviceID)
         }
     }
@@ -298,8 +326,10 @@ final class NewSessionController {
         guard selectedAgentID != agentID else { return }
         selectedAgentID = agentID
         errorMessage = nil
-        draftSelectionValues.removeAll()
+        baselineSelections = []
+        baselineKey = ""
         rememberCurrentSelection()
+        loadPersistedSelectionOverrides()
         await refreshInspectContext()
     }
 
@@ -312,6 +342,12 @@ final class NewSessionController {
 
     func setDraftSelection(id: String, value: JSONValue) {
         draftSelectionValues[id] = value
+        if let key = activeDeviceAgentKey {
+            var map = lastStart.configByDeviceAgent[key] ?? [:]
+            map[id] = value
+            lastStart.configByDeviceAgent[key] = map
+            NewSessionLastStartStore.save(lastStart)
+        }
         Task { await refreshInspectContext() }
     }
 
@@ -339,6 +375,23 @@ final class NewSessionController {
         defer { isInspecting = false }
         do {
             let client = try await appModel.tunnels.aapAgents(for: selectedDeviceID)
+            let inspectKey = "\(selectedDeviceID):\(selectedAgentID):\(directoryChoice.rpcCwd ?? "")"
+            if baselineKey != inspectKey {
+                // Capture clean baseline (without draft overrides) first when device/agent/cwd changes, 1:1 with Web v3.
+                if let baseResp = try? await client.inspectContext(
+                    agent: selectedAgentID,
+                    cwd: directoryChoice.rpcCwd,
+                    draftSelections: nil
+                ) {
+                    baselineSelections = baseResp.selections
+                    baselineKey = inspectKey
+                    if draftSelectionValues.isEmpty {
+                        contextSelections = baseResp.selections
+                        contextCommands = baseResp.commands
+                        return
+                    }
+                }
+            }
             let resp = try await client.inspectContext(
                 agent: selectedAgentID,
                 cwd: directoryChoice.rpcCwd,
@@ -346,14 +399,20 @@ final class NewSessionController {
             )
             contextSelections = resp.selections
             contextCommands = resp.commands
-            // Drop any stale draft override whose value is no longer valid after model/agent switch.
+            // Drop any stale persisted override whose value is no longer offered after a model/agent switch.
+            var pruned = false
             for sel in resp.selections {
                 guard let chosen = draftSelectionValues[sel.id]?.stringValue,
                       let opts = sel.options, !opts.isEmpty
                 else { continue }
                 if !opts.contains(where: { $0.value == chosen }) {
                     draftSelectionValues.removeValue(forKey: sel.id)
+                    pruned = true
                 }
+            }
+            if pruned, let key = activeDeviceAgentKey {
+                lastStart.configByDeviceAgent[key] = draftSelectionValues
+                NewSessionLastStartStore.save(lastStart)
             }
         } catch {
             // Optional context prefill failure never blocks session creation.
@@ -397,10 +456,15 @@ final class NewSessionController {
             }
 
             let sessions = try await appModel.tunnels.aapSessions(for: selectedDeviceID)
+            let effectiveConfig = ComposerSelectionDiff.changedPicks(
+                baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
+                shown: resolvedSelections,
+                explicitPicks: draftSelectionValues
+            )
             let created = try await sessions.create(
                 agent: selectedAgentID,
                 cwd: targetCwd,
-                selections: draftSelectionValues.isEmpty ? nil : draftSelectionValues,
+                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
                 initialSendParts: parts.isEmpty ? nil : parts
             )
             rememberCurrentSelection()
@@ -423,6 +487,7 @@ struct NewSessionView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pickerKind: PickerKind?
+    @State private var activeSelectorSheet: SelectorSheetKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showsDeviceFilePicker = false
     @State private var previewAttachment: DraftAttachment?
@@ -431,6 +496,10 @@ struct NewSessionView: View {
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
     private enum PickerKind { case camera, photos, files }
+    private enum SelectorSheetKind: String, Identifiable {
+        case device, agent, directory
+        var id: String { rawValue }
+    }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     private var placement: NewSessionComposerPlacement {
@@ -452,10 +521,20 @@ struct NewSessionView: View {
                         controller.editor.focus()
                     }
                 }
+                if debugRoute == "new",
+                   let rawPicker = env["AA_DEBUG_OPEN_NEW_PICKER"],
+                   let sheetKind = SelectorSheetKind(rawValue: rawPicker) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                        activeSelectorSheet = sheetKind
+                    }
+                }
                 #endif
             }
             .task(id: controller.appModel.devices.map(\.id)) {
                 await bootstrapSelectionIfNeeded()
+            }
+            .sheet(item: $activeSelectorSheet) { kind in
+                selectorSheet(for: kind)
             }
             .sheet(isPresented: $controller.showsDirectoryBrowser) {
                 directoryBrowserSheet
@@ -618,6 +697,7 @@ struct NewSessionView: View {
             canSend: controller.canCreate,
             canQueue: false,
             canSteer: false,
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent",
             placeholder: composerPlaceholder,
             maximumEditorHeight: maximumEditorHeight,
             controls: controls,
@@ -785,22 +865,10 @@ struct NewSessionView: View {
     }
 
     private var deviceCapsule: some View {
-        Menu {
-            Section("设备") {
-                ForEach(sortedDevices, id: \.id) { device in
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await controller.selectDevice(device.id) }
-                    } label: {
-                        HStack {
-                            Text("\(device.name)（\(deviceMenuStatusLabel(device))）")
-                            if device.id == controller.selectedDeviceID {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            activeSelectorSheet = .device
         } label: {
             WebCapsuleChip(disabled: sortedDevices.isEmpty) {
                 if isDevicesBootstrapping {
@@ -828,23 +896,10 @@ struct NewSessionView: View {
     private var agentCapsule: some View {
         let agents = controller.inventories[controller.selectedDeviceID] ?? []
         let disabled = sortedDevices.isEmpty || (agents.isEmpty && !isLoadingAgents)
-        return Menu {
-            Section("Agent") {
-                ForEach(agents) { agent in
-                    let label = SessionAgentIcon.displayName(for: agent.id, fallback: agent.title)
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await controller.selectAgent(agent.id) }
-                    } label: {
-                        HStack {
-                            Text(label)
-                            if agent.id == controller.selectedAgentID {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            activeSelectorSheet = .agent
         } label: {
             WebCapsuleChip(disabled: disabled) {
                 if isLoadingAgents {
@@ -874,69 +929,11 @@ struct NewSessionView: View {
         let noDevices = controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty
         let deviceOnline = controller.selectedDevice?.presence == "online"
         let disabled = noDevices || !deviceOnline
-        let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
 
-        return Menu {
-            Section {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await controller.selectDirectory(.noProject) }
-                } label: {
-                    HStack {
-                        Text("不选择项目（临时对话）")
-                        if controller.directoryChoice == .noProject {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await controller.selectDirectory(.home) }
-                } label: {
-                    HStack {
-                        Text("主目录 (~)")
-                        if controller.directoryChoice == .home {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-
-            if !controller.availableProjects.isEmpty {
-                Section("最近的项目") {
-                    ForEach(controller.availableProjects, id: \.id) { project in
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            Task { await controller.selectDirectory(.path(project.cwd)) }
-                        } label: {
-                            HStack {
-                                Text(project.name)
-                                if controller.directoryChoice == .path(project.cwd) {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section {
-                Button {
-                    controller.editor.finishEditing()
-                    controller.showsDirectoryBrowser = true
-                } label: {
-                    Label("浏览文件夹…", systemImage: "folder")
-                }
-                .disabled(!accessible)
-
-                Button {
-                    customPathText = controller.directoryChoice.rpcCwd ?? ""
-                    showsCustomPathAlert = true
-                } label: {
-                    Label("输入路径…", systemImage: "terminal")
-                }
-            }
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            activeSelectorSheet = .directory
         } label: {
             WebCapsuleChip(disabled: disabled) {
                 if noDevices {
@@ -962,7 +959,50 @@ struct NewSessionView: View {
         .buttonStyle(.plain)
         .tint(AppTheme.primaryText(colorScheme))
         .disabled(disabled)
-        .accessibilityLabel("目录")
+        .accessibilityLabel("工作目录")
+    }
+
+    @ViewBuilder
+    private func selectorSheet(for kind: SelectorSheetKind) -> some View {
+        switch kind {
+        case .device:
+            NewSessionDeviceSheet(
+                devices: sortedDevices,
+                selectedDeviceID: controller.selectedDeviceID,
+                appModel: controller.appModel
+            ) { deviceID in
+                Task { await controller.selectDevice(deviceID) }
+            }
+        case .agent:
+            NewSessionAgentSheet(
+                agents: controller.inventories[controller.selectedDeviceID] ?? [],
+                selectedAgentID: controller.selectedAgentID,
+                deviceName: controller.selectedDevice?.name
+            ) { agentID in
+                Task { await controller.selectAgent(agentID) }
+            }
+        case .directory:
+            let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
+            NewSessionDirectorySheet(
+                currentChoice: controller.directoryChoice,
+                recentProjects: controller.availableProjects,
+                canBrowse: accessible,
+                onSelect: { choice in
+                    Task { await controller.selectDirectory(choice) }
+                },
+                onBrowse: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        controller.showsDirectoryBrowser = true
+                    }
+                },
+                onCustomPath: {
+                    customPathText = controller.directoryChoice.rpcCwd ?? ""
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        showsCustomPathAlert = true
+                    }
+                }
+            )
+        }
     }
 
     private var directoryDisplayName: String {
@@ -977,14 +1017,6 @@ struct NewSessionView: View {
             }
             return cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? cwd
         }
-    }
-
-    private func deviceMenuStatusLabel(_ device: ListDevicesResponseDeviceRecord) -> String {
-        if device.presence != "online" { return "离线" }
-        if device.modeHint == "encrypted" {
-            return controller.appModel.isDevicePaired(device.id) ? "在线 · 已加密" : "在线 · 待配对"
-        }
-        return "在线"
     }
 
     // MARK: - Placeholder & Centered Status Notices (1:1 with Web `new-conversation.tsx`)

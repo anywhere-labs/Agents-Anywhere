@@ -17,8 +17,8 @@ nonisolated struct ChatControlMetrics: Sendable {
     let splitGap: CGFloat = 9
     /// Touch target for the collapsed leading `+` circle and trailing action button.
     var touchTarget: CGFloat { max(44, diameter - 4) }
-    /// Compact toolbar row height inside the expanded card.
-    var toolbarRowHeight: CGFloat { 38 }
+    /// Compact toolbar row height inside the expanded card (matches 34pt controls exactly).
+    var toolbarRowHeight: CGFloat { 34 }
     /// Visual diameter of the circular Send / Stop buttons (Codex pure-circle style).
     var actionCircleDiameter: CGFloat { 34 }
     /// Visual diameter of the expanded in-card `+` button.
@@ -27,10 +27,14 @@ nonisolated struct ChatControlMetrics: Sendable {
     var collapsedCornerRadius: CGFloat { diameter / 2 }
     var expandedCornerRadius: CGFloat { 26 }
     let textInset: CGFloat = 16
-    let textTopInset: CGFloat = 13
-    let textToActions: CGFloat = 9
+    /// Generous top breathing room above the editor text when expanded without attachments.
+    let textTopInset: CGFloat = 18
+    /// Compact top breathing room below the attachment tray when attachments are present.
+    let textTopInsetWithAttachments: CGFloat = 12
+    /// Generous vertical separation between the editor text and the bottom toolbar row.
+    let textToActions: CGFloat = 22
     let expandedSideInset: CGFloat = 10
-    let expandedBottomInset: CGFloat = 7
+    let expandedBottomInset: CGFloat = 10
     let collapsedTextLeading: CGFloat = 16
-    let collapsedTextTrailingGap: CGFloat = 6
+    let collapsedTextTrailingGap: CGFloat = 8
 }

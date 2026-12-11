@@ -56,16 +56,24 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
     public let rest: [AAPSelection]
 
     public static func partition(_ selections: [AAPSelection]) -> ComposerSelectionPartition {
-        let mode = selections.first(where: isPermissionSelection)
-            ?? selections.first(where: { isModeSelection($0) && $0.placement != "overflow" })
-        let model = selections.first(where: { $0.id != mode?.id && isModelSelection($0) })
-        let thought = selections.first(where: { $0.id != mode?.id && $0.id != model?.id && isThoughtSelection($0) })
+        // 1:1 with `mapAapSelectionsToConfig` in `web-v3/lib/aap/timeline-adapter.ts`: skip empty non-toggle selections.
+        let nonEmpty = selections.filter { sel in
+            if sel.kind == "toggle" { return true }
+            let hasOpts = !(sel.options ?? []).isEmpty
+            let hasCur = !currentStringValue(for: sel).isEmpty
+            let hasVals = !(sel.values ?? []).isEmpty
+            return hasOpts || hasCur || hasVals
+        }
+        let mode = nonEmpty.first(where: isPermissionSelection)
+            ?? nonEmpty.first(where: { isModeSelection($0) && $0.placement != "overflow" })
+        let model = nonEmpty.first(where: { $0.id != mode?.id && isModelSelection($0) })
+        let thought = nonEmpty.first(where: { $0.id != mode?.id && $0.id != model?.id && isThoughtSelection($0) })
         let usedIDs = Set([mode?.id, model?.id, thought?.id].compactMap { $0 })
-        let rawRest = selections.filter { !usedIDs.contains($0.id) }
+        let rawRest = nonEmpty.filter { !usedIDs.contains($0.id) }
         // Non-toggle selections first, boolean toggles second (matches Web v3 `partitionConfigOptions`).
         let rest = rawRest.filter { !isBooleanToggle($0) } + rawRest.filter { isBooleanToggle($0) }
         return ComposerSelectionPartition(
-            all: selections,
+            all: nonEmpty,
             model: model,
             thought: thought,
             mode: mode,
@@ -128,46 +136,164 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
         return sel.options?.first(where: { $0.value == cur })
     }
 
-    public static func shortLabel(for sel: AAPSelection) -> String {
-        if let opt = currentOption(for: sel) {
-            if let short = opt.shortLabel, !short.isEmpty { return short }
-            if !opt.label.isEmpty { return opt.label }
+    /// 1:1 port of `modelName` in `web-v3/components/conversation/config-pickers.tsx`.
+    public static func cleanModelName(_ raw: String) -> String {
+        raw.replacingOccurrences(
+            of: #"\s*\((recommended|latest)\)\s*$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+    }
+
+    public static func displayLabel(for sel: AAPSelection) -> String {
+        if let opt = currentOption(for: sel), !opt.label.isEmpty {
+            return opt.label
         }
         let raw = currentStringValue(for: sel)
         return raw.isEmpty ? sel.label : raw
+    }
+
+    /// Backwards-compatible alias for `displayLabel(for:)`.
+    public static func shortLabel(for sel: AAPSelection) -> String {
+        displayLabel(for: sel)
     }
 
     public var hasModelSheetContent: Bool {
         model != nil || thought != nil || !rest.isEmpty
     }
 
-    /// Compact label for the top nav bar pill (e.g., `"Opus 4.6"`).
+    /// Compact label for the top nav bar pill (1:1 with Web v3 `resolveConfigPickerSummary`).
     public var navModelPillLabel: String? {
         guard let model else { return nil }
-        let text = Self.shortLabel(for: model)
-        return text.isEmpty ? nil : text
+        if let opt = Self.currentOption(for: model), !opt.label.isEmpty {
+            return Self.cleanModelName(opt.label)
+        }
+        let raw = Self.currentStringValue(for: model)
+        return raw.isEmpty ? nil : Self.cleanModelName(raw)
     }
 
-    /// Primary label for the expanded composer model chip (e.g., `"Opus 4.6"` + optional `"高"`).
-    public var composerModelParts: (model: String, thought: String?)? {
+    /// 1:1 port of `resolveConfigPickerSummary` in `web-v3/components/conversation/config-pickers.tsx`:
+    /// - Strips trailing `(recommended)` / `(latest)` from the active model option label.
+    /// - Falls back to `defaultModelLabel` ("默认模型") when `model` has no active value, or `agentLabel` when no model option exists.
+    /// - Omits thought level on the chip when its value is `"default"`.
+    public func composerModelParts(
+        agentLabel: String = "Agent",
+        defaultModelLabel: String = "默认模型"
+    ) -> (model: String, thought: String?)? {
+        guard hasModelSheetContent else { return nil }
+        let modelText: String
         if let model {
-            let m = Self.shortLabel(for: model)
-            let t = thought.map { Self.shortLabel(for: $0) }
-            let cleanT = (t?.isEmpty == false) ? t : nil
-            return (m.isEmpty ? model.label : m, cleanT)
+            if let cur = Self.currentOption(for: model), !cur.label.isEmpty {
+                modelText = Self.cleanModelName(cur.label)
+            } else {
+                let raw = Self.currentStringValue(for: model)
+                modelText = raw.isEmpty ? defaultModelLabel : Self.cleanModelName(raw)
+            }
+        } else {
+            modelText = agentLabel
         }
-        if let thought {
-            return (Self.shortLabel(for: thought), nil)
-        }
-        if !rest.isEmpty {
-            return ("选项", nil)
-        }
-        return nil
+        let thoughtText: String? = {
+            guard let thought, let cur = Self.currentOption(for: thought) else { return nil }
+            guard cur.value != "default", !cur.label.isEmpty else { return nil }
+            return cur.label
+        }()
+        return (modelText, thoughtText)
+    }
+
+    /// Convenience accessor using default fallback labels.
+    public var composerModelParts: (model: String, thought: String?)? {
+        composerModelParts()
     }
 
     public var activeModeLevel: ComposerModeLevel? {
         guard let mode else { return nil }
         return ComposerModeLevel.resolve(value: Self.currentStringValue(for: mode))
+    }
+
+    /// Groups options consecutively by `option.group` (1:1 with Web v3 `Radio` in `config-pickers.tsx`).
+    public static func groupedOptions(for sel: AAPSelection) -> [(name: String?, items: [AAPSelectionOption])] {
+        var groups: [(name: String?, items: [AAPSelectionOption])] = []
+        for opt in sel.options ?? [] {
+            if let last = groups.last, last.name == opt.group {
+                groups[groups.count - 1].items.append(opt)
+            } else {
+                groups.append((name: opt.group, items: [opt]))
+            }
+        }
+        return groups
+    }
+}
+
+// MARK: - Pre-Session Selection Overrides & Diff (1:1 with `web-v3/lib/workbench/prepared-agent.ts`)
+
+public enum ComposerSelectionDiff {
+    /// Applies persisted / draft user picks onto the agent's reported selections without inventing unsupported values.
+    public static func withPicks(
+        _ selections: [AAPSelection],
+        picks: [String: JSONValue]
+    ) -> [AAPSelection] {
+        selections.map { sel in
+            guard let picked = picks[sel.id] else { return sel }
+            var copy = sel
+            if sel.kind == "multi" {
+                guard let arr = picked.arrayValue else { return sel }
+                let allowed = Set((sel.options ?? []).map(\.value))
+                let filtered = arr.compactMap(\.stringValue).filter { allowed.contains($0) }
+                copy.values = filtered
+                copy.value = .string(filtered.joined(separator: ","))
+                return copy
+            }
+            if sel.kind == "toggle" {
+                let boolVal: Bool? = {
+                    if let b = picked.boolValue { return b }
+                    if picked.stringValue == "true" { return true }
+                    if picked.stringValue == "false" { return false }
+                    return nil
+                }()
+                if let boolVal {
+                    copy.value = .bool(boolVal)
+                }
+                return copy
+            }
+            if let str = picked.stringValue,
+               (sel.options ?? []).contains(where: { $0.value == str }) {
+                copy.value = .string(str)
+            }
+            return copy
+        }
+    }
+
+    /// Returns only selections that differ from `baseline`, appeared dynamically, or were explicitly picked.
+    public static func changedPicks(
+        baseline: [AAPSelection],
+        shown: [AAPSelection],
+        explicitPicks: [String: JSONValue]? = nil
+    ) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        for sel in shown {
+            let was = baseline.first(where: { $0.id == sel.id })
+            let explicit = explicitPicks?[sel.id] != nil
+            if sel.kind == "multi" {
+                let prev = was.map { $0.values ?? ($0.stringValue.map { [$0] } ?? []) }
+                let next = sel.values ?? (sel.stringValue.map { [$0] } ?? [])
+                if explicit || prev == nil || prev != next {
+                    out[sel.id] = .array(next.map { .string($0) })
+                }
+            } else if sel.kind == "toggle" {
+                let prev = was?.boolValue
+                let next = sel.boolValue ?? false
+                if explicit || was == nil || prev != next {
+                    out[sel.id] = .bool(next)
+                }
+            } else {
+                let prev = was.map(ComposerSelectionPartition.currentStringValue)
+                let next = ComposerSelectionPartition.currentStringValue(for: sel)
+                if (explicit || was == nil || prev != next), !next.isEmpty {
+                    out[sel.id] = .string(next)
+                }
+            }
+        }
+        return out
     }
 }
 
@@ -231,15 +357,13 @@ public struct ParsedSlashSubmission: Sendable, Equatable {
 }
 
 public enum SlashCommandMatcher {
-    /// Extracts the active slash command prefix query when the user is typing `/...` on the first line
-    /// without spaces yet (e.g., `"/"` -> `""`, `"/comp"` -> `"comp"`, `"/compact now"` -> `nil`).
+    /// 1:1 port of `commandToken` in `web-v3/components/conversation/composer.tsx`:
+    /// Matches `/`, `/comp`, `/git:commit`, but NOT file paths like `/Users/foo`.
     public static func activeQuery(in text: String) -> String? {
-        guard text.hasPrefix("/"), !text.contains("\n") else { return nil }
-        let afterSlash = text.dropFirst()
-        if afterSlash.contains(where: { $0.isWhitespace }) {
-            return nil
-        }
-        return String(afterSlash)
+        guard text.hasPrefix("/"),
+              text.range(of: #"^/([A-Za-z][A-Za-z0-9_:.-]*)?$"#, options: .regularExpression) != nil
+        else { return nil }
+        return String(text.dropFirst())
     }
 
     /// Filters available commands matching `query` (exact prefix hits ranked ahead of substring matches).

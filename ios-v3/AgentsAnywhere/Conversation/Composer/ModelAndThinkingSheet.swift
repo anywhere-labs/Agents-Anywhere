@@ -105,57 +105,79 @@ struct ModelAndThinkingSheet: View {
     }
 
     private var sheetTitle: String {
-        if partition.model != nil && partition.thought != nil { return "模型与思考" }
-        if partition.model != nil { return "选择模型" }
-        if partition.thought != nil { return "思考强度" }
-        return "对话选项"
+        if let model = partition.model, !model.label.isEmpty {
+            return model.label
+        }
+        if let thought = partition.thought, !thought.label.isEmpty {
+            return thought.label
+        }
+        return "选项"
     }
 
-    // MARK: - Model List Card
+    // MARK: - Model List Card (1:1 grouped & cleaned labels with Web v3)
 
     private func modelSection(_ model: AAPSelection) -> some View {
-        let options = model.options ?? []
+        let groups = ComposerSelectionPartition.groupedOptions(for: model)
         let current = ComposerSelectionPartition.currentStringValue(for: model)
+        let showGroupHeaders = groups.count > 1
 
         return VStack(spacing: 0) {
-            ForEach(Array(options.enumerated()), id: \.element.value) { index, opt in
-                if index > 0 {
-                    Divider()
-                        .overlay(AppTheme.border(colorScheme))
-                        .padding(.leading, 16)
-                }
-                let selected = opt.value == current
-                Button {
-                    guard !selected else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onSelectOption(model.id, .string(opt.value))
-                } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(opt.label)
-                                .font(.subheadline.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(AppTheme.primaryText(colorScheme))
-                                .lineLimit(2)
-                            if let desc = opt.description, !desc.isEmpty {
-                                Text(desc)
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                                    .lineLimit(2)
-                            }
-                        }
-                        Spacer(minLength: 8)
-                        if selected {
-                            AppSymbol("checkmark", size: 16)
-                                .foregroundStyle(AppTheme.primaryText(colorScheme))
-                        }
+            ForEach(Array(groups.enumerated()), id: \.offset) { gIdx, group in
+                if showGroupHeaders, let groupName = group.name, !groupName.isEmpty {
+                    if gIdx > 0 {
+                        Divider()
+                            .overlay(AppTheme.border(colorScheme))
+                    }
+                    HStack {
+                        Text(groupName)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        Spacer()
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
                 }
-                .buttonStyle(.plain)
-                .disabled(model.disabled == true)
-                .id("model:\(opt.value)")
+
+                ForEach(Array(group.items.enumerated()), id: \.element.value) { index, opt in
+                    if index > 0 || (gIdx > 0 && !showGroupHeaders) {
+                        Divider()
+                            .overlay(AppTheme.border(colorScheme))
+                            .padding(.leading, 16)
+                    }
+                    let selected = opt.value == current
+                    Button {
+                        guard !selected else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelectOption(model.id, .string(opt.value))
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ComposerSelectionPartition.cleanModelName(opt.label))
+                                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                    .lineLimit(2)
+                                if let desc = opt.description, !desc.isEmpty {
+                                    Text(desc)
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if selected {
+                                AppSymbol("checkmark", size: 16)
+                                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.disabled == true)
+                    .id("model:\(opt.value)")
+                }
             }
         }
         .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -170,11 +192,11 @@ struct ModelAndThinkingSheet: View {
     private func thoughtSection(_ thought: AAPSelection) -> some View {
         let options = thought.options ?? []
         let current = ComposerSelectionPartition.currentStringValue(for: thought)
-        let activeLabel = ComposerSelectionPartition.shortLabel(for: thought)
+        let activeLabel = ComposerSelectionPartition.displayLabel(for: thought)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(thought.label.isEmpty ? "思考强度" : thought.label)
+                Text(thought.label.isEmpty ? "思考" : thought.label)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondaryText(colorScheme))
                 Spacer()
@@ -236,7 +258,7 @@ struct ModelAndThinkingSheet: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onSelectOption(selectionID, .string(option.value))
         } label: {
-            Text(option.shortLabel ?? option.label)
+            Text(option.label)
                 .font(.footnote.weight(selected ? .semibold : .regular))
                 .foregroundStyle(
                     selected
@@ -262,7 +284,7 @@ struct ModelAndThinkingSheet: View {
     private func subscriptionQuotaSection(_ usage: SubscriptionUsageResponse.Usage) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text(usage.plan.map { "订阅额度 · \($0)" } ?? "订阅额度")
+                Text(usage.plan.map { "订阅用量 · \($0)" } ?? "订阅用量")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondaryText(colorScheme))
                 Spacer()
@@ -279,7 +301,7 @@ struct ModelAndThinkingSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(loadingQuota)
-                .accessibilityLabel("刷新订阅额度")
+                .accessibilityLabel("刷新")
             }
 
             ForEach(usage.windows, id: \.name) { win in
@@ -363,6 +385,54 @@ struct ModelAndThinkingSheet: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
+                } else if sel.kind == "multi" {
+                    let options = sel.options ?? []
+                    let selected = Set(sel.values ?? (sel.stringValue.map { [$0] } ?? []))
+                    let summaryText: String = {
+                        if selected.isEmpty { return "—" }
+                        if selected.count == 1, let first = selected.first {
+                            return options.first(where: { $0.value == first })?.label ?? first
+                        }
+                        return "\(selected.count)"
+                    }()
+                    Menu {
+                        Section(sel.label) {
+                            ForEach(options, id: \.value) { opt in
+                                let isChecked = selected.contains(opt.value)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    var next = selected
+                                    if isChecked { next.remove(opt.value) } else { next.insert(opt.value) }
+                                    onSelectOption(sel.id, .array(Array(next).sorted().map { .string($0) }))
+                                } label: {
+                                    HStack {
+                                        Text(opt.label)
+                                        if isChecked {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(sel.label)
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            Spacer()
+                            Text(summaryText)
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                                .lineLimit(1)
+                            AppSymbol("chevron.up.chevron.down", size: 13)
+                                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(sel.disabled == true || options.isEmpty)
                 } else {
                     let options = sel.options ?? []
                     let current = ComposerSelectionPartition.currentStringValue(for: sel)
@@ -374,7 +444,7 @@ struct ModelAndThinkingSheet: View {
                                     onSelectOption(sel.id, .string(opt.value))
                                 } label: {
                                     HStack {
-                                        Text(opt.label)
+                                        Text(ComposerSelectionPartition.cleanModelName(opt.label))
                                         if opt.value == current {
                                             Image(systemName: "checkmark")
                                         }
@@ -388,7 +458,7 @@ struct ModelAndThinkingSheet: View {
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.primaryText(colorScheme))
                             Spacer()
-                            Text(ComposerSelectionPartition.shortLabel(for: sel))
+                            Text(ComposerSelectionPartition.cleanModelName(ComposerSelectionPartition.displayLabel(for: sel)))
                                 .font(.subheadline)
                                 .foregroundStyle(AppTheme.secondaryText(colorScheme))
                                 .lineLimit(1)
@@ -472,18 +542,19 @@ struct ModelAndThinkingSheet: View {
         }
     }
 
+    /// 1:1 with `USAGE_WINDOW_KEYS` in `web-v3/lib/workbench/subscription-usage.ts` + `zh-CN-workbench.ts`.
     private static func windowDisplayName(_ raw: String) -> String {
         switch raw {
-        case "five_hour": return "5 小时额度"
-        case "seven_day": return "每周额度"
-        case "seven_day_opus": return "每周 Opus"
-        case "seven_day_sonnet": return "每周 Sonnet"
-        case "seven_day_fable": return "每周 Fable"
-        case "30_day": return "每月额度"
-        case "gemini-5h": return "Gemini 5 小时"
-        case "gemini-weekly": return "Gemini 每周"
-        case "3p-5h": return "第三方 5 小时"
-        case "3p-weekly": return "第三方每周"
+        case "five_hour": return "5 小时"
+        case "seven_day": return "每周"
+        case "seven_day_opus": return "每周 · Opus"
+        case "seven_day_sonnet": return "每周 · Sonnet"
+        case "seven_day_fable": return "每周 · Fable"
+        case "30_day": return "30 天"
+        case "gemini-5h": return "Gemini · 5 小时"
+        case "gemini-weekly": return "Gemini · 每周"
+        case "3p-5h": return "Claude / GPT · 5 小时"
+        case "3p-weekly": return "Claude / GPT · 每周"
         default: return raw
         }
     }
