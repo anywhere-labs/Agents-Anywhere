@@ -422,17 +422,17 @@ private struct GeneralSettingsPage: View {
                 )) {
                     SettingsRow(title: "项目分组侧边栏", symbol: "folder")
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
 
                 Toggle(isOn: $model.autoReorderSessionOnSend) {
                     SettingsRow(title: "发送后自动前移对话", symbol: "arrow.up")
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
 
                 Toggle(isOn: $model.autoReorderProjectOnSend) {
                     SettingsRow(title: "发送后自动前移项目", symbol: "pin")
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
             }
         }
         .settingsPage("通用")
@@ -507,7 +507,7 @@ private struct AppearanceSettingsPage: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
             } header: {
                 Text("外观")
             } footer: {
@@ -1120,7 +1120,7 @@ private struct NotificationsSettingsPage: View {
                     Label("启用通知", appSymbol: "bell")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
 
                 LabeledContent("系统通知权限", value: systemPermissionText)
 
@@ -1144,14 +1144,14 @@ private struct NotificationsSettingsPage: View {
                     Label("仅在后台时横幅提醒", appSymbol: "moon")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifySound) {
                     Label("提示音", appSymbol: "sparkles")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(!model.pushEnabledByUser)
 
                 LabeledContent("推送通道", value: pushChannelDescription)
@@ -1166,21 +1166,21 @@ private struct NotificationsSettingsPage: View {
                     Label("等待审批时", appSymbol: "hand.raised")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnComplete) {
                     Label("任务完成时", appSymbol: "checkmark.circle")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnError) {
                     Label("执行出错时", appSymbol: "exclamationmark.circle")
                         .labelStyle(.titleAndIcon)
                 }
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(!model.pushEnabledByUser)
             }
 

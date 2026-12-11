@@ -117,7 +117,7 @@ struct ComposerOptionsSheet: View {
                     set: { onSelectOption(sel.id, .bool($0)) }
                 ))
                 .labelsHidden()
-                .tint(.green)
+                .toggleStyle(AppMonochromeToggleStyle())
                 .disabled(sel.disabled == true)
             }
             .padding(16)
