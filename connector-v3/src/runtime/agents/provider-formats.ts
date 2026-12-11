@@ -19,6 +19,22 @@ export const PROVIDER_API_FORMATS = [
 
 export type ProviderApiFormat = (typeof PROVIDER_API_FORMATS)[number];
 
+export const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+
+export function isValidReasoningEffort(raw: unknown): raw is ReasoningEffort {
+  return typeof raw === "string" && (REASONING_EFFORTS as readonly string[]).includes(raw);
+}
+
+export interface ProviderModelSpec {
+  id: string;
+  /** Optional human-friendly display name (used by Pi, OpenCode, Kilo, Qwen). */
+  name?: string;
+  /** Optional default reasoning/thinking effort (used by Claude, Codex, Pi, OpenCode, Kilo, MiniMax). */
+  reasoning?: ReasoningEffort | null;
+}
+
 /** All built-in agents whose model providers AA can manage, mapped to SQLite `app_type`. */
 export const CC_SWITCH_APPS = {
   claude: "claude",
@@ -192,6 +208,37 @@ export function normalizeProviderModels(
   };
 }
 
+/** Normalize model IDs together with optional display name & reasoning specs (primary model first). */
+export function normalizeProviderModelSpecs(
+  model: string | undefined,
+  models: readonly string[] | undefined,
+  modelSpecs: readonly ProviderModelSpec[] | undefined,
+): { model?: string; models: string[]; modelSpecs: ProviderModelSpec[] } {
+  const specById = new Map<string, ProviderModelSpec>();
+  const specIds: string[] = [];
+  for (const raw of modelSpecs ?? []) {
+    const id = raw.id?.trim();
+    if (!id) continue;
+    if (!specById.has(id)) specIds.push(id);
+    const trimmedName = raw.name?.trim();
+    const reasoning = isValidReasoningEffort(raw.reasoning) ? raw.reasoning : undefined;
+    specById.set(id, {
+      id,
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+    });
+  }
+  const normalized = normalizeProviderModels(
+    model,
+    models !== undefined ? models : specIds.length > 0 ? specIds : undefined,
+  );
+  const outSpecs: ProviderModelSpec[] = normalized.models.map((id) => specById.get(id) ?? { id });
+  return {
+    ...normalized,
+    modelSpecs: outSpecs,
+  };
+}
+
 export const AA_MANAGED_PROVIDER_KEY = "aa-active";
 export const AA_QWEN_API_KEY_ENV = "AA_QWEN_API_KEY";
 export const AA_GOOSE_API_KEY_ENV = "AA_GOOSE_API_KEY";
@@ -203,6 +250,8 @@ export interface ActiveProviderPayload {
   apiFormat: ProviderApiFormat;
   model?: string;
   models: string[];
+  /** Optional per-model metadata (display name + reasoning effort) for capable native writers. */
+  modelSpecs?: ProviderModelSpec[];
   /** Preserved Pi rich model specs (contextWindow, reasoning, thinkingLevelMap, etc.) when present. */
   rawPiModels?: Record<string, unknown>[];
 }
@@ -231,6 +280,7 @@ export function gooseConfigDir(
 export interface PiStash {
   defaultProvider?: string;
   defaultModel?: string;
+  defaultThinkingLevel?: string;
 }
 
 export function patchPiLive(
@@ -252,10 +302,14 @@ export function patchPiLive(
   let nextStash = prevStash;
 
   if (target) {
-    if (nextSettings.defaultProvider !== AA_MANAGED_PROVIDER_KEY) {
+    const wasManaged = nextSettings.defaultProvider === AA_MANAGED_PROVIDER_KEY;
+    if (!wasManaged) {
       nextStash = {
         ...(typeof nextSettings.defaultProvider === "string" ? { defaultProvider: nextSettings.defaultProvider } : {}),
         ...(typeof nextSettings.defaultModel === "string" ? { defaultModel: nextSettings.defaultModel } : {}),
+        ...(typeof nextSettings.defaultThinkingLevel === "string"
+          ? { defaultThinkingLevel: nextSettings.defaultThinkingLevel }
+          : {}),
       };
     }
 
@@ -265,10 +319,22 @@ export function patchPiLive(
         richById.set(m.id.trim(), m);
       }
     }
+    const specById = new Map<string, ProviderModelSpec>();
+    for (const spec of target.modelSpecs ?? []) {
+      if (spec.id.trim()) specById.set(spec.id.trim(), spec);
+    }
     const modelIds = target.models.length > 0 ? target.models : target.model ? [target.model] : [];
     const piModels = modelIds.map((id) => {
       const existing = richById.get(id);
-      return existing ? { ...existing, id, name: typeof existing.name === "string" ? existing.name : id } : { id, name: id };
+      const spec = specById.get(id);
+      const displayName = spec?.name?.trim() || (typeof existing?.name === "string" ? existing.name : id);
+      const reasoningPatch =
+        spec?.reasoning !== undefined && spec.reasoning !== null
+          ? { reasoning: spec.reasoning !== "off" }
+          : {};
+      return existing
+        ? { ...existing, id, name: displayName, ...reasoningPatch }
+        : { id, name: displayName, ...reasoningPatch };
     });
 
     providers[AA_MANAGED_PROVIDER_KEY] = {
@@ -286,6 +352,13 @@ export function patchPiLive(
     } else {
       delete nextSettings.defaultModel;
     }
+    const primarySpec = modelIds[0] ? specById.get(modelIds[0]) : undefined;
+    if (primarySpec?.reasoning) {
+      nextSettings.defaultThinkingLevel = primarySpec.reasoning;
+    } else if (wasManaged) {
+      if (prevStash?.defaultThinkingLevel) nextSettings.defaultThinkingLevel = prevStash.defaultThinkingLevel;
+      else delete nextSettings.defaultThinkingLevel;
+    }
   } else {
     nextModels.providers = providers;
     if (nextSettings.defaultProvider === AA_MANAGED_PROVIDER_KEY) {
@@ -293,6 +366,8 @@ export function patchPiLive(
       else delete nextSettings.defaultProvider;
       if (prevStash?.defaultModel) nextSettings.defaultModel = prevStash.defaultModel;
       else delete nextSettings.defaultModel;
+      if (prevStash?.defaultThinkingLevel) nextSettings.defaultThinkingLevel = prevStash.defaultThinkingLevel;
+      else delete nextSettings.defaultThinkingLevel;
     }
     nextStash = undefined;
   }
@@ -355,9 +430,21 @@ export function patchOpenCodeFamilyLive(
     }
 
     const modelIds = target.models.length > 0 ? target.models : target.model ? [target.model] : [];
-    const modelsMap: Record<string, { name: string }> = {};
+    const specById = new Map<string, ProviderModelSpec>();
+    for (const spec of target.modelSpecs ?? []) {
+      if (spec.id.trim()) specById.set(spec.id.trim(), spec);
+    }
+    const modelsMap: Record<string, Record<string, unknown>> = {};
     for (const id of modelIds) {
-      modelsMap[id] = { name: id };
+      const spec = specById.get(id);
+      const entry: Record<string, unknown> = { name: spec?.name?.trim() || id };
+      if (spec?.reasoning !== undefined && spec.reasoning !== null) {
+        entry.reasoning = spec.reasoning !== "off";
+        if (spec.reasoning !== "off") {
+          entry.options = { reasoningEffort: spec.reasoning };
+        }
+      }
+      modelsMap[id] = entry;
     }
     providers[AA_MANAGED_PROVIDER_KEY] = {
       npm: aiSdkNpmForFormat(target.apiFormat),
@@ -466,6 +553,10 @@ function yamlKey(key: string): string {
 
 function buildMinimaxCustomProviderSubBlock(target: ActiveProviderPayload): string[] {
   const modelIds = target.models.length > 0 ? target.models : target.model ? [target.model] : [];
+  const specById = new Map<string, ProviderModelSpec>();
+  for (const spec of target.modelSpecs ?? []) {
+    if (spec.id.trim()) specById.set(spec.id.trim(), spec);
+  }
   const lines = [
     `  ${AA_MANAGED_PROVIDER_KEY}:`,
     `    name: ${yamlScalar(target.name)}`,
@@ -479,12 +570,14 @@ function buildMinimaxCustomProviderSubBlock(target: ActiveProviderPayload): stri
     "    models:",
   ];
   for (const modelId of modelIds) {
+    const spec = specById.get(modelId);
+    const reasoningOn = spec?.reasoning !== "off";
     lines.push(
       `      ${yamlKey(modelId)}:`,
-      "        reasoning: true",
+      `        reasoning: ${reasoningOn ? "true" : "false"}`,
       "        thinking_config:",
       "          mode: switchable",
-      '          default_value: "true"',
+      `          default_value: "${reasoningOn ? "true" : "false"}"`,
     );
   }
   return lines;
@@ -825,11 +918,16 @@ export function patchQwenLive(
 
     const proto = qwenProtoForFormat(target.apiFormat);
     const modelIds = target.models.length > 0 ? target.models : target.model ? [target.model] : [];
+    const specById = new Map<string, ProviderModelSpec>();
+    for (const spec of target.modelSpecs ?? []) {
+      if (spec.id.trim()) specById.set(spec.id.trim(), spec);
+    }
     const existingList = Array.isArray(providers[proto]) ? [...(providers[proto] as unknown[])] : [];
     for (const id of modelIds) {
+      const spec = specById.get(id);
       existingList.push({
         id,
-        name: `${target.name} · ${id}`,
+        name: spec?.name?.trim() || `${target.name} · ${id}`,
         baseUrl: target.baseUrl,
         envKey: AA_QWEN_API_KEY_ENV,
       });

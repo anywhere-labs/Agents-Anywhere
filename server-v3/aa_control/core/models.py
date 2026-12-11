@@ -1135,20 +1135,73 @@ class ResetAssistantEncryptionResponse(BaseModel):
     wiped_providers: int = 0
 
 
+ReasoningEffort = Literal["off", "minimal", "low", "medium", "high"]
+ProviderModelMode = Literal["manual", "auto"]
+ProviderModelSource = Literal["auto", "manual"]
+
+
+class ProfileEndpointInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: ProviderApiFormat
+    base_url: str = Field(min_length=1, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=4096)
+
+
+class ProfileEndpointView(BaseModel):
+    format: ProviderApiFormat
+    base_url: str
+    api_key: str | None = None
+    has_key: bool = False
+
+
+class ProfileModelEntryModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=256)
+    name: str | None = Field(default=None, max_length=120)
+    formats: list[ProviderApiFormat] | None = Field(default=None, max_length=4)
+    reasoning: ReasoningEffort | None = None
+    enabled: bool = True
+    source: ProviderModelSource | None = None
+
+
+class TokensModelOverrideEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    name: str | None = Field(default=None, max_length=120)
+    reasoning: ReasoningEffort | None = None
+
+
+class TokensModelOverrides(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: dict[str, TokensModelOverrideEntry] = Field(default_factory=dict)
+    disabled_formats: list[ProviderApiFormat] = Field(default_factory=list, max_length=4)
+    manual_models: list[ProfileModelEntryModel] = Field(default_factory=list, max_length=200)
+    updated_at: int | None = Field(default=None, ge=0)
+
+
 class PutUserProviderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    schema_version: int | None = Field(default=None, ge=1, le=2)
     encrypted: bool = False
     updated_at: int = Field(ge=0)
     hash: str = Field(min_length=1, max_length=64)
     device: str = Field(min_length=1, max_length=64)
-    # Non-E2EE sync payload (api_key is still encrypted at rest on the server)
+    # Non-E2EE sync payload (every api_key is still encrypted at rest on the server)
     name: str | None = Field(default=None, max_length=120)
     base_url: str | None = Field(default=None, max_length=2048)
     api_format: ProviderApiFormat | None = None
     api_key: str | None = Field(default=None, max_length=4096)
     model: str | None = Field(default=None, max_length=256)
-    models: list[str] | None = Field(default=None, max_length=200)
+    models: list[str] | None = Field(default=None, max_length=300)
+    model_mode: ProviderModelMode | None = None
+    endpoints: list[ProfileEndpointInput] | None = Field(default=None, max_length=4)
+    model_entries: list[ProfileModelEntryModel] | None = Field(default=None, max_length=300)
+    models_fetched_at: int | None = Field(default=None, ge=0)
     # E2EE sync payload (encrypted client-side with account DEK)
     key_version: int | None = Field(default=None, ge=1)
     dek_epoch: int | None = Field(default=None, ge=1)
@@ -1158,6 +1211,7 @@ class PutUserProviderRequest(BaseModel):
 
 class UserProviderRecordView(BaseModel):
     id: str
+    schema_version: int = 1
     encrypted: bool = False
     deleted: bool = False
     updated_at: int
@@ -1170,6 +1224,10 @@ class UserProviderRecordView(BaseModel):
     has_key: bool = False
     model: str | None = None
     models: list[str] | None = None
+    model_mode: ProviderModelMode | None = None
+    endpoints: list[ProfileEndpointView] | None = None
+    model_entries: list[ProfileModelEntryModel] | None = None
+    models_fetched_at: int | None = None
     key_version: int | None = None
     dek_epoch: int | None = None
     nonce: str | None = None
@@ -1200,6 +1258,7 @@ class AssistantTokensView(BaseModel):
     tokens_url: str
     client_id: str
     available_sites: list[str] = Field(default_factory=list)
+    model_overrides: TokensModelOverrides | None = None
 
 
 class DeleteAssistantTokensResponse(BaseModel):

@@ -257,20 +257,12 @@ func (c *Client) buildLocalEndpoint(d *config.LocalMcpDiscovery, scopes []string
 func (c *Client) localUnavailableError(ctx context.Context) error {
 	if admin := c.localAdminClient(); admin != nil {
 		if st, err := admin.Status(ctx); err == nil {
-			if st.Mode == "encrypted" {
-				return &ClientError{
-					Code:     "local_mcp_encrypted_mode",
-					Message:  "Local MCP is disabled while this device is in encrypted (E2EE) mode.",
-					ExitCode: ExitForbidden,
-					Hint:     "Switch to normal mode ('aa-connector mode normal') or use '--cloud' for other normal-mode devices.",
-				}
-			}
 			if !st.AllowMcp {
 				return &ClientError{
 					Code:     "local_mcp_disabled",
 					Message:  "Local MCP is disabled in Connector settings.",
 					ExitCode: ExitForbidden,
-					Hint:     "Enable MCP via 'aa-connector mcp on' or Agents Anywhere Desktop -> Settings -> Local.",
+					Hint:     "Enable local MCP via 'aa-connector mcp on' or Agents Anywhere Desktop -> Device Settings -> External Tool Control.",
 				}
 			}
 			return &ClientError{

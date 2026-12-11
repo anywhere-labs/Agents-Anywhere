@@ -1424,17 +1424,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     return this.#exclusive(async () => {
       const profile = this.#activeProfile();
       const binding = profile?.binding ?? null;
-      if (binding?.mode === "encrypted") {
-        if (allow) {
-          throw new MeshCallError("failed_precondition", "MCP access is never allowed in encrypted mode", {
-            retryable: false,
-            details: { reason: "mcp_requires_normal_mode" },
-          });
-        }
-        await this.#syncLocalMcpServer();
-        this.#emitStatus();
-        return false;
-      }
       if (profile && binding) {
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           ...binding,

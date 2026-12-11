@@ -36,6 +36,7 @@ import type {
   McpScope,
   PresignedHttpTarget,
   RegisterDeviceResponse,
+  TokensModelOverrides,
   UserProviderRecordView,
   UserView,
 } from "@/lib/types/v3"
@@ -280,6 +281,26 @@ export interface PreviewAuthCodeResponse {
   code: string
   redirect_url: string
   expires_in: number
+}
+
+export interface UserPreviewSummary {
+  preview_id: string
+  device_id: string
+  url: string
+  subdomain: string
+  local_host: string
+  local_port: number
+  visibility: "private" | "public"
+  title: string | null
+  created_at: string
+  expires_at: string
+}
+
+export function listUserPreviews(
+  serverUrl: string,
+  token: string
+): Promise<{ previews: UserPreviewSummary[] }> {
+  return requestJson<{ previews: UserPreviewSummary[] }>(serverUrl, "/previews", { token })
 }
 
 export function createPreviewAuthCode(
@@ -1283,6 +1304,18 @@ export function putAssistantTokens(
   payload: { key: string; refresh?: string | null; tokens_url?: string | null }
 ): Promise<AssistantTokensView> {
   return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens", {
+    method: "PUT",
+    token,
+    body: JSON.stringify(payload),
+  })
+}
+
+export function putAssistantTokensOverrides(
+  serverUrl: string,
+  token: string,
+  payload: TokensModelOverrides
+): Promise<AssistantTokensView> {
+  return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens/overrides", {
     method: "PUT",
     token,
     body: JSON.stringify(payload),

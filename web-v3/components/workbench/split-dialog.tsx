@@ -17,6 +17,10 @@ export interface SplitSection<Id extends string> {
   id: Id
   label: string
   Icon: React.ComponentType<{ className?: string }>
+  /** Optional scope group id; contiguous sections sharing a group render under one quiet heading. */
+  group?: string
+  groupLabel?: string
+  groupBadge?: string
 }
 
 export function SplitDialog<Id extends string>({
@@ -61,24 +65,46 @@ export function SplitDialog<Id extends string>({
 
   const nav = (
     <nav aria-label={title} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : "px-3 pb-4")}>
-      {sections.map(({ id, label, Icon }) => {
+      {sections.map(({ id, label, Icon, group, groupLabel, groupBadge }, idx) => {
         const current = !phone && shown?.id === id
+        const prevGroup = idx > 0 ? sections[idx - 1]?.group : undefined
+        const showGroupHeader = Boolean(group && groupLabel && group !== prevGroup)
         return (
-          <button
-            key={id}
-            type="button"
-            aria-current={current ? "page" : undefined}
-            onClick={() => onSection(id)}
-            className={cn(
-              "flex w-full items-center gap-2.5 rounded-full text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-              phone ? "h-12 px-3" : "h-9 px-3",
-              current ? "bg-surface-hover font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+          <div key={id} className="contents">
+            {showGroupHeader && (
+              <div
+                data-slot="split-dialog-group"
+                data-group={group}
+                className={cn(
+                  "flex items-center justify-between gap-2 px-3 pb-1.5",
+                  idx === 0 ? "pt-1" : "mt-3 border-t border-border/60 pt-3.5"
+                )}
+              >
+                <span className="text-[11px] font-medium tracking-wide text-muted-foreground">
+                  {groupLabel}
+                </span>
+                {groupBadge && (
+                  <span className="shrink-0 rounded-full bg-secondary/80 px-2 py-0.5 text-[10px] font-normal text-muted-foreground">
+                    {groupBadge}
+                  </span>
+                )}
+              </div>
             )}
-          >
-            <Icon className="size-4 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{label}</span>
-            {phone && <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />}
-          </button>
+            <button
+              type="button"
+              aria-current={current ? "page" : undefined}
+              onClick={() => onSection(id)}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-full text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                phone ? "h-12 px-3" : "h-9 px-3",
+                current ? "bg-surface-hover font-medium text-foreground" : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+              )}
+            >
+              <Icon className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              {phone && <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />}
+            </button>
+          </div>
         )
       })}
     </nav>
@@ -119,7 +145,7 @@ export function SplitDialog<Id extends string>({
               )}
               {close}
             </header>
-            <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
+            <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
               {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,env(safe-area-inset-bottom))]">{children}</div>}
             </div>
             {!showList && footer && (
@@ -137,7 +163,7 @@ export function SplitDialog<Id extends string>({
                 <h2 className="flex-1 truncate text-base font-semibold">{shown?.label}</h2>
                 {close}
               </header>
-              <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
+              <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]">
                 <div className="mx-auto w-full max-w-2xl px-8 pb-10">{children}</div>
               </div>
               {footer && <div className="shrink-0 border-t border-border px-8 py-3">{footer}</div>}

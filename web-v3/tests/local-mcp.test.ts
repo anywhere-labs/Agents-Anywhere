@@ -39,16 +39,18 @@ function makeStatus(overrides: Partial<LocalAdminStatus> = {}): LocalAdminStatus
 }
 
 describe("local MCP availability & Orches auto-enablement", () => {
-  it("enables local MCP by default in offline mode and normal mode, never in encrypted mode", () => {
+  it("allows loopback local MCP in offline, normal, and opt-in encrypted modes (when allow_mcp is enabled)", () => {
     const offlineOn = makeStatus({ mode: null, allow_mcp: true })
     const offlineOff = makeStatus({ mode: null, allow_mcp: false, mcp_url: null })
     const normalOn = makeStatus({ mode: "normal", allow_mcp: true, logged_in: true, online: true })
-    const encrypted = makeStatus({ mode: "encrypted", allow_mcp: true, logged_in: true, online: true })
+    const encryptedOn = makeStatus({ mode: "encrypted", allow_mcp: true, logged_in: true, online: true })
+    const encryptedOff = makeStatus({ mode: "encrypted", allow_mcp: false, mcp_url: null, logged_in: true, online: true })
 
     expect(isLocalMcpAvailable(offlineOn)).toBe(true)
     expect(isLocalMcpAvailable(offlineOff)).toBe(false)
     expect(isLocalMcpAvailable(normalOn)).toBe(true)
-    expect(isLocalMcpAvailable(encrypted)).toBe(false)
+    expect(isLocalMcpAvailable(encryptedOn)).toBe(true)
+    expect(isLocalMcpAvailable(encryptedOff)).toBe(false)
 
     // Default ON offline when preference is unset
     expect(isOrchesLocalMcpEnabled({ assistantMcpServers: [] }, offlineOn)).toBe(true)
@@ -82,9 +84,9 @@ describe("local MCP availability & Orches auto-enablement", () => {
     expect(isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, offlineOn, true)).toBe(
       false
     )
-    // Encrypted mode always blocks local MCP even if preference is true
+    // Signed-in encrypted devices still do not auto-attach offline Local MCP into Cloud Orches
     expect(
-      isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, encrypted)
+      isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, encryptedOn)
     ).toBe(false)
   })
 

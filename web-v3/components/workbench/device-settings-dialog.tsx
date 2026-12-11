@@ -1,11 +1,24 @@
 "use client"
 
-// A device's settings (the gear on its page), in the split dialog settings use:
-// - General: name, idle sleep, sidebar sort mode, default workspace folder, hardware info, delete/unbind
-// - Permissions: MCP access (writable only on local Desktop via LocalAdmin; read-only status on remote devices)
-// - Encryption: E2EE pairing status, local trust / pinned key fingerprint, paired clients management
+// Device Settings (the gear on a device page, also reached directly from Global Settings signposts & ⌘K):
+// Three orthogonal tabs, zero duplication with Global Settings (⌘,):
+//   1. General: name, device color, idle sleep, sidebar sort mode, default workspace folder, hardware info, sign-out/unbind
+//   2. Remote & Encryption: (local Desktop) allow remote access toggle + Standard vs End-to-End protection level +
+//      pending pairings + approved devices + collapsible security fingerprint; (remote) protection status / pairing / approved devices
+//   3. External Control: MCP access (shown on normal devices AND on local encrypted devices for loopback-only Local MCP;
+//      remote encrypted devices never open external cloud MCP)
+
 import { useCallback, useEffect, useRef, useState } from "react"
-import { FolderIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, LogOutIcon, ShieldIcon, SlidersHorizontalIcon } from "lucide-react"
+import {
+  ChevronRightIcon,
+  FolderIcon,
+  LoaderCircleIcon,
+  LockIcon,
+  LogOutIcon,
+  ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  ZapIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -22,18 +35,32 @@ import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { isImeComposing } from "@/lib/ui/ime"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import type { DeviceMode, DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import { isImeComposing } from "@/lib/ui/ime"
+import { cn } from "@/lib/utils"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { tildePath } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
-export type DeviceSection = "general" | "permissions" | "encryption"
+export type DeviceSection = "general" | "encryption" | "permissions"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
+
+function isVerifiedAppPlatform(platform: PairedClientEntry["platform"]): boolean {
+  return platform === "desktop" || platform === "ios" || platform === "android" || platform === "cli"
+}
+
+function formatPairedDate(iso: string | undefined): string | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return null
+  return new Date(ms).toISOString().slice(0, 10)
+}
 
 export function DeviceSettingsDialog({
   open,
@@ -76,9 +103,11 @@ export function DeviceSettingsDialog({
   onDelete?: () => void
 }) {
   const { t } = useI18n()
+  const { openSignIn } = useWorkbenchUi()
   const {
     preferences,
     desktopState,
+    devices,
     updateDeviceAppearance,
     refreshDeviceProjects,
     refreshDesktopState,
@@ -96,6 +125,9 @@ export function DeviceSettingsDialog({
   const [unpinning, setUnpinning] = useState(false)
   const [confirmMode, setConfirmMode] = useState<"encrypted" | "normal" | null>(null)
   const [switchingMode, setSwitchingMode] = useState(false)
+  const [remoteBusy, setRemoteBusy] = useState(false)
+  const [preferMode, setPreferMode] = useState<DeviceMode>("normal")
+  const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
   const [revoking, setRevoking] = useState(false)
   const [pairedClients, setPairedClients] = useState<PairedClientEntry[]>([])
@@ -109,10 +141,36 @@ export function DeviceSettingsDialog({
     }
   }
 
+  const desktop = isDesktopApp()
+  const bridge = desktop ? getDesktopBridge() : null
+  const localBridge = isLocal ? bridge : null
+  const localStatus = desktopState?.status ?? null
+  const localConn = desktopState?.localConnection ?? null
+  const localOwnership = desktopState?.ownership ?? "stopped"
+  const localConnectorReady = localOwnership === "managed" || localOwnership === "attached"
+  const localLoggedIn = Boolean(localStatus?.logged_in)
+  const localEnrolled = Boolean(localStatus?.mode)
+  const localOnline = Boolean(localStatus?.online)
+  const activeProfileId = localStatus?.active_profile_id ?? null
+  const canSwitchLocalMode = Boolean(localBridge && localLoggedIn && localEnrolled)
+  const effectiveLocalMode: DeviceMode = localEnrolled
+    ? (localStatus?.mode ?? "normal")
+    : preferMode
+
+  // External Control tab is shown on all normal devices AND on local encrypted Desktop devices
+  // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
+  const showPermissionsTab = !encrypted || Boolean(isLocal && bridge)
+
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(!encrypted ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ShieldIcon }] : []),
-    { id: "encryption", label: t("settings.nav.encryption"), Icon: encrypted ? LockIcon : LockOpenIcon },
+    {
+      id: "encryption",
+      label: t("device.navRemoteEncryption"),
+      Icon: encrypted ? LockIcon : ShieldCheckIcon,
+    },
+    ...(showPermissionsTab
+      ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ZapIcon }]
+      : []),
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
 
@@ -125,9 +183,22 @@ export function DeviceSettingsDialog({
     }
   }
 
-  const localBridge = isLocal ? getDesktopBridge() : null
-  const localStatus = desktopState?.status ?? null
-  const canSwitchLocalMode = Boolean(localBridge && localStatus?.logged_in && localStatus?.mode)
+  useEffect(() => {
+    if (!open || !localBridge) return
+    let alive = true
+    void localBridge.settings
+      .get()
+      .then((s) => {
+        if (alive && Array.isArray(s.localOnlyProfiles)) {
+          setLocalOnlyProfiles(s.localOnlyProfiles)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [localBridge, open])
+
   const hasPendingPairings = Boolean(
     localBridge && desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status))
   )
@@ -162,7 +233,6 @@ export function DeviceSettingsDialog({
             setPairedError(err instanceof Error ? err.message : String(err))
             return
           }
-          // fall through to tunnelManager if available
         }
       }
       if (!tunnelManager || !device || !online) return
@@ -175,13 +245,55 @@ export function DeviceSettingsDialog({
     }
   }, [canReadPaired, device, encrypted, localBridge, online, tunnelManager])
 
+  const refreshLocalAfterModeChange = async () => {
+    await refreshDesktopState()
+    await refreshDevices()
+    const localId = localConn?.deviceId ?? device?.id
+    const localDev = localId ? devices.find((d) => d.id === localId) : null
+    if (tunnelManager && localDev && localDev.presence === "online") {
+      void deviceInfoCache.load(tunnelManager, localDev, true)
+    }
+  }
+
+  const toggleLocalRemoteAccess = async (checked: boolean) => {
+    if (!localBridge) return
+    setRemoteBusy(true)
+    try {
+      if (localConn?.deviceId && tunnelManager) {
+        await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
+      }
+      if (checked) {
+        if (localEnrolled) {
+          await localBridge.auth.goOnline()
+        } else {
+          if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
+            const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
+            setLocalOnlyProfiles(next)
+            await localBridge.settings.update?.({ localOnlyProfiles: next }).catch(() => undefined)
+          }
+          await localBridge.auth.enrollOnline(preferMode)
+        }
+      } else {
+        await localBridge.auth.goOffline()
+      }
+      await refreshLocalAfterModeChange()
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRemoteBusy(false)
+    }
+  }
+
   const switchLocalMode = async (nextMode: "encrypted" | "normal") => {
     if (!localBridge) return
     setSwitchingMode(true)
     try {
+      if (localConn?.deviceId && tunnelManager) {
+        await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
+      }
       await localBridge.auth.switchMode(nextMode)
-      await refreshDesktopState()
-      await refreshDevices()
+      await refreshLocalAfterModeChange()
       setConfirmMode(null)
       toast.success(t("common.saved"))
     } catch (err) {
@@ -254,8 +366,8 @@ export function DeviceSettingsDialog({
       .map((s) => ({ value: s == null ? "never" : String(s), label: idleSleepLabel(s) }))
   })()
 
-  const desktop = isDesktopApp()
-  const bridge = desktop ? getDesktopBridge() : null
+  const fingerprintValue = fingerprint ?? trust?.device_pub ?? ""
+  const effectiveLocalAllowMcp = localStatus ? Boolean(localStatus.allow_mcp) : Boolean(settings?.allow_mcp)
 
   return (
     <>
@@ -417,109 +529,85 @@ export function DeviceSettingsDialog({
             </>
           )}
 
-          {shown === "permissions" && (
-            <Group>
-              <Card>
-                {!settings ? (
-                  <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
-                ) : isLocal && bridge ? (
-                  <LocalMcpRows
-                    bridge={bridge}
-                    allowMcp={settings.allow_mcp}
-                    disabled={!online}
-                    defaultDetailsOpen
-                    onToggle={async (checked) => {
-                      await bridge.auth.setMcp(checked)
-                      await refreshDesktopState()
-                      if (tunnelManager && device) {
-                        onSettings(await tunnelManager.getDeviceSettings(device))
-                      }
-                      toast.success(t("common.saved"))
-                    }}
-                  />
-                ) : (
-                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
-                    <span className="text-sm text-muted-foreground">
-                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
-                    </span>
-                  </Row>
-                )}
-              </Card>
-            </Group>
-          )}
-
-          {shown === "encryption" && !encrypted && (
-            <Group description={t("e2ee.offDesc")}>
-              <Card>
-                {canSwitchLocalMode ? (
-                  <Row label={t("desktop.e2eeToggle")} hint={t("e2ee.offDesktopHint")}>
-                    <Switch
-                      checked={false}
-                      disabled={switchingMode}
-                      aria-label={t("desktop.e2eeToggle")}
-                      onCheckedChange={(checked) => {
-                        if (checked) setConfirmMode("encrypted")
-                      }}
-                    />
-                  </Row>
-                ) : (
-                  <Row
-                    label={t("e2ee.offTitle")}
-                    hint={localBridge ? t("e2ee.offDesktopNotEnrolled") : t("e2ee.offHow")}
-                  />
-                )}
-              </Card>
-            </Group>
-          )}
-
-          {shown === "encryption" && encrypted && (
+          {shown === "encryption" && isLocal && localBridge && (
             <>
-              <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
+              <Group title={t("device.remoteAccessTitle")}>
                 <Card>
-                  {isLocal ? (
-                    <Row
-                      label={canSwitchLocalMode ? t("desktop.e2eeToggle") : t("desktop.localTrusted")}
-                      hint={t("desktop.localTrustedHint")}
-                    >
-                      {canSwitchLocalMode && (
-                        <Switch
-                          checked
-                          disabled={switchingMode}
-                          aria-label={t("desktop.e2eeToggle")}
-                          onCheckedChange={(checked) => {
-                            if (!checked) setConfirmMode("normal")
-                          }}
-                        />
-                      )}
-                    </Row>
-                  ) : (
-                    <Row
-                      label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
-                      hint={trust ? t(desktop ? "e2ee.pairedHintDesktop" : "e2ee.pairedHint") : t("devices.unpairedHint")}
-                    >
-                      <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
-                        {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
+                  <Row
+                    label={t("desktop.remoteControlToggle")}
+                    hint={
+                      !localLoggedIn
+                        ? t("desktop.remoteSignInRequiredHint")
+                        : localOnline
+                          ? t("desktop.remoteControlEnabledHint")
+                          : t("desktop.remoteControlDisabledHint")
+                    }
+                  >
+                    {!localLoggedIn ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          onOpenChange(false)
+                          openSignIn()
+                        }}
+                      >
+                        {t("signIn.title")}
                       </Button>
-                    </Row>
-                  )}
-                  {(trust || fingerprint) && (
-                    <div className="py-3">
-                      <CopyableValue
-                        label={t("devices.pairFingerprint")}
-                        value={fingerprint ?? trust?.device_pub ?? ""}
-                        copyLabel={t("common.copy")}
-                        copyFailedLabel={t("common.copyFailed")}
+                    ) : (
+                      <Switch
+                        checked={localOnline}
+                        disabled={!localConnectorReady || remoteBusy || switchingMode}
+                        aria-label={t("desktop.remoteControlToggle")}
+                        onCheckedChange={(checked) => void toggleLocalRemoteAccess(Boolean(checked))}
                       />
-                    </div>
-                  )}
-                  {trust && !isLocal && (
+                    )}
+                  </Row>
+
+                  {localLoggedIn && (
                     <Row
-                      label={t("device.removePin")}
-                      hint={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+                      label={t("device.protectionLevel")}
+                      hint={
+                        effectiveLocalMode === "encrypted"
+                          ? t("device.protectionEncryptedHint")
+                          : t("device.protectionStandardHint")
+                      }
                     >
-                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpinOpen(true)}>
-                        {t("common.delete")}
-                      </Button>
+                      <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                        {(["normal", "encrypted"] as const).map((tier) => {
+                          const selected = effectiveLocalMode === tier
+                          return (
+                            <button
+                              key={tier}
+                              type="button"
+                              aria-pressed={selected}
+                              disabled={!localConnectorReady || switchingMode || remoteBusy}
+                              onClick={() => {
+                                if (selected) return
+                                if (canSwitchLocalMode) {
+                                  setConfirmMode(tier)
+                                } else {
+                                  setPreferMode(tier)
+                                }
+                              }}
+                              className={cn(
+                                "flex h-7 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50",
+                                selected
+                                  ? "bg-secondary font-medium text-foreground"
+                                  : "text-muted-foreground hover:text-foreground"
+                              )}
+                            >
+                              {tier === "encrypted" && (
+                                <LockIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+                              )}
+                              {tier === "encrypted"
+                                ? t("devices.modeEncrypted")
+                                : t("devices.modeNormal")}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </Row>
                   )}
                 </Card>
@@ -533,15 +621,15 @@ export function DeviceSettingsDialog({
                 </Group>
               )}
 
-              {canReadPaired && (
-                <Group title={t("devices.pairedClients")}>
+              {encrypted && canReadPaired && (
+                <Group title={t("devices.pairedClients")} description={t("device.approvedDevicesHint")}>
                   <Card>
                     {pairedLoading && pairedClients.length === 0 ? (
                       <Note>{t("common.loading")}</Note>
                     ) : pairedError && pairedClients.length === 0 ? (
                       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                         <span className="min-w-0 flex-1 text-destructive">
-                          {t("devices.pairedClientsLoadFailed")} ({pairedError})
+                          {t("devices.pairedClientsLoadFailed")}
                         </span>
                         <Button type="button" variant="outline" size="xs" onClick={() => void loadPaired()}>
                           {t("wb.retry")}
@@ -551,15 +639,43 @@ export function DeviceSettingsDialog({
                       <Note>{t("devices.noPairedClients")}</Note>
                     ) : (
                       pairedClients.map((client) => {
+                        const verified = isVerifiedAppPlatform(client.platform)
+                        const pairedDate = formatPairedDate(client.paired_at)
                         const fp = clientFingerprints[client.client_pub]
-                        const keyPreview = fp ? `${t("settings.fingerprint")} ${fp}` : `${client.client_pub.slice(0, 20)}…`
+                        const hintText = pairedDate
+                          ? t("device.pairedOnDate", { date: pairedDate })
+                          : fp
+                            ? `${t("settings.fingerprint")} ${fp}`
+                            : undefined
                         return (
-                          <Row key={client.client_pub} label={client.label || client.platform} hint={keyPreview}>
+                          <Row
+                            key={client.client_pub}
+                            label={
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <span>{client.label || client.platform}</span>
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1 text-xs font-normal",
+                                    verified ? "text-success" : "text-muted-foreground"
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "size-1.5 rounded-full",
+                                      verified ? "bg-success" : "bg-muted-foreground/60"
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                  {verified ? t("e2ee.trustVerifiedApp") : t("e2ee.trustWebBrowser")}
+                                </span>
+                              </span>
+                            }
+                            hint={hintText}
+                          >
                             <Button
                               variant="outline"
                               size="sm"
                               className="text-destructive hover:text-destructive"
-                              disabled={!localBridge && !online}
                               onClick={() => setRevokeTarget(client)}
                             >
                               {t("e2ee.revoke")}
@@ -571,7 +687,181 @@ export function DeviceSettingsDialog({
                   </Card>
                 </Group>
               )}
+
+              {encrypted && fingerprintValue && (
+                <details className="group rounded-2xl bg-card px-4 py-3">
+                  <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRightIcon
+                      className="size-3.5 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                      aria-hidden="true"
+                    />
+                    <span>{t("device.viewLocalFingerprint")}</span>
+                  </summary>
+                  <div className="mt-3 border-t border-border/60 pt-3">
+                    <CopyableValue
+                      label={t("devices.pairFingerprint")}
+                      value={fingerprintValue}
+                      copyLabel={t("common.copy")}
+                      copyFailedLabel={t("common.copyFailed")}
+                    />
+                  </div>
+                </details>
+              )}
             </>
+          )}
+
+          {shown === "encryption" && !(isLocal && localBridge) && !encrypted && (
+            <Group description={t("e2ee.offDesc")}>
+              <Card>
+                <Row label={t("e2ee.offTitle")} hint={t("e2ee.offHow")} />
+              </Card>
+            </Group>
+          )}
+
+          {shown === "encryption" && !(isLocal && localBridge) && encrypted && (
+            <>
+              <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
+                <Card>
+                  <Row
+                    label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
+                    hint={trust ? t(desktop ? "e2ee.pairedHintDesktop" : "e2ee.pairedHint") : t("devices.unpairedHint")}
+                  >
+                    <Button variant={trust ? "outline" : "default"} size="sm" onClick={onPair}>
+                      {trust ? t("e2ee.pairAgain") : t("e2ee.pair")}
+                    </Button>
+                  </Row>
+                  {trust && (
+                    <Row
+                      label={t("device.removePin")}
+                      hint={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+                    >
+                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpinOpen(true)}>
+                        {t("settings.unpairDevice")}
+                      </Button>
+                    </Row>
+                  )}
+                </Card>
+              </Group>
+
+              {canReadPaired && (
+                <Group title={t("devices.pairedClients")} description={t("device.approvedDevicesHint")}>
+                  <Card>
+                    {pairedLoading && pairedClients.length === 0 ? (
+                      <Note>{t("common.loading")}</Note>
+                    ) : pairedError && pairedClients.length === 0 ? (
+                      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                        <span className="min-w-0 flex-1 text-destructive">
+                          {t("devices.pairedClientsLoadFailed")}
+                        </span>
+                        <Button type="button" variant="outline" size="xs" onClick={() => void loadPaired()}>
+                          {t("wb.retry")}
+                        </Button>
+                      </div>
+                    ) : pairedClients.length === 0 ? (
+                      <Note>{t("devices.noPairedClients")}</Note>
+                    ) : (
+                      pairedClients.map((client) => {
+                        const verified = isVerifiedAppPlatform(client.platform)
+                        const pairedDate = formatPairedDate(client.paired_at)
+                        const fp = clientFingerprints[client.client_pub]
+                        const hintText = pairedDate
+                          ? t("device.pairedOnDate", { date: pairedDate })
+                          : fp
+                            ? `${t("settings.fingerprint")} ${fp}`
+                            : undefined
+                        return (
+                          <Row
+                            key={client.client_pub}
+                            label={
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <span>{client.label || client.platform}</span>
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1 text-xs font-normal",
+                                    verified ? "text-success" : "text-muted-foreground"
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "size-1.5 rounded-full",
+                                      verified ? "bg-success" : "bg-muted-foreground/60"
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                  {verified ? t("e2ee.trustVerifiedApp") : t("e2ee.trustWebBrowser")}
+                                </span>
+                              </span>
+                            }
+                            hint={hintText}
+                          >
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="text-destructive hover:text-destructive"
+                              disabled={!online}
+                              onClick={() => setRevokeTarget(client)}
+                            >
+                              {t("e2ee.revoke")}
+                            </Button>
+                          </Row>
+                        )
+                      })
+                    )}
+                  </Card>
+                </Group>
+              )}
+
+              {fingerprintValue && (
+                <details className="group rounded-2xl bg-card px-4 py-3">
+                  <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRightIcon
+                      className="size-3.5 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                      aria-hidden="true"
+                    />
+                    <span>{t("device.viewFingerprint")}</span>
+                  </summary>
+                  <div className="mt-3 border-t border-border/60 pt-3">
+                    <CopyableValue
+                      label={t("devices.pairFingerprint")}
+                      value={fingerprintValue}
+                      copyLabel={t("common.copy")}
+                      copyFailedLabel={t("common.copyFailed")}
+                    />
+                  </div>
+                </details>
+              )}
+            </>
+          )}
+
+          {shown === "permissions" && (
+            <Group description={encrypted && isLocal ? t("device.localMcpEncryptedOnlyNote") : undefined}>
+              <Card>
+                {isLocal && bridge ? (
+                  <LocalMcpRows
+                    bridge={bridge}
+                    allowMcp={effectiveLocalAllowMcp}
+                    disabled={!localStatus}
+                    defaultDetailsOpen
+                    onToggle={async (checked) => {
+                      await bridge.auth.setMcp(checked)
+                      await refreshDesktopState()
+                      if (tunnelManager && device && online) {
+                        onSettings(await tunnelManager.getDeviceSettings(device))
+                      }
+                      toast.success(t("common.saved"))
+                    }}
+                  />
+                ) : !settings ? (
+                  <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
+                ) : (
+                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
+                    <span className="text-sm text-muted-foreground">
+                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
+                    </span>
+                  </Row>
+                )}
+              </Card>
+            </Group>
           )}
         </div>
       </SplitDialog>
@@ -598,7 +888,7 @@ export function DeviceSettingsDialog({
         }}
         title={t("device.removePin")}
         description={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
-        confirmLabel={t("common.delete")}
+        confirmLabel={t("settings.unpairDevice")}
         cancelLabel={t("common.cancel")}
         destructive
         pending={unpinning}
@@ -649,7 +939,7 @@ export function DeviceSettingsDialog({
           name: revokeTarget?.label || revokeTarget?.platform || "",
         })}
         description={t("desktop.revokeClientConfirmDesc")}
-        confirmLabel={t("e2ee.revoke")}
+        confirmLabel={t("device.revokeClientConfirmAction")}
         cancelLabel={t("common.cancel")}
         destructive
         pending={revoking}

@@ -874,22 +874,34 @@ public struct ListProvidersResponseCcSwitchProviderInfo: Codable, Sendable, Hash
     public var apiFormat: String?
     public var model: String?
     public var models: [String]?
+    public var modelSpecs: [ProviderModelSpec]?
     public var hasKey: Bool
     public var official: Bool
     public var current: Bool
     public var website: String?
+    public var sourceProviderID: String?
+    public var sourceFormat: String?
+    public var appliedHash: String?
+    public var appliedSummary: AppliedBindingSummary?
+    public var appliedAt: String?
 
-    public init(id: String, name: String, baseURL: String? = nil, apiFormat: String? = nil, model: String? = nil, models: [String]? = nil, hasKey: Bool, official: Bool, current: Bool, website: String? = nil) {
+    public init(id: String, name: String, baseURL: String? = nil, apiFormat: String? = nil, model: String? = nil, models: [String]? = nil, modelSpecs: [ProviderModelSpec]? = nil, hasKey: Bool, official: Bool, current: Bool, website: String? = nil, sourceProviderID: String? = nil, sourceFormat: String? = nil, appliedHash: String? = nil, appliedSummary: AppliedBindingSummary? = nil, appliedAt: String? = nil) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
         self.apiFormat = apiFormat
         self.model = model
         self.models = models
+        self.modelSpecs = modelSpecs
         self.hasKey = hasKey
         self.official = official
         self.current = current
         self.website = website
+        self.sourceProviderID = sourceProviderID
+        self.sourceFormat = sourceFormat
+        self.appliedHash = appliedHash
+        self.appliedSummary = appliedSummary
+        self.appliedAt = appliedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -899,10 +911,16 @@ public struct ListProvidersResponseCcSwitchProviderInfo: Codable, Sendable, Hash
         case apiFormat = "api_format"
         case model
         case models
+        case modelSpecs = "model_specs"
         case hasKey = "has_key"
         case official
         case current
         case website
+        case sourceProviderID = "source_provider_id"
+        case sourceFormat = "source_format"
+        case appliedHash = "applied_hash"
+        case appliedSummary = "applied_summary"
+        case appliedAt = "applied_at"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -913,10 +931,58 @@ public struct ListProvidersResponseCcSwitchProviderInfo: Codable, Sendable, Hash
         try container.encodeIfPresent(apiFormat, forKey: .apiFormat)
         try container.encode(model, forKey: .model)
         try container.encodeIfPresent(models, forKey: .models)
+        try container.encodeIfPresent(modelSpecs, forKey: .modelSpecs)
         try container.encode(hasKey, forKey: .hasKey)
         try container.encode(official, forKey: .official)
         try container.encode(current, forKey: .current)
         try container.encode(website, forKey: .website)
+        try container.encodeIfPresent(sourceProviderID, forKey: .sourceProviderID)
+        try container.encodeIfPresent(sourceFormat, forKey: .sourceFormat)
+        try container.encodeIfPresent(appliedHash, forKey: .appliedHash)
+        try container.encodeIfPresent(appliedSummary, forKey: .appliedSummary)
+        try container.encodeIfPresent(appliedAt, forKey: .appliedAt)
+    }
+}
+
+public struct ProviderModelSpec: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String?
+    public var reasoning: String?
+
+    public init(id: String, name: String? = nil, reasoning: String? = nil) {
+        self.id = id
+        self.name = name
+        self.reasoning = reasoning
+    }
+}
+
+public struct AppliedBindingSummary: Codable, Sendable, Hashable {
+    public var name: String
+    public var baseURL: String
+    public var keyFingerprint: String
+    public var format: String
+    public var models: [String]
+    public var modelNames: [String: String]?
+    public var modelReasoning: [String: String]?
+
+    public init(name: String, baseURL: String, keyFingerprint: String, format: String, models: [String], modelNames: [String: String]? = nil, modelReasoning: [String: String]? = nil) {
+        self.name = name
+        self.baseURL = baseURL
+        self.keyFingerprint = keyFingerprint
+        self.format = format
+        self.models = models
+        self.modelNames = modelNames
+        self.modelReasoning = modelReasoning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case baseURL = "base_url"
+        case keyFingerprint = "key_fingerprint"
+        case format
+        case models
+        case modelNames = "model_names"
+        case modelReasoning = "model_reasoning"
     }
 }
 
@@ -948,14 +1014,16 @@ public struct ListProvidersResponse: Codable, Sendable, Hashable {
     public var agentID: String
     public var supported: Bool
     public var available: Bool
+    public var proxyActive: Bool?
     public var selectedProviderID: String?
     public var providers: [ListProvidersResponseCcSwitchProviderInfo]
     public var capabilities: ProviderAppCapabilities?
 
-    public init(agentID: String, supported: Bool, available: Bool, selectedProviderID: String? = nil, providers: [ListProvidersResponseCcSwitchProviderInfo], capabilities: ProviderAppCapabilities? = nil) {
+    public init(agentID: String, supported: Bool, available: Bool, proxyActive: Bool? = nil, selectedProviderID: String? = nil, providers: [ListProvidersResponseCcSwitchProviderInfo], capabilities: ProviderAppCapabilities? = nil) {
         self.agentID = agentID
         self.supported = supported
         self.available = available
+        self.proxyActive = proxyActive
         self.selectedProviderID = selectedProviderID
         self.providers = providers
         self.capabilities = capabilities
@@ -965,6 +1033,7 @@ public struct ListProvidersResponse: Codable, Sendable, Hashable {
         case agentID = "agent_id"
         case supported
         case available
+        case proxyActive = "proxy_active"
         case selectedProviderID = "selected_provider_id"
         case providers
         case capabilities
@@ -975,9 +1044,90 @@ public struct ListProvidersResponse: Codable, Sendable, Hashable {
         try container.encode(agentID, forKey: .agentID)
         try container.encode(supported, forKey: .supported)
         try container.encode(available, forKey: .available)
+        try container.encodeIfPresent(proxyActive, forKey: .proxyActive)
         try container.encode(selectedProviderID, forKey: .selectedProviderID)
         try container.encode(providers, forKey: .providers)
         try container.encodeIfPresent(capabilities, forKey: .capabilities)
+    }
+}
+
+public struct AgentsServiceListProviderBindingsRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct ProviderBindingInfo: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var localProviderID: String
+    public var sourceProviderID: String
+    public var sourceFormat: String
+    public var appliedHash: String
+    public var appliedSummary: AppliedBindingSummary
+    public var appliedAt: String
+    public var isCurrent: Bool
+
+    public init(agentID: String, localProviderID: String, sourceProviderID: String, sourceFormat: String, appliedHash: String, appliedSummary: AppliedBindingSummary, appliedAt: String, isCurrent: Bool) {
+        self.agentID = agentID
+        self.localProviderID = localProviderID
+        self.sourceProviderID = sourceProviderID
+        self.sourceFormat = sourceFormat
+        self.appliedHash = appliedHash
+        self.appliedSummary = appliedSummary
+        self.appliedAt = appliedAt
+        self.isCurrent = isCurrent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case localProviderID = "local_provider_id"
+        case sourceProviderID = "source_provider_id"
+        case sourceFormat = "source_format"
+        case appliedHash = "applied_hash"
+        case appliedSummary = "applied_summary"
+        case appliedAt = "applied_at"
+        case isCurrent = "is_current"
+    }
+}
+
+public struct ProviderBindingAgentState: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var installed: Bool
+    public var currentProviderID: String?
+    public var proxyActive: Bool
+    public var capabilities: ProviderAppCapabilities
+
+    public init(agentID: String, installed: Bool, currentProviderID: String? = nil, proxyActive: Bool, capabilities: ProviderAppCapabilities) {
+        self.agentID = agentID
+        self.installed = installed
+        self.currentProviderID = currentProviderID
+        self.proxyActive = proxyActive
+        self.capabilities = capabilities
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case installed
+        case currentProviderID = "current_provider_id"
+        case proxyActive = "proxy_active"
+        case capabilities
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(installed, forKey: .installed)
+        try container.encode(currentProviderID, forKey: .currentProviderID)
+        try container.encode(proxyActive, forKey: .proxyActive)
+        try container.encode(capabilities, forKey: .capabilities)
+    }
+}
+
+public struct ListProviderBindingsResponse: Codable, Sendable, Hashable {
+    public var bindings: [ProviderBindingInfo]
+    public var agents: [ProviderBindingAgentState]
+
+    public init(bindings: [ProviderBindingInfo], agents: [ProviderBindingAgentState]) {
+        self.bindings = bindings
+        self.agents = agents
     }
 }
 
@@ -1044,8 +1194,13 @@ public struct AgentsServiceSaveProviderRequest: Codable, Sendable, Hashable {
     public var model: String?
     public var apiFormat: String?
     public var models: [String]?
+    public var modelSpecs: [ProviderModelSpec]?
+    public var sourceProviderID: String?
+    public var sourceFormat: String?
+    public var appliedHash: String?
+    public var appliedSummary: AppliedBindingSummary?
 
-    public init(agentID: String, providerID: String? = nil, name: String, baseURL: String, apiKey: String? = nil, model: String? = nil, apiFormat: String? = nil, models: [String]? = nil) {
+    public init(agentID: String, providerID: String? = nil, name: String, baseURL: String, apiKey: String? = nil, model: String? = nil, apiFormat: String? = nil, models: [String]? = nil, modelSpecs: [ProviderModelSpec]? = nil, sourceProviderID: String? = nil, sourceFormat: String? = nil, appliedHash: String? = nil, appliedSummary: AppliedBindingSummary? = nil) {
         self.agentID = agentID
         self.providerID = providerID
         self.name = name
@@ -1054,6 +1209,11 @@ public struct AgentsServiceSaveProviderRequest: Codable, Sendable, Hashable {
         self.model = model
         self.apiFormat = apiFormat
         self.models = models
+        self.modelSpecs = modelSpecs
+        self.sourceProviderID = sourceProviderID
+        self.sourceFormat = sourceFormat
+        self.appliedHash = appliedHash
+        self.appliedSummary = appliedSummary
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1065,6 +1225,11 @@ public struct AgentsServiceSaveProviderRequest: Codable, Sendable, Hashable {
         case model
         case apiFormat = "api_format"
         case models
+        case modelSpecs = "model_specs"
+        case sourceProviderID = "source_provider_id"
+        case sourceFormat = "source_format"
+        case appliedHash = "applied_hash"
+        case appliedSummary = "applied_summary"
     }
 }
 
@@ -1075,22 +1240,34 @@ public struct CcSwitchProviderInfo: Codable, Sendable, Hashable {
     public var apiFormat: String?
     public var model: String?
     public var models: [String]?
+    public var modelSpecs: [ProviderModelSpec]?
     public var hasKey: Bool
     public var official: Bool
     public var current: Bool
     public var website: String?
+    public var sourceProviderID: String?
+    public var sourceFormat: String?
+    public var appliedHash: String?
+    public var appliedSummary: AppliedBindingSummary?
+    public var appliedAt: String?
 
-    public init(id: String, name: String, baseURL: String? = nil, apiFormat: String? = nil, model: String? = nil, models: [String]? = nil, hasKey: Bool, official: Bool, current: Bool, website: String? = nil) {
+    public init(id: String, name: String, baseURL: String? = nil, apiFormat: String? = nil, model: String? = nil, models: [String]? = nil, modelSpecs: [ProviderModelSpec]? = nil, hasKey: Bool, official: Bool, current: Bool, website: String? = nil, sourceProviderID: String? = nil, sourceFormat: String? = nil, appliedHash: String? = nil, appliedSummary: AppliedBindingSummary? = nil, appliedAt: String? = nil) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
         self.apiFormat = apiFormat
         self.model = model
         self.models = models
+        self.modelSpecs = modelSpecs
         self.hasKey = hasKey
         self.official = official
         self.current = current
         self.website = website
+        self.sourceProviderID = sourceProviderID
+        self.sourceFormat = sourceFormat
+        self.appliedHash = appliedHash
+        self.appliedSummary = appliedSummary
+        self.appliedAt = appliedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1100,10 +1277,16 @@ public struct CcSwitchProviderInfo: Codable, Sendable, Hashable {
         case apiFormat = "api_format"
         case model
         case models
+        case modelSpecs = "model_specs"
         case hasKey = "has_key"
         case official
         case current
         case website
+        case sourceProviderID = "source_provider_id"
+        case sourceFormat = "source_format"
+        case appliedHash = "applied_hash"
+        case appliedSummary = "applied_summary"
+        case appliedAt = "applied_at"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1114,10 +1297,16 @@ public struct CcSwitchProviderInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(apiFormat, forKey: .apiFormat)
         try container.encode(model, forKey: .model)
         try container.encodeIfPresent(models, forKey: .models)
+        try container.encodeIfPresent(modelSpecs, forKey: .modelSpecs)
         try container.encode(hasKey, forKey: .hasKey)
         try container.encode(official, forKey: .official)
         try container.encode(current, forKey: .current)
         try container.encode(website, forKey: .website)
+        try container.encodeIfPresent(sourceProviderID, forKey: .sourceProviderID)
+        try container.encodeIfPresent(sourceFormat, forKey: .sourceFormat)
+        try container.encodeIfPresent(appliedHash, forKey: .appliedHash)
+        try container.encodeIfPresent(appliedSummary, forKey: .appliedSummary)
+        try container.encodeIfPresent(appliedAt, forKey: .appliedAt)
     }
 }
 
@@ -1428,6 +1617,13 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "list_providers", AgentsServiceListProvidersRequest(agentID: agentID), as: ListProvidersResponse.self, options: options)
     }
 
+    /// List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.
+    public func listProviderBindings(options: CallOptions = CallOptions()) async throws -> ListProviderBindingsResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "list_provider_bindings", AgentsServiceListProviderBindingsRequest(), as: ListProviderBindingsResponse.self, options: options)
+    }
+
     /// Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
     public func switchProvider(agentID: String, providerID: String? = nil, restartIfRunning: Bool? = nil, options: CallOptions = CallOptions()) async throws -> SwitchProviderResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
@@ -1436,10 +1632,10 @@ public struct AgentsClient: Sendable {
     }
 
     /// Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
-    public func saveProvider(agentID: String, providerID: String? = nil, name: String, baseURL: String, apiKey: String? = nil, model: String? = nil, apiFormat: String? = nil, models: [String]? = nil, options: CallOptions = CallOptions()) async throws -> CcSwitchProviderInfo {
+    public func saveProvider(agentID: String, providerID: String? = nil, name: String, baseURL: String, apiKey: String? = nil, model: String? = nil, apiFormat: String? = nil, models: [String]? = nil, modelSpecs: [ProviderModelSpec]? = nil, sourceProviderID: String? = nil, sourceFormat: String? = nil, appliedHash: String? = nil, appliedSummary: AppliedBindingSummary? = nil, options: CallOptions = CallOptions()) async throws -> CcSwitchProviderInfo {
         var options = options
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "save_provider", AgentsServiceSaveProviderRequest(agentID: agentID, providerID: providerID, name: name, baseURL: baseURL, apiKey: apiKey, model: model, apiFormat: apiFormat, models: models), as: CcSwitchProviderInfo.self, options: options)
+        return try await rpc.unary(Self.serviceName, "save_provider", AgentsServiceSaveProviderRequest(agentID: agentID, providerID: providerID, name: name, baseURL: baseURL, apiKey: apiKey, model: model, apiFormat: apiFormat, models: models, modelSpecs: modelSpecs, sourceProviderID: sourceProviderID, sourceFormat: sourceFormat, appliedHash: appliedHash, appliedSummary: appliedSummary), as: CcSwitchProviderInfo.self, options: options)
     }
 
     /// Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.

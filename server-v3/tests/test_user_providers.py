@@ -278,3 +278,217 @@ async def test_user_providers_rejects_unauthenticated_and_mcp_tokens(
     mcp_bad = await http_client.get("/providers", headers={"Authorization": "Bearer aamcp_fake_token"})
     assert mcp_bad.status_code == 403
     assert mcp_bad.json()["code"] == "oauth_app_forbidden"
+
+
+@pytest.mark.asyncio
+async def test_user_providers_v2_multi_protocol_at_rest_encryption_and_tokens_overrides(
+    http_client: httpx.AsyncClient,
+    db_engine: AsyncEngine,
+) -> None:
+    user_id, headers = await _register_user(http_client, "providers-v2@example.com")
+    now_ms = int(time.time() * 1000)
+
+    default_secret = "sk-default-gateway-secret-999999"
+    openai_secret = "sk-dedicated-openai-secret-777777"
+    put_res = await http_client.put(
+        "/providers/ap_corp_gw",
+        headers=headers,
+        json={
+            "schema_version": 2,
+            "encrypted": False,
+            "updated_at": now_ms,
+            "hash": "v" * 32,
+            "device": "macbook-pro",
+            "name": "Corp AI Gateway",
+            "api_key": default_secret,
+            "model_mode": "auto",
+            "models_fetched_at": now_ms,
+            "endpoints": [
+                {
+                    "format": "anthropic-messages",
+                    "base_url": "https://gw.corp.internal/anthropic",
+                },
+                {
+                    "format": "openai-responses",
+                    "base_url": "https://gw.corp.internal/v1",
+                    "api_key": openai_secret,
+                },
+            ],
+            "model_entries": [
+                {
+                    "id": "claude-sonnet-4-6",
+                    "name": "Claude Sonnet 4.6",
+                    "formats": ["anthropic-messages"],
+                    "reasoning": "medium",
+                    "enabled": True,
+                    "source": "auto",
+                },
+                {
+                    "id": "gpt-5.4",
+                    "name": "GPT-5.4",
+                    "formats": ["openai-responses"],
+                    "reasoning": "high",
+                    "enabled": True,
+                    "source": "auto",
+                },
+                {
+                    "id": "gpt-4.1-nano",
+                    "name": "GPT-4.1 Nano",
+                    "formats": ["openai-responses"],
+                    "reasoning": None,
+                    "enabled": False,
+                    "source": "auto",
+                },
+            ],
+        },
+    )
+    assert put_res.status_code == 200, put_res.text
+    body = put_res.json()
+    assert body["schema_version"] == 2
+    assert body["model_mode"] == "auto"
+    assert body["base_url"] == "https://gw.corp.internal/anthropic"
+    assert body["api_format"] == "anthropic-messages"
+    assert body["api_key"] == default_secret
+    assert body["models"] == ["claude-sonnet-4-6", "gpt-5.4"]
+    assert body["model"] == "claude-sonnet-4-6"
+    assert len(body["endpoints"]) == 2
+    assert body["endpoints"][0]["api_key"] is None
+    assert body["endpoints"][0]["has_key"] is True
+    assert body["endpoints"][1]["api_key"] == openai_secret
+    assert body["endpoints"][1]["has_key"] is True
+    assert len(body["model_entries"]) == 3
+    assert body["model_entries"][2]["enabled"] is False
+
+    # Verify BOTH top-level and per-endpoint API keys are encrypted at rest in DB!
+    async with db_engine.connect() as conn:
+        row = (
+            await conn.execute(
+                select(schema.user_model_providers).where(
+                    schema.user_model_providers.c.user_id == user_id,
+                    schema.user_model_providers.c.provider_id == "ap_corp_gw",
+                )
+            )
+        ).mappings().one()
+        assert row["schema_version"] == 2
+        assert row["api_key_enc"] and default_secret not in row["api_key_enc"]
+        assert row["endpoints_json"]
+        assert default_secret not in row["endpoints_json"]
+        assert openai_secret not in row["endpoints_json"]
+        assert '"api_key_enc"' in row["endpoints_json"]
+
+    # Reject duplicate formats in endpoints
+    dup_res = await http_client.put(
+        "/providers/ap_dup_fmt",
+        headers=headers,
+        json={
+            "schema_version": 2,
+            "encrypted": False,
+            "updated_at": now_ms,
+            "hash": "d" * 32,
+            "device": "macbook-pro",
+            "name": "Dup",
+            "endpoints": [
+                {"format": "openai-responses", "base_url": "https://a.example.com"},
+                {"format": "openai-responses", "base_url": "https://b.example.com"},
+            ],
+        },
+    )
+    assert dup_res.status_code == 422
+
+    # Tombstone wipes all v2 columns as well
+    del_res = await http_client.delete(
+        "/providers/ap_corp_gw",
+        params={"device": "macbook-pro", "updated_at": now_ms + 100},
+        headers=headers,
+    )
+    assert del_res.status_code == 200
+    async with db_engine.connect() as conn:
+        tomb = (
+            await conn.execute(
+                select(schema.user_model_providers).where(
+                    schema.user_model_providers.c.user_id == user_id,
+                    schema.user_model_providers.c.provider_id == "ap_corp_gw",
+                )
+            )
+        ).mappings().one()
+        assert tomb["deleted"] == 1
+        assert tomb["endpoints_json"] is None
+        assert tomb["models_meta_json"] is None
+        assert tomb["model_mode"] is None
+        assert tomb["models_fetched_at"] is None
+
+    # E2EE mode rejects new v2 plaintext fields too
+    env_res = await http_client.put(
+        "/assistant/encryption",
+        headers=headers,
+        json=_fake_envelope_payload(0),
+    )
+    assert env_res.status_code == 200
+    bad_e2ee_v2 = await http_client.put(
+        "/providers/ap_e2ee_bad",
+        headers=headers,
+        json={
+            "schema_version": 2,
+            "encrypted": True,
+            "updated_at": now_ms + 200,
+            "hash": "f" * 32,
+            "device": "macbook-pro",
+            "model_mode": "auto",
+            "key_version": 1,
+            "dek_epoch": 1,
+            "nonce": base64.b64encode(b"n" * 12).decode(),
+            "ciphertext": base64.b64encode(b"c" * 48).decode(),
+        },
+    )
+    assert bad_e2ee_v2.status_code == 422
+    assert bad_e2ee_v2.json()["code"] == "plaintext_not_allowed"
+
+    # Tokens Anywhere model_overrides sync lifecycle
+    missing_tok = await http_client.put(
+        "/assistant/tokens/overrides",
+        headers=headers,
+        json={"models": {"gpt-5.4": {"enabled": True, "reasoning": "high"}}},
+    )
+    assert missing_tok.status_code == 404
+
+    connect_tok = await http_client.put(
+        "/assistant/tokens",
+        headers=headers,
+        json={"key": "sk-tokens-managed-key-1234567890"},
+    )
+    assert connect_tok.status_code == 200, connect_tok.text
+
+    ov_res = await http_client.put(
+        "/assistant/tokens/overrides",
+        headers=headers,
+        json={
+            "models": {
+                "gpt-5.4": {"enabled": True, "name": "GPT 5.4 Pro", "reasoning": "high"},
+                "gpt-4.1-nano": {"enabled": False},
+            },
+            "disabled_formats": ["google-generative-ai"],
+            "manual_models": [
+                {
+                    "id": "custom-reasoning-1",
+                    "name": "Custom R1",
+                    "formats": ["openai-completions"],
+                    "reasoning": "medium",
+                    "enabled": True,
+                    "source": "manual",
+                }
+            ],
+            "updated_at": now_ms + 500,
+        },
+    )
+    assert ov_res.status_code == 200, ov_res.text
+    assert ov_res.headers.get("cache-control") == "no-store"
+    ov_body = ov_res.json()["model_overrides"]
+    assert ov_body["models"]["gpt-5.4"]["name"] == "GPT 5.4 Pro"
+    assert ov_body["models"]["gpt-5.4"]["reasoning"] == "high"
+    assert ov_body["models"]["gpt-4.1-nano"]["enabled"] is False
+    assert ov_body["disabled_formats"] == ["google-generative-ai"]
+    assert ov_body["manual_models"][0]["id"] == "custom-reasoning-1"
+
+    get_tok = await http_client.get("/assistant/tokens", headers=headers)
+    assert get_tok.status_code == 200
+    assert get_tok.json()["model_overrides"]["models"]["gpt-5.4"]["reasoning"] == "high"

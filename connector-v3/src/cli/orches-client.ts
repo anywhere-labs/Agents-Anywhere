@@ -584,23 +584,13 @@ function localUnavailableError(snap: ConnectorAuthSnapshot): OrchesClientError {
       },
     );
   }
-  if (snap.mode === "encrypted") {
-    return new OrchesClientError(
-      "local_mcp_encrypted_mode",
-      "Local MCP is disabled while this device is in encrypted (E2EE) mode.",
-      {
-        exitCode: EXIT_ORCHES_FORBIDDEN,
-        hint: "Switch to normal mode ('aa-connector mode normal') or use Cloud mode ('--cloud') to target other normal-mode devices.",
-      },
-    );
-  }
   if (!snap.allowMcp) {
     return new OrchesClientError(
       "local_mcp_disabled",
       "Local MCP is disabled in Connector settings.",
       {
         exitCode: EXIT_ORCHES_FORBIDDEN,
-        hint: "Enable MCP via 'aa-connector mcp on' or Desktop Settings -> Local.",
+        hint: "Enable local MCP via 'aa-connector mcp on' or Device Settings -> External Tool Control.",
       },
     );
   }

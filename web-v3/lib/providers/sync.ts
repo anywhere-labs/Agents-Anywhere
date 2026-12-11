@@ -15,10 +15,20 @@ import {
 } from "@/lib/assistant/crypto"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { vault, type LocalAccountProvider } from "@/lib/storage/idb"
+import { vault, type LocalAccountProvider, type LocalAccountProviderEndpoint } from "@/lib/storage/idb"
+import {
+  ALL_PROVIDER_FORMATS,
+  endpointsToWireConfig,
+  normalizeBaseUrl,
+  normalizeProfileEndpoints,
+  normalizeProfileModelEntries,
+} from "@/lib/providers/gateway"
 import type {
   DeviceRecord,
   ModelProvider,
+  ProfileEndpointConfig,
+  ProfileModelEntry,
+  ProfileModelMode,
   ProviderApiFormat,
   ProviderCapabilities,
   UserProviderRecordView,
@@ -41,11 +51,19 @@ export interface ProviderSyncContext {
 export interface AccountProviderInput {
   id?: string
   name: string
-  baseUrl: string
-  apiFormat: ProviderApiFormat
+  /** Legacy v1 primary base URL (auto-derived from first active endpoint when `endpoints` is supplied). */
+  baseUrl?: string
+  /** Legacy v1 primary format (auto-derived from first active endpoint when `endpoints` is supplied). */
+  apiFormat?: ProviderApiFormat
+  /** Default/shared API key for the Profile. */
   apiKey: string
   model?: string
   models?: string[]
+  /** Schema v2 Model Gateway fields. */
+  modelMode?: ProfileModelMode
+  endpoints?: LocalAccountProviderEndpoint[]
+  modelEntries?: ProfileModelEntry[]
+  modelsFetchedAt?: number
 }
 
 export function newAccountProviderId(): string {
@@ -73,6 +91,33 @@ export function normalizeAccountModels(model: string | undefined, models: readon
   }
 }
 
+function wireEndpointsToLocal(
+  raw: readonly ProfileEndpointConfig[] | null | undefined,
+  fallbackFormat: ProviderApiFormat,
+  fallbackBaseUrl: string
+): LocalAccountProviderEndpoint[] {
+  if (raw && raw.length > 0) {
+    return normalizeProfileEndpoints(
+      raw
+        .filter((ep) => ALL_PROVIDER_FORMATS.includes(ep.format))
+        .map((ep) => ({
+          format: ep.format,
+          baseUrl: normalizeBaseUrl(ep.base_url),
+          ...(ep.api_key?.trim() ? { apiKey: ep.api_key.trim() } : {}),
+          enabled: true,
+        }))
+    )
+  }
+  if (!fallbackBaseUrl.trim()) return []
+  return [
+    {
+      format: fallbackFormat,
+      baseUrl: normalizeBaseUrl(fallbackBaseUrl),
+      enabled: true,
+    },
+  ]
+}
+
 export async function buildLocalAccountProvider(
   accountId: string,
   input: AccountProviderInput,
@@ -80,13 +125,96 @@ export async function buildLocalAccountProvider(
 ): Promise<LocalAccountProvider> {
   const id = input.id?.trim() || existing?.id || newAccountProviderId()
   const name = input.name.trim()
-  const baseUrl = input.baseUrl.trim().replace(/\/+$/, "")
   const apiKey = input.apiKey.trim()
+
+  const isV2 =
+    input.endpoints !== undefined ||
+    input.modelEntries !== undefined ||
+    input.modelMode !== undefined ||
+    (existing?.schemaVersion ?? 1) >= 2
+
+  if (isV2) {
+    const rawEndpoints: LocalAccountProviderEndpoint[] =
+      input.endpoints !== undefined
+        ? normalizeProfileEndpoints(input.endpoints)
+        : existing?.endpoints && existing.endpoints.length > 0
+          ? normalizeProfileEndpoints(existing.endpoints)
+          : input.baseUrl?.trim()
+            ? [
+                {
+                  format: input.apiFormat ?? existing?.apiFormat ?? "openai-completions",
+                  baseUrl: normalizeBaseUrl(input.baseUrl),
+                  enabled: true,
+                },
+              ]
+            : []
+
+    const primaryEp =
+      rawEndpoints.find((ep) => ep.enabled !== false && Boolean(ep.baseUrl)) ?? rawEndpoints[0]
+    const primaryFormat: ProviderApiFormat =
+      primaryEp?.format ?? input.apiFormat ?? existing?.apiFormat ?? "openai-completions"
+    const primaryBaseUrl =
+      primaryEp?.baseUrl ?? normalizeBaseUrl(input.baseUrl ?? existing?.baseUrl ?? "")
+
+    const modelEntries =
+      input.modelEntries !== undefined
+        ? normalizeProfileModelEntries(input.modelEntries)
+        : input.models !== undefined || input.model !== undefined
+          ? normalizeAccountModels(input.model, input.models).models.map((mid) => ({
+              id: mid,
+              enabled: true,
+              source: "manual" as const,
+            }))
+          : normalizeProfileModelEntries(existing?.modelEntries ?? [])
+
+    const enabledIds = modelEntries.filter((m) => m.enabled !== false).map((m) => m.id)
+    const modelMode: ProfileModelMode = input.modelMode ?? existing?.modelMode ?? "manual"
+    const modelsFetchedAt = input.modelsFetchedAt ?? existing?.modelsFetchedAt
+
+    const payload: ProviderPlainPayload = {
+      schema_version: 2,
+      model_mode: modelMode,
+      name,
+      base_url: primaryBaseUrl,
+      api_format: primaryFormat,
+      api_key: apiKey,
+      ...(enabledIds[0] ? { model: enabledIds[0] } : {}),
+      models: enabledIds,
+      endpoints: endpointsToWireConfig(rawEndpoints),
+      model_entries: modelEntries,
+      ...(modelsFetchedAt ? { models_fetched_at: modelsFetchedAt } : {}),
+    }
+    const hash = await computeProviderHash(payload)
+    return {
+      key: `${accountId}::${id}`,
+      accountId,
+      id,
+      name,
+      baseUrl: primaryBaseUrl,
+      apiFormat: primaryFormat,
+      apiKey,
+      ...(enabledIds[0] ? { model: enabledIds[0] } : {}),
+      models: enabledIds,
+      schemaVersion: 2,
+      modelMode,
+      endpoints: rawEndpoints,
+      modelEntries,
+      ...(modelsFetchedAt ? { modelsFetchedAt } : {}),
+      updatedAt: Date.now(),
+      deleted: false,
+      hash,
+      syncedHash: existing?.syncedHash ?? null,
+      encrypted: existing?.encrypted ?? false,
+    }
+  }
+
+  const baseUrl = normalizeBaseUrl(input.baseUrl ?? "")
+  const apiFormat: ProviderApiFormat = input.apiFormat ?? "openai-completions"
   const normalized = normalizeAccountModels(input.model, input.models)
   const payload: ProviderPlainPayload = {
     name,
     base_url: baseUrl,
-    api_format: input.apiFormat,
+    api_format: apiFormat,
     api_key: apiKey,
     ...(normalized.model ? { model: normalized.model } : {}),
     models: normalized.models,
@@ -98,7 +226,7 @@ export async function buildLocalAccountProvider(
     id,
     name,
     baseUrl,
-    apiFormat: input.apiFormat,
+    apiFormat,
     apiKey,
     ...(normalized.model ? { model: normalized.model } : {}),
     models: normalized.models,
@@ -111,6 +239,37 @@ export async function buildLocalAccountProvider(
 }
 
 function toPlainPayload(record: LocalAccountProvider): ProviderPlainPayload {
+  const isV2 =
+    (record.schemaVersion ?? 1) >= 2 ||
+    (record.endpoints !== undefined && record.endpoints.length > 0) ||
+    record.modelEntries !== undefined
+  if (isV2) {
+    const endpoints =
+      record.endpoints && record.endpoints.length > 0
+        ? endpointsToWireConfig(record.endpoints)
+        : record.baseUrl.trim()
+          ? [{ format: record.apiFormat, base_url: normalizeBaseUrl(record.baseUrl) }]
+          : []
+    const modelEntries =
+      record.modelEntries !== undefined
+        ? normalizeProfileModelEntries(record.modelEntries)
+        : record.models.map((id) => ({ id, enabled: true, source: "manual" as const }))
+    const enabledIds = modelEntries.filter((m) => m.enabled !== false).map((m) => m.id)
+    const primaryEp = endpoints.find((ep) => Boolean(ep.base_url)) ?? endpoints[0]
+    return {
+      schema_version: 2,
+      model_mode: record.modelMode ?? "manual",
+      name: record.name,
+      base_url: primaryEp?.base_url ?? record.baseUrl,
+      api_format: primaryEp?.format ?? record.apiFormat,
+      api_key: record.apiKey,
+      ...(enabledIds[0] ? { model: enabledIds[0] } : {}),
+      models: enabledIds,
+      endpoints,
+      model_entries: modelEntries,
+      ...(record.modelsFetchedAt ? { models_fetched_at: record.modelsFetchedAt } : {}),
+    }
+  }
   return {
     name: record.name,
     base_url: record.baseUrl,
@@ -168,6 +327,15 @@ export async function pushProviderToCloud(
       api_key: plain.api_key,
       model: plain.model ?? null,
       models: plain.models,
+      ...(plain.schema_version && plain.schema_version >= 2
+        ? {
+            schema_version: plain.schema_version,
+            model_mode: plain.model_mode ?? "manual",
+            endpoints: plain.endpoints ?? [],
+            model_entries: plain.model_entries ?? [],
+            models_fetched_at: plain.models_fetched_at ?? null,
+          }
+        : {}),
     }
   }
 
@@ -191,22 +359,56 @@ export async function decodeCloudProvider(
     const enc = ctx.getEncryption()
     if (!enc.dek || !row.nonce || !row.ciphertext) return null
     const plain = await decryptProvider(enc.dek, ctx.userId, row.id, row.nonce, row.ciphertext)
-    const normalized = normalizeAccountModels(plain.model, plain.models)
+    const isV2 =
+      (plain.schema_version ?? 1) >= 2 ||
+      (Array.isArray(plain.endpoints) && plain.endpoints.length > 0) ||
+      Array.isArray(plain.model_entries)
+    const endpoints = isV2
+      ? wireEndpointsToLocal(plain.endpoints, plain.api_format, plain.base_url)
+      : undefined
+    const modelEntries = isV2
+      ? normalizeProfileModelEntries(
+          plain.model_entries ??
+            normalizeAccountModels(plain.model, plain.models).models.map((id) => ({
+              id,
+              enabled: true,
+              source: "manual" as const,
+            }))
+        )
+      : undefined
+    const normalized = isV2 && modelEntries
+      ? normalizeAccountModels(
+          modelEntries.find((m) => m.enabled !== false)?.id,
+          modelEntries.filter((m) => m.enabled !== false).map((m) => m.id)
+        )
+      : normalizeAccountModels(plain.model, plain.models)
     const hash = await computeProviderHash({
       ...plain,
       ...(normalized.model ? { model: normalized.model } : {}),
       models: normalized.models,
+      ...(isV2 && endpoints ? { endpoints: endpointsToWireConfig(endpoints) } : {}),
+      ...(isV2 && modelEntries ? { model_entries: modelEntries } : {}),
     })
+    const primaryEp = endpoints?.find((ep) => ep.enabled !== false && Boolean(ep.baseUrl)) ?? endpoints?.[0]
     return {
       key: `${ctx.accountId}::${row.id}`,
       accountId: ctx.accountId,
       id: row.id,
       name: plain.name,
-      baseUrl: plain.base_url,
-      apiFormat: plain.api_format,
+      baseUrl: primaryEp?.baseUrl ?? plain.base_url,
+      apiFormat: primaryEp?.format ?? plain.api_format,
       apiKey: plain.api_key ?? "",
       ...(normalized.model ? { model: normalized.model } : {}),
       models: normalized.models,
+      ...(isV2
+        ? {
+            schemaVersion: 2,
+            modelMode: plain.model_mode ?? "manual",
+            endpoints,
+            modelEntries,
+            ...(plain.models_fetched_at ? { modelsFetchedAt: plain.models_fetched_at } : {}),
+          }
+        : {}),
       updatedAt: row.updated_at,
       deleted: false,
       hash: row.hash || hash,
@@ -215,21 +417,54 @@ export async function decodeCloudProvider(
     }
   }
 
-  const normalized = normalizeAccountModels(row.model ?? undefined, row.models ?? undefined)
+  const isV2 =
+    (row.schema_version ?? 1) >= 2 ||
+    (Array.isArray(row.endpoints) && row.endpoints.length > 0) ||
+    Array.isArray(row.model_entries)
   const name = row.name ?? ""
-  const baseUrl = row.base_url ?? ""
-  const apiFormat: ProviderApiFormat = row.api_format ?? "openai-completions"
+  const fallbackBaseUrl = row.base_url ?? ""
+  const fallbackFormat: ProviderApiFormat = row.api_format ?? "openai-completions"
   const apiKey = row.api_key ?? ""
+  const endpoints = isV2
+    ? wireEndpointsToLocal(row.endpoints, fallbackFormat, fallbackBaseUrl)
+    : undefined
+  const modelEntries = isV2
+    ? normalizeProfileModelEntries(
+        row.model_entries ??
+          normalizeAccountModels(row.model ?? undefined, row.models ?? undefined).models.map((id) => ({
+            id,
+            enabled: true,
+            source: "manual" as const,
+          }))
+      )
+    : undefined
+  const normalized =
+    isV2 && modelEntries
+      ? normalizeAccountModels(
+          modelEntries.find((m) => m.enabled !== false)?.id,
+          modelEntries.filter((m) => m.enabled !== false).map((m) => m.id)
+        )
+      : normalizeAccountModels(row.model ?? undefined, row.models ?? undefined)
+  const primaryEp = endpoints?.find((ep) => ep.enabled !== false && Boolean(ep.baseUrl)) ?? endpoints?.[0]
   return {
     key: `${ctx.accountId}::${row.id}`,
     accountId: ctx.accountId,
     id: row.id,
     name,
-    baseUrl,
-    apiFormat,
+    baseUrl: primaryEp?.baseUrl ?? fallbackBaseUrl,
+    apiFormat: primaryEp?.format ?? fallbackFormat,
     apiKey,
     ...(normalized.model ? { model: normalized.model } : {}),
     models: normalized.models,
+    ...(isV2
+      ? {
+          schemaVersion: 2,
+          modelMode: row.model_mode ?? "manual",
+          endpoints,
+          modelEntries,
+          ...(row.models_fetched_at ? { modelsFetchedAt: row.models_fetched_at } : {}),
+        }
+      : {}),
     updatedAt: row.updated_at,
     deleted: false,
     hash: row.hash,
@@ -354,6 +589,10 @@ export async function reconcileAccountProviders(
           apiKey: local.apiKey,
           model: local.model,
           models: local.models,
+          ...(local.endpoints ? { endpoints: local.endpoints } : {}),
+          ...(local.modelMode ? { modelMode: local.modelMode } : {}),
+          ...(local.modelEntries ? { modelEntries: local.modelEntries } : {}),
+          ...(local.modelsFetchedAt ? { modelsFetchedAt: local.modelsFetchedAt } : {}),
         })
         await vault.saveAccountProvider(forked)
         if (!enc.enabled || enc.dek) {

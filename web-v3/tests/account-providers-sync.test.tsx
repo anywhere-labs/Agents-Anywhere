@@ -14,7 +14,7 @@ import {
   type ProviderSyncContext,
 } from "@/lib/providers/sync"
 import { vault } from "@/lib/storage/idb"
-import { AccountProviderForm } from "@/components/workbench/account-providers-settings"
+import { ModelProfileEditor } from "@/components/workbench/model-profile-editor"
 import { fallbackProviderCapabilities } from "@/components/workbench/agent-models"
 import { settingsSectionFrom, visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import type { UserProviderRecordView } from "@/lib/types/v3"
@@ -311,24 +311,34 @@ describe("account-level providers: E2EE crypto, local-first sync, device apply &
     ).rejects.toThrow(/not supported/)
   })
 
-  it("exposes Model providers settings section offline & online and renders AccountProviderForm", () => {
+  it("keeps Model Credentials inside Account & Cloud (signed-in only) and renders ModelProfileEditor", () => {
     const offlineSections = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
-    expect(offlineSections.some((s) => s.id === "providers")).toBe(true)
+    expect(offlineSections.some((s) => s.id === "providers")).toBe(false)
+    expect(offlineSections.every((s) => s.group === "app")).toBe(true)
 
     const webSections = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
-    expect(webSections.some((s) => s.id === "providers")).toBe(true)
+    expect(webSections.some((s) => s.id === "providers" && s.group === "cloud")).toBe(true)
 
     expect(settingsSectionFrom("#providers")).toBe("providers")
     expect(settingsSectionFrom("#models")).toBe("providers")
 
     const html = renderToStaticMarkup(
-      <AccountProviderForm provider={null} onClose={() => {}} save={async () => true} />
+      <ModelProfileEditor
+        profile={null}
+        onBack={() => {}}
+        onSaveCustom={async () => null}
+        onSaveTokensOverrides={async () => {}}
+        onOpenTokensConnect={() => {}}
+        onRefreshTokens={async () => {}}
+        onApply={() => {}}
+        onRemove={async () => {}}
+      />
     )
-    expect(html).toContain("acct-provider-name")
-    expect(html).toContain("acct-provider-format")
-    expect(html).toContain("acct-provider-url")
-    expect(html).toContain("acct-provider-key")
-    expect(html).toContain("acct-provider-model")
-    expect(html).toContain("acct-provider-extra-models")
+    expect(html).toContain("profile-editor-name")
+    expect(html).toContain("profile-editor-default-key")
+    expect(html).toContain("Anthropic Messages")
+    expect(html).toContain("OpenAI Responses")
+    expect(html).toContain("OpenAI Chat Completions")
+    expect(html).toContain("Google Gemini")
   })
 })

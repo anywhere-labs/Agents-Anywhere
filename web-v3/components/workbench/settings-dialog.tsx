@@ -1,24 +1,33 @@
 "use client"
 
-// 设置, from the account menu at the bottom left (or ⌘,): a large dialog with its own section list, like Effi's and
-// Claude's settings (`split-dialog.tsx`). Administration is not here: it has its own console at /admin (anywhere-ui console template).
+// Global Settings (⌘,): structured strictly by persistence scope into two groups:
+//   Group 1 · This App (`app`, client-local, always visible offline & online):
+//     general, notifications, advanced, developer, about (embeds Changelog)
+//   Group 2 · Account & Cloud (`cloud`, synced to account, visible ONLY when signed in):
+//     account, providers, cloudServices, orches, apps, syncPin
+// Per-device settings (Remote Access, E2EE protection level, Approved Devices, External Tool Control / MCP,
+// Idle Sleep, Default Folder) live uniquely in DeviceSettingsDialog, bridged via cross-layer signposts.
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import Link from "next/link"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   BellIcon,
   CloudIcon,
   ExternalLinkIcon,
-  HistoryIcon,
+  InfoIcon,
   KeyRoundIcon,
-  LaptopIcon,
+  LayersIcon,
   ListPlusIcon,
   LockIcon,
+  LogOutIcon,
   MonitorIcon,
   MoonIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   SunIcon,
+  TerminalIcon,
+  Trash2Icon,
   UserIcon,
+  WrenchIcon,
   ZapIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
@@ -27,115 +36,194 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { UserAvatar } from "@/components/console/user-avatar"
-import { DriveUsage } from "@/components/drive/drive-usage"
+import { DesktopStartupGroup } from "@/components/desktop/desktop-startup-group"
+import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { fetchAuthConfig, fetchDriveQuota, listMcpGrants, revokeMcpGrant } from "@/lib/api/control-http"
-import type { Locale, MessageKey } from "@/lib/i18n"
-import { formatKeyFingerprint } from "@/lib/mesh/pairing"
-import { isDesktopApp } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
-import { useDriveQuota } from "@/lib/workbench/device-info"
-import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
-import { formatSize } from "@/lib/workbench/time"
-import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
-import { cn } from "@/lib/utils"
-import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { AccountProvidersSettings } from "@/components/workbench/account-providers-settings"
-import { ChangelogSection } from "@/components/workbench/changelog-section"
-import { DesktopThisComputer } from "@/components/desktop/this-computer"
+import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
 import { NotificationsSettingsSection } from "@/components/workbench/notifications-settings"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
-import { SplitDialog } from "@/components/workbench/split-dialog"
+import { SettingsAboutSection } from "@/components/workbench/settings-about"
+import { isPreviewServiceEnabled, SettingsCloudServices } from "@/components/workbench/settings-cloud-services"
+import { SettingsDeveloperSection } from "@/components/workbench/settings-developer"
+import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
+import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
+import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import {
+  fetchAuthConfig,
+  fetchDriveQuota,
+  listMcpGrants,
+  listUserPreviews,
+  revokeMcpGrant,
+  type UserPreviewSummary,
+} from "@/lib/api/control-http"
+import type { Locale, MessageKey } from "@/lib/i18n"
+import { formatKeyFingerprint } from "@/lib/mesh/pairing"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { useWorkbench } from "@/lib/state/workbench-context"
+import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
+import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
+import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
+import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
+import { formatSize } from "@/lib/workbench/time"
+
+export { MCP_SCOPE_LABELS }
+
+export type SettingsScopeGroup = "app" | "cloud"
 
 export type SettingsSection =
   | "general"
   | "notifications"
-  | "local"
-  | "providers"
-  | "orches"
+  | "advanced"
+  | "developer"
+  | "about"
   | "account"
-  | "drive"
+  | "providers"
+  | "cloudServices"
+  | "orches"
   | "apps"
-  | "encryption"
-  | "changelog"
+  | "syncPin"
 
 export interface SettingsSectionMeta {
   id: SettingsSection
+  group: SettingsScopeGroup
   label: MessageKey
   Icon: typeof UserIcon
   keywords: string
-  desktopOnly?: boolean
   cloudOnly?: boolean
-  driveOnly?: boolean
+  cloudServicesOnly?: boolean
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
-  { id: "general", label: "settings.nav.general", Icon: SlidersHorizontalIcon, keywords: "theme language appearance blur header" },
-  { id: "notifications", label: "settings.nav.notifications", Icon: BellIcon, keywords: "notifications alerts sound chime web push badge approval" },
+  // ── Group 1 (when signed in): Account & Cloud (strictly hidden when signed out) ──
   {
-    id: "local",
-    label: "settings.nav.local",
-    Icon: LaptopIcon,
-    keywords: "local computer connector pid data dir offline cloud",
-    desktopOnly: true,
+    id: "account",
+    group: "cloud",
+    label: "settings.nav.account",
+    Icon: UserIcon,
+    keywords: "account profile role limits quota sign out 账号 资料 配额 退出登录",
+    cloudOnly: true,
   },
   {
     id: "providers",
+    group: "cloud",
     label: "settings.nav.providers",
-    Icon: SparklesIcon,
-    keywords: "providers models api key byok sync e2ee pin openai anthropic gemini",
+    Icon: LayersIcon,
+    keywords: "providers models credentials api key byok openai anthropic gemini 模型 凭据 供应商 密钥",
+    cloudOnly: true,
+  },
+  {
+    id: "cloudServices",
+    group: "cloud",
+    label: "settings.nav.cloudServices",
+    Icon: CloudIcon,
+    keywords: "cloud drive storage quota files previews port forwarding 云端 服务 云盘 端口 预览",
+    cloudOnly: true,
+    cloudServicesOnly: true,
   },
   {
     id: "orches",
+    group: "cloud",
     label: "settings.nav.orches",
     Icon: OrchesIcon as typeof UserIcon,
-    keywords: "orches assistant mode enable byok tokens mcp e2ee model",
-  },
-  { id: "account", label: "settings.nav.account", Icon: UserIcon, keywords: "account role limits quota", cloudOnly: true },
-  {
-    id: "drive",
-    label: "settings.nav.drive",
-    Icon: CloudIcon,
-    keywords: "drive storage quota files",
+    keywords: "orches cli skill mcp orchestration tokens byok 编排 工具",
     cloudOnly: true,
-    driveOnly: true,
   },
-  { id: "apps", label: "settings.nav.apps", Icon: KeyRoundIcon, keywords: "mcp grants oauth apps", cloudOnly: true },
-  { id: "encryption", label: "settings.nav.encryption", Icon: LockIcon, keywords: "vault e2ee keys pairing encryption" },
-  { id: "changelog", label: "settings.nav.changelog", Icon: HistoryIcon, keywords: "changelog release notes version history updates about" },
+  {
+    id: "apps",
+    group: "cloud",
+    label: "settings.nav.apps",
+    Icon: KeyRoundIcon,
+    keywords: "authorized apps mcp grants oauth revoke 授权 应用 外部",
+    cloudOnly: true,
+  },
+  {
+    id: "syncPin",
+    group: "cloud",
+    label: "settings.nav.syncPin",
+    Icon: LockIcon,
+    keywords: "sync encryption pin passphrase password e2ee 同步 加密 口令",
+    cloudOnly: true,
+  },
+
+  // ── Group 2: This App (client-local, always available offline & online) ──
+  {
+    id: "general",
+    group: "app",
+    label: "settings.nav.general",
+    Icon: SlidersHorizontalIcon,
+    keywords: "theme language appearance startup login silent tray queue steer detail 主题 语言 开机 静默 展开",
+  },
+  {
+    id: "notifications",
+    group: "app",
+    label: "settings.nav.notifications",
+    Icon: BellIcon,
+    keywords: "notifications alerts sound chime web push badge approval 通知 提醒 声音 推送",
+  },
+  {
+    id: "advanced",
+    group: "app",
+    label: "settings.nav.advanced",
+    Icon: WrenchIcon,
+    keywords: "advanced blur reorder onboarding vault trust keys fingerprint cache reset factory 高级 模糊 排序 信任 指纹 缓存 重置",
+  },
+  {
+    id: "developer",
+    group: "app",
+    label: "settings.nav.developer",
+    Icon: TerminalIcon,
+    keywords: "developer connector pid data dir experimental assistant sandbox controlled diagnostics 开发者 实验 连接 诊断",
+  },
+  {
+    id: "about",
+    group: "app",
+    label: "settings.nav.about",
+    Icon: InfoIcon,
+    keywords: "about version updates changelog release notes license feedback 关于 版本 更新 日志",
+  },
 ]
 
 export function visibleSettingsSections(opts: {
   desktop: boolean
   signedIn: boolean
   driveEnabled: boolean
+  previewEnabled?: boolean
 }): SettingsSectionMeta[] {
+  const previewEnabled = opts.previewEnabled ?? opts.signedIn
   return SETTINGS_SECTIONS.filter((s) => {
-    if (s.desktopOnly && !opts.desktop) return false
-    if (s.driveOnly && !opts.driveEnabled) return false
     if (s.cloudOnly && !opts.signedIn) return false
+    if (s.cloudServicesOnly && !opts.driveEnabled && !previewEnabled) return false
     return true
   })
 }
 
-/** Earlier anchors (`/settings#vault` …), still in old links. */
+/** Earlier anchors (`/settings#local`, `#vault`, `#drive`, `#releases`, …) mapped to the new 4-layer IA. */
 const LEGACY_SECTIONS: Record<string, SettingsSection> = {
   appearance: "general",
+  local: "general",
   alerts: "notifications",
   push: "notifications",
-  assistant: "orches",
+  vault: "advanced",
+  encryption: "advanced",
+  releases: "about",
+  changelog: "about",
   models: "providers",
+  drive: "cloudServices",
+  previews: "cloudServices",
+  "cloud-services": "cloudServices",
+  assistant: "orches",
   mcp: "apps",
-  vault: "encryption",
-  about: "changelog",
-  releases: "changelog",
+  pin: "syncPin",
+  "sync-pin": "syncPin",
 }
 
 export function settingsSectionFrom(raw: string | null | undefined): SettingsSection | null {
@@ -150,7 +238,7 @@ const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
   { value: "en", label: "English" },
 ]
 
-/** 展开程度, Effi Cloud's four levels for how much of a turn's steps starts unfolded. */
+/** 展开程度: four levels for how much of a turn's steps starts unfolded. */
 const DETAIL_OPTIONS: readonly { id: NonNullable<WorkbenchLocalPrefs["detail"]>; label: MessageKey }[] = [
   { id: "minimal", label: "settings.chatDetail.minimal" },
   { id: "compact", label: "settings.chatDetail.compact" },
@@ -167,13 +255,9 @@ const SEND_WHILE_RUNNING_OPTIONS: readonly {
   { id: "steer", label: "settings.sendWhileRunning.steer", Icon: ZapIcon },
 ]
 
-/** A size limit, or "unlimited" when there is none. */
 function sizeOrUnlimited(bytes: number | null | undefined, unlimited: string): string {
   return bytes && bytes > 0 ? formatSize(bytes) : unlimited
 }
-
-import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
-export { MCP_SCOPE_LABELS }
 
 export function SettingsDialog({
   open,
@@ -190,26 +274,30 @@ export function SettingsDialog({
   const { t } = useI18n()
   const { activeAccount } = useWorkbench()
   const cachedDriveQuota = useDriveQuota()
-  const driveEnabled = Boolean(activeAccount && cachedDriveQuota?.enabled)
+  const signedIn = Boolean(activeAccount)
+  const driveEnabled = Boolean(signedIn && cachedDriveQuota?.enabled)
+  const previewEnabled = Boolean(signedIn && isPreviewServiceEnabled(activeAccount?.user))
   const desktop = isDesktopApp()
-  // Cloud-backed sections only appear when signed in, Cloud Drive only when enabled on the server,
-  // and Local ("本机") only inside the Desktop app where this computer hosts a local Connector.
-  // Orches always remains listed here so users can enable, disable, or configure it at any time.
-  const sections = useMemo(
+
+  const sections = useMemo<SplitSection<SettingsSection>[]>(
     () =>
       visibleSettingsSections({
         desktop,
-        signedIn: Boolean(activeAccount),
+        signedIn,
         driveEnabled,
-      }).map(({ id, label, Icon }) => ({
+        previewEnabled,
+      }).map(({ id, group, label, Icon }) => ({
         id,
         label: t(label),
         Icon,
+        group,
+        groupLabel: group === "app" ? t("settings.scope.app") : t("settings.scope.cloud"),
       })),
-    [activeAccount, desktop, driveEnabled, t]
+    [desktop, driveEnabled, previewEnabled, signedIn, t]
   )
-  // A link to a page of the account, opened with no account, lands on the first page that exists.
-  const shown = section !== null && !sections.some((x) => x.id === section) ? "general" : section
+
+  const defaultSection = sections[0]?.id ?? "general"
+  const shown = section !== null && !sections.some((x) => x.id === section) ? defaultSection : section
   return (
     <SplitDialog
       open={open}
@@ -221,46 +309,51 @@ export function SettingsDialog({
       onSection={onSection}
     >
       <SettingsBody
-        section={shown ?? "general"}
+        section={shown ?? defaultSection}
         active={open}
         driveEnabled={driveEnabled}
+        previewEnabled={previewEnabled}
         cachedDriveQuota={cachedDriveQuota}
+        onSection={onSection}
         onClose={() => onOpenChange(false)}
       />
     </SplitDialog>
   )
 }
 
-// ── Pieces every section uses ─────────────────────────────────────────────────────────────────────────────────────
-
-/** One setting: what it is (and a line on what it does) on the left, its control or value on the right. */
-
-// ── Sections ─────────────────────────────────────────────────────────────────────────────────────────────────────
-
 function SettingsBody({
   section,
   active,
   driveEnabled,
+  previewEnabled,
   cachedDriveQuota,
+  onSection,
   onClose,
 }: {
   section: SettingsSection
   active: boolean
   driveEnabled: boolean
+  previewEnabled: boolean
   cachedDriveQuota: DriveQuotaView | null
+  onSection: (section: SettingsSection) => void
   onClose: () => void
 }) {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
+  const queryClient = useQueryClient()
   const { openOnboarding } = useWorkbenchUi()
   const {
     activeAccount,
     clientIdentity,
+    devices,
     deviceTrusts,
+    tunnelManager,
     getFreshAccessToken,
     refreshAccountProfile,
+    refreshDevices,
     removeLocalDeviceTrust,
     resetBrowserVault,
+    signOutAccount,
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
   const detail = localPrefs.detail ?? "normal"
@@ -280,35 +373,52 @@ function SettingsBody({
       : null
   const driveQuota = freshDriveQuota ?? (driveEnabled ? cachedDriveQuota : null)
   const [driveError, setDriveError] = useState<string | null>(null)
+  const [userPreviewsState, setUserPreviewsState] = useState<{
+    accountId: string
+    previews: UserPreviewSummary[]
+  } | null>(null)
+  const userPreviews =
+    userPreviewsState && userPreviewsState.accountId === activeAccount?.accountId
+      ? userPreviewsState.previews
+      : null
+  const [previewsError, setPreviewsError] = useState<string | null>(null)
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
   const [mcpGrantsError, setMcpGrantsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
   const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
+  const [factoryResetOpen, setFactoryResetOpen] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const [clearingCache, setClearingCache] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [fingerprints, setFingerprints] = useState<Record<string, string>>({})
   const fingerprintsRequestedRef = useRef(new Set<string>())
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
+  const desktop = isDesktopApp()
+  const bridge = desktop ? getDesktopBridge() : null
 
   const loadForSection = useCallback(
     async (targetSection: SettingsSection) => {
       if (!activeAccountId || !activeServerUrl) return
       const needsAccount = targetSection === "account"
-      const needsDrive = targetSection === "drive" || targetSection === "account"
+      const needsDrive = targetSection === "cloudServices" || targetSection === "account"
+      const needsPreviews = targetSection === "cloudServices" && previewEnabled
       const needsApps = targetSection === "apps"
-      if (!needsAccount && !needsDrive && !needsApps) return
+      if (!needsAccount && !needsDrive && !needsPreviews && !needsApps) return
       setLoading(true)
       if (needsDrive) setDriveError(null)
+      if (needsPreviews) setPreviewsError(null)
       if (needsApps) setMcpGrantsError(null)
       try {
         const tok = await getFreshAccessToken()
-        const [cfgRes, quotaRes, grantsRes] = await Promise.allSettled([
+        const [cfgRes, quotaRes, previewsRes, grantsRes] = await Promise.allSettled([
           needsAccount
             ? Promise.all([refreshAccountProfile(true), fetchAuthConfig(activeServerUrl)]).then(([, cfg]) => cfg)
             : Promise.resolve(undefined),
           needsDrive ? fetchDriveQuota(activeServerUrl, tok) : Promise.resolve(undefined),
+          needsPreviews ? listUserPreviews(activeServerUrl, tok) : Promise.resolve(undefined),
           needsApps ? listMcpGrants(activeServerUrl, tok) : Promise.resolve(undefined),
         ])
         if (needsAccount && cfgRes.status === "fulfilled" && cfgRes.value !== undefined) {
@@ -321,6 +431,15 @@ function SettingsBody({
             setDriveError(quotaRes.reason instanceof Error ? quotaRes.reason.message : String(quotaRes.reason))
           }
         }
+        if (needsPreviews) {
+          if (previewsRes.status === "fulfilled" && previewsRes.value !== undefined) {
+            setUserPreviewsState({ accountId: activeAccountId, previews: previewsRes.value.previews })
+          } else if (previewsRes.status === "rejected") {
+            setPreviewsError(
+              previewsRes.reason instanceof Error ? previewsRes.reason.message : String(previewsRes.reason)
+            )
+          }
+        }
         if (needsApps) {
           if (grantsRes.status === "fulfilled" && grantsRes.value !== undefined) {
             setMcpGrants(grantsRes.value)
@@ -331,12 +450,13 @@ function SettingsBody({
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         if (needsDrive) setDriveError(msg)
+        if (needsPreviews) setPreviewsError(msg)
         if (needsApps) setMcpGrantsError(msg)
       } finally {
         setLoading(false)
       }
     },
-    [activeAccountId, activeServerUrl, getFreshAccessToken, refreshAccountProfile]
+    [activeAccountId, activeServerUrl, getFreshAccessToken, previewEnabled, refreshAccountProfile]
   )
 
   useEffect(() => {
@@ -350,7 +470,6 @@ function SettingsBody({
     }
   }, [active, loadForSection, section])
 
-  // Key fingerprints (this browser's and each paired device's), computed once per key.
   const trusts = useMemo(() => Object.values(deviceTrusts), [deviceTrusts])
   useEffect(() => {
     let alive = true
@@ -408,6 +527,24 @@ function SettingsBody({
       .then(() => toast.success(t("common.copied")))
       .catch(() => toast.error(t("common.copyFailed")))
 
+  const handleClearLocalCache = async () => {
+    setClearingCache(true)
+    try {
+      if (tunnelManager) {
+        for (const d of devices) {
+          deviceInfoCache.clear(tunnelManager, d.id)
+        }
+      }
+      queryClient.clear()
+      await refreshDevices()
+      toast.success(t("settings.advanced.cacheCleared"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setClearingCache(false)
+    }
+  }
+
   return (
     <div className="space-y-6 pt-1">
       {section === "general" && (
@@ -439,13 +576,6 @@ function SettingsBody({
               </Row>
               <Row label={t("common.language")}>
                 <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
-              </Row>
-              <Row label={t("settings.headerBlur")} hint={t("settings.headerBlurDesc")}>
-                <Switch
-                  checked={headerBlur}
-                  aria-label={t("settings.headerBlur")}
-                  onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
-                />
               </Row>
             </Card>
           </Group>
@@ -491,6 +621,32 @@ function SettingsBody({
                   ))}
                 </div>
               </Row>
+            </Card>
+          </Group>
+
+          {desktop && <DesktopStartupGroup />}
+
+          <DeviceSettingsSignpost
+            targetTab="general"
+            description={t("settings.signpost.generalToDeviceDesc")}
+            onNavigate={onClose}
+          />
+        </>
+      )}
+
+      {section === "notifications" && <NotificationsSettingsSection active={active} />}
+
+      {section === "advanced" && (
+        <>
+          <Group title={t("settings.advanced.interfaceTitle")}>
+            <Card>
+              <Row label={t("settings.headerBlur")} hint={t("settings.headerBlurDesc")}>
+                <Switch
+                  checked={headerBlur}
+                  aria-label={t("settings.headerBlur")}
+                  onCheckedChange={(checked) => setLocalPrefs({ headerBlur: Boolean(checked) })}
+                />
+              </Row>
               <Row
                 label={t("settings.autoReorderSessionOnSend")}
                 hint={t("settings.autoReorderSessionOnSendDesc")}
@@ -511,12 +667,7 @@ function SettingsBody({
                   onCheckedChange={(checked) => setLocalPrefs({ autoReorderProjectOnSend: Boolean(checked) })}
                 />
               </Row>
-            </Card>
-          </Group>
-
-          {isDesktopApp() && (
-            <Group title={t("settings.group.system")}>
-              <Card>
+              {desktop && (
                 <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
                   <Button
                     type="button"
@@ -530,19 +681,107 @@ function SettingsBody({
                     {t("onboarding.replayAction")}
                   </Button>
                 </Row>
-              </Card>
-            </Group>
+              )}
+            </Card>
+          </Group>
+
+          <Group
+            title={t("settings.advanced.deviceTrustTitle")}
+            description={t(desktop ? "settings.vaultDescDesktop" : "settings.vaultDesc")}
+          >
+            <Card>
+              {clientIdentity ? (
+                <Row
+                  label={t(desktop ? "settings.appKey" : "settings.browserKey")}
+                  hint={
+                    fingerprints[clientIdentity.publicKey]
+                      ? `${t("settings.fingerprint")} ${fingerprints[clientIdentity.publicKey]}`
+                      : undefined
+                  }
+                >
+                  <Button variant="outline" size="sm" onClick={() => copy(clientIdentity.publicKey)}>
+                    {t("settings.copyPublicKey")}
+                  </Button>
+                </Row>
+              ) : (
+                <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+                  <span className="sr-only">{t("common.loading")}</span>
+                  <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+                  <Skeleton className="h-8 w-24 rounded-full bg-foreground/10" />
+                </div>
+              )}
+
+              {trusts.length === 0 ? (
+                <Note>{t(desktop ? "settings.noPinnedDevicesDesktop" : "settings.noPinnedDevices")}</Note>
+              ) : (
+                trusts.map((trust) => (
+                  <Row
+                    key={trust.device_id}
+                    label={trust.device_name_hint || trust.device_id}
+                    hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
+                  >
+                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpairTarget(trust)}>
+                      {t("settings.unpairDevice")}
+                    </Button>
+                  </Row>
+                ))
+              )}
+
+              <Row
+                label={t("settings.resetVault")}
+                hint={t(desktop ? "settings.resetVaultDescDesktop" : "settings.resetVaultDesc")}
+              >
+                <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setResetOpen(true)}>
+                  {t("settings.resetVaultAction")}
+                </Button>
+              </Row>
+            </Card>
+          </Group>
+
+          <Group title={t("settings.advanced.dataResetTitle")}>
+            <Card>
+              <Row
+                label={t("settings.advanced.clearCacheTitle")}
+                hint={t("settings.advanced.clearCacheDesc")}
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={clearingCache}
+                  onClick={() => void handleClearLocalCache()}
+                >
+                  {t("settings.advanced.clearCacheAction")}
+                </Button>
+              </Row>
+              {bridge?.factoryReset && (
+                <Row
+                  label={t("desktop.factoryResetTitle")}
+                  hint={t("desktop.factoryResetHint")}
+                >
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => setFactoryResetOpen(true)}
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden="true" />
+                    {t("desktop.factoryResetAction")}
+                  </Button>
+                </Row>
+              )}
+            </Card>
+          </Group>
+
+          {bridge?.factoryReset && (
+            <FactoryResetDialog open={factoryResetOpen} onOpenChange={setFactoryResetOpen} />
           )}
         </>
       )}
 
-      {section === "notifications" && <NotificationsSettingsSection active={active} />}
+      {section === "developer" && <SettingsDeveloperSection />}
 
-      {section === "local" && <DesktopThisComputer />}
-
-      {section === "providers" && <AccountProvidersSettings />}
-
-      {section === "orches" && <OrchesSettings onClose={onClose} driveEnabled={driveEnabled} />}
+      {section === "about" && <SettingsAboutSection onClose={onClose} />}
 
       {section === "account" && activeAccount && (
         <>
@@ -591,149 +830,34 @@ function SettingsBody({
               </div>
             </Group>
           )}
-        </>
-      )}
-
-      {section === "drive" && (
-        <Group description={t("settings.driveDesc")}>
-          <Card>
-            {driveError && !driveQuota ? (
-              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                <span className="min-w-0 flex-1 text-destructive">
-                  {t("settings.driveLoadFailed")} ({driveError})
-                </span>
-                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void loadForSection("drive")}>
-                  {t("wb.retry")}
-                </Button>
-              </div>
-            ) : loading && !driveQuota ? (
-              <div role="status" aria-busy="true" className="space-y-3 py-3.5">
-                <span className="sr-only">{t("common.loading")}</span>
-                <div aria-hidden="true" className="flex items-center justify-between gap-4">
-                  <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
-                  <Skeleton className="h-8 w-24 rounded-full bg-foreground/10" />
-                </div>
-                <Skeleton aria-hidden="true" className="h-2 w-full rounded-full bg-foreground/10" />
-              </div>
-            ) : !driveQuota?.enabled ? (
-              <Note>{t("settings.driveDisabled")}</Note>
-            ) : (
-              <div className="space-y-3 py-3.5">
-                <div className="flex items-center justify-between gap-4">
-                  <p className="text-sm text-foreground">{t("settings.driveUsedLabel")}</p>
-                  <Button variant="outline" size="sm" render={<Link href="/drive" onClick={onClose} />} nativeButton={false}>
-                    {t("settings.openDrive")}
-                  </Button>
-                </div>
-                <DriveUsage quota={driveQuota} />
-              </div>
-            )}
-          </Card>
-        </Group>
-      )}
-
-      {section === "apps" && (
-        <Group description={t("settings.mcpGrantsDesc")}>
-          <Card>
-            {mcpGrantsError && mcpGrants.length === 0 ? (
-              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                <span className="min-w-0 flex-1 text-destructive">
-                  {t("settings.mcpGrantsLoadFailed")} ({mcpGrantsError})
-                </span>
-                <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void loadForSection("apps")}>
-                  {t("wb.retry")}
-                </Button>
-              </div>
-            ) : loading && mcpGrants.length === 0 ? (
-              <div role="status" aria-busy="true" className="divide-y divide-border">
-                <span className="sr-only">{t("common.loading")}</span>
-                {[1, 2].map((i) => (
-                  <div key={i} aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
-                    <div className="space-y-1.5">
-                      <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
-                      <Skeleton className="h-5 w-44 rounded-full bg-foreground/10" />
-                    </div>
-                    <Skeleton className="h-8 w-16 rounded-full bg-foreground/10" />
-                  </div>
-                ))}
-              </div>
-            ) : mcpGrants.length === 0 ? (
-              <Note>{t("settings.mcpGrantsEmpty")}</Note>
-            ) : (
-              mcpGrants.map((grant) => (
-                <div key={grant.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                  <div className="min-w-0 space-y-1.5">
-                    <p className="text-sm text-foreground">{grant.client_name}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {grant.scopes.map((scope) => {
-                        const label = MCP_SCOPE_LABELS[scope]
-                        return (
-                          <Badge key={scope} variant="secondary">
-                            {label ? t(label) : scope}
-                          </Badge>
-                        )
-                      })}
-                    </div>
-                  </div>
-                  <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setRevokeTarget(grant)}>
-                    {t("settings.mcpRevoke")}
-                  </Button>
-                </div>
-              ))
-            )}
-          </Card>
-        </Group>
-      )}
-
-      {section === "encryption" && (
-        <>
-          <Group description={t(isDesktopApp() ? "settings.vaultDescDesktop" : "settings.vaultDesc")}>
-            <Card>
-              {clientIdentity ? (
-                <Row
-                  label={t(isDesktopApp() ? "settings.appKey" : "settings.browserKey")}
-                  hint={fingerprints[clientIdentity.publicKey] ? `${t("settings.fingerprint")} ${fingerprints[clientIdentity.publicKey]}` : undefined}
-                >
-                  <Button variant="outline" size="sm" onClick={() => copy(clientIdentity.publicKey)}>
-                    {t("settings.copyPublicKey")}
-                  </Button>
-                </Row>
-              ) : (
-                <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
-                  <span className="sr-only">{t("common.loading")}</span>
-                  <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
-                  <Skeleton className="h-8 w-24 rounded-full bg-foreground/10" />
-                </div>
-              )}
-            </Card>
-          </Group>
-          <Group title={t("settings.pinnedDevices")}>
-            <Card>
-              {trusts.length === 0 ? (
-                <Note>{t(isDesktopApp() ? "settings.noPinnedDevicesDesktop" : "settings.noPinnedDevices")}</Note>
-              ) : (
-                trusts.map((trust) => (
-                  <Row
-                    key={trust.device_id}
-                    label={trust.device_name_hint || trust.device_id}
-                    hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
-                  >
-                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpairTarget(trust)}>
-                      {t("settings.unpairDevice")}
-                    </Button>
-                  </Row>
-                ))
-              )}
-            </Card>
-          </Group>
           <Group>
             <Card>
               <Row
-                label={t("settings.resetVault")}
-                hint={t(isDesktopApp() ? "settings.resetVaultDescDesktop" : "settings.resetVaultDesc")}
+                label={t("shell.signOut")}
+                hint={t(desktop ? "settings.account.signOutHintDesktop" : "settings.account.signOutHintWeb")}
               >
-                <Button variant="destructive" size="sm" onClick={() => setResetOpen(true)}>
-                  {t("settings.resetVaultAction")}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={signingOut}
+                  onClick={async () => {
+                    setSigningOut(true)
+                    try {
+                      await signOutAccount()
+                      onClose()
+                      if (desktop) {
+                        toast.success(t("desktop.signedOutOffline"))
+                      }
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : String(err))
+                    } finally {
+                      setSigningOut(false)
+                    }
+                  }}
+                >
+                  <LogOutIcon className="size-3.5" aria-hidden="true" />
+                  {t("shell.signOut")}
                 </Button>
               </Row>
             </Card>
@@ -741,14 +865,109 @@ function SettingsBody({
         </>
       )}
 
-      {section === "changelog" && <ChangelogSection />}
+      {section === "providers" && (
+        <AccountProvidersSettings onOpenSyncPin={() => onSection("syncPin")} />
+      )}
+
+      {section === "cloudServices" && (
+        <SettingsCloudServices
+          driveEnabled={
+            driveEnabled ||
+            Boolean(driveQuota?.enabled) ||
+            Boolean(driveError) ||
+            (loading && cachedDriveQuota === null)
+          }
+          previewEnabled={previewEnabled}
+          driveQuota={driveQuota}
+          driveError={driveError}
+          previews={userPreviews}
+          previewsError={previewsError}
+          loading={loading}
+          user={activeAccount?.user ?? null}
+          onRetry={() => void loadForSection("cloudServices")}
+          onClose={onClose}
+        />
+      )}
+
+      {section === "orches" && (
+        <OrchesSettings
+          onClose={onClose}
+          driveEnabled={driveEnabled}
+          onOpenSyncPin={activeAccount ? () => onSection("syncPin") : undefined}
+          onOpenProviders={activeAccount ? () => onSection("providers") : undefined}
+        />
+      )}
+
+      {section === "apps" && (
+        <>
+          <Group description={t("settings.mcpGrantsDesc")}>
+            <Card>
+              {mcpGrantsError && mcpGrants.length === 0 ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                  <span className="min-w-0 flex-1 text-destructive">
+                    {t("settings.mcpGrantsLoadFailed")}
+                  </span>
+                  <Button type="button" variant="outline" size="xs" disabled={loading} onClick={() => void loadForSection("apps")}>
+                    {t("wb.retry")}
+                  </Button>
+                </div>
+              ) : loading && mcpGrants.length === 0 ? (
+                <div role="status" aria-busy="true" className="divide-y divide-border">
+                  <span className="sr-only">{t("common.loading")}</span>
+                  {[1, 2].map((i) => (
+                    <div key={i} aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
+                      <div className="space-y-1.5">
+                        <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
+                        <Skeleton className="h-5 w-44 rounded-full bg-foreground/10" />
+                      </div>
+                      <Skeleton className="h-8 w-16 rounded-full bg-foreground/10" />
+                    </div>
+                  ))}
+                </div>
+              ) : mcpGrants.length === 0 ? (
+                <Note>{t("settings.mcpGrantsEmpty")}</Note>
+              ) : (
+                mcpGrants.map((grant) => (
+                  <div key={grant.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                    <div className="min-w-0 space-y-1.5">
+                      <p className="text-sm text-foreground">{grant.client_name}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {grant.scopes.map((scope) => {
+                          const label = MCP_SCOPE_LABELS[scope]
+                          return (
+                            <Badge key={scope} variant="secondary">
+                              {label ? t(label) : scope}
+                            </Badge>
+                          )
+                        })}
+                      </div>
+                    </div>
+                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setRevokeTarget(grant)}>
+                      {t("settings.mcpRevoke")}
+                    </Button>
+                  </div>
+                ))
+              )}
+            </Card>
+          </Group>
+
+          <DeviceSettingsSignpost
+            targetTab="permissions"
+            description={t("settings.signpost.mcpToDeviceDesc")}
+            actionLabel={t("settings.signpost.openDevicePermissions")}
+            onNavigate={onClose}
+          />
+        </>
+      )}
+
+      {section === "syncPin" && <SettingsSyncPinSection onClose={onClose} />}
 
       <ConfirmDialog
         open={Boolean(revokeTarget)}
         onOpenChange={(o) => {
           if (!o && !confirmBusy) setRevokeTarget(null)
         }}
-        title={revokeTarget?.client_name ?? ""}
+        title={t("settings.mcpRevokeTitle", { name: revokeTarget?.client_name ?? "" })}
         description={t("settings.mcpRevokeConfirm")}
         confirmLabel={t("settings.mcpRevoke")}
         cancelLabel={t("common.cancel")}
@@ -776,7 +995,7 @@ function SettingsBody({
           if (!o && !confirmBusy) setUnpairTarget(null)
         }}
         title={t("device.removePin")}
-        description={t(isDesktopApp() ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
+        description={t(desktop ? "e2ee.removePinHintDesktop" : "e2ee.removePinHint")}
         confirmLabel={t("settings.unpairDevice")}
         cancelLabel={t("common.cancel")}
         destructive
@@ -801,7 +1020,7 @@ function SettingsBody({
           if (!confirmBusy) setResetOpen(o)
         }}
         title={t("settings.resetVault")}
-        description={t(isDesktopApp() ? "settings.resetVaultConfirmDesktop" : "settings.resetVaultConfirm")}
+        description={t(desktop ? "settings.resetVaultConfirmDesktop" : "settings.resetVaultConfirm")}
         confirmLabel={t("settings.resetVaultAction")}
         cancelLabel={t("common.cancel")}
         destructive

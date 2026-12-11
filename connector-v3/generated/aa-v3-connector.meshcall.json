@@ -2013,7 +2013,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Allow or deny MCP access to this device (works offline and in normal mode; forbidden in encrypted mode).",
+          "description": "Allow or deny MCP access to this device (in encrypted mode, controls only local 127.0.0.1 loopback MCP; Cloud MCP stays disabled).",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -6741,6 +6741,9 @@
                 "available": {
                   "type": "boolean"
                 },
+                "proxy_active": {
+                  "type": "boolean"
+                },
                 "selected_provider_id": {
                   "type": [
                     "string",
@@ -6815,6 +6818,12 @@
                         "type": "string"
                       }
                     },
+                    "model_specs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/ProviderModelSpec"
+                      }
+                    },
                     "has_key": {
                       "type": "boolean"
                     },
@@ -6825,6 +6834,50 @@
                       "type": "boolean"
                     },
                     "website": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "source_provider_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "source_format": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "anthropic-messages",
+                            "openai-completions",
+                            "openai-responses",
+                            "google-generative-ai"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "applied_hash": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "applied_summary": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/AppliedBindingSummary"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "applied_at": {
                       "type": [
                         "string",
                         "null"
@@ -6840,6 +6893,100 @@
                     "official",
                     "current",
                     "website"
+                  ]
+                },
+                "ProviderModelSpec": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "reasoning": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "AppliedBindingSummary": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "base_url": {
+                      "type": "string"
+                    },
+                    "key_fingerprint": {
+                      "type": "string",
+                      "maxLength": 16
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model_names": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "model_reasoning": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "minimal",
+                          "low",
+                          "medium",
+                          "high"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "base_url",
+                    "key_fingerprint",
+                    "format",
+                    "models"
                   ]
                 },
                 "ProviderAppCapabilities": {
@@ -6894,6 +7041,239 @@
             "key": null
           },
           "description": "List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_provider_bindings",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceListProviderBindingsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "ListProviderBindingsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "bindings": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ProviderBindingInfo"
+                  }
+                },
+                "agents": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ProviderBindingAgentState"
+                  }
+                }
+              },
+              "required": [
+                "bindings",
+                "agents"
+              ],
+              "$defs": {
+                "ProviderBindingInfo": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": {
+                      "type": "string"
+                    },
+                    "local_provider_id": {
+                      "type": "string"
+                    },
+                    "source_provider_id": {
+                      "type": "string"
+                    },
+                    "source_format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "applied_hash": {
+                      "type": "string"
+                    },
+                    "applied_summary": {
+                      "$ref": "#/$defs/AppliedBindingSummary"
+                    },
+                    "applied_at": {
+                      "type": "string"
+                    },
+                    "is_current": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "agent_id",
+                    "local_provider_id",
+                    "source_provider_id",
+                    "source_format",
+                    "applied_hash",
+                    "applied_summary",
+                    "applied_at",
+                    "is_current"
+                  ]
+                },
+                "AppliedBindingSummary": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "base_url": {
+                      "type": "string"
+                    },
+                    "key_fingerprint": {
+                      "type": "string",
+                      "maxLength": 16
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model_names": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "model_reasoning": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "minimal",
+                          "low",
+                          "medium",
+                          "high"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "base_url",
+                    "key_fingerprint",
+                    "format",
+                    "models"
+                  ]
+                },
+                "ProviderBindingAgentState": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": {
+                      "type": "string"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "current_provider_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "proxy_active": {
+                      "type": "boolean"
+                    },
+                    "capabilities": {
+                      "$ref": "#/$defs/ProviderAppCapabilities"
+                    }
+                  },
+                  "required": [
+                    "agent_id",
+                    "installed",
+                    "current_provider_id",
+                    "proxy_active",
+                    "capabilities"
+                  ]
+                },
+                "ProviderAppCapabilities": {
+                  "type": "object",
+                  "properties": {
+                    "supported_formats": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "anthropic-messages",
+                          "openai-completions",
+                          "openai-responses",
+                          "google-generative-ai"
+                        ]
+                      }
+                    },
+                    "default_format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "supports_multi_model": {
+                      "type": "boolean"
+                    },
+                    "requires_model": {
+                      "type": "boolean"
+                    },
+                    "cc_switch_compatible": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "supported_formats",
+                    "default_format",
+                    "supports_multi_model",
+                    "requires_model",
+                    "cc_switch_compatible"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -7033,13 +7413,137 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "model_specs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ProviderModelSpec"
+                  }
+                },
+                "source_provider_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "source_format": {
+                  "type": "string",
+                  "enum": [
+                    "anthropic-messages",
+                    "openai-completions",
+                    "openai-responses",
+                    "google-generative-ai"
+                  ]
+                },
+                "applied_hash": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "applied_summary": {
+                  "$ref": "#/$defs/AppliedBindingSummary"
                 }
               },
               "required": [
                 "agent_id",
                 "name",
                 "base_url"
-              ]
+              ],
+              "$defs": {
+                "ProviderModelSpec": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "reasoning": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "AppliedBindingSummary": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "base_url": {
+                      "type": "string"
+                    },
+                    "key_fingerprint": {
+                      "type": "string",
+                      "maxLength": 16
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model_names": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "model_reasoning": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "minimal",
+                          "low",
+                          "medium",
+                          "high"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "base_url",
+                    "key_fingerprint",
+                    "format",
+                    "models"
+                  ]
+                }
+              }
             }
           },
           "parameters": [
@@ -7050,7 +7554,12 @@
             "api_key",
             "model",
             "api_format",
-            "models"
+            "models",
+            "model_specs",
+            "source_provider_id",
+            "source_format",
+            "applied_hash",
+            "applied_summary"
           ],
           "response": {
             "module": "typescript",
@@ -7098,6 +7607,12 @@
                     "type": "string"
                   }
                 },
+                "model_specs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ProviderModelSpec"
+                  }
+                },
                 "has_key": {
                   "type": "boolean"
                 },
@@ -7108,6 +7623,50 @@
                   "type": "boolean"
                 },
                 "website": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "source_provider_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "source_format": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "applied_hash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "applied_summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AppliedBindingSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "applied_at": {
                   "type": [
                     "string",
                     "null"
@@ -7123,7 +7682,103 @@
                 "official",
                 "current",
                 "website"
-              ]
+              ],
+              "$defs": {
+                "ProviderModelSpec": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "reasoning": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "AppliedBindingSummary": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "base_url": {
+                      "type": "string"
+                    },
+                    "key_fingerprint": {
+                      "type": "string",
+                      "maxLength": 16
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic-messages",
+                        "openai-completions",
+                        "openai-responses",
+                        "google-generative-ai"
+                      ]
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model_names": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "model_reasoning": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "off",
+                          "minimal",
+                          "low",
+                          "medium",
+                          "high"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "base_url",
+                    "key_fingerprint",
+                    "format",
+                    "models"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,

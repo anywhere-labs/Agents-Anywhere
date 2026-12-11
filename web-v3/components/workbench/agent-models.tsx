@@ -4,8 +4,19 @@
 // own sign-in (when supported), and managed model providers (switching updates `~/.cc-switch/cc-switch.db` and the
 // agent's real native config or launch environment).
 
-import { useCallback, useEffect, useState } from "react"
-import { CheckIcon, DownloadIcon, LoaderCircleIcon, LockIcon, PencilIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import {
+  AlertTriangleIcon,
+  ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  LoaderCircleIcon,
+  LockIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { PasswordInput } from "@/components/auth/password-input"
@@ -15,22 +26,31 @@ import { Field } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { applyAccountProviderToDevice } from "@/lib/providers/sync"
+import {
+  applyProfileToDeviceAgent,
+  compatibleFormatsForAgent,
+  enabledModelsForFormat,
+  evaluateBindingDrift,
+  formatShortLabel,
+  profileHostSummary,
+  type BindingDriftResult,
+  type ModelProviderProfile,
+} from "@/lib/providers/gateway"
 import { useOptionalAssistant } from "@/lib/state/assistant-context"
-import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AgentEntry,
   DeviceRecord,
   ModelProvider,
   ProviderApiFormat,
+  ProviderBindingInfo,
   ProviderCapabilities,
   ProviderInput,
   ProviderList,
@@ -385,9 +405,25 @@ function UsageGroup({
   )
 }
 
-// ── CC Switch providers (global switch) ──────────────────────────────────────────────────────────────────────────
+// ── Three-Tier Direct Provider Picker (Official → My Model Credentials → This Device Only) ───────────────────────
 
 type Editing = { provider: ModelProvider | null } | null
+
+function providerToBindingInfo(agentId: string, p: ModelProvider): ProviderBindingInfo | null {
+  if (!p.source_provider_id || !p.source_format || !p.applied_hash || !p.applied_summary) {
+    return null
+  }
+  return {
+    agent_id: agentId,
+    local_provider_id: p.id,
+    source_provider_id: p.source_provider_id,
+    source_format: p.source_format,
+    applied_hash: p.applied_hash,
+    applied_summary: p.applied_summary,
+    applied_at: p.applied_at ?? "",
+    is_current: p.current,
+  }
+}
 
 function ProvidersGroup({
   tunnelManager,
@@ -405,14 +441,18 @@ function ProvidersGroup({
   onSwitched: (providerId: string | null) => void
 }) {
   const { t } = useI18n()
+  const { openSettings } = useWorkbenchUi()
   const assistant = useOptionalAssistant()
   const [list, setList] = useState<ProviderList | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [switching, setSwitching] = useState<string | null>(null)
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null)
   const [editing, setEditing] = useState<Editing>(null)
-  const [importOpen, setImportOpen] = useState(false)
   const [removing, setRemoving] = useState<ModelProvider | null>(null)
   const [busy, setBusy] = useState(false)
+  const [localExpanded, setLocalExpanded] = useState(false)
+  const [unlockPassword, setUnlockPassword] = useState("")
+  const [unlocking, setUnlocking] = useState(false)
+  const [driftByProfileId, setDriftByProfileId] = useState<Record<string, BindingDriftResult | null>>({})
 
   const load = useCallback(async () => {
     if (!tunnelManager || !device || !online) return
@@ -423,27 +463,137 @@ function ProvidersGroup({
       setFailure(err instanceof Error ? err.message : String(err))
     }
   }, [agentId, device, online, tunnelManager])
+
   useEffect(() => {
     queueMicrotask(() => void load())
   }, [load])
 
-  const capabilities = list?.capabilities ?? fallbackProviderCapabilities(agentId)
+  const capabilities = useMemo(
+    () => list?.capabilities ?? fallbackProviderCapabilities(agentId),
+    [agentId, list]
+  )
   const selected = list ? (list.selected ?? null) : (entry.cc_switch?.provider?.id ?? null)
-  const hasOfficialRow = list?.providers.some((p) => p.official) ?? false
+  const proxyActive = Boolean(list?.proxy_active)
 
-  const choose = async (providerId: string) => {
-    const targetId = providerId === "" ? null : providerId
-    if (targetId === selected || !tunnelManager || !device) return
-    setSwitching(providerId)
+  const officialRow = useMemo(
+    () => list?.providers.find((p) => p.official) ?? null,
+    [list]
+  )
+  const officialActive = officialRow ? selected === officialRow.id : selected === null
+
+  // Compatible account Model Gateway Profiles (Tokens Anywhere + custom Profiles)
+  const compatibleProfiles = useMemo<ModelProviderProfile[]>(() => {
+    if (!assistant) return []
+    return assistant.modelProfiles.filter(
+      (profile) => compatibleFormatsForAgent(profile, capabilities).length > 0
+    )
+  }, [assistant, capabilities])
+
+  // Match each compatible Profile to its bound local entry (if any) on this agent
+  const boundLocalByProfileId = useMemo(() => {
+    const map = new Map<string, ModelProvider>()
+    if (!list) return map
+    for (const profile of compatibleProfiles) {
+      const bound = list.providers.find(
+        (p) => !p.official && p.source_provider_id === profile.id
+      )
+      if (bound) map.set(profile.id, bound)
+    }
+    return map
+  }, [compatibleProfiles, list])
+
+  // Evaluate drift for bound profiles on this agent (skip until device list has loaded)
+  useEffect(() => {
+    if (!list) return
+    let cancelled = false
+    void (async () => {
+      const entries = await Promise.all(
+        compatibleProfiles.map(async (profile) => {
+          const bound = boundLocalByProfileId.get(profile.id)
+          if (!bound) return [profile.id, null] as const
+          const bindingInfo = providerToBindingInfo(agentId, bound)
+          if (!bindingInfo) return [profile.id, null] as const
+          const drift = await evaluateBindingDrift(profile, bindingInfo, capabilities)
+          return [profile.id, drift] as const
+        })
+      )
+      if (!cancelled) {
+        setDriftByProfileId(Object.fromEntries(entries))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, boundLocalByProfileId, capabilities, compatibleProfiles, list])
+
+  // Device-only entries: non-official providers not bound to any currently visible Profile
+  const matchedBoundLocalIds = useMemo(
+    () => new Set(Array.from(boundLocalByProfileId.values()).map((p) => p.id)),
+    [boundLocalByProfileId]
+  )
+  const deviceOnlyProviders = useMemo(
+    () =>
+      (list?.providers ?? []).filter(
+        (p) => !p.official && !matchedBoundLocalIds.has(p.id)
+      ),
+    [list?.providers, matchedBoundLocalIds]
+  )
+  const hasActiveDeviceOnly = deviceOnlyProviders.some((p) => p.id === selected)
+  const showDeviceOnly = localExpanded || hasActiveDeviceOnly
+
+  const chooseDirect = async (providerId: string | null) => {
+    if (!tunnelManager || !device || proxyActive) return
+    const key = providerId ?? "__official__"
+    if (providerId === selected) return
+    setSwitchingKey(key)
     try {
-      const res = await tunnelManager.switchProvider(device, agentId, targetId, true)
+      const res = await tunnelManager.switchProvider(device, agentId, providerId, true)
       await load()
       onSwitched(res.provider_id)
       toast.success(t("models.switched"))
     } catch (err) {
       toast.error(providerError(err, t))
     } finally {
-      setSwitching(null)
+      setSwitchingKey(null)
+    }
+  }
+
+  const handleApplyOrSwitchProfile = async (profile: ModelProviderProfile) => {
+    if (!tunnelManager || !device || proxyActive) return
+    const bound = boundLocalByProfileId.get(profile.id)
+    const drift = driftByProfileId[profile.id]
+    const needsApply = !bound || Boolean(drift?.outdated)
+    setSwitchingKey(`profile::${profile.id}`)
+    try {
+      if (!needsApply && bound) {
+        if (bound.id === selected) return
+        const res = await tunnelManager.switchProvider(device, agentId, bound.id, true)
+        await load()
+        onSwitched(res.provider_id)
+        toast.success(t("models.switched"))
+      } else {
+        const compat = compatibleFormatsForAgent(profile, capabilities)
+        const bindingInfo = bound ? providerToBindingInfo(agentId, bound) : null
+        const targetFormat =
+          bindingInfo && compat.includes(bindingInfo.source_format)
+            ? bindingInfo.source_format
+            : compat[0]!
+        const res = await applyProfileToDeviceAgent(tunnelManager, device, agentId, profile, {
+          format: targetFormat,
+          switchAfter: true,
+          existingLocalProviderId: bound?.id,
+          existingBinding: bindingInfo,
+          fallbackCapabilities: capabilities,
+          existingProviders: list?.providers,
+        })
+        await load()
+        onSwitched(res.providerId)
+        toast.success(t("models.switched"))
+      }
+    } catch (err) {
+      toast.error(providerError(err, t))
+    } finally {
+      setSwitchingKey(null)
     }
   }
 
@@ -474,134 +624,330 @@ function ProvidersGroup({
     <p className="px-1 text-xs text-muted-foreground">{t("models.nativeSyncHint")}</p>
   )
 
-  const option = (
-    key: string,
-    label: string,
-    hint: string | undefined,
-    active: boolean,
-    badge?: string,
-    actions?: React.ReactNode
-  ) => (
-    <div key={key} className="flex items-center gap-2 py-1.5">
-      <button
-        type="button"
-        role="radio"
-        aria-checked={active}
-        disabled={!online || switching !== null}
-        onClick={() => void choose(key)}
-        className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left disabled:opacity-60"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm text-foreground">{label}</span>
-            {badge && (
-              <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
-                {badge}
-              </Badge>
-            )}
-          </span>
-          {hint && <span className="block truncate text-xs text-muted-foreground">{hint}</span>}
-        </span>
-        {switching === key ? (
-          <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
-        ) : (
-          active && <CheckIcon className="size-4 shrink-0 text-foreground" />
-        )}
-      </button>
-      {actions}
-    </div>
-  )
-
-  const canImportFromLibrary = Boolean(
-    assistant &&
-      (assistant.accountProviders.length > 0 ||
-        assistant.lockedCloudProvidersCount > 0 ||
-        (assistant.encryptionEnabled && !assistant.encryptionUnlocked))
+  const encryptionLocked = Boolean(
+    assistant && assistant.encryptionEnabled && !assistant.encryptionUnlocked
   )
 
   return (
-    <Group
-      title={entry.usage ? t("models.providers") : undefined}
-      action={
-        <div className="flex items-center gap-1">
-          {canImportFromLibrary && (
-            <Button variant="ghost" size="xs" disabled={!online} onClick={() => setImportOpen(true)}>
-              <DownloadIcon data-icon="inline-start" />
-              {t("providers.importAction")}
-            </Button>
-          )}
-          <Button variant="ghost" size="xs" disabled={!online} onClick={() => setEditing({ provider: null })}>
-            {t("models.add")}
-          </Button>
-        </div>
-      }
-    >
-      <Card>
-        {!online && !list ? (
-          <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
-        ) : failure ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
-            <span className="min-w-0 flex-1 break-words text-destructive">{failure}</span>
-            <Button variant="outline" size="xs" disabled={!online} onClick={() => void load()}>
-              {t("wb.retry")}
-            </Button>
+    <div className="space-y-4">
+      {proxyActive && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-2xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-warning"
+        >
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <p className="font-medium">{t("providers.matrixStatusProxyLocked")}</p>
+            <p className="text-warning/90">{t("providers.matrixStatusProxyHint")}</p>
           </div>
-        ) : !list ? (
-          <div role="status" aria-busy="true" className="divide-y divide-border">
-            <span className="sr-only">{t("common.loading")}</span>
-            <div aria-hidden="true" className="flex flex-col gap-1.5 py-3">
-              <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
-              <Skeleton className="h-3 w-24 rounded-full bg-foreground/10" />
+        </div>
+      )}
+
+      {/* Tier 1: Official Sign-In */}
+      <Group title={entry.usage ? t("models.providers") : undefined}>
+        <Card>
+          {!online && !list ? (
+            <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
+          ) : failure ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+              <span className="min-w-0 flex-1 break-words text-destructive">{failure}</span>
+              <Button variant="outline" size="xs" disabled={!online} onClick={() => void load()}>
+                {t("wb.retry")}
+              </Button>
             </div>
-            <div aria-hidden="true" className="flex items-center justify-between gap-4 py-3">
-              <div className="flex flex-col gap-1.5">
-                <Skeleton className="h-4 w-24 rounded-full bg-foreground/10" />
+          ) : !list ? (
+            <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+              <span className="sr-only">{t("common.loading")}</span>
+              <div aria-hidden="true" className="space-y-1.5">
+                <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
                 <Skeleton className="h-3 w-44 rounded-full bg-foreground/10" />
               </div>
               <Skeleton className="size-4 rounded-full bg-foreground/10" />
             </div>
-          </div>
-        ) : !list.available && list.providers.length === 0 ? (
-          <p className="py-3 text-sm text-muted-foreground">{t("models.noCcSwitch")}</p>
-        ) : (
-          <div role="radiogroup" aria-label={t("models.providers")} className="divide-y divide-border">
-            {!hasOfficialRow && option("", t("models.official"), undefined, selected === null)}
-            {list.providers.map((provider) =>
-              option(
-                provider.id,
-                provider.name,
-                provider.official ? undefined : formatProviderSummary(provider),
-                provider.id === selected,
-                !provider.official && capabilities.supported_formats.length > 1 && provider.api_format
-                  ? shortFormatLabel(provider.api_format)
-                  : undefined,
-                provider.official ? undefined : (
-                  <span className="flex shrink-0 items-center">
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("models.edit", { name: provider.name })}
-                      disabled={!online}
-                      onClick={() => setEditing({ provider })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("models.remove", { name: provider.name })}
-                      disabled={!online || provider.current || provider.id === selected}
-                      onClick={() => setRemoving(provider)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </span>
-                )
-              )
+          ) : (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={officialActive}
+              disabled={!online || proxyActive || switchingKey !== null}
+              onClick={() => void chooseDirect(officialRow ? officialRow.id : null)}
+              className="flex w-full items-center justify-between gap-3 py-3 text-left disabled:opacity-60"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-foreground">
+                  {officialRow?.name || t("providers.agentTierOfficial")}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {t("providers.agentTierOfficialHint")}
+                </span>
+              </span>
+              {switchingKey === (officialRow?.id ?? "__official__") ? (
+                <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
+              ) : officialActive ? (
+                <Badge variant="secondary" className="h-5 gap-1.5 px-2 text-[11px] font-normal">
+                  <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                  {t("providers.agentTierInUse")}
+                </Badge>
+              ) : (
+                <span className="text-xs text-muted-foreground">{t("providers.agentTierSwitch")}</span>
+              )}
+            </button>
+          )}
+        </Card>
+      </Group>
+
+      {/* Tier 2: My Model Credentials (Tokens Anywhere + compatible custom Profiles) */}
+      {assistant && (
+        <Group
+          title={t("providers.agentTierCredentials")}
+          action={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="gap-1 text-muted-foreground hover:text-foreground"
+              onClick={() => openSettings("providers")}
+            >
+              {t("providers.agentTierManage")}
+              <ArrowRightIcon className="size-3" aria-hidden="true" />
+            </Button>
+          }
+        >
+          <Card>
+            {encryptionLocked && (
+              <div className="space-y-2.5 py-3">
+                <div className="flex items-start gap-2 text-xs text-warning">
+                  <LockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("providers.agentTierCredentialsLocked")}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <PasswordInput
+                      value={unlockPassword}
+                      onChange={(e) => setUnlockPassword(e.target.value)}
+                      placeholder={t("signIn.passwordPlaceholder")}
+                      showLabel={t("common.showPassword")}
+                      hideLabel={t("common.hidePassword")}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!unlockPassword || unlocking}
+                    onClick={async () => {
+                      setUnlocking(true)
+                      try {
+                        await assistant.unlockEncryption(unlockPassword)
+                        setUnlockPassword("")
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err))
+                      } finally {
+                        setUnlocking(false)
+                      }
+                    }}
+                  >
+                    {unlocking && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
+                    {t("providers.unlockAction")}
+                  </Button>
+                </div>
+              </div>
             )}
-          </div>
+
+            {compatibleProfiles.length === 0 ? (
+              <p className="py-3 text-xs text-muted-foreground">
+                {t("providers.agentTierCredentialsEmpty")}
+              </p>
+            ) : (
+              compatibleProfiles.map((profile) => {
+                const bound = boundLocalByProfileId.get(profile.id) ?? null
+                const drift = driftByProfileId[profile.id] ?? null
+                const compat = compatibleFormatsForAgent(profile, capabilities)
+                const activeFormat =
+                  bound?.source_format && compat.includes(bound.source_format)
+                    ? bound.source_format
+                    : compat[0]!
+                const formatModels = enabledModelsForFormat(profile, activeFormat)
+                const missingRequiredModel =
+                  capabilities.requires_model && formatModels.length === 0
+                const isActive = Boolean(bound && bound.id === selected)
+                const isOutdated = Boolean(drift?.outdated)
+                const isBusy = switchingKey === `profile::${profile.id}`
+                const host = profileHostSummary(profile)
+
+                return (
+                  <div
+                    key={profile.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {profile.name}
+                        </span>
+                        <span className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground">
+                          {formatShortLabel(activeFormat)}
+                        </span>
+                        {isOutdated && (
+                          <Badge variant="warning" className="h-4.5 px-1.5 text-[10px] font-normal">
+                            {t("providers.agentTierOutdated")}
+                          </Badge>
+                        )}
+                        {isActive && !isOutdated && (
+                          <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                            {t("providers.agentTierInUse")}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {missingRequiredModel ? (
+                          <span className="text-warning">{t("providers.matrixStatusNeedsModel")}</span>
+                        ) : (
+                          [
+                            host,
+                            formatModels.length > 0
+                              ? t("providers.cardModelsCount", { count: formatModels.length })
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isActive && !isOutdated ? (
+                        <CheckIcon className="size-4 text-success" aria-hidden="true" />
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isOutdated ? "default" : "outline"}
+                          disabled={
+                            !online ||
+                            proxyActive ||
+                            missingRequiredModel ||
+                            switchingKey !== null
+                          }
+                          onClick={() => void handleApplyOrSwitchProfile(profile)}
+                        >
+                          {isBusy && (
+                            <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
+                          )}
+                          {isOutdated
+                            ? t("providers.agentTierUpdateConfig")
+                            : bound
+                              ? t("providers.agentTierSwitch")
+                              : t("providers.agentTierApplyAndUse")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </Card>
+        </Group>
+      )}
+
+      {/* Tier 3: This Device Only (collapsed by default unless one is currently active) */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            aria-expanded={showDeviceOnly}
+            onClick={() => setLocalExpanded((v) => !v)}
+            className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 transition-transform duration-150",
+                showDeviceOnly && "rotate-180"
+              )}
+            />
+            <span>
+              {t("providers.agentTierLocalOnly", { count: deviceOnlyProviders.length })}
+            </span>
+          </button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={!online || proxyActive}
+            onClick={() => setEditing({ provider: null })}
+          >
+            <PlusIcon data-icon="inline-start" className="size-3" />
+            {t("providers.agentTierLocalAdd")}
+          </Button>
+        </div>
+
+        {showDeviceOnly && (
+          <Card>
+            {deviceOnlyProviders.length === 0 ? (
+              <p className="py-3 text-xs text-muted-foreground">
+                {t("providers.agentTierLocalOnlyHint")}
+              </p>
+            ) : (
+              deviceOnlyProviders.map((provider) => {
+                const active = provider.id === selected
+                const summary = formatProviderSummary(provider)
+                return (
+                  <div key={provider.id} className="flex items-center gap-2 py-2">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={!online || proxyActive || switchingKey !== null}
+                      onClick={() => void chooseDirect(provider.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3 py-1 text-left disabled:opacity-60"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm text-foreground">{provider.name}</span>
+                          {capabilities.supported_formats.length > 1 && provider.api_format && (
+                            <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                              {shortFormatLabel(provider.api_format)}
+                            </Badge>
+                          )}
+                        </span>
+                        {summary && <span className="block truncate text-xs text-muted-foreground">{summary}</span>}
+                      </span>
+                      {switchingKey === provider.id ? (
+                        <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
+                      ) : (
+                        active && <CheckIcon className="size-4 shrink-0 text-success" />
+                      )}
+                    </button>
+                    <span className="flex shrink-0 items-center">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("models.edit", { name: provider.name })}
+                        disabled={!online || proxyActive}
+                        onClick={() => setEditing({ provider })}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("models.remove", { name: provider.name })}
+                        disabled={!online || proxyActive || provider.current || provider.id === selected}
+                        onClick={() => setRemoving(provider)}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </span>
+                  </div>
+                )
+              })
+            )}
+          </Card>
         )}
-      </Card>
+      </section>
+
       {footerNote}
 
       <ProviderDialog
@@ -624,33 +970,7 @@ function ProvidersGroup({
           }
         }}
       />
-      {assistant && (
-        <ImportAccountProviderDialog
-          open={importOpen}
-          onClose={() => setImportOpen(false)}
-          capabilities={capabilities}
-          providers={assistant.accountProviders}
-          encryptionLocked={assistant.encryptionEnabled && !assistant.encryptionUnlocked}
-          lockedCount={assistant.lockedCloudProvidersCount}
-          onUnlock={assistant.unlockEncryption}
-          onImport={async (provider, switchAfter) => {
-            if (!tunnelManager || !device) return
-            const res = await applyAccountProviderToDevice(tunnelManager, device, agentId, provider, {
-              switchAfter,
-              fallbackCapabilities: capabilities,
-              existingProviders: list?.providers,
-            })
-            await load()
-            if (res.switched) onSwitched(res.providerId)
-            toast.success(
-              res.switched
-                ? t("providers.importedAndSwitched", { name: provider.name })
-                : t("providers.imported", { name: provider.name })
-            )
-            setImportOpen(false)
-          }}
-        />
-      )}
+
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => {
@@ -664,7 +984,7 @@ function ProvidersGroup({
         pending={busy}
         onConfirm={() => void remove()}
       />
-    </Group>
+    </div>
   )
 }
 
@@ -894,156 +1214,6 @@ export function ProviderDialog({
           <DialogDescription className="sr-only">{provider ? t("models.editTitle") : t("models.addTitle")}</DialogDescription>
         </DialogHeader>
         <ProviderForm provider={provider} capabilities={capabilities} onClose={onClose} save={save} />
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function ImportAccountProviderDialog({
-  open,
-  onClose,
-  capabilities,
-  providers,
-  encryptionLocked,
-  lockedCount,
-  onUnlock,
-  onImport,
-}: {
-  open: boolean
-  onClose: () => void
-  capabilities: ProviderCapabilities
-  providers: readonly LocalAccountProvider[]
-  encryptionLocked: boolean
-  lockedCount: number
-  onUnlock: (password: string) => Promise<void>
-  onImport: (provider: LocalAccountProvider, switchAfter: boolean) => Promise<void>
-}) {
-  const { t } = useI18n()
-  const [switchAfter, setSwitchAfter] = useState(true)
-  const [importingId, setImportingId] = useState<string | null>(null)
-  const [password, setPassword] = useState("")
-  const [unlocking, setUnlocking] = useState(false)
-
-  const compatible = providers.filter((p) => capabilities.supported_formats.includes(p.apiFormat))
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && !importingId && onClose()}>
-      <DialogContent scrollable className="max-h-[85dvh] sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("providers.importTitle")}</DialogTitle>
-          <DialogDescription>{t("providers.importDesc")}</DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-4">
-          {encryptionLocked && (
-            <div className="flex flex-col gap-2.5 rounded-2xl bg-card p-3.5">
-              <div className="flex items-start gap-2 text-xs text-warning">
-                <LockIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  {lockedCount > 0
-                    ? t("providers.lockedNotice", { count: lockedCount })
-                    : t("providers.lockedNoticeZero")}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <PasswordInput
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t("signIn.passwordPlaceholder")}
-                    showLabel={t("common.showPassword")}
-                    hideLabel={t("common.hidePassword")}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  disabled={!password || unlocking}
-                  onClick={async () => {
-                    setUnlocking(true)
-                    try {
-                      await onUnlock(password)
-                      setPassword("")
-                    } catch (err) {
-                      toast.error(err instanceof Error ? err.message : String(err))
-                    } finally {
-                      setUnlocking(false)
-                    }
-                  }}
-                >
-                  {unlocking && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
-                  {t("providers.unlockAction")}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {compatible.length === 0 ? (
-            <p className="py-2 text-sm text-muted-foreground">{t("providers.importEmpty")}</p>
-          ) : (
-            <div className="divide-y divide-border rounded-2xl bg-card px-3">
-              {compatible.map((provider) => {
-                const missingRequiredModel = capabilities.requires_model && !provider.model?.trim()
-                const summary = formatProviderSummary({
-                  base_url: provider.baseUrl,
-                  model: provider.model,
-                  models: provider.models,
-                })
-                const busy = importingId === provider.id
-                return (
-                  <div key={provider.id} className="flex items-center gap-3 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-foreground">{provider.name}</span>
-                        <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
-                          {shortFormatLabel(provider.apiFormat)}
-                        </Badge>
-                      </div>
-                      {summary && <p className="truncate text-xs text-muted-foreground">{summary}</p>}
-                      {missingRequiredModel && (
-                        <p className="mt-0.5 text-xs text-warning">{t("providers.importNeedModel")}</p>
-                      )}
-                    </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={missingRequiredModel || importingId !== null}
-                      onClick={async () => {
-                        setImportingId(provider.id)
-                        try {
-                          await onImport(provider, switchAfter)
-                        } catch (err) {
-                          toast.error(providerError(err, t))
-                        } finally {
-                          setImportingId(null)
-                        }
-                      }}
-                    >
-                      {busy && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
-                      {t("providers.importSubmit")}
-                    </Button>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-
-          {compatible.length > 0 && (
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm text-foreground">
-              <Checkbox
-                checked={switchAfter}
-                disabled={importingId !== null}
-                onCheckedChange={(v) => setSwitchAfter(Boolean(v))}
-              />
-              <span>{t("providers.importSwitchNow")}</span>
-            </label>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button type="button" variant="ghost" disabled={importingId !== null} onClick={onClose}>
-            {t("common.cancel")}
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

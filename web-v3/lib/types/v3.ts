@@ -481,6 +481,66 @@ export type ProviderApiFormat =
   | "openai-responses"
   | "google-generative-ai"
 
+export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high"
+
+export type ProfileModelMode = "manual" | "auto"
+
+export interface ProviderModelSpec {
+  id: string
+  name?: string
+  reasoning?: ReasoningEffort | null
+}
+
+export interface ProfileEndpointConfig {
+  format: ProviderApiFormat
+  base_url: string
+  api_key?: string | null
+  has_key?: boolean
+}
+
+export interface ProfileModelEntry {
+  id: string
+  name?: string
+  formats?: ProviderApiFormat[]
+  reasoning?: ReasoningEffort | null
+  enabled: boolean
+  source?: "auto" | "manual"
+}
+
+export interface AppliedBindingSummary {
+  name: string
+  base_url: string
+  key_fingerprint: string
+  format: ProviderApiFormat
+  models: string[]
+  model_names?: Record<string, string>
+  model_reasoning?: Record<string, ReasoningEffort>
+}
+
+export interface ProviderBindingInfo {
+  agent_id: string
+  local_provider_id: string
+  source_provider_id: string
+  source_format: ProviderApiFormat
+  applied_hash: string
+  applied_summary: AppliedBindingSummary
+  applied_at: string
+  is_current: boolean
+}
+
+export interface ProviderBindingAgentState {
+  agent_id: string
+  installed: boolean
+  current_provider_id: string | null
+  proxy_active: boolean
+  capabilities: ProviderCapabilities
+}
+
+export interface DeviceProviderBindings {
+  bindings: ProviderBindingInfo[]
+  agents: ProviderBindingAgentState[]
+}
+
 export interface ProviderCapabilities {
   supported_formats: ProviderApiFormat[]
   default_format: ProviderApiFormat
@@ -510,17 +570,25 @@ export interface ModelProvider {
   api_format?: ProviderApiFormat
   model?: string
   models?: string[]
+  model_specs?: ProviderModelSpec[]
   has_key: boolean
   official: boolean
   /** Active on this device: the agent's own native configuration (or launch env) uses it. */
   current: boolean
   website?: string
+  source_provider_id?: string | null
+  source_format?: ProviderApiFormat | null
+  applied_hash?: string | null
+  applied_summary?: AppliedBindingSummary | null
+  applied_at?: string | null
 }
 
 export interface ProviderList {
   app: string
   /** Provider database exists on the device. */
   available: boolean
+  /** True when CC Switch local proxy takeover is actively managing this agent. */
+  proxy_active?: boolean
   providers: ModelProvider[]
   /** The provider the agent answers through on the device; absent: its own configuration. */
   selected?: string
@@ -542,6 +610,13 @@ export interface ProviderInput {
   model?: string
   /** Optional full list of models for multi-model agents. */
   models?: string[]
+  /** Optional per-model display name and reasoning specs for capable native writers. */
+  model_specs?: ProviderModelSpec[]
+  /** Optional Model Gateway binding metadata. */
+  source_provider_id?: string
+  source_format?: ProviderApiFormat
+  applied_hash?: string
+  applied_summary?: AppliedBindingSummary
 }
 
 export interface SubscriptionUsage {
@@ -1165,6 +1240,8 @@ export interface UserProviderRecordView {
   updated_at: number
   hash: string
   device: string
+  schema_version?: number
+  model_mode?: ProfileModelMode
   name?: string | null
   base_url?: string | null
   api_format?: ProviderApiFormat | null
@@ -1172,10 +1249,26 @@ export interface UserProviderRecordView {
   has_key?: boolean
   model?: string | null
   models?: string[] | null
+  endpoints?: ProfileEndpointConfig[] | null
+  model_entries?: ProfileModelEntry[] | null
+  models_fetched_at?: number | null
   key_version?: number | null
   dek_epoch?: number | null
   nonce?: string | null
   ciphertext?: string | null
+}
+
+export interface TokensModelOverrideEntry {
+  enabled?: boolean
+  name?: string | null
+  reasoning?: ReasoningEffort | null
+}
+
+export interface TokensModelOverrides {
+  models: Record<string, TokensModelOverrideEntry>
+  disabled_formats: ProviderApiFormat[]
+  manual_models: ProfileModelEntry[]
+  updated_at?: number
 }
 
 export interface ListUserProvidersResponse {
@@ -1221,4 +1314,5 @@ export interface AssistantTokensView {
   tokens_url: string
   client_id: string
   available_sites?: string[]
+  model_overrides?: TokensModelOverrides | null
 }

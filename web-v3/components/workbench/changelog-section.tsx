@@ -37,30 +37,35 @@ export function resolveLocalizedChangelogTitle(entry: CompiledChangelogEntry, lo
 export function ChangelogSection({
   currentVersion = COMPILED_APP_VERSION,
   entries = COMPILED_CHANGELOG,
+  embedded = false,
 }: {
   currentVersion?: string
   entries?: readonly CompiledChangelogEntry[]
+  /** When embedded inside Settings › About, omit the redundant top version card. */
+  embedded?: boolean
 }) {
   const { locale, t } = useI18n()
 
   return (
-    <div className="space-y-6">
-      <Group description={t("settings.changelog.desc")}>
-        <Card>
-          <Row label={t("settings.changelog.currentVersion")}>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-sm font-medium text-foreground tabular-nums">
-                v{currentVersion}
-              </span>
-              {entries.length > 0 && (
-                <Badge variant="secondary" className="tabular-nums">
-                  {t("settings.changelog.versionCount", { count: entries.length })}
-                </Badge>
-              )}
-            </div>
-          </Row>
-        </Card>
-      </Group>
+    <div className="space-y-4">
+      {!embedded && (
+        <Group description={t("settings.changelog.desc")}>
+          <Card>
+            <Row label={t("settings.changelog.currentVersion")}>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-sm font-medium text-foreground tabular-nums">
+                  v{currentVersion}
+                </span>
+                {entries.length > 0 && (
+                  <Badge variant="secondary" className="tabular-nums">
+                    {t("settings.changelog.versionCount", { count: entries.length })}
+                  </Badge>
+                )}
+              </div>
+            </Row>
+          </Card>
+        </Group>
+      )}
 
       {entries.length === 0 ? (
         <div
