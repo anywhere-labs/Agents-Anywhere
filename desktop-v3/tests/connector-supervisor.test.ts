@@ -531,7 +531,7 @@ test("ConnectorSupervisor incompatible version conflict -> user-confirmed resolv
   const state2 = await supervisor.resolveConflict("replace");
   assert.equal(state2.ownership, "managed");
   assert.equal(state2.conflict, null);
-  assert.equal(state2.status?.connector_version, "3.0.0-beta.3");
+  assert.equal(state2.status?.connector_version, "3.0.0-beta.4");
   assert.notEqual(state2.status?.pid, ext.ready.pid);
 });
 
