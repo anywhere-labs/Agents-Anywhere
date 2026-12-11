@@ -172,6 +172,7 @@ struct ConversationChromeOverlay: View {
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showsDeviceFilePicker = false
+    @State private var showsPermissionSheet = false
     @State private var previewAttachment: DraftAttachment?
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
@@ -239,6 +240,13 @@ struct ConversationChromeOverlay: View {
                     Task { await conversation.compactContext() }
                 }
             )
+        }
+        .sheet(isPresented: $showsPermissionSheet) {
+            if let mode = ComposerSelectionPartition.partition(conversation.session?.selections ?? []).mode {
+                PermissionModeSheet(selection: mode, agentLabel: agentLabel) { value in
+                    Task { await conversation.updateSelection(id: mode.id, value: value) }
+                }
+            }
         }
         .sheet(isPresented: $showsDeviceFilePicker) {
             DeviceFilePickerSheet(
@@ -472,8 +480,9 @@ struct ConversationChromeOverlay: View {
                     editor.finishEditing()
                     presentation.showsModelSheet = true
                 },
-                onSelectOption: { id, val in
-                    Task { await conversation.updateSelection(id: id, value: val) }
+                onOpenPermissionSheet: {
+                    editor.finishEditing()
+                    showsPermissionSheet = true
                 },
                 onExecuteSlashCommand: { cmd in
                     Task { _ = await conversation.executeActionCommand(cmd) }

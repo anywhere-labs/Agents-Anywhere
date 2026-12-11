@@ -149,6 +149,7 @@ final class NewSessionController {
 
     var showsDirectoryBrowser = false
     var showsModelSheet = false
+    var showsPermissionSheet = false
 
     private var lastStart = NewSessionLastStartStore.load()
     private var draftSaveTask: Task<Void, Never>?
@@ -528,6 +529,11 @@ struct NewSessionView: View {
                         activeSelectorSheet = sheetKind
                     }
                 }
+                if debugRoute == "new", env["AA_DEBUG_OPEN_PERMISSION_SHEET"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        controller.showsPermissionSheet = true
+                    }
+                }
                 #endif
             }
             .task(id: controller.appModel.devices.map(\.id)) {
@@ -541,6 +547,16 @@ struct NewSessionView: View {
             }
             .sheet(isPresented: $controller.showsModelSheet) {
                 modelSheet
+            }
+            .sheet(isPresented: $controller.showsPermissionSheet) {
+                if let mode = ComposerSelectionPartition.partition(controller.resolvedSelections).mode {
+                    PermissionModeSheet(
+                        selection: mode,
+                        agentLabel: controller.selectedAgentDisplayName ?? "Agent"
+                    ) { value in
+                        controller.setDraftSelection(id: mode.id, value: value)
+                    }
+                }
             }
             .sheet(isPresented: $showsDeviceFilePicker) {
                 if !controller.selectedDeviceID.isEmpty {
@@ -724,8 +740,9 @@ struct NewSessionView: View {
                 controller.editor.finishEditing()
                 controller.showsModelSheet = true
             },
-            onSelectOption: { id, val in
-                controller.setDraftSelection(id: id, value: val)
+            onOpenPermissionSheet: {
+                controller.editor.finishEditing()
+                controller.showsPermissionSheet = true
             },
             onExecuteSlashCommand: { cmd in
                 controller.draft.text = "/\(cmd.name) "

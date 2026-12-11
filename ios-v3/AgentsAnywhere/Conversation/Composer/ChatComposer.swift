@@ -45,7 +45,7 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onPickDeviceFile: () -> Void
     let onOpenModelSheet: () -> Void
-    let onSelectOption: (_ id: String, _ value: JSONValue) -> Void
+    let onOpenPermissionSheet: () -> Void
     let onExecuteSlashCommand: (_ command: AAPCommand) -> Void
     let onPreviewAttachment: (_ attachment: DraftAttachment) -> Void
     var onCompactContext: (() -> Void)? = nil
@@ -63,18 +63,23 @@ struct ChatComposer: View {
         canSend && (canQueue || canSteer)
     }
 
+    // 1:1 with Web v3 `composer.tsx` lines 478-480:
+    // - `showStopButton`: always shown while streaming.
+    // - `showSendButton`: shown when idle, OR while streaming once there is input/uploading/sending and queue/steer is supported.
+    private var showStopButton: Bool {
+        isStreaming
+    }
+
+    private var showSendButton: Bool {
+        !isStreaming || ((draft.canAttemptSend || isSending || isUploading) && canSendWhileStreaming)
+    }
+
     private var showsDualStreamingActions: Bool {
-        isStreaming && draft.canAttemptSend && canSendWhileStreaming && !isSending && !isUploading
+        showStopButton && showSendButton
     }
 
-    private var showsSingleStopAction: Bool {
-        isStreaming && !showsDualStreamingActions && !isSending && !isUploading
-    }
-
-    private var primarySendEnabled: Bool {
-        guard !isSending && !isUploading else { return false }
-        if showsSingleStopAction { return true }
-        return canSend && draft.canAttemptSend
+    private var canExecuteSend: Bool {
+        canSend && draft.canAttemptSend && !isSending && !isUploading
     }
 
     private var activeSlashCommands: [AAPCommand] {
@@ -269,81 +274,58 @@ struct ChatComposer: View {
         .accessibilityIdentifier("chat.composer.plus")
     }
 
-    // MARK: - Expanded Bottom-Row Middle Controls (Generous Model Pill + Always-Folded Permission Icon + ContextRing)
+    // MARK: - Expanded Bottom-Row Middle Controls (Concentric [ (Permission) Model ⌄ ] + ContextRing)
 
     private var expandedMiddleControls: some View {
-        GeometryReader { proxy in
-            let available = Double(proxy.size.width)
-            let hasContextRing = contextFraction != nil && !showsDualStreamingActions
-            let contextSlotWidth: Double = hasContextRing ? 34 : 0
-            let hasModel = partition.hasModelSheetContent
-            let hasMode = partition.mode != nil
+        let hasContextRing = contextFraction != nil && !showsDualStreamingActions
+        let hasModel = partition.hasModelSheetContent
+        let mode = partition.mode
 
-            // Permission is always folded to an icon so the Model selector keeps generous
-            // near-body typography (`.callout`) and truncates cleanly instead of collapsing early.
-            let minReadableModelWidth: Double = 96
-            let layout = ComposerChipLayoutSolver.resolve(
-                availableWidth: max(0, available - contextSlotWidth - 8),
-                hasModel: hasModel,
-                modelFullWidth: minReadableModelWidth,
-                hasMode: hasMode,
-                modeFullWidth: 34,
-                iconWidth: 34,
-                alwaysCompactMode: true
-            )
-
-            HStack(spacing: 6) {
-                if hasModel {
-                    modelTriggerChip(compact: layout.compactModel)
-                        .layoutPriority(1)
-                } else if isLoadingSelections && selections.isEmpty {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(agentLabel)
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                            .lineLimit(1)
-                    }
-                    .padding(.leading, 4)
-                } else {
+        return HStack(spacing: 6) {
+            if hasModel || mode != nil {
+                combinedPermissionModelControl(mode: mode, hasModel: hasModel)
+                    .layoutPriority(1)
+            } else if isLoadingSelections && selections.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
                     Text(agentLabel)
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
                         .lineLimit(1)
-                        .padding(.leading, 4)
                 }
-
-                Spacer(minLength: 4)
-
-                if let mode = partition.mode {
-                    permissionModeMenu(mode)
-                }
-
-                if hasContextRing, let fraction = contextFraction {
-                    contextRingMenu(fraction: fraction)
-                }
+                .padding(.leading, 4)
+            } else {
+                Text(agentLabel)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .lineLimit(1)
+                    .padding(.leading, 4)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            if hasContextRing, let fraction = contextFraction {
+                contextRingMenu(fraction: fraction)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    private func modelTriggerChip(compact: Bool) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onOpenModelSheet()
-        } label: {
-            Group {
-                if compact {
-                    AppSymbol("sliders.horizontal", size: 17)
-                        .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.9))
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.secondaryFill(colorScheme), in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
-                        )
-                } else if let parts = partition.composerModelParts(agentLabel: agentLabel) {
+    /// Unified concentric control combining the left Permission circle (`28pt`, `r = 14pt`, inset `3pt`)
+    /// inside the `34pt` (`r = 17pt`) Model capsule (`14 + 3 = 17pt` exact concentricity).
+    /// Tapping the left circle opens `PermissionModeSheet`; tapping the right side opens `ModelAndThinkingSheet`.
+    @ViewBuilder
+    private func combinedPermissionModelControl(mode: AAPSelection?, hasModel: Bool) -> some View {
+        if let mode, hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
+            HStack(spacing: 0) {
+                permissionInsetCircleButton(mode)
+                    .padding(.leading, 3)
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onOpenModelSheet()
+                } label: {
                     HStack(spacing: 5) {
                         Text(parts.model)
                             .font(.callout.weight(.medium))
@@ -357,72 +339,142 @@ struct ChatComposer: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        AppSymbol("chevron.down", size: 13)
+                        AppSymbol("chevron.down", size: 12)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
                     }
-                    .padding(.leading, 13)
-                    .padding(.trailing, 10)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 11)
                     .frame(height: 34)
-                    .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
-                    )
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(isSending)
+                .accessibilityLabel(modelAccessibilityLabel)
+                .accessibilityIdentifier("chat.composer.model")
             }
-            .contentShape(Capsule())
+            .frame(height: 34)
+            .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(AppTheme.border(colorScheme).opacity(0.75), lineWidth: 0.5)
+            )
+        } else if hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onOpenModelSheet()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(parts.model)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let thought = parts.thought {
+                        Text(thought)
+                            .font(.callout)
+                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    AppSymbol("chevron.down", size: 12)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                }
+                .padding(.leading, 13)
+                .padding(.trailing, 10)
+                .frame(height: 34)
+                .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AppTheme.border(colorScheme).opacity(0.75), lineWidth: 0.5)
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSending)
+            .accessibilityLabel(modelAccessibilityLabel)
+            .accessibilityIdentifier("chat.composer.model")
+        } else if let mode {
+            permissionStandaloneButton(mode)
+        }
+    }
+
+    private func permissionInsetCircleButton(_ mode: AAPSelection) -> some View {
+        let current = ComposerSelectionPartition.currentStringValue(for: mode)
+        let level = ComposerModeLevel.resolve(value: current)
+        let label = ComposerSelectionPartition.displayLabel(for: mode)
+        let options = mode.options ?? []
+
+        let circleFill: Color = {
+            if level.isElevatedWarning {
+                return Color.orange.opacity(colorScheme == .dark ? 0.24 : 0.16)
+            }
+            return colorScheme == .dark
+                ? Color.white.opacity(0.11)
+                : AppTheme.appBackground(colorScheme)
+        }()
+        let circleStroke: Color = level.isElevatedWarning
+            ? Color.orange.opacity(0.45)
+            : AppTheme.border(colorScheme).opacity(0.75)
+        let iconTint: Color = level.isElevatedWarning
+            ? Color.orange
+            : AppTheme.primaryText(colorScheme).opacity(0.85)
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenPermissionSheet()
+        } label: {
+            AppSymbol(level.symbolName, size: 15)
+                .foregroundStyle(iconTint)
+                .frame(width: 28, height: 28)
+                .background(circleFill, in: Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(circleStroke, lineWidth: 0.5)
+                )
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(isSending)
-        .accessibilityLabel(modelAccessibilityLabel)
-        .accessibilityIdentifier("chat.composer.model")
+        .disabled(mode.disabled == true || options.isEmpty || isSending)
+        .accessibilityLabel("\(agentLabel) 可以做什么：\(label)")
+        .accessibilityIdentifier("chat.composer.permission")
+    }
+
+    private func permissionStandaloneButton(_ mode: AAPSelection) -> some View {
+        let current = ComposerSelectionPartition.currentStringValue(for: mode)
+        let level = ComposerModeLevel.resolve(value: current)
+        let label = ComposerSelectionPartition.displayLabel(for: mode)
+        let options = mode.options ?? []
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenPermissionSheet()
+        } label: {
+            AppSymbol(level.symbolName, size: 16)
+                .foregroundStyle(level.isElevatedWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.85))
+                .frame(width: 34, height: 34)
+                .background(
+                    level.isElevatedWarning ? Color.orange.opacity(0.16) : AppTheme.secondaryFill(colorScheme),
+                    in: Circle()
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            level.isElevatedWarning ? Color.orange.opacity(0.45) : AppTheme.border(colorScheme).opacity(0.75),
+                            lineWidth: 0.5
+                        )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(mode.disabled == true || options.isEmpty || isSending)
+        .accessibilityLabel("\(agentLabel) 可以做什么：\(label)")
+        .accessibilityIdentifier("chat.composer.permission")
     }
 
     private var modelAccessibilityLabel: String {
         guard let parts = partition.composerModelParts(agentLabel: agentLabel) else { return "模型" }
         if let t = parts.thought { return "模型：\(parts.model)，\(t)" }
         return "模型：\(parts.model)"
-    }
-
-    private func permissionModeMenu(_ mode: AAPSelection) -> some View {
-        let current = ComposerSelectionPartition.currentStringValue(for: mode)
-        let level = ComposerModeLevel.resolve(value: current)
-        let label = ComposerSelectionPartition.displayLabel(for: mode)
-        let tintColor: Color = level.isElevatedWarning
-            ? Color.orange
-            : AppTheme.secondaryText(colorScheme)
-        let options = mode.options ?? []
-
-        return Menu {
-            Section("\(agentLabel) 可以做什么") {
-                ForEach(options, id: \.value) { opt in
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onSelectOption(mode.id, .string(opt.value))
-                    } label: {
-                        HStack {
-                            Text(opt.label)
-                            if opt.value == current {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            AppSymbol(level.symbolName, size: 17)
-                .foregroundStyle(tintColor)
-                .frame(width: 34, height: 34)
-                .background(
-                    level.isElevatedWarning ? Color.orange.opacity(0.14) : Color.clear,
-                    in: Circle()
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(mode.disabled == true || options.isEmpty || isSending)
-        .accessibilityLabel("\(mode.label)：\(label)")
-        .accessibilityIdentifier("chat.composer.permission")
     }
 
     private func contextRingMenu(fraction: Double) -> some View {
@@ -451,97 +503,90 @@ struct ChatComposer: View {
         .accessibilityLabel("上下文已用 \(pct)%")
     }
 
-    // MARK: - Codex Pure-Circle Trailing Action Cluster
+    // MARK: - Web-v3 1:1 Pure-Circle Trailing Action Cluster (`[■]`, `[↑]`, or `[■][↑]`)
 
     private var trailingActionCluster: some View {
         HStack(spacing: 6) {
-            if showsDualStreamingActions {
+            if showStopButton {
+                let isSecondary = showSendButton
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     onStop()
                 } label: {
-                    AppSymbol("stop.fill", size: 12)
-                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(
+                            isSecondary
+                                ? AppTheme.primaryText(colorScheme)
+                                : AppTheme.primaryControlForeground(colorScheme)
+                        )
+                        .frame(width: 11.5, height: 11.5)
                         .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
-                        .background(AppTheme.secondaryFill(colorScheme), in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(AppTheme.borderStrong(colorScheme), lineWidth: 0.75)
+                        .background(
+                            isSecondary
+                                ? AppTheme.secondaryFill(colorScheme)
+                                : AppTheme.primaryControlBackground(colorScheme),
+                            in: Circle()
                         )
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("停止生成")
+                .accessibilityLabel("停止")
                 .accessibilityIdentifier("chat.composer.stop")
-                .transition(.scale(scale: 0.75).combined(with: .opacity))
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
 
-            Button {
-                if showsSingleStopAction {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    onStop()
-                } else {
+            if showSendButton {
+                Button {
                     onSend("auto")
-                }
-            } label: {
-                Group {
-                    if isSending || isUploading {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(AppTheme.primaryControlForeground(colorScheme))
-                    } else {
-                        AppSymbol(
-                            showsSingleStopAction ? "stop.fill" : "arrow.up",
-                            size: showsSingleStopAction ? 13 : 17
-                        )
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(
-                            primarySendEnabled
-                                ? AppTheme.primaryControlForeground(colorScheme)
-                                : AppTheme.secondaryText(colorScheme).opacity(0.65)
-                        )
-                    }
-                }
-                .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
-                .background(
-                    primarySendEnabled
-                        ? AppTheme.primaryControlBackground(colorScheme)
-                        : AppTheme.secondaryFill(colorScheme),
-                    in: Circle()
-                )
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!primarySendEnabled)
-            .contextMenu {
-                if showsDualStreamingActions {
-                    if canQueue {
-                        Button {
-                            onSend("queue")
-                        } label: {
-                            MenuSymbolLabel("排队发送", appSymbol: "clock")
+                } label: {
+                    Group {
+                        if isSending || isUploading {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AppTheme.primaryControlForeground(colorScheme))
+                        } else {
+                            AppSymbol("arrow.up", size: 18)
+                                .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
                         }
                     }
-                    if canSteer {
-                        Button {
-                            onSend("steer")
-                        } label: {
-                            MenuSymbolLabel("立即引导发送", appSymbol: "bolt")
+                    .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
+                    .background(AppTheme.primaryControlBackground(colorScheme), in: Circle())
+                    .compositingGroup()
+                    .opacity((canExecuteSend || isSending || isUploading) ? 1 : 0.38)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canExecuteSend)
+                .contextMenu {
+                    if showsDualStreamingActions {
+                        if canQueue {
+                            Button {
+                                onSend("queue")
+                            } label: {
+                                MenuSymbolLabel("排队", appSymbol: "clock")
+                            }
+                        }
+                        if canSteer {
+                            Button {
+                                onSend("steer")
+                            } label: {
+                                MenuSymbolLabel("立即引导", appSymbol: "bolt")
+                            }
                         }
                     }
                 }
+                .accessibilityLabel(primaryActionAccessibilityLabel)
+                .accessibilityIdentifier("chat.composer.send")
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
-            .accessibilityLabel(primaryActionAccessibilityLabel)
-            .accessibilityIdentifier("chat.composer.send")
         }
     }
 
     private var primaryActionAccessibilityLabel: String {
-        if showsSingleStopAction { return "停止生成" }
         if isStreaming {
-            return (sendWhileRunning == .steer && canSteer) ? "立即引导发送" : "排队发送"
+            return (sendWhileRunning == .steer && canSteer) ? "立即引导" : "排队"
         }
-        return "发送消息"
+        return "发送"
     }
 
     // MARK: - Attachment Draft Strip (Tappable Preview + 10 MiB Badge)
