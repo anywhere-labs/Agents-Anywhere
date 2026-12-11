@@ -78,6 +78,7 @@ private enum SettingsSubpageRoute: String, Hashable {
     case language
     case chatDetail
     case sendWhileRunning
+    case newSessionComposer
     case notifications
     case providers
     case account
@@ -163,6 +164,14 @@ struct AccountSettingsSheet: View {
                             title: "运行中发送方式",
                             symbol: "bolt",
                             value: model.sendWhileRunning.title
+                        )
+                    }
+
+                    NavigationLink(value: SettingsSubpageRoute.newSessionComposer) {
+                        SettingsRow(
+                            title: "新对话输入框位置",
+                            symbol: "bubble.left",
+                            value: model.newSessionComposerPlacement.title
                         )
                     }
 
@@ -304,6 +313,8 @@ struct AccountSettingsSheet: View {
                     ChatStepDetailSettingsPage(model: model)
                 case .sendWhileRunning:
                     SendWhileRunningSettingsPage(model: model)
+                case .newSessionComposer:
+                    NewSessionComposerSettingsPage(model: model)
                 case .notifications:
                     NotificationsSettingsPage(
                         model: model,
@@ -469,6 +480,29 @@ private struct SendWhileRunningSettingsPage: View {
             }
         }
         .settingsPage("运行中发送方式")
+    }
+}
+
+private struct NewSessionComposerSettingsPage: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(NewSessionComposerPlacement.allCases) { placement in
+                    InlineSelectionButton(
+                        title: placement.title,
+                        detail: placement.detail,
+                        isSelected: model.newSessionComposerPlacement == placement
+                    ) {
+                        model.newSessionComposerPlacement = placement
+                    }
+                }
+            } footer: {
+                Text("居中模式与网页版一致，选型胶囊与输入卡片视线集中；底部模式更适合单手握持输入，发起对话后输入框保持在屏幕底部。")
+            }
+        }
+        .settingsPage("新对话输入框位置")
     }
 }
 

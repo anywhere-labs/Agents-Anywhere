@@ -20,6 +20,8 @@ struct InlineSelectionButton: View {
                 isWorking: isWorking
             )
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
     }
 }
 

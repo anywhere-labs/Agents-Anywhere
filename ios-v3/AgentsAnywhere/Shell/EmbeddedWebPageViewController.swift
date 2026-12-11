@@ -517,27 +517,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.subtitle = nil
             headerModel.status = nil
             navigationItem.titleView = nil
-
-            let browseItem = UIBarButtonItem(
-                image: AppSymbolImage.named("folder", pointSize: 19),
-                primaryAction: UIAction(title: "浏览文件") { [weak self] _ in
-                    self?.newSessionController.showsDirectoryBrowser = true
-                }
-            )
-            browseItem.isEnabled = newSessionController.selectedDevice.map { model.isDeviceAccessible($0) } ?? false
-            browseItem.accessibilityLabel = "浏览工作目录"
-
-            let targetMenu = UIBarButtonItem(
-                image: AppSymbolImage.named("ellipsis", pointSize: 20),
-                menu: UIMenu(children: [
-                    UIDeferredMenuElement.uncached { [weak self] completion in
-                        completion(self?.newSessionMenuItems() ?? [])
-                    }
-                ])
-            )
-            targetMenu.accessibilityLabel = "新对话选项"
             navigationItem.rightBarButtonItems = nil
-            floatingNavItem.rightBarButtonItems = [targetMenu, browseItem]
+            floatingNavItem.rightBarButtonItems = nil
 
         case .conversation(let deviceID, let sessionID):
             floatingNavItem.rightBarButtonItems = nil
@@ -806,31 +787,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             item.accessibilityLabel = action.label
             return item
         }
-    }
-
-    private func newSessionMenuItems() -> [UIMenuElement] {
-        var items: [UIMenuElement] = [
-            UIAction(title: "选择设备和 Agent", image: AppSymbolImage.named("sparkles", pointSize: 18)) { [weak self] _ in
-                self?.newSessionController.showsTargetSheet = true
-            },
-            UIAction(title: "选择工作目录", image: AppSymbolImage.named("folder", pointSize: 18)) { [weak self] _ in
-                self?.newSessionController.showsWorkspaceSheet = true
-            },
-        ]
-        if let device = newSessionController.selectedDevice {
-            items.append(UIMenu(options: .displayInline, children: [
-                UIAction(title: "打开设备管理页", image: AppSymbolImage.named("desktopcomputer", pointSize: 18)) { [weak self] _ in
-                    guard let self else { return }
-                    self.model.destination = .device(deviceID: device.id)
-                    self.configure(for: self.model.destination)
-                },
-                UIAction(title: "复制设备 ID", image: AppSymbolImage.named("doc.on.doc", pointSize: 18)) { [weak self] _ in
-                    UIPasteboard.general.string = device.id
-                    self?.overlays.presentToast(message: "已复制设备 ID", tone: "success")
-                },
-            ]))
-        }
-        return items
     }
 
     private func conversationMenuItems(deviceID: String, sessionID: String) -> [UIMenuElement] {

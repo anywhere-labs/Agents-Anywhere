@@ -71,6 +71,28 @@ enum SendWhileRunningMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum NewSessionComposerPlacement: String, CaseIterable, Identifiable {
+    case centered
+    case bottom
+
+    var id: String { rawValue }
+    static let storageKey = "aa.v3.newSessionComposerPlacement"
+
+    var title: String {
+        switch self {
+        case .centered: "跟随内容居中"
+        case .bottom: "固定在底部"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .centered: "与网页版一致，输入框紧随胶囊选择器居中展开"
+        case .bottom: "胶囊选择器居中，输入框停靠在屏幕底部拇指区"
+        }
+    }
+}
+
 enum MainDestination: Hashable {
     case newSession(deviceID: String? = nil, agentID: String? = nil, cwd: String? = nil)
     case conversation(deviceID: String, sessionID: String)
@@ -151,6 +173,14 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(sendWhileRunning.rawValue, forKey: SendWhileRunningMode.storageKey)
             broadcastChromePrefs()
+        }
+    }
+
+    var newSessionComposerPlacement: NewSessionComposerPlacement = NewSessionComposerPlacement(
+        rawValue: UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey) ?? "centered"
+    ) ?? .centered {
+        didSet {
+            UserDefaults.standard.set(newSessionComposerPlacement.rawValue, forKey: NewSessionComposerPlacement.storageKey)
         }
     }
 
@@ -661,6 +691,12 @@ final class AppModel {
         } catch {
             // Keep existing project list on transient offline state.
         }
+    }
+
+    func refreshDevicesOnce() async {
+        devicesError = nil
+        startWatchingDevices()
+        refreshSessionLists()
     }
 
     // MARK: - Live Streams & Offline Hydration

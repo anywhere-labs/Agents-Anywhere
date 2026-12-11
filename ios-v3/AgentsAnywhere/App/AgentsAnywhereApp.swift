@@ -40,6 +40,7 @@ struct AgentsAnywhereApp: App {
 private struct RootContainerView: View {
     @Bindable var model: AppModel
     let appDelegate: AppDelegate
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
@@ -49,19 +50,24 @@ private struct RootContainerView: View {
                         AccountSettingsSheet(model: model, onRequestPushPermission: {
                             appDelegate.requestPushPermissionsAndRegister()
                         })
+                        .tint(.primary)
                     }
                     .sheet(isPresented: $model.showingAddDevice) {
                         AddDeviceGuideSheet(model: model)
+                            .tint(.primary)
                     }
                     .sheet(item: $model.pairingDeviceTarget) { device in
                         SASPairingView(model: model, device: device)
+                            .tint(.primary)
                     }
                     .sheet(item: $model.deviceSettingsTarget) { req in
                         DeviceSettingsSheet(model: model, request: req)
+                            .tint(.primary)
                     }
             } else {
                 SignInView(model: model)
             }
         }
+        .tint(AppTheme.primaryText(colorScheme))
     }
 }

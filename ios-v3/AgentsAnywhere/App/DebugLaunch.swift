@@ -35,6 +35,10 @@ enum DebugLaunch {
            let parsed = AppAppearance(rawValue: rawAppearance) {
             model.appearance = parsed
         }
+        if let rawPlacement = env["AA_DEBUG_NEW_COMPOSER"],
+           let parsedPlacement = NewSessionComposerPlacement(rawValue: rawPlacement) {
+            model.newSessionComposerPlacement = parsedPlacement
+        }
         if env["AA_DEBUG_SIGN_OUT"] == "1" {
             await model.signOut()
             return true
