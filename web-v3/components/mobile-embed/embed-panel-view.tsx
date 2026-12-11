@@ -39,9 +39,13 @@ const newPanelTabId = () => `tab:${randomUuid()}`
 
 function extractLayout(rawSession: unknown): SessionLayout | null {
   if (!rawSession || typeof rawSession !== "object") return null
-  const rec = rawSession as { extensions?: Record<string, unknown>; layout?: unknown }
-  const ext = rec.extensions?.["aa/layout"]
-  const candidate = ext ?? rec.layout
+  const rec = rawSession as {
+    ext?: Record<string, unknown>
+    extensions?: Record<string, unknown>
+    layout?: unknown
+  }
+  const extVal = rec.ext?.["aa/layout"] ?? rec.extensions?.["aa/layout"]
+  const candidate = extVal ?? rec.layout
   if (!candidate || typeof candidate !== "object") return null
   const layout = candidate as SessionLayout
   if (!Array.isArray(layout.tabs)) return null
@@ -536,7 +540,13 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     void (async () => {
       try {
         const [sessionRes, slots] = await Promise.all([
-          bridge.rpcUnary<{ session?: { cwd?: string; extensions?: Record<string, unknown> } }>(
+          bridge.rpcUnary<{
+            session?: {
+              cwd?: string
+              ext?: Record<string, unknown>
+              extensions?: Record<string, unknown>
+            }
+          }>(
             tunnelDevice.id,
             "aap.v1.Sessions",
             "get_session",
@@ -571,10 +581,13 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       }
     })()
 
-    // Live watch stream for multi-device tab updates (`session_upsert` / `snapshot` carrying `aa/layout`).
+    // Live watch stream for multi-device tab updates (`session_upsert` / `snapshot` carrying `ext["aa/layout"]`).
     const stream = bridge.rpcServerStream<{
       type?: string
-      session?: { cwd?: string; extensions?: Record<string, unknown> }
+      session?: { cwd?: string; ext?: Record<string, unknown>; extensions?: Record<string, unknown> }
+      snapshot?: {
+        session?: { cwd?: string; ext?: Record<string, unknown>; extensions?: Record<string, unknown> }
+      }
     }>(
       tunnelDevice.id,
       "aap.v1.Sessions",
@@ -591,8 +604,9 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       try {
         for await (const ev of stream) {
           if (!alive || ac.signal.aborted) break
-          if (ev?.session?.cwd) setSessionCwd(ev.session.cwd)
-          const layout = extractLayout(ev?.session)
+          const liveSession = ev?.session ?? ev?.snapshot?.session
+          if (liveSession?.cwd) setSessionCwd(liveSession.cwd)
+          const layout = extractLayout(liveSession)
           if (layout) {
             applyAuthoritativeLayout(layout)
           }
