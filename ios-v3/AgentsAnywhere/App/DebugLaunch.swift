@@ -39,6 +39,10 @@ enum DebugLaunch {
            let parsedPlacement = NewSessionComposerPlacement(rawValue: rawPlacement) {
             model.newSessionComposerPlacement = parsedPlacement
         }
+        if let rawDetail = env["AA_DEBUG_CHAT_DETAIL"],
+           let parsedDetail = ChatStepDetail(rawValue: rawDetail) {
+            model.chatDetail = parsedDetail
+        }
         if env["AA_DEBUG_SIGN_OUT"] == "1" {
             await model.signOut()
             scheduleSampleNotificationIfRequested()

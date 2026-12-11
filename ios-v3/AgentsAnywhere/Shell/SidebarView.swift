@@ -133,7 +133,7 @@ struct SidebarView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
             if newWidth > 0 { paneWidth = newWidth }
         }
-        .overlay(alignment: .bottom) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
         }
         .onAppear {
@@ -471,7 +471,7 @@ struct SidebarView: View {
             .padding(.leading, safeAreaInsets.leading + Self.horizontalPadding)
             .padding(.trailing, safeAreaInsets.trailing + Self.horizontalPadding)
             .padding(.top, 6)
-            .padding(.bottom, safeAreaInsets.bottom + 88)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -702,7 +702,7 @@ struct SidebarView: View {
             .padding(.leading, safeAreaInsets.leading + Self.horizontalPadding)
             .padding(.trailing, safeAreaInsets.trailing + Self.horizontalPadding)
             .padding(.top, 6)
-            .padding(.bottom, safeAreaInsets.bottom + 88)
+            .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
@@ -1158,8 +1158,9 @@ struct SidebarView: View {
             .accessibilityLabel("账号与设置")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, safeAreaInsets.leading + 18)
-        .padding(.trailing, safeAreaInsets.trailing + 18)
+        .padding(.top, 10)
+        .padding(.leading, safeAreaInsets.leading + 16)
+        .padding(.trailing, safeAreaInsets.trailing + 16)
         .padding(.bottom, max(safeAreaInsets.bottom, 12))
     }
 

@@ -72,6 +72,7 @@ private struct InlineSelectionLabel: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
         }
         .padding(.vertical, 6)
         .contentShape(Rectangle())

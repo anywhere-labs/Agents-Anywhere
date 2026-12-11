@@ -130,7 +130,7 @@ struct DeviceSettingsSheet: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 10, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
                 }
             }
             .contentMargins(.top, 4, for: .scrollContent)

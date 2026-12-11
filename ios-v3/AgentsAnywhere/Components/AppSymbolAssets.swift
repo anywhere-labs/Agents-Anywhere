@@ -119,6 +119,7 @@ enum AppSymbolAssets {
         "sliders.horizontal": "aa-SlidersHorizontal",
         "sparkle": "aa-Sparkles",
         "sparkles": "aa-Sparkles",
+        "speaker.wave.2": "aa-Volume2",
         "square": "aa-Square",
         "square.and.arrow.up": "aa-Share2",
         "square.and.pencil": "aa-SquarePen",

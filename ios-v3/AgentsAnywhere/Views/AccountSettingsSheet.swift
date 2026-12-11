@@ -57,17 +57,18 @@ struct SettingsRow: View {
     let title: String
     let symbol: String
     var value: String? = nil
+    var iconTint: Color? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 12) {
             AppSymbol(symbol, size: 18)
-                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                .foregroundStyle(iconTint ?? AppTheme.mutedForeground(colorScheme))
                 .frame(width: 22, alignment: .center)
             Text(title)
                 .font(.body)
-                .foregroundStyle(.primary)
+                .foregroundStyle(iconTint ?? .primary)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if let value, !value.isEmpty {
@@ -566,6 +567,7 @@ private struct AppearanceSettingsPage: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
 
                 Toggle(isOn: Binding(
                     get: { isAutomatic },
@@ -898,50 +900,156 @@ private struct ChatStepDetailSettingsPage: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Mirrors `web-v3/components/conversation/steps.tsx` (`DetailMode`):
+    /// - `minimal` / `compact`: completed & running step groups start folded; `compact` shows how
+    ///   expanded step lines stay tight with tool details collapsed until tapped.
+    /// - `normal`: completed turn folds to a single summary line, while a running turn unfolds with live output.
+    /// - `verbose`: both completed and running turns unfold every reasoning block, diff, and tool output.
+    private var completedGroupOpen: Bool {
+        model.chatDetail == .verbose || model.chatDetail == .compact
+    }
+
+    private var completedToolDetailsOpen: Bool {
+        model.chatDetail == .verbose
+    }
+
+    private var runningGroupOpen: Bool {
+        model.chatDetail == .normal || model.chatDetail == .verbose
+    }
+
+    private var runningIdleDetailsOpen: Bool {
+        model.chatDetail == .verbose
+    }
+
     var body: some View {
         WebAlignedList {
-            Section("预览") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        AppSymbol("terminal", size: 14)
-                            .foregroundStyle(.secondary)
-                        Text(model.chatDetail == .minimal ? "已完成 3 项操作" : "运行 swift test 验证桥接转换")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Text("0.1s")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+            // Live Conversation Preview matching Web v3 `TraceLine` / `TraceCollapsible`
+            Section("对话效果预览") {
+                VStack(alignment: .leading, spacing: 14) {
+                    // User message bubble
+                    HStack {
+                        Spacer(minLength: 36)
+                        Text("检查终端桥接编码并跑一下核心测试")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 9)
+                            .background(
+                                AppTheme.secondaryFill(colorScheme),
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            )
                     }
 
-                    if model.chatDetail == .compact || model.chatDetail == .normal || model.chatDetail == .verbose {
-                        HStack(spacing: 6) {
-                            AppSymbol("doc.text", size: 12)
-                                .foregroundStyle(.secondary)
-                            Text("已修改 TerminalStreamBridge.swift (+37/-24)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    // Completed Turn Step Group (1 thought + 3 tools)
+                    VStack(alignment: .leading, spacing: 8) {
+                        traceHeaderLine(
+                            text: completedGroupOpen
+                                ? "收起"
+                                : "用时 8 秒 · 想了 1 次，查看了 1 个文件，修改了 1 个文件，运行了 1 条命令",
+                            expanded: completedGroupOpen
+                        )
+
+                        if completedGroupOpen {
+                            VStack(alignment: .leading, spacing: 7) {
+                                // 1. Reasoning
+                                traceStepRow(title: "思考过", expanded: completedToolDetailsOpen)
+                                if completedToolDetailsOpen {
+                                    Text("确认 Connector 以原始 UTF-8 发送终端帧，在原生桥接层统一做 Base64 双向转换最稳妥。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .padding(.bottom, 2)
+                                }
+
+                                // 2. Read file
+                                traceStepRow(
+                                    title: "查看了 ",
+                                    monoSubject: "TerminalBridge.swift#L1-68",
+                                    expanded: completedToolDetailsOpen
+                                )
+                                if completedToolDetailsOpen {
+                                    previewCodeBox(lines: [
+                                        ("func encodeFrame(_ raw: Data) -> String", .secondary),
+                                    ])
+                                }
+
+                                // 3. Edit file (+14 −6)
+                                traceStepRow(
+                                    title: "修改了 ",
+                                    monoSubject: "TerminalBridge.swift",
+                                    additions: 14,
+                                    deletions: 6,
+                                    expanded: completedToolDetailsOpen
+                                )
+                                if completedToolDetailsOpen {
+                                    previewCodeBox(lines: [
+                                        ("- return String(decoding: raw, as: UTF8.self)", .red),
+                                        ("+ return raw.base64EncodedString()", .green),
+                                    ])
+                                }
+
+                                // 4. Execute command
+                                traceStepRow(
+                                    title: "运行了 ",
+                                    monoSubject: "swift test",
+                                    expanded: completedToolDetailsOpen
+                                )
+                                if completedToolDetailsOpen {
+                                    previewCodeBox(lines: [
+                                        ("✔ Test run with 22 tests passed (0.09s)", .secondary),
+                                    ])
+                                }
+                            }
+                            .transition(.opacity)
                         }
-                    }
 
-                    if model.chatDetail == .normal || model.chatDetail == .verbose {
-                        Text("✔ Test run with 22 tests passed.")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.appBackground(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-
-                    if model.chatDetail == .verbose {
-                        Text("思考过程：检查 Connector raw UTF-8 帧与前端 base64 解码路径，确认在桥接层双向转换最稳妥…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        // Assistant reply text
+                        Text("已补齐终端帧双向编码，22 项核心测试全部通过。")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 2)
                     }
+
+                    Divider()
+                        .overlay(AppTheme.border(colorScheme))
+
+                    // Running Turn Step Group (shows `精简/紧凑` vs `标准` vs `详细` immediately)
+                    VStack(alignment: .leading, spacing: 7) {
+                        traceHeaderLine(
+                            text: "运行中 · 4 秒 · 2 个工具",
+                            expanded: runningGroupOpen,
+                            isRunning: true
+                        )
+
+                        if runningGroupOpen {
+                            VStack(alignment: .leading, spacing: 7) {
+                                traceStepRow(
+                                    title: "查看了 ",
+                                    monoSubject: "SidebarView.swift",
+                                    expanded: runningIdleDetailsOpen
+                                )
+                                if runningIdleDetailsOpen {
+                                    previewCodeBox(lines: [
+                                        (".scrollEdgeEffectStyle(.soft, for: [.top, .bottom])", .secondary),
+                                    ])
+                                }
+
+                                traceStepRow(
+                                    title: "正在运行 ",
+                                    monoSubject: "xcodebuild build",
+                                    expanded: true,
+                                    isRunning: true
+                                )
+                                previewCodeBox(lines: [
+                                    ("Compiling SidebarView.swift…", .secondary),
+                                ])
+                            }
+                            .transition(.opacity)
+                        }
+                    }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
                 .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: model.chatDetail)
             }
 
@@ -949,6 +1057,7 @@ private struct ChatStepDetailSettingsPage: View {
                 ForEach(ChatStepDetail.allCases) { level in
                     InlineSelectionButton(
                         title: level.title,
+                        detail: detailSubtitle(for: level),
                         isSelected: model.chatDetail == level
                     ) {
                         UISelectionFeedbackGenerator().selectionChanged()
@@ -958,65 +1067,118 @@ private struct ChatStepDetailSettingsPage: View {
                     }
                 }
             } footer: {
-                Text("控制对话中工具调用与思考步骤的默认展开层级，随时也可在单条消息上手动展开。")
+                Text("与网页版保持一致，控制步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。")
             }
         }
         .settingsPage("步骤展开程度")
+    }
+
+    private func detailSubtitle(for level: ChatStepDetail) -> String {
+        switch level {
+        case .minimal: return "所有步骤默认折叠，包括正在运行的轮次"
+        case .compact: return "步骤列表精简展示，工具输出与代码详情保持收起"
+        case .normal: return "已完成轮次折叠为摘要，仅展开正在运行的步骤"
+        case .verbose: return "全部轮次、思考过程、代码变更与命令输出默认展开"
+        }
+    }
+
+    @ViewBuilder
+    private func traceHeaderLine(text: String, expanded: Bool, isRunning: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            if isRunning {
+                ProgressView()
+                    .controlSize(.mini)
+                    .padding(.trailing, 2)
+            }
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            AppSymbol("chevron.right", size: 12)
+                .foregroundStyle(.secondary.opacity(0.75))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+        }
+    }
+
+    @ViewBuilder
+    private func traceStepRow(
+        title: String,
+        monoSubject: String? = nil,
+        additions: Int? = nil,
+        deletions: Int? = nil,
+        expanded: Bool,
+        isRunning: Bool = false
+    ) -> some View {
+        HStack(spacing: 4) {
+            Group {
+                if let monoSubject {
+                    Text(title)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    + Text(monoSubject)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(isRunning ? .primary : .secondary)
+                } else {
+                    Text(title)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+
+            if let additions, let deletions {
+                HStack(spacing: 4) {
+                    Text("+\(additions)")
+                        .foregroundStyle(.green)
+                    Text("−\(deletions)")
+                        .foregroundStyle(.red)
+                }
+                .font(.caption.monospacedDigit())
+            }
+
+            AppSymbol("chevron.right", size: 11)
+                .foregroundStyle(.secondary.opacity(0.65))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+        }
+    }
+
+    @ViewBuilder
+    private func previewCodeBox(lines: [(String, Color)]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line.0)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(line.1)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            AppTheme.appBackground(colorScheme),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(AppTheme.border(colorScheme), lineWidth: 0.75)
+        )
     }
 }
 
 private struct SendWhileRunningSettingsPage: View {
     @Bindable var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         WebAlignedList {
-            Section("发送行为示意") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.mini)
-                        Text("Agent 正在执行当前任务…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if model.sendWhileRunning == .queue {
-                        HStack(spacing: 8) {
-                            AppSymbol("clock", size: 13)
-                                .foregroundStyle(.secondary)
-                            Text("下一条消息排入队列，当前步骤结束后自动执行")
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else {
-                        HStack(spacing: 8) {
-                            AppSymbol("bolt", size: 13)
-                                .foregroundStyle(.orange)
-                            Text("新消息立即插入当前轮次，实时纠正执行方向")
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
-                }
-                .padding(.vertical, 6)
-                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: model.sendWhileRunning)
-            }
-
             Section {
                 ForEach(SendWhileRunningMode.allCases) { mode in
                     InlineSelectionButton(
                         title: mode.title,
+                        detail: mode == .queue
+                            ? "等当前轮次结束后自动发出"
+                            : "立即插入当前轮次，实时调整执行方向",
                         isSelected: model.sendWhileRunning == mode
                     ) {
                         UISelectionFeedbackGenerator().selectionChanged()
@@ -1066,6 +1228,7 @@ private struct NewSessionComposerSettingsPage: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
 
                 ForEach(NewSessionComposerPlacement.allCases) { placement in
                     InlineSelectionButton(
@@ -1197,44 +1360,45 @@ private struct NotificationsSettingsPage: View {
                         }
                     }
                 )) {
-                    Label("启用通知", appSymbol: "bell")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "启用通知", symbol: "bell")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
 
-                LabeledContent("系统通知权限", value: systemPermissionText)
+                SettingsRow(title: "系统通知权限", symbol: "checkmark.shield", value: systemPermissionText)
 
                 if authStatus == .denied {
-                    Button("前往系统设置开启通知权限") {
+                    Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             openURL(url)
                         }
+                    } label: {
+                        SettingsRow(title: "前往系统设置开启通知权限", symbol: "arrow.up.right.square")
                     }
                 } else if authStatus == .notDetermined {
-                    Button("请求系统通知权限") {
+                    Button {
                         onRequestPushPermission()
                         Task {
                             try? await Task.sleep(for: .milliseconds(600))
                             await refreshAuthorizationStatus()
                         }
+                    } label: {
+                        SettingsRow(title: "请求系统通知权限", symbol: "bell")
                     }
                 }
 
                 Toggle(isOn: $model.notifyOnlyWhenBackground) {
-                    Label("仅在后台时横幅提醒", appSymbol: "moon")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "仅在后台时横幅提醒", symbol: "moon")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifySound) {
-                    Label("提示音", appSymbol: "sparkles")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "提示音", symbol: "speaker.wave.2")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
-                LabeledContent("推送通道", value: pushChannelDescription)
+                SettingsRow(title: "推送通道", symbol: "cloud", value: pushChannelDescription)
             } header: {
                 Text("提醒方式")
             } footer: {
@@ -1243,22 +1407,19 @@ private struct NotificationsSettingsPage: View {
 
             Section("通知事件") {
                 Toggle(isOn: $model.notifyOnApproval) {
-                    Label("等待审批时", appSymbol: "hand.raised")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "等待审批时", symbol: "hand.raised")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnComplete) {
-                    Label("任务完成时", appSymbol: "checkmark.circle")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "任务完成时", symbol: "checkmark.circle")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnError) {
-                    Label("执行出错时", appSymbol: "exclamationmark.circle")
-                        .labelStyle(.titleAndIcon)
+                    SettingsRow(title: "执行出错时", symbol: "exclamationmark.circle")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
@@ -1271,7 +1432,7 @@ private struct NotificationsSettingsPage: View {
                         await refreshAuthorizationStatus()
                     }
                 } label: {
-                    Label("发送测试通知", appSymbol: "bell")
+                    SettingsRow(title: "发送测试通知", symbol: "bell")
                 }
                 .disabled(!model.pushEnabledByUser)
             } footer: {
@@ -1852,9 +2013,10 @@ private struct EncryptionAndTrustSettingsPage: View {
                                 model.pairingDeviceTarget = dev
                             }
                         } label: {
-                            HStack(spacing: 10) {
-                                AppSymbol("exclamationmark.shield", size: 16)
+                            HStack(spacing: 12) {
+                                AppSymbol("exclamationmark.shield", size: 18)
                                     .foregroundStyle(.orange)
+                                    .frame(width: 22, alignment: .center)
                                 Text(dev.name)
                                     .foregroundStyle(.primary)
                                 Spacer()
@@ -1864,6 +2026,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                                 AppSymbol("chevron.right", size: 14)
                                     .foregroundStyle(.secondary)
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -1888,8 +2051,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 Button(role: .destructive) {
                     confirmsResetVault = true
                 } label: {
-                    SettingsRow(title: "重置本机加密密钥库…", symbol: "bolt.horizontal.circle")
-                        .foregroundStyle(.red)
+                    SettingsRow(title: "重置本机加密密钥库…", symbol: "bolt.horizontal.circle", iconTint: .red)
                 }
             }
         }
@@ -1968,7 +2130,7 @@ private struct SettingsAboutPage: View {
                     detail: "支持全链路端到端加密设备直连与防降级校验，连服务器也无法读取对话与目录。"
                 )
                 aboutHighlight(
-                    title: "模型供应商跨端同步与下发",
+                    title: "模型凭据跨端同步与下发",
                     detail: "在设置中统一管理模型密钥，可一键同步并配置到各台在线电脑的 Agent。"
                 )
             }
