@@ -1,11 +1,13 @@
-// Web-v3-aligned native `NewSessionView` (`web-v3/components/workbench/new-conversation.tsx`):
-// - Centered `新对话` title + subtitle + three Web-v3 capsule chips (`设备` · `Agent` · `工作目录`)
-//   using native iOS anchored `Menu`s, 8-color semantic `DeviceStatusIconView`, and `SessionAgentIcon`.
-// - Persists `lastStart` (last used device, per-device agent, per-device directory choice, and per-agent selections).
-// - Supports both composer placements (`AppModel.newSessionComposerPlacement`):
-//     1. `.centered` ("跟随内容居中" — Web-v3 2-row Liquid Glass card composer right below the 3 capsules,
-//        with inline quick selection pills for model / reasoning and automatic keyboard-aware upward shift)
-//     2. `.bottom`   ("固定在底部" — capsules centered in the upper canvas, `ChatComposer` docked in the
+// Web-v3-aligned × iOS-26-Liquid-Glass native `NewSessionView` (`web-v3/components/workbench/new-conversation.tsx`):
+// - Top bar (`EmbeddedWebPageViewController.floatingNavBar`) displays `[☰]` Liquid Glass trigger + `Agents Anywhere` Caveat wordmark.
+// - Centered `新对话` title + subtitle + 1–2 row Web-v3 outlined wireframe capsules (`设备` · `Agent` · `工作目录`,
+//   `border-border-strong bg-transparent`) using Web v3's strict monochrome color system, 8-color semantic
+//   `DeviceStatusIconView`, and `SessionAgentIcon`.
+// - Reuses the signature animated morphing Liquid Glass `ChatComposer` (collapsed Liquid Glass pill -> focused/active
+//   2-row Liquid Glass card with inline quick-selection pills) in BOTH placements (`AppModel.newSessionComposerPlacement`):
+//     1. `.centered` ("跟随内容居中" — Liquid Glass composer poised right beneath the capsules, morphing into the
+//        2-row Liquid Glass card and shifting smoothly above the keyboard on focus)
+//     2. `.bottom`   ("固定在底部" — capsules centered in the upper canvas, Liquid Glass composer docked in the
 //        bottom thumb zone matching active `Conversation` coordinates).
 
 import AAClientCore
@@ -385,6 +387,7 @@ struct NewSessionView: View {
     let onOpenSidebar: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showsCustomPathAlert = false
@@ -403,9 +406,12 @@ struct NewSessionView: View {
             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .onAppear {
                 #if DEBUG
+                if let sample = ProcessInfo.processInfo.environment["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
+                    controller.draft.text = sample
+                }
                 if ProcessInfo.processInfo.environment["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                        controller.draft.isFocused = true
+                        controller.editor.focus()
                     }
                 }
                 #endif
@@ -452,59 +458,62 @@ struct NewSessionView: View {
 
     private var mainCanvas: some View {
         GeometryReader { geometry in
-            let topReserved: CGFloat = 56
-            let availableHeight = max(240, geometry.size.height - topReserved - (placement == .bottom ? 16 : 24))
+            let topReserved: CGFloat = 54
+            let availableHeight = max(220, geometry.size.height - topReserved - (placement == .bottom ? 12 : 20))
 
-            ScrollView {
-                NewSessionVerticalCenterLayout(
-                    viewportHeight: availableHeight,
-                    verticalBias: placement == .centered ? 0.44 : 0.46
-                ) {
-                    centeredLauncherStack(viewportHeight: geometry.size.height)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    NewSessionVerticalCenterLayout(
+                        viewportHeight: availableHeight,
+                        verticalBias: placement == .centered ? 0.42 : 0.45
+                    ) {
+                        centeredLauncherStack(viewportHeight: geometry.size.height)
+                    }
+                    .padding(.top, topReserved)
                 }
-                .padding(.top, topReserved)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable {
-                await controller.appModel.refreshDevicesOnce()
-                if !controller.selectedDeviceID.isEmpty {
-                    await controller.loadInventory(deviceID: controller.selectedDeviceID)
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await controller.appModel.refreshDevicesOnce()
+                    if !controller.selectedDeviceID.isEmpty {
+                        await controller.loadInventory(deviceID: controller.selectedDeviceID)
+                    }
                 }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                bottomComposerInset(viewportHeight: geometry.size.height)
+                .onChange(of: controller.draft.isFocused) { _, focused in
+                    guard focused, placement == .centered else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                            scrollProxy.scrollTo("newSessionCenteredComposer", anchor: .bottom)
+                        }
+                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomComposerInset(viewportHeight: geometry.size.height)
+                }
             }
         }
     }
 
     private func centeredLauncherStack(viewportHeight: CGFloat) -> some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 20) {
             headerSection
 
             capsuleBar
 
-            if placement == .bottom, !controller.resolvedSelections.isEmpty {
-                inlineSelectionPills
-            }
-
             statusNoticeSection
 
             if placement == .centered {
-                CenteredNewSessionComposerCard(
-                    controller: controller,
-                    placeholder: composerPlaceholder,
+                newSessionComposer(
                     maximumEditorHeight: min(148, max(76, viewportHeight * 0.24)),
-                    onSend: { Task { await controller.submitCreate() } },
-                    onOpenOptions: {
-                        controller.editor.finishEditing()
-                        controller.showsOptionsSheet = true
-                    }
+                    collapsedHorizontalInset: 10,
+                    expandedHorizontalInset: 0,
+                    topPadding: 4,
+                    bottomPadding: 6
                 )
-                .padding(.top, 2)
+                .id("newSessionCenteredComposer")
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 20)
+        .padding(.bottom, 16)
         .frame(maxWidth: 680)
         .frame(maxWidth: .infinity)
     }
@@ -512,26 +521,67 @@ struct NewSessionView: View {
     @ViewBuilder
     private func bottomComposerInset(viewportHeight: CGFloat) -> some View {
         if placement == .bottom {
-            ChatComposer(
-                draft: controller.draft,
-                editor: controller.editor,
-                isStreaming: false,
-                isSending: controller.isCreating,
-                isUploading: false,
-                canSend: controller.canCreate,
-                canSteer: false,
-                placeholder: composerPlaceholder,
+            newSessionComposer(
                 maximumEditorHeight: min(160, max(72, viewportHeight * 0.30)),
-                controls: controls,
-                onSend: { _ in Task { await controller.submitCreate() } },
-                onStop: {},
-                onOpenOptions: {
-                    controller.editor.finishEditing()
-                    controller.showsOptionsSheet = true
-                }
+                collapsedHorizontalInset: ChatControlMetrics.collapsedHorizontalInset,
+                expandedHorizontalInset: ChatControlMetrics.expandedHorizontalInset,
+                topPadding: 8,
+                bottomPadding: 10
             )
             .frame(maxWidth: ChatControlMetrics.maximumContentWidth)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func newSessionComposer(
+        maximumEditorHeight: CGFloat,
+        collapsedHorizontalInset: CGFloat,
+        expandedHorizontalInset: CGFloat,
+        topPadding: CGFloat,
+        bottomPadding: CGFloat
+    ) -> some View {
+        ChatComposer(
+            draft: controller.draft,
+            editor: controller.editor,
+            isStreaming: false,
+            isSending: controller.isCreating,
+            isUploading: false,
+            canSend: controller.canCreate,
+            canSteer: false,
+            placeholder: composerPlaceholder,
+            maximumEditorHeight: maximumEditorHeight,
+            controls: controls,
+            collapsedHorizontalInset: collapsedHorizontalInset,
+            expandedHorizontalInset: expandedHorizontalInset,
+            topPadding: topPadding,
+            bottomPadding: bottomPadding,
+            onSend: { _ in Task { await controller.submitCreate() } },
+            onStop: {},
+            onOpenOptions: {
+                controller.editor.finishEditing()
+                controller.showsOptionsSheet = true
+            }
+        ) {
+            composerQuickSelectionsBar
+        }
+    }
+
+    @ViewBuilder
+    private var composerQuickSelectionsBar: some View {
+        if !controller.resolvedSelections.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(controller.resolvedSelections, id: \.id) { sel in
+                        QuickSelectionChip(selection: sel) { value in
+                            controller.setDraftSelection(id: sel.id, value: value)
+                        }
+                    }
+                }
+            }
+        } else if controller.isInspecting {
+            ProgressView()
+                .controlSize(.mini)
+                .padding(.leading, 4)
         }
     }
 
@@ -615,8 +665,8 @@ struct NewSessionView: View {
     private var headerSection: some View {
         VStack(spacing: 8) {
             Text("新对话")
-                .font(.system(size: 26, weight: .semibold))
-                .tracking(-0.3)
+                .font(.system(size: 28, weight: .semibold))
+                .tracking(-0.4)
                 .foregroundStyle(AppTheme.primaryText(colorScheme))
 
             Text("选好设备、Agent 和工作目录，然后写下第一条消息。")
@@ -625,7 +675,7 @@ struct NewSessionView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 4)
     }
 
     private var sortedDevices: [ListDevicesResponseDeviceRecord] {
@@ -857,18 +907,6 @@ struct NewSessionView: View {
         return "在线"
     }
 
-    // MARK: - Inline Quick Selection Pills (for `.bottom` mode)
-
-    private var inlineSelectionPills: some View {
-        CenteredFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-            ForEach(controller.resolvedSelections, id: \.id) { sel in
-                QuickSelectionChip(selection: sel) { value in
-                    controller.setDraftSelection(id: sel.id, value: value)
-                }
-            }
-        }
-    }
-
     // MARK: - Placeholder & Centered Status Notices (1:1 with Web `new-conversation.tsx`)
 
     private var composerPlaceholder: String {
@@ -982,7 +1020,7 @@ struct NewSessionView: View {
     }
 }
 
-// MARK: - Web-v3 Outlined Capsule Chip (`CHIP` in `new-conversation.tsx`: `h-9 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal`)
+// MARK: - Web-v3 Outlined Wireframe Capsule Chip (`CHIP` in `new-conversation.tsx`: `h-9 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal`)
 
 private struct WebCapsuleChip<Icon: View, Title: View>: View {
     let disabled: Bool
@@ -1049,7 +1087,7 @@ private struct QuickSelectionChip: View {
                 .padding(.horizontal, 10)
                 .frame(height: 28)
                 .background(
-                    active ? AppTheme.secondaryFill(colorScheme) : Color.clear,
+                    active ? AppTheme.primaryText(colorScheme).opacity(colorScheme == .dark ? 0.12 : 0.08) : Color.clear,
                     in: Capsule()
                 )
             }
@@ -1089,168 +1127,6 @@ private struct QuickSelectionChip: View {
             .buttonStyle(.plain)
             .tint(AppTheme.primaryText(colorScheme))
             .disabled(selection.disabled == true || options.isEmpty)
-        }
-    }
-}
-
-// MARK: - Web-v3 Centered 2-Row Card Composer (`.centered` placement)
-
-private struct CenteredNewSessionComposerCard: View {
-    @Bindable var controller: NewSessionController
-    let placeholder: String
-    let maximumEditorHeight: CGFloat
-    let onSend: () -> Void
-    let onOpenOptions: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var sendEnabled: Bool {
-        !controller.isCreating && controller.canCreate && controller.draft.canAttemptSend
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !controller.draft.attachments.isEmpty {
-                attachmentStrip
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .topLeading) {
-                    if controller.draft.text.isEmpty {
-                        Text(placeholder)
-                            .font(.body)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                            .lineLimit(2)
-                            .allowsHitTesting(false)
-                    }
-                    NativeComposerEditor(
-                        draft: controller.draft,
-                        controller: controller.editor,
-                        maximumHeight: maximumEditorHeight,
-                        onCommandSend: onSend
-                    )
-                }
-                .frame(minHeight: 42, alignment: .topLeading)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    controller.draft.isFocused = true
-                }
-
-                HStack(spacing: 6) {
-                    Button(action: onOpenOptions) {
-                        AppSymbol("plus", size: 19)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(controller.isCreating)
-                    .accessibilityLabel("附件与对话选项")
-
-                    if !controller.resolvedSelections.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 4) {
-                                ForEach(controller.resolvedSelections, id: \.id) { sel in
-                                    QuickSelectionChip(selection: sel) { value in
-                                        controller.setDraftSelection(id: sel.id, value: value)
-                                    }
-                                }
-                            }
-                        }
-                    } else if controller.isInspecting {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .padding(.leading, 4)
-                    } else {
-                        Text(controller.selectedAgentDisplayName ?? "Agent")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                            .lineLimit(1)
-                            .padding(.leading, 2)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Button(action: onSend) {
-                        Group {
-                            if controller.isCreating {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .tint(AppTheme.primaryControlForeground(colorScheme))
-                            } else {
-                                AppSymbol("arrow.up", size: 17)
-                                    .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .background(
-                            AppTheme.primaryControlBackground(colorScheme).opacity(sendEnabled ? 1 : 0.38),
-                            in: Circle()
-                        )
-                        .frame(width: 40, height: 40)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!sendEnabled)
-                    .accessibilityLabel("发送消息")
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
-            }
-            .background(
-                colorScheme == .dark
-                    ? Color(red: 0x0A / 255.0, green: 0x0A / 255.0, blue: 0x0A / 255.0)
-                    : Color(red: 0xF7 / 255.0, green: 0xF7 / 255.0, blue: 0xF7 / 255.0),
-                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(AppTheme.inputBorder(colorScheme), lineWidth: 1)
-            )
-        }
-    }
-
-    private var attachmentStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(controller.draft.attachments) { att in
-                    HStack(spacing: 6) {
-                        if let thumbData = att.thumbnailData, let uiImg = UIImage(data: thumbData) {
-                            Image(uiImage: uiImg)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 22, height: 22)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        } else {
-                            AppSymbol(AppFileSymbol.name(for: att.filename), size: 15)
-                                .foregroundStyle(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(att.filename)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Text(att.formattedSize)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Button {
-                            controller.draft.attachments.removeAll { $0.id == att.id }
-                        } label: {
-                            AppSymbol("xmark", size: 13)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, height: 22)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 6)
-                    .padding(.vertical, 5)
-                    .glassEffect(.regular, in: .capsule)
-                }
-            }
-            .padding(.horizontal, 2)
         }
     }
 }

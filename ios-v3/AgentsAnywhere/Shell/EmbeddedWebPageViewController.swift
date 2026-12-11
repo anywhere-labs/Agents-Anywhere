@@ -35,6 +35,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private let headerModel = NavigationHeaderModel()
     private var titleHost: UIHostingController<PageLeadingTitleView>!
     private var leadingTitleView: LeadingTitleView!
+    private var floatingWordmarkHost: UIHostingController<NewSessionTopWordmarkView>!
+    private var floatingWordmarkTitleView: LeadingTitleView!
 
     // Top scroll-edge pocket control:
     // - `.conversation` shows `UINavigationController.navigationBar` (`safeAreaInsets.top == statusBar + navBar`)
@@ -126,6 +128,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         )
         floatingMenuItem.accessibilityLabel = "侧边栏"
         floatingNavItem.leftBarButtonItems = [floatingMenuItem]
+
+        floatingWordmarkHost = UIHostingController(rootView: NewSessionTopWordmarkView())
+        floatingWordmarkHost.sizingOptions = [.intrinsicContentSize]
+        floatingWordmarkHost.view.backgroundColor = .clear
+        floatingWordmarkTitleView = LeadingTitleView(content: floatingWordmarkHost.view)
 
         let clearBarAppearance = UINavigationBarAppearance()
         clearBarAppearance.configureWithTransparentBackground()
@@ -518,9 +525,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.status = nil
             navigationItem.titleView = nil
             navigationItem.rightBarButtonItems = nil
+            floatingNavItem.titleView = floatingWordmarkTitleView
             floatingNavItem.rightBarButtonItems = nil
 
         case .conversation(let deviceID, let sessionID):
+            floatingNavItem.titleView = nil
             floatingNavItem.rightBarButtonItems = nil
             navigationItem.titleView = leadingTitleView
             let device = model.devices.first { $0.id == deviceID }
@@ -582,6 +591,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.subtitle = nil
             headerModel.status = nil
             navigationItem.titleView = nil
+            floatingNavItem.titleView = nil
 
             let device = model.devices.first { $0.id == deviceID }
             let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
@@ -617,6 +627,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.subtitle = nil
             headerModel.status = nil
             navigationItem.titleView = nil
+            floatingNavItem.titleView = nil
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }
             let uploadAction = dynamicActions.first { $0.id == "drive.upload" }
@@ -1299,5 +1310,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             activeStreams.removeValue(forKey: streamID)
         }
+    }
+}
+
+private struct NewSessionTopWordmarkView: View {
+    var body: some View {
+        AAWordmark(fontSize: 24)
+            .foregroundStyle(.primary)
+            .padding(.leading, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel("Agents Anywhere")
     }
 }

@@ -32,7 +32,7 @@ final class ComposerDraft {
     }
 
     var isExpanded: Bool {
-        isExpandedForTextLayout || !attachments.isEmpty
+        isFocused || !text.isEmpty || !attachments.isEmpty
     }
 
     var canAttemptSend: Bool {

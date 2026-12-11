@@ -10,6 +10,17 @@ final class ComposerEditorController {
     @ObservationIgnored weak var textView: ComposerTextView?
     @ObservationIgnored weak var draft: ComposerDraft?
 
+    func focus() {
+        if let textView, textView.window != nil {
+            if !textView.isFirstResponder {
+                _ = textView.becomeFirstResponder()
+            }
+            synchronize()
+        } else {
+            draft?.isFocused = true
+        }
+    }
+
     func finishEditing() {
         guard let textView else { return }
         textView.resignFirstResponder()
@@ -62,10 +73,28 @@ final class ComposerTextView: UITextView {
 
 struct NativeComposerEditor: UIViewRepresentable {
     @Bindable var draft: ComposerDraft
+    let text: String
+    let isFocused: Bool
     let controller: ComposerEditorController
     let maximumHeight: CGFloat
     let onCommandSend: () -> Void
     var onTextChange: ((String, Bool) -> Void)? = nil
+
+    init(
+        draft: ComposerDraft,
+        controller: ComposerEditorController,
+        maximumHeight: CGFloat,
+        onCommandSend: @escaping () -> Void,
+        onTextChange: ((String, Bool) -> Void)? = nil
+    ) {
+        self.draft = draft
+        self.text = draft.text
+        self.isFocused = draft.isFocused
+        self.controller = controller
+        self.maximumHeight = maximumHeight
+        self.onCommandSend = onCommandSend
+        self.onTextChange = onTextChange
+    }
 
     func makeUIView(context: Context) -> ComposerTextView {
         let view = ComposerTextView()
@@ -98,16 +127,16 @@ struct NativeComposerEditor: UIViewRepresentable {
         controller.textView = view
         controller.draft = draft
         view.commandSend = onCommandSend
-        if view.markedTextRange == nil, view.text != draft.text {
+        if view.markedTextRange == nil, view.text != text {
             let selection = view.selectedRange
-            view.text = draft.text
-            let end = (draft.text as NSString).length
+            view.text = text
+            let end = (text as NSString).length
             view.selectedRange = NSRange(location: min(selection.location, end), length: 0)
         }
-        if draft.isFocused, !view.isFirstResponder {
-            view.becomeFirstResponder()
-        } else if !draft.isFocused, view.isFirstResponder {
-            view.resignFirstResponder()
+        if isFocused, !view.isFirstResponder, view.window != nil {
+            _ = view.becomeFirstResponder()
+        } else if !isFocused, view.isFirstResponder {
+            _ = view.resignFirstResponder()
         }
     }
 
