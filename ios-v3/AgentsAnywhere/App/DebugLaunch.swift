@@ -68,6 +68,16 @@ enum DebugLaunch {
         if let route = env["AA_DEBUG_ROUTE"], !route.isEmpty {
             if route == "new" {
                 model.destination = .newSession()
+            } else if route == "first_chat" {
+                Task { @MainActor in
+                    for _ in 0..<40 {
+                        if let first = model.mergedSessions.first {
+                            model.destination = .conversation(deviceID: first.deviceID, sessionID: first.sessionID)
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
             } else if route == "drive" {
                 model.destination = .drive(path: "/")
             } else if route.hasPrefix("device:") {

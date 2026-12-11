@@ -139,6 +139,9 @@ final class ConversationModel {
     var interactions: [AAPInteraction] = []
     var queued: [AAPQueuedMessage] = []
     var slots: [AAPSlotSummary] = []
+    /// Live index of AAP v0.1 `tool` items keyed by `item.id`, so `ApprovalDock` renders the
+    /// real `$ command`, `cwd`, and structured arguments for tool permission requests.
+    private(set) var toolItemsByID: [String: JSONValue] = [:]
 
     var isStaleOffline = false
     var isReconnecting = false
@@ -168,8 +171,27 @@ final class ConversationModel {
         !interactions.isEmpty || session?.status == "waiting_interaction"
     }
 
+    /// Blocking interaction (`blocking == true`) seamlessly replaces `ChatComposer`.
     var primaryBlockingInteraction: AAPInteraction? {
-        interactions.first(where: \.blocking) ?? interactions.first
+        interactions.first(where: \.blocking)
+    }
+
+    /// Non-blocking interaction (`blocking == false`) floats cleanly above `ChatComposer`.
+    var primaryNonBlockingInteraction: AAPInteraction? {
+        interactions.first(where: { !$0.blocking })
+    }
+
+    var activeInteraction: AAPInteraction? {
+        primaryBlockingInteraction ?? primaryNonBlockingInteraction
+    }
+
+    var hasBlockingInteraction: Bool {
+        primaryBlockingInteraction != nil
+    }
+
+    func toolContext(for interaction: AAPInteraction) -> InteractionToolContext {
+        let item = interaction.itemID.flatMap { toolItemsByID[$0] }
+        return InteractionToolContext.extract(toolItem: item, interactionTitle: interaction.title)
     }
 
     var canSteer: Bool {
@@ -325,6 +347,7 @@ final class ConversationModel {
             let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
             isStaleOffline = knownOffline
             lastRawSnapshot = cached.snapshot
+            toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: cached.snapshot)
             webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
         }
 
@@ -351,6 +374,7 @@ final class ConversationModel {
 
                     if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
                         lastRawSnapshot = snapshotJSON
+                        toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
                         await appModel.saveCachedSnapshot(CachedAAPSnapshot(
                             deviceID: deviceID,
@@ -358,6 +382,7 @@ final class ConversationModel {
                             snapshot: snapshotJSON
                         ))
                     } else {
+                        indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
                     }
                 }
@@ -402,6 +427,14 @@ final class ConversationModel {
             backoffSeconds = min(15.0, backoffSeconds * 2.0)
         }
         isStreamLive = false
+    }
+
+    private func indexToolItemIfPresent(in rawEvent: JSONValue) {
+        if let item = rawEvent["item"],
+           item["type"]?.stringValue == "tool",
+           let id = item["id"]?.stringValue, !id.isEmpty {
+            toolItemsByID[id] = item
+        }
     }
 
     private func applyMetadata(_ meta: AAPSnapshotMetadata) {

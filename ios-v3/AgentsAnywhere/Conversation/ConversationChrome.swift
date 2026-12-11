@@ -167,11 +167,18 @@ struct ConversationChromeOverlay: View {
     let onStop: () -> Void
     let onScrollToBottom: () -> Void
     let onOpenURL: (_ url: URL) -> Void
+    let onOpenSlot: (_ slotID: String) -> Void
     let onRegionsChanged: (_ regions: [CGRect], _ bottomBarFrame: CGRect?) -> Void
 
+    @Namespace private var dockGlass
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var activeSheet: ConversationOverlaySheet?
+    #if DEBUG
+    @State private var debugPreviewInteraction: AAPInteraction?
+    @State private var debugPreviewToolContext: InteractionToolContext = .empty
+    @State private var debugPreviewTotalCount: Int = 1
+    #endif
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -238,6 +245,11 @@ struct ConversationChromeOverlay: View {
             if show {
                 activeSheet = .model
                 presentation.showsModelSheet = false
+            }
+        }
+        .onChange(of: effectiveBlockingInteraction != nil) { _, isBlocking in
+            if isBlocking {
+                editor.finishEditing()
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -354,8 +366,49 @@ struct ConversationChromeOverlay: View {
                     presentation.showsModelSheet = true
                 }
             }
+            if let previewKind = env["AA_DEBUG_PREVIEW_INTERACTION"], !previewKind.isEmpty {
+                loadDebugPreviewInteraction(kind: previewKind)
+            }
         }
         #endif
+    }
+
+    private var effectiveBlockingInteraction: AAPInteraction? {
+        #if DEBUG
+        if let preview = debugPreviewInteraction, preview.blocking {
+            return preview
+        }
+        #endif
+        guard !conversation.isStaleOffline else { return nil }
+        return conversation.primaryBlockingInteraction
+    }
+
+    private var effectiveNonBlockingInteraction: AAPInteraction? {
+        #if DEBUG
+        if let preview = debugPreviewInteraction, !preview.blocking {
+            return preview
+        }
+        #endif
+        guard !conversation.isStaleOffline else { return nil }
+        return conversation.primaryNonBlockingInteraction
+    }
+
+    private var effectiveInteractionCount: Int {
+        #if DEBUG
+        if debugPreviewInteraction != nil {
+            return max(1, debugPreviewTotalCount)
+        }
+        #endif
+        return conversation.interactions.count
+    }
+
+    private func resolvedToolContext(for interaction: AAPInteraction) -> InteractionToolContext {
+        #if DEBUG
+        if let preview = debugPreviewInteraction, preview.id == interaction.id {
+            return debugPreviewToolContext
+        }
+        #endif
+        return conversation.toolContext(for: interaction)
     }
 
     private var showsOfflineCachedNotice: Bool {
@@ -461,80 +514,131 @@ struct ConversationChromeOverlay: View {
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
         let canSend = deviceOnline && !conversation.isStaleOffline && !conversation.isSessionReadOnly
+        let blockingInteraction = effectiveBlockingInteraction
+        let nonBlockingInteraction = blockingInteraction == nil ? effectiveNonBlockingInteraction : nil
+        let dockEnabled: Bool = {
+            #if DEBUG
+            if debugPreviewInteraction != nil { return true }
+            #endif
+            return canSend
+        }()
+
         return VStack(spacing: 10) {
             if !conversation.queued.isEmpty {
                 queuedStrip
                     .chromeRegion("queued")
             }
 
-            if let interaction = conversation.primaryBlockingInteraction, !conversation.isStaleOffline {
+            if let nonBlocking = nonBlockingInteraction {
                 ApprovalDock(
-                    interaction: interaction,
+                    interaction: nonBlocking,
+                    toolContext: resolvedToolContext(for: nonBlocking),
                     agentLabel: agentLabel,
-                    totalCount: conversation.interactions.count,
-                    enabled: canSend,
-                    onInteract: { id, actionID, input in
-                        Task { await conversation.interact(interactionID: id, actionID: actionID, input: input) }
-                    },
-                    onOpenURL: onOpenURL
+                    totalCount: effectiveInteractionCount,
+                    isBlocking: false,
+                    enabled: dockEnabled,
+                    onInteract: handleInteractionSubmit,
+                    onOpenURL: onOpenURL,
+                    onOpenSlot: onOpenSlot
                 )
                 .chromeRegion("dock")
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            ChatComposer(
-                draft: conversation.draft,
-                editor: editor,
-                isStreaming: conversation.isStreaming,
-                isSending: conversation.isSending,
-                isUploading: conversation.isUploadingAttachment,
-                canSend: canSend,
-                canQueue: conversation.canQueue,
-                canSteer: conversation.canSteer,
-                sendWhileRunning: appModel.sendWhileRunning,
-                agentLabel: agentLabel,
-                placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
-                maximumEditorHeight: maximumEditorHeight,
-                controls: controls,
-                selections: conversation.session?.selections ?? [],
-                commands: conversation.availableCommands,
-                usage: conversation.session?.usage,
-                canReferenceDeviceFile: deviceOnline && deviceAccessible,
-                canCompact: conversation.canCompact,
-                onSend: onSend,
-                onStop: onStop,
-                onTakePhoto: { pickerKind = .camera },
-                onPickPhotos: { pickerKind = .photos },
-                onPickFiles: { pickerKind = .files },
-                onPickDeviceFile: {
-                    editor.finishEditing()
-                    activeSheet = .deviceFilePicker
-                },
-                onOpenModelSheet: {
-                    editor.finishEditing()
-                    activeSheet = .model
-                },
-                onExecuteSlashCommand: { cmd in
-                    Task { _ = await conversation.executeActionCommand(cmd) }
-                },
-                onPreviewAttachment: { att in
-                    editor.finishEditing()
-                    activeSheet = .previewAttachment(att)
-                },
-                onCompactContext: {
-                    Task { await conversation.compactContext() }
-                },
-                onDraftTextChanged: { _ in
-                    conversation.scheduleDraftPersist()
+            GlassEffectContainer(spacing: controls.splitGap) {
+                if let blocking = blockingInteraction {
+                    ApprovalDock(
+                        interaction: blocking,
+                        toolContext: resolvedToolContext(for: blocking),
+                        agentLabel: agentLabel,
+                        totalCount: effectiveInteractionCount,
+                        isBlocking: true,
+                        enabled: dockEnabled,
+                        glassNamespace: dockGlass,
+                        onInteract: handleInteractionSubmit,
+                        onOpenURL: onOpenURL,
+                        onOpenSlot: onOpenSlot
+                    )
+                    .chromeRegion("dock")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+                } else {
+                    ChatComposer(
+                        draft: conversation.draft,
+                        editor: editor,
+                        isStreaming: conversation.isStreaming,
+                        isSending: conversation.isSending,
+                        isUploading: conversation.isUploadingAttachment,
+                        canSend: canSend,
+                        canQueue: conversation.canQueue,
+                        canSteer: conversation.canSteer,
+                        sendWhileRunning: appModel.sendWhileRunning,
+                        agentLabel: agentLabel,
+                        placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
+                        maximumEditorHeight: maximumEditorHeight,
+                        controls: controls,
+                        selections: conversation.session?.selections ?? [],
+                        commands: conversation.availableCommands,
+                        usage: conversation.session?.usage,
+                        canReferenceDeviceFile: deviceOnline && deviceAccessible,
+                        canCompact: conversation.canCompact,
+                        onSend: onSend,
+                        onStop: onStop,
+                        onTakePhoto: { pickerKind = .camera },
+                        onPickPhotos: { pickerKind = .photos },
+                        onPickFiles: { pickerKind = .files },
+                        onPickDeviceFile: {
+                            editor.finishEditing()
+                            activeSheet = .deviceFilePicker
+                        },
+                        onOpenModelSheet: {
+                            editor.finishEditing()
+                            activeSheet = .model
+                        },
+                        onExecuteSlashCommand: { cmd in
+                            Task { _ = await conversation.executeActionCommand(cmd) }
+                        },
+                        onPreviewAttachment: { att in
+                            editor.finishEditing()
+                            activeSheet = .previewAttachment(att)
+                        },
+                        onCompactContext: {
+                            Task { await conversation.compactContext() }
+                        },
+                        onDraftTextChanged: { _ in
+                            conversation.scheduleDraftPersist()
+                        },
+                        glassNamespace: dockGlass
+                    )
+                    .chromeRegion("composer")
+                    .transition(.opacity)
                 }
-            )
-            .chromeRegion("composer")
+            }
         }
-        .padding(.top, conversation.primaryBlockingInteraction == nil ? 0 : 8)
+        .padding(.top, (blockingInteraction == nil && nonBlockingInteraction == nil) ? 0 : 8)
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth)
         .chromeRegion(ChromeRegion.bottomBar)
         .frame(maxWidth: .infinity)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: conversation.primaryBlockingInteraction?.id)
+        .animation(
+            reduceMotion ? nil : .interactiveSpring(response: 0.34, dampingFraction: 0.86),
+            value: blockingInteraction?.id
+        )
+        .animation(
+            reduceMotion ? nil : .smooth(duration: 0.24),
+            value: nonBlockingInteraction?.id
+        )
+    }
+
+    private func handleInteractionSubmit(_ id: String, _ actionID: String, _ input: JSONValue?) {
+        #if DEBUG
+        if debugPreviewInteraction?.id == id {
+            debugPreviewInteraction = nil
+            return
+        }
+        #endif
+        Task { await conversation.interact(interactionID: id, actionID: actionID, input: input) }
     }
 
     private var queuedStrip: some View {
@@ -575,4 +679,143 @@ struct ConversationChromeOverlay: View {
         }
         return "待发送附件"
     }
+
+    #if DEBUG
+    private func loadDebugPreviewInteraction(kind: String) {
+        let jsonString: String
+        switch kind {
+        case "permission":
+            debugPreviewToolContext = InteractionToolContext(
+                toolKind: "exec",
+                command: "git push origin feat/ios-v3-interaction-dock --force-with-lease",
+                cwd: "~/code/github/Agents-Anywhere-ios-v3",
+                argumentsPreview: nil
+            )
+            debugPreviewTotalCount = 2
+            jsonString = """
+            {
+              "id": "debug_perm_1",
+              "role": "permission",
+              "blocking": true,
+              "title": "Run command",
+              "badge": { "label": "高风险", "tone": "warning" },
+              "actions": [
+                { "id": "allow_once", "kind": "button", "label": "允许本次", "tone": "primary" },
+                { "id": "allow_always", "kind": "button", "label": "本会话始终允许" },
+                { "id": "deny", "kind": "button", "label": "拒绝", "tone": "danger" },
+                { "id": "deny_reason", "kind": "text_input", "label": "拒绝并说明原因", "placeholder": "告诉 Agent 为什么拒绝，或改用什么方案…" }
+              ],
+              "created_at": "2026-12-12T00:00:00Z"
+            }
+            """
+        case "plan":
+            debugPreviewToolContext = .empty
+            debugPreviewTotalCount = 1
+            jsonString = """
+            {
+              "id": "debug_plan_1",
+              "role": "plan_approval",
+              "blocking": true,
+              "title": "重构 iOS 交互审批底座与多步问答表单",
+              "summary": "1. 拆分 AAClientCore 权限推断、Plan A 按钮分组与多步表单状态机，覆盖 33 项单测。\\n2. 在 ApprovalDock 中实现 iOS 26 液态玻璃原生替换形态与按需全屏 Sheet。\\n3. 接线 ConversationModel 工具命令索引与计划槽位跳转。",
+              "slot_id": "slot_plan_demo",
+              "actions": [
+                { "id": "approve_auto", "kind": "button", "label": "按此计划开始执行", "tone": "primary" },
+                { "id": "approve_manual", "kind": "button", "label": "逐步审批执行" },
+                { "id": "revise", "kind": "text_input", "label": "补充修改意见", "placeholder": "输入要调整的细节，回车直接反馈…" },
+                { "id": "reject", "kind": "button", "label": "取消", "tone": "danger" }
+              ],
+              "created_at": "2026-12-12T00:00:00Z"
+            }
+            """
+        case "form":
+            debugPreviewToolContext = .empty
+            debugPreviewTotalCount = 1
+            jsonString = """
+            {
+              "id": "debug_form_1",
+              "role": "question",
+              "blocking": true,
+              "title": "确认实现细节",
+              "actions": [
+                {
+                  "id": "submit",
+                  "kind": "form",
+                  "label": "提交回答",
+                  "submit_label": "提交回答",
+                  "fields": [
+                    {
+                      "id": "layout",
+                      "label": "权限审批多按钮采用哪种手机端布局？",
+                      "description": "当 Agent 同时提供允许本次、始终允许和拒绝时",
+                      "required": true,
+                      "input": {
+                        "type": "single_select",
+                        "allow_custom": true,
+                        "options": [
+                          { "value": "plan_a", "label": "方案 A：分层拇指弧度", "description": "次级选项收进上方轻列表，底部保留 [拒绝] [允许本次] 大胶囊" },
+                          { "value": "plan_b", "label": "方案 B：三连胶囊 + 折叠更多", "description": "保持极致紧凑，仅展示主副决策按钮" }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "channels",
+                      "label": "需要同步开启哪些通知方式？",
+                      "required": false,
+                      "input": {
+                        "type": "multi_select",
+                        "options": [
+                          { "value": "push", "label": "系统推送通知" },
+                          { "value": "haptic", "label": "审批到达触觉反馈" }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "notes",
+                      "label": "还有其他补充要求吗？",
+                      "required": false,
+                      "input": {
+                        "type": "text",
+                        "placeholder": "可选备注…"
+                      }
+                    }
+                  ]
+                },
+                { "id": "cancel", "kind": "button", "label": "跳过", "tone": "danger" }
+              ],
+              "created_at": "2026-12-12T00:00:00Z"
+            }
+            """
+        case "oauth":
+            debugPreviewToolContext = .empty
+            debugPreviewTotalCount = 1
+            jsonString = """
+            {
+              "id": "debug_oauth_1",
+              "role": "auth",
+              "blocking": true,
+              "title": "连接 GitHub 账号以继续",
+              "summary": "Agent 需要读取目标仓库的 Pull Request 变更列表，请在授权页完成登录后回到这里确认。",
+              "actions": [
+                {
+                  "id": "oauth_open",
+                  "kind": "open_url",
+                  "label": "打开 GitHub 授权页",
+                  "url": "https://github.com/login/device?user_code=ABCD-1234",
+                  "confirm_label": "我已完成授权"
+                },
+                { "id": "cancel", "kind": "button", "label": "取消", "tone": "danger" }
+              ],
+              "created_at": "2026-12-12T00:00:00Z"
+            }
+            """
+        default:
+            return
+        }
+        if let data = jsonString.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(AAPInteraction.self, from: data) {
+            debugPreviewInteraction = decoded
+        }
+    }
+    #endif
 }

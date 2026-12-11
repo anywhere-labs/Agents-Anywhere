@@ -590,6 +590,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             onOpenURL: { [weak self] url in
                 self?.overlays.presentSafari(urlString: url.absoluteString)
             },
+            onOpenSlot: { [weak self] slotID in
+                self?.presentPanelSheet(PanelSheetRequest(
+                    deviceID: deviceID,
+                    sessionID: sessionID,
+                    initialTab: "subagent",
+                    path: nil,
+                    slotID: slotID,
+                    terminalID: nil
+                ))
+            },
             onRegionsChanged: { [weak self] regions, barFrame in
                 guard let self else { return }
                 self.chromeLayer.regions = regions

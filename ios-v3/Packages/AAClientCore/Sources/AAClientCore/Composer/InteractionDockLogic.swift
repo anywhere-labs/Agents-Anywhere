@@ -1,0 +1,418 @@
+// Pure, headless-testable interaction partitioning, tool-context extraction, and multi-step form state
+// for iOS v3's Liquid Glass `InteractionDock`. Mirrors Web v3 `approval-dock.tsx` & `lib/aap/interactions.ts`
+// semantics while structuring actions for mobile Plan A thumb-arc ergonomics.
+
+import Foundation
+import MeshCall
+
+// MARK: - Permission Action Semantics (1:1 with `web-v3/lib/aap/interactions.ts`)
+
+public enum InteractionPermissionInference {
+    public static func inferKind(id: String, tone: String?) -> String {
+        let lower = id.lowercased()
+        let isAlways = lower.contains("always")
+        let isAllow = lower.contains("allow") || lower.contains("approve")
+        let isDecline = lower.contains("deny") || lower.contains("decline") || lower.contains("reject") || lower.contains("cancel")
+
+        if isAlways && isAllow { return "allow_always" }
+        if isAlways && isDecline { return "reject_always" }
+        if tone == "danger" || isDecline { return "reject_once" }
+        return "allow_once"
+    }
+
+    public static func isDecline(id: String, tone: String?) -> Bool {
+        inferKind(id: id, tone: tone).hasPrefix("reject")
+    }
+}
+
+// MARK: - Plan A Mobile Thumb-Arc Partition
+
+public struct InteractionPlanAPartition: Sendable, Equatable {
+    public let formAction: AAPInteractionAction?
+    public let formSecondaryButtons: [AAPInteractionAction]
+    public let openURLActions: [AAPInteractionAction]
+    public let textInputActions: [AAPInteractionAction]
+    /// Upper soft translucent secondary buttons (e.g. `allow_always`, `reject_always`, extra actions).
+    public let secondaryButtons: [AAPInteractionAction]
+    /// Bottom-left thumb button (decline / cancel / secondary option when 2 buttons exist).
+    public let bottomLeadingButton: AAPInteractionAction?
+    /// Bottom-right primary affirmative CTA under the thumb.
+    public let bottomTrailingPrimary: AAPInteractionAction?
+
+    public static func partition(_ actions: [AAPInteractionAction]) -> InteractionPlanAPartition {
+        if let form = actions.first(where: { $0.kind == "form" }) {
+            let sideButtons = actions.filter { $0.kind == "button" }
+            return InteractionPlanAPartition(
+                formAction: form,
+                formSecondaryButtons: sideButtons,
+                openURLActions: [],
+                textInputActions: [],
+                secondaryButtons: [],
+                bottomLeadingButton: nil,
+                bottomTrailingPrimary: nil
+            )
+        }
+
+        let openURLs = actions.filter { $0.kind == "open_url" }
+        let textInputs = actions.filter { $0.kind == "text_input" }
+        let buttons = actions.filter { $0.kind == "button" }
+
+        // If `open_url` is present, buttons sit cleanly below the primary open-URL button.
+        if !openURLs.isEmpty {
+            let decline = buttons.first { InteractionPermissionInference.isDecline(id: $0.id, tone: $0.tone) }
+            let others = buttons.filter { $0.id != decline?.id }
+            return InteractionPlanAPartition(
+                formAction: nil,
+                formSecondaryButtons: [],
+                openURLActions: openURLs,
+                textInputActions: textInputs,
+                secondaryButtons: others,
+                bottomLeadingButton: decline,
+                bottomTrailingPrimary: nil
+            )
+        }
+
+        guard !buttons.isEmpty else {
+            return InteractionPlanAPartition(
+                formAction: nil,
+                formSecondaryButtons: [],
+                openURLActions: [],
+                textInputActions: textInputs,
+                secondaryButtons: [],
+                bottomLeadingButton: nil,
+                bottomTrailingPrimary: nil
+            )
+        }
+
+        // Identify primary affirmative (accent/primary/success first, else non-always allow, else first non-decline).
+        let primaryAffirmative: AAPInteractionAction? =
+            buttons.first(where: { $0.tone == "accent" || $0.tone == "primary" || $0.tone == "success" })
+            ?? buttons.first(where: { InteractionPermissionInference.inferKind(id: $0.id, tone: $0.tone) == "allow_once" })
+            ?? buttons.first(where: { !InteractionPermissionInference.isDecline(id: $0.id, tone: $0.tone) })
+
+        // Identify primary decline (reject_once / danger / cancel).
+        let primaryDecline: AAPInteractionAction? =
+            buttons.first(where: {
+                $0.id != primaryAffirmative?.id
+                    && InteractionPermissionInference.inferKind(id: $0.id, tone: $0.tone) == "reject_once"
+            })
+            ?? buttons.first(where: {
+                $0.id != primaryAffirmative?.id
+                    && InteractionPermissionInference.isDecline(id: $0.id, tone: $0.tone)
+            })
+
+        var bottomLeading = primaryDecline
+        var bottomTrailing = primaryAffirmative
+
+        // If there are exactly 2 buttons and neither matched decline (or only declines exist), still pair them side-by-side.
+        if buttons.count == 2 {
+            if bottomTrailing == nil {
+                bottomTrailing = buttons[0]
+                bottomLeading = buttons[1]
+            } else if bottomLeading == nil {
+                bottomLeading = buttons.first(where: { $0.id != bottomTrailing?.id })
+            }
+        } else if buttons.count == 1 {
+            if bottomTrailing == nil && bottomLeading != nil {
+                // Single button still takes full prominent slot cleanly.
+                bottomTrailing = bottomLeading
+                bottomLeading = nil
+            }
+        }
+
+        let pinnedIDs = Set([bottomLeading?.id, bottomTrailing?.id].compactMap { $0 })
+        let secondary = buttons.filter { !pinnedIDs.contains($0.id) }
+
+        return InteractionPlanAPartition(
+            formAction: nil,
+            formSecondaryButtons: [],
+            openURLActions: [],
+            textInputActions: textInputs,
+            secondaryButtons: secondary,
+            bottomLeadingButton: bottomLeading,
+            bottomTrailingPrimary: bottomTrailing
+        )
+    }
+}
+
+// MARK: - Tool Context Extractor (from Raw AAP v0.1 Snapshot / Live Events)
+
+public struct InteractionToolContext: Sendable, Equatable {
+    public static let empty = InteractionToolContext()
+
+    public let toolKind: String
+    public let toolTitle: String?
+    public let command: String?
+    public let cwd: String?
+    public let argumentsPreview: String?
+
+    public init(
+        toolKind: String = "other",
+        toolTitle: String? = nil,
+        command: String? = nil,
+        cwd: String? = nil,
+        argumentsPreview: String? = nil
+    ) {
+        self.toolKind = toolKind
+        self.toolTitle = toolTitle
+        self.command = command
+        self.cwd = cwd
+        self.argumentsPreview = argumentsPreview
+    }
+
+    public static func extract(toolItem: JSONValue?, interactionTitle: String) -> InteractionToolContext {
+        guard let toolItem else { return InteractionToolContext() }
+        let rawKind = (toolItem["kind"]?.stringValue ?? "other").lowercased()
+        let toolTitle = toolItem["title"]?.stringValue
+        let input = toolItem["input"]
+
+        let isExec = rawKind == "execute" || rawKind == "bash" || rawKind == "shell" || rawKind == "command"
+        let command = isExec ? extractCommand(from: input) : extractCommandIfExplicit(from: input)
+        let cwd = extractCwd(from: input).map(abbreviateHomePath)
+        let hasDiffs = (toolItem["diffs"]?.arrayValue?.isEmpty == false)
+
+        var argsPreview: String? = nil
+        if command == nil, !hasDiffs, let input {
+            argsPreview = formatArgumentsPreview(input, skipIfSameAs: interactionTitle)
+        }
+
+        return InteractionToolContext(
+            toolKind: isExec ? "execute" : rawKind,
+            toolTitle: toolTitle,
+            command: command,
+            cwd: cwd,
+            argumentsPreview: argsPreview
+        )
+    }
+
+    /// Scans an AAP v0.1 `snapshot` JSON object (`turns[*].items[*]`) and returns a map of `item.id → toolItem`.
+    public static func indexToolItems(fromSnapshot snapshot: JSONValue) -> [String: JSONValue] {
+        var result: [String: JSONValue] = [:]
+        guard let turns = snapshot["turns"]?.arrayValue else { return result }
+        for turn in turns {
+            guard let items = turn["items"]?.arrayValue else { continue }
+            for item in items where item["type"]?.stringValue == "tool" {
+                if let id = item["id"]?.stringValue, !id.isEmpty {
+                    result[id] = item
+                }
+            }
+        }
+        return result
+    }
+
+    public static func abbreviateHomePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        if trimmed.hasPrefix("/Users/") || trimmed.hasPrefix("/home/") {
+            let comps = trimmed.split(separator: "/", omittingEmptySubsequences: true)
+            if comps.count >= 2 {
+                let tail = comps.dropFirst(2).joined(separator: "/")
+                return tail.isEmpty ? "~" : "~/\(tail)"
+            }
+        }
+        let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+        if let range = normalized.range(of: #"^[A-Za-z]:/Users/[^/]+"#, options: .regularExpression) {
+            let suffix = String(normalized[range.upperBound...])
+            return suffix.isEmpty ? "~" : "~\(suffix)"
+        }
+        return trimmed
+    }
+
+    private static func extractCommand(from input: JSONValue?) -> String? {
+        guard let input else { return nil }
+        if let s = input.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s
+        }
+        if let obj = input.objectValue {
+            for key in ["command", "cmd", "script", "shell_command", "CommandLine"] {
+                if let s = obj[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                    return s
+                }
+                if let arr = obj[key]?.arrayValue {
+                    let parts = arr.compactMap(\.stringValue)
+                    if !parts.isEmpty { return parts.joined(separator: " ") }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func extractCommandIfExplicit(from input: JSONValue?) -> String? {
+        guard let obj = input?.objectValue else { return nil }
+        for key in ["command", "cmd", "CommandLine"] {
+            if let s = obj[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        return nil
+    }
+
+    private static func extractCwd(from input: JSONValue?) -> String? {
+        guard let obj = input?.objectValue else { return nil }
+        for key in ["cwd", "workdir", "working_directory", "Cwd", "directory"] {
+            if let s = obj[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s
+            }
+        }
+        return nil
+    }
+
+    private static func formatArgumentsPreview(_ input: JSONValue, skipIfSameAs title: String) -> String? {
+        if let s = input.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s == title ? nil : String(s.prefix(4_000))
+        }
+        guard let obj = input.objectValue, !obj.isEmpty else { return nil }
+        if let data = try? input.jsonData(),
+           let parsed = try? JSONSerialization.jsonObject(with: data),
+           let pretty = try? JSONSerialization.data(withJSONObject: parsed, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: pretty, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !str.isEmpty,
+           str != "{}" {
+            return String(str.prefix(4_000))
+        }
+        return nil
+    }
+}
+
+// MARK: - Trusted URL Display Formatter
+
+public enum InteractionURLFormatter {
+    public static func displayLabel(for rawURL: String) -> String {
+        guard let url = URL(string: rawURL), let host = url.host, !host.isEmpty else {
+            return rawURL
+        }
+        let path = url.path
+        if path.isEmpty || path == "/" {
+            return host
+        }
+        let combined = "\(host)\(path)"
+        return combined.count > 44 ? String(combined.prefix(43)) + "…" : combined
+    }
+}
+
+// MARK: - Bulletproof Multi-Step Form State Reducer
+
+public struct InteractionFormState: Sendable, Equatable {
+    public static let customSentinel = "__custom__"
+
+    public let fields: [AAPFormField]
+    public private(set) var currentStep: Int = 0
+    public var singleValues: [String: String] = [:]
+    public var multiValues: [String: Set<String>] = [:]
+    public var textValues: [String: String] = [:]
+    public var customInputs: [String: String] = [:]
+
+    public init(fields: [AAPFormField]) {
+        self.fields = fields
+        for field in fields {
+            switch field.input.type {
+            case "single_select":
+                if let first = field.input.options?.first {
+                    singleValues[field.id] = first.value
+                }
+            case "multi_select":
+                multiValues[field.id] = []
+            default:
+                if let def = field.input.defaultValue, !def.isEmpty {
+                    textValues[field.id] = def
+                }
+            }
+        }
+    }
+
+    public var isMultiStep: Bool { fields.count > 1 }
+    public var isFirstStep: Bool { currentStep <= 0 }
+    public var isLastStep: Bool { fields.isEmpty || currentStep >= fields.count - 1 }
+
+    public var activeField: AAPFormField? {
+        guard !fields.isEmpty else { return nil }
+        return fields[max(0, min(currentStep, fields.count - 1))]
+    }
+
+    public func isFieldAnswered(_ field: AAPFormField) -> Bool {
+        switch field.input.type {
+        case "multi_select":
+            let picked = multiValues[field.id] ?? []
+            let custom = (customInputs[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !picked.isEmpty || (field.input.allowCustom == true && !custom.isEmpty)
+        case "single_select":
+            let picked = singleValues[field.id] ?? ""
+            if picked == Self.customSentinel {
+                return !(customInputs[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return !picked.isEmpty
+        default:
+            return !(textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    public mutating func jumpToStep(_ index: Int) {
+        guard !fields.isEmpty else { return }
+        currentStep = max(0, min(index, fields.count - 1))
+    }
+
+    /// Explicitly advances only from `expectedStep` — NEVER submits and NEVER double-advances.
+    @discardableResult
+    public mutating func advanceStep(from expectedStep: Int) -> Bool {
+        guard expectedStep == currentStep, currentStep < fields.count - 1 else { return false }
+        currentStep += 1
+        return true
+    }
+
+    @discardableResult
+    public mutating func previousStep(from expectedStep: Int) -> Bool {
+        guard expectedStep == currentStep, currentStep > 0 else { return false }
+        currentStep -= 1
+        return true
+    }
+
+    public enum SubmitOutcome: Sendable, Equatable {
+        case submitted([String: JSONValue])
+        case missingRequired(stepIndex: Int, fieldLabel: String)
+        case notOnLastStep
+    }
+
+    /// Validates all required fields and builds the AAP form payload ONLY when explicitly invoked on the last step.
+    public mutating func validateAndBuildPayload(from expectedStep: Int) -> SubmitOutcome {
+        guard fields.isEmpty || (expectedStep == currentStep && expectedStep == fields.count - 1) else {
+            return .notOnLastStep
+        }
+        var payload: [String: JSONValue] = [:]
+        for (idx, field) in fields.enumerated() {
+            let required = field.required == true
+            switch field.input.type {
+            case "multi_select":
+                var list = Array(multiValues[field.id] ?? []).sorted()
+                let extra = (customInputs[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if field.input.allowCustom == true && !extra.isEmpty {
+                    list.append(extra)
+                }
+                if required && list.isEmpty {
+                    currentStep = idx
+                    return .missingRequired(stepIndex: idx, fieldLabel: field.label)
+                }
+                payload[field.id] = .array(list.map { .string($0) })
+
+            case "single_select":
+                let picked = singleValues[field.id] ?? ""
+                let resolved = picked == Self.customSentinel
+                    ? (customInputs[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    : picked
+                if required && resolved.isEmpty {
+                    currentStep = idx
+                    return .missingRequired(stepIndex: idx, fieldLabel: field.label)
+                }
+                payload[field.id] = .string(resolved)
+
+            default:
+                let val = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if required && val.isEmpty {
+                    currentStep = idx
+                    return .missingRequired(stepIndex: idx, fieldLabel: field.label)
+                }
+                payload[field.id] = .string(val)
+            }
+        }
+        return .submitted(payload)
+    }
+}
