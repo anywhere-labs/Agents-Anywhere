@@ -37,6 +37,7 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { UserAvatar } from "@/components/console/user-avatar"
+import { DesktopSidebarTranslucencyRows } from "@/components/desktop/desktop-sidebar-translucency"
 import { DesktopStartupGroup } from "@/components/desktop/desktop-startup-group"
 import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
@@ -578,6 +579,7 @@ function SettingsBody({
               <Row label={t("common.language")}>
                 <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
               </Row>
+              {desktop && <DesktopSidebarTranslucencyRows />}
             </Card>
           </Group>
 

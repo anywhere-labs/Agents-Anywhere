@@ -857,6 +857,14 @@ export const en = {
   "desktop.silentLaunch": "Start silently in background",
   "desktop.silentLaunchHint": "Stay in the system tray when launched at login without opening the window",
   "desktop.silentLaunchHintMac": "Stay in the menu bar when launched at login and keep the Dock icon hidden until opened",
+  "desktop.sidebarTranslucency": "Sidebar translucency",
+  "desktop.sidebarTranslucencyHint": "Subtly blend the sidebar with your desktop wallpaper",
+  "desktop.sidebarTranslucencyUnsupportedWin": "Requires Windows 11 22H2 or later",
+  "desktop.sidebarTranslucencyLevel": "Translucency",
+  "desktop.sidebarTranslucencyLevelHint": "Adjust how much of your desktop shows through",
+  "desktop.sidebarTranslucencySubtle": "Subtle",
+  "desktop.sidebarTranslucencyBalanced": "Balanced",
+  "desktop.sidebarTranslucencyAiry": "Airy",
 
   // Not found
   "notFound.title": "Page not found",

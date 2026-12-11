@@ -686,6 +686,71 @@ html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topba
   display: none;
 }
 
+/*
+ * Desktop native translucent sidebar (Windows 11 Mica / macOS under-window blur).
+ * Only activates inside the workbench (`:has([data-workbench-shell])`) so standalone pages stay opaque,
+ * and paints a single crisp 1px inset hairline inside `[data-slot="sidebar-inner"]` while removing the
+ * outer container border to guarantee zero unpainted 1px seam gap and zero duplicate/thickened dividers.
+ */
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]),
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
+  background-color: transparent;
+}
+
+html[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 80%);
+  --sidebar-accent: rgb(0 0 0 / 6%);
+  --sidebar-seam: rgb(0 0 0 / 6%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 90%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 80%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 70%);
+}
+
+html.dark[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 80%);
+  --sidebar-accent: rgb(255 255 255 / 9%);
+  --sidebar-seam: rgb(255 255 255 / 7%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 90%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 80%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 70%);
+}
+
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="left"] {
+  border-right-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="right"] {
+  border-left-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+  transition: background-color 180ms ease-out;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="left"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset -1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="right"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset 1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-mobile="true"] {
+  background-color: var(--background);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+    transition: none;
+  }
+}
+
 /* Desktop PWA Window Controls Overlay (WCO) — right overlay clearance (Windows controls + macOS/Win PWA menu strip). */
 html[data-pwa-wco-right="true"] .desktop-win-header-end {
   padding-right: calc(var(--wco-right, 0px) + 1rem);

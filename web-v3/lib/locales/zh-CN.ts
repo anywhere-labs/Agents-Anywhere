@@ -858,6 +858,14 @@ export const zhCN: Messages = {
   "desktop.silentLaunch": "开机静默启动",
   "desktop.silentLaunchHint": "开机自启时仅驻留系统托盘，不自动弹出主窗口",
   "desktop.silentLaunchHintMac": "开机自启时仅驻留菜单栏，打开主窗口前不显示程序坞图标",
+  "desktop.sidebarTranslucency": "侧边栏透明效果",
+  "desktop.sidebarTranslucencyHint": "让侧边栏隐约透出桌面背景，贴合系统外观",
+  "desktop.sidebarTranslucencyUnsupportedWin": "需要 Windows 11 22H2 或更高版本",
+  "desktop.sidebarTranslucencyLevel": "通透程度",
+  "desktop.sidebarTranslucencyLevelHint": "调节侧边栏透出桌面背景的程度",
+  "desktop.sidebarTranslucencySubtle": "微透",
+  "desktop.sidebarTranslucencyBalanced": "适中",
+  "desktop.sidebarTranslucencyAiry": "通透",
 
   // Not found
   "notFound.title": "页面不存在",

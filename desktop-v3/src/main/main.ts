@@ -33,6 +33,7 @@ import {
 } from "electron";
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import fsPromises from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,7 +64,11 @@ import {
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
 import { resolveNativeMenuIcon } from "./menu-icons.js";
-import { resolveWindowChromeColors } from "./window-chrome.js";
+import {
+  applyWindowBackdrop,
+  resolveWindowBackdrop,
+  supportsNativeSidebarTranslucency,
+} from "./window-chrome.js";
 import { lockWindowZoom } from "./window-zoom.js";
 import {
   APP_HOST,
@@ -334,8 +339,13 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
   return allowedWsHosts.has(target);
 }
 
-function resolvedCanvasColors() {
-  return resolveWindowChromeColors(nativeTheme.shouldUseDarkColors);
+function resolvedWindowBackdrop() {
+  return resolveWindowBackdrop({
+    platform: process.platform,
+    osRelease: os.release(),
+    isDark: nativeTheme.shouldUseDarkColors,
+    sidebarTranslucency: settings?.get().sidebarTranslucency !== false,
+  });
 }
 
 function applyTheme(themeMode?: DesktopThemeMode): void {
@@ -345,17 +355,10 @@ function applyTheme(themeMode?: DesktopThemeMode): void {
 }
 
 function syncWindowChromeTheme(): void {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+  const backdrop = resolvedWindowBackdrop();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
-    win.setBackgroundColor(bg);
-    if (process.platform === "win32") {
-      try {
-        win.setTitleBarOverlay(titleBarOverlay);
-      } catch {
-        // Not supported on older Windows builds
-      }
-    }
+    applyWindowBackdrop(win, process.platform, backdrop);
   }
 }
 
@@ -443,7 +446,7 @@ function appIconPath(): string {
 }
 
 function createWindow(): BrowserWindow {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+  const backdrop = resolvedWindowBackdrop();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
@@ -458,17 +461,24 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    backgroundColor: bg,
+    backgroundColor: backdrop.backgroundColor,
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
           // 14pt native traffic lights on macOS Tahoe centered inside the 56px (h-14) topbar: 21 + 7 = 28pt.
           trafficLightPosition: { x: 20, y: 21 },
+          ...(backdrop.macVibrancy
+            ? {
+                vibrancy: backdrop.macVibrancy,
+                visualEffectState: backdrop.macVisualEffectState,
+              }
+            : {}),
         }
       : isWin
         ? {
             titleBarStyle: "hidden" as const,
-            titleBarOverlay,
+            titleBarOverlay: backdrop.titleBarOverlay,
+            ...(backdrop.supported ? { backgroundMaterial: backdrop.winBackgroundMaterial } : {}),
             icon: appIconPath(),
           }
         : {
@@ -569,6 +579,9 @@ function effectiveSettingsForRenderer(): DesktopSettings {
   });
   return {
     ...stored,
+    sidebarTranslucency: stored.sidebarTranslucency !== false,
+    sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
+    sidebarTranslucencySupported: supportsNativeSidebarTranslucency(process.platform, os.release()),
     openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
     silentLaunch: stored.silentLaunch !== false,
     loginItemSupported: osLogin.supported,
@@ -1157,6 +1170,8 @@ function installIpc(): void {
     const updated = settings.update(typedPatch);
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
+    } else if (Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false)) {
+      syncWindowChromeTheme();
     }
     if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
       createMenu();
@@ -1583,6 +1598,8 @@ if (!app.requestSingleInstanceLock()) {
       locale: "zh-CN",
       openAtLogin: false,
       silentLaunch: true,
+      sidebarTranslucency: true,
+      sidebarTranslucencyLevel: 20,
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,

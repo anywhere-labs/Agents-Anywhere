@@ -17,6 +17,8 @@ export interface WindowChromeColors {
 }
 
 export const WINDOWS_TITLEBAR_OVERLAY_HEIGHT = 56
+/** Windows 11 22H2 (build 22621) is the minimum build supporting `DWMWA_SYSTEMBACKDROP_TYPE` / Electron `backgroundMaterial`. */
+export const WINDOWS_MICA_MIN_BUILD = 22621
 
 export function resolveWindowChromeColors(isDark: boolean): WindowChromeColors {
   const bg = isDark ? "#000000" : "#ffffff"
@@ -31,5 +33,97 @@ export function resolveWindowChromeColors(isDark: boolean): WindowChromeColors {
       symbolColor,
       height: WINDOWS_TITLEBAR_OVERLAY_HEIGHT,
     },
+  }
+}
+
+/**
+ * Determine whether this host OS natively supports Electron's window backdrop material
+ * (macOS `NSVisualEffectView` vibrancy, or Windows 11 22H2+ DWM Mica).
+ */
+export function supportsNativeSidebarTranslucency(
+  platform: NodeJS.Platform,
+  osRelease: string
+): boolean {
+  if (platform === "darwin") return true
+  if (platform === "win32") {
+    const parts = osRelease.split(".").map((n) => Number.parseInt(n, 10))
+    const major = parts[0] ?? 0
+    const build = parts[2] ?? 0
+    if (!Number.isFinite(major) || !Number.isFinite(build)) return false
+    return major > 10 || (major === 10 && build >= WINDOWS_MICA_MIN_BUILD)
+  }
+  return false
+}
+
+export interface WindowBackdropConfig {
+  supported: boolean
+  /** True when native vibrancy (macOS) or Mica (Windows 11) is active on the BrowserWindow. */
+  active: boolean
+  /**
+   * Must be `#00000000` when `active` is true so Chromium does not paint an opaque surface over
+   * macOS vibrancy or Windows 11 Mica; falls back to opaque `#000000` / `#ffffff` when disabled or unsupported.
+   */
+  backgroundColor: string
+  /** macOS `BrowserWindow` vibrancy material (`under-window` for universal native blur). */
+  macVibrancy: "under-window" | null
+  macVisualEffectState: "followWindow" | undefined
+  /** Windows 11 `BrowserWindow` system backdrop material (`mica` when active, `none` otherwise). */
+  winBackgroundMaterial: "mica" | "none"
+  titleBarOverlay: WindowChromeColors["titleBarOverlay"]
+}
+
+export function resolveWindowBackdrop(options: {
+  platform: NodeJS.Platform
+  osRelease: string
+  isDark: boolean
+  sidebarTranslucency: boolean
+}): WindowBackdropConfig {
+  const chrome = resolveWindowChromeColors(options.isDark)
+  const supported = supportsNativeSidebarTranslucency(options.platform, options.osRelease)
+  const active = supported && options.sidebarTranslucency
+  return {
+    supported,
+    active,
+    backgroundColor: active ? "#00000000" : chrome.bg,
+    macVibrancy: options.platform === "darwin" && active ? "under-window" : null,
+    macVisualEffectState: options.platform === "darwin" && active ? "followWindow" : undefined,
+    winBackgroundMaterial: options.platform === "win32" && active ? "mica" : "none",
+    titleBarOverlay: chrome.titleBarOverlay,
+  }
+}
+
+export interface WindowBackdropTarget {
+  setBackgroundColor: (color: string) => void
+  setVibrancy?: (type: "under-window" | null) => void
+  setBackgroundMaterial?: (material: "mica" | "none") => void
+  setTitleBarOverlay?: (overlay: WindowChromeColors["titleBarOverlay"]) => void
+}
+
+/** Apply native backdrop & theme chrome live to an existing BrowserWindow without restarting. */
+export function applyWindowBackdrop(
+  win: WindowBackdropTarget,
+  platform: NodeJS.Platform,
+  backdrop: WindowBackdropConfig
+): void {
+  win.setBackgroundColor(backdrop.backgroundColor)
+  if (platform === "darwin") {
+    try {
+      win.setVibrancy?.(backdrop.macVibrancy)
+    } catch {
+      // Ignore if unsupported by host macOS build
+    }
+  } else if (platform === "win32") {
+    if (backdrop.supported) {
+      try {
+        win.setBackgroundMaterial?.(backdrop.winBackgroundMaterial)
+      } catch {
+        // Ignore on Windows builds that reject DWMWA_SYSTEMBACKDROP_TYPE
+      }
+    }
+    try {
+      win.setTitleBarOverlay?.(backdrop.titleBarOverlay)
+    } catch {
+      // Not supported on older Windows builds
+    }
   }
 }

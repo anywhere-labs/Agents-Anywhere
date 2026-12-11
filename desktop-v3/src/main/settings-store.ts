@@ -5,7 +5,13 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
-import type { DesktopLocale, DesktopSettings, DesktopThemeMode, DesktopWindowBounds } from "../shared/bridge.js";
+import type {
+  DesktopLocale,
+  DesktopSettings,
+  DesktopSidebarTranslucencyLevel,
+  DesktopThemeMode,
+  DesktopWindowBounds,
+} from "../shared/bridge.js";
 
 export function normalizeControlUrl(raw: string): string {
   const value = raw.trim().replace(/\/+$/u, "");
@@ -29,6 +35,14 @@ function normalizeTheme(value: unknown, fallback?: DesktopThemeMode): DesktopThe
 
 function normalizeLocale(value: unknown, fallback?: DesktopLocale): DesktopLocale | undefined {
   if (value === "zh-CN" || value === "en") return value;
+  return fallback;
+}
+
+function normalizeSidebarTranslucencyLevel(
+  value: unknown,
+  fallback?: DesktopSidebarTranslucencyLevel,
+): DesktopSidebarTranslucencyLevel | undefined {
+  if (value === 10 || value === 20 || value === 30) return value;
   return fallback;
 }
 
@@ -98,6 +112,14 @@ export class SettingsStore {
       typeof stored.allowDevTools === "boolean"
         ? stored.allowDevTools
         : this.#defaults.allowDevTools;
+    const sidebarTranslucency =
+      typeof stored.sidebarTranslucency === "boolean"
+        ? stored.sidebarTranslucency
+        : this.#defaults.sidebarTranslucency;
+    const sidebarTranslucencyLevel = normalizeSidebarTranslucencyLevel(
+      stored.sidebarTranslucencyLevel,
+      this.#defaults.sidebarTranslucencyLevel,
+    );
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -111,6 +133,8 @@ export class SettingsStore {
       ...(silentLaunch !== undefined ? { silentLaunch } : {}),
       ...(keychainNoticeAcknowledged !== undefined ? { keychainNoticeAcknowledged } : {}),
       ...(allowDevTools !== undefined ? { allowDevTools } : {}),
+      ...(sidebarTranslucency !== undefined ? { sidebarTranslucency } : {}),
+      ...(sidebarTranslucencyLevel !== undefined ? { sidebarTranslucencyLevel } : {}),
     };
     return this.#cache;
   }
@@ -154,6 +178,14 @@ export class SettingsStore {
     if (typeof patch.allowDevTools === "boolean") {
       next.allowDevTools = patch.allowDevTools;
     }
+    if (typeof patch.sidebarTranslucency === "boolean") {
+      next.sidebarTranslucency = patch.sidebarTranslucency;
+    }
+    if (patch.sidebarTranslucencyLevel !== undefined) {
+      const level = normalizeSidebarTranslucencyLevel(patch.sidebarTranslucencyLevel);
+      if (level !== undefined) next.sidebarTranslucencyLevel = level;
+    }
+    delete next.sidebarTranslucencySupported;
     delete next.loginItemSupported;
     delete next.loginItemRequiresApproval;
     mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
