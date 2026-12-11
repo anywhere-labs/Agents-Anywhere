@@ -1314,6 +1314,19 @@ html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewpo
   padding-bottom: 0.25rem !important;
 }
 
+/* Keep modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+   home-indicator safe areas so close buttons never extend under native floating chrome or
+   top-edge blur. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"] {
+  max-height: calc(
+    100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
+  ) !important;
+  top: calc(
+    var(--aa-safe-top, env(safe-area-inset-top, 59px)) +
+      (100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px)) / 2
+  ) !important;
+}
+
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;

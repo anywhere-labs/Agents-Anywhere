@@ -227,6 +227,7 @@ export class MobileBridge {
   private readySent = false
   private disposed = false
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
+  private chromeModalDepth = 0
   private lastInteractionAnchor: { rect: BridgeAnchorRect; ts: number } | null = null
   private windowMessageHandler: ((ev: MessageEvent) => void) | null = null
   private interactionCaptureHandler: ((ev: Event) => void) | null = null
@@ -538,7 +539,25 @@ export class MobileBridge {
   }
 
   setChromeModalOpen(open: boolean): void {
+    this.chromeModalDepth = open ? Math.max(1, this.chromeModalDepth) : 0
     this.post({ type: "chrome.modal", open })
+  }
+
+  /** Ref-counted modal chrome lock so nested dialogs never restore native top bar early. */
+  acquireChromeModal(): () => void {
+    this.chromeModalDepth += 1
+    if (this.chromeModalDepth === 1) {
+      this.post({ type: "chrome.modal", open: true })
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.chromeModalDepth = Math.max(0, this.chromeModalDepth - 1)
+      if (this.chromeModalDepth === 0) {
+        this.post({ type: "chrome.modal", open: false })
+      }
+    }
   }
 
   haptic(kind: HapticKind = "light"): void {

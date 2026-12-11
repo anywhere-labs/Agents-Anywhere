@@ -63,6 +63,7 @@ export const metadata: Metadata = IS_MOBILE_EMBED
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  ...(IS_MOBILE_EMBED ? { maximumScale: 1, userScalable: false } : {}),
   viewportFit: "cover",
   interactiveWidget: "resizes-content",
   colorScheme: "dark light",

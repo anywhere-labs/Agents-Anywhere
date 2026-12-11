@@ -75,11 +75,7 @@ export function SplitDialog<Id extends string>({
   // covers the page so floating native Liquid Glass top buttons hide cleanly without colliding with header/close.
   useEffect(() => {
     if (!nativeEmbed || inline || !open) return
-    const bridge = getMobileBridge()
-    bridge.setChromeModalOpen(true)
-    return () => {
-      bridge.setChromeModalOpen(false)
-    }
+    return getMobileBridge().acquireChromeModal()
   }, [inline, nativeEmbed, open])
 
   const nav = (
