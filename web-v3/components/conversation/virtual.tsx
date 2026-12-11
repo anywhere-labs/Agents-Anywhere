@@ -410,7 +410,8 @@ export function trimWindow(store: TimelineStore, root: Element | null) {
 
 function atEnd(root: Element | null) {
   const el = root ?? document.scrollingElement ?? document.documentElement
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+  if (el instanceof HTMLElement && el.dataset.stickToEnd === 'false') return false
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 8
 }
 
 /**

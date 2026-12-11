@@ -11,6 +11,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { cn } from "@/lib/utils"
 
 export interface SplitSection<Id extends string> {
@@ -33,6 +34,7 @@ export function SplitDialog<Id extends string>({
   section,
   onSection,
   footer,
+  inline = false,
   children,
 }: {
   open: boolean
@@ -48,20 +50,34 @@ export function SplitDialog<Id extends string>({
   section: Id | null
   onSection: (section: Id | null) => void
   footer?: React.ReactNode
+  /** Render inline directly inside a native sheet WebView without portal/close chrome. */
+  inline?: boolean
   /** The open section's content. */
   children: React.ReactNode
 }) {
   const { t } = useI18n()
   const phone = useIsMobile()
+  const nativeEmbed = isNativeMobileBridgeActive()
   const scrollRef = useRef<HTMLDivElement>(null)
   const shown = sections.find((s) => s.id === section) ?? sections[0]
-  const showList = phone && section === null
+  const showList = (phone || inline) && section === null
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0
     }
   }, [open, section, showList])
+
+  // Notify native host when a full-screen SplitDialog (e.g. AgentSettingsDialog / AgentInstallDialog)
+  // covers the page so floating native Liquid Glass top buttons hide cleanly without colliding with header/close.
+  useEffect(() => {
+    if (!nativeEmbed || inline || !open) return
+    const bridge = getMobileBridge()
+    bridge.setChromeModalOpen(true)
+    return () => {
+      bridge.setChromeModalOpen(false)
+    }
+  }, [inline, nativeEmbed, open])
 
   const nav = (
     <nav aria-label={title} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : "px-3 pb-4")}>
@@ -116,6 +132,38 @@ export function SplitDialog<Id extends string>({
     </DialogClose>
   )
 
+  if (inline) {
+    if (!open) return null
+    return (
+      <div
+        data-split-dialog="true"
+        data-inline-sheet="true"
+        className="flex h-dvh min-w-0 flex-1 flex-col bg-background text-foreground"
+      >
+        {!showList && (
+          <header className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2 py-1.5">
+            <Button variant="ghost" size="icon-sm" aria-label={t("common.back")} onClick={() => onSection(null)}>
+              <ArrowLeftIcon />
+            </Button>
+            <h2 className="flex-1 truncate text-base font-semibold">{shown?.label}</h2>
+          </header>
+        )}
+        <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {showList ? (
+            nav
+          ) : (
+            <div className="px-4 pt-3 pb-[max(2rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>
+          )}
+        </div>
+        {!showList && footer && (
+          <div className="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">
+            {footer}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -131,7 +179,14 @@ export function SplitDialog<Id extends string>({
       >
         <DialogDescription className="sr-only">{description}</DialogDescription>
         {phone ? (
-          <div className="flex min-w-0 flex-1 flex-col" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+          <div
+            className="flex min-w-0 flex-1 flex-col"
+            style={{
+              paddingTop: nativeEmbed
+                ? "var(--aa-safe-top, env(safe-area-inset-top))"
+                : "env(safe-area-inset-top)",
+            }}
+          >
             <header className="flex min-h-14 shrink-0 items-center gap-1 px-2 py-2">
               {showList ? (
                 <DialogTitle className="min-w-0 flex-1 truncate px-2 text-base font-semibold">{heading ?? title}</DialogTitle>

@@ -192,10 +192,13 @@ export function createBridgeTerminalDuplex(
 
     const kind = msg.type.slice("term.".length)
     if (kind === "closed") {
+      const errMsg = typeof rec.error_message === "string" && rec.error_message.trim() ? rec.error_message : undefined
       if (rec.fatal === true) {
-        finish(new PermissionDeniedError("Terminal closed fatally by host"))
+        finish(new PermissionDeniedError(errMsg ?? "Terminal closed fatally by host"))
       } else if (rec.snapshot_next === true) {
-        finish(new MeshCallError("resource_exhausted", "Terminal stream fell behind"))
+        finish(new MeshCallError("resource_exhausted", errMsg ?? "Terminal stream fell behind"))
+      } else if (errMsg) {
+        finish(new MeshCallError(typeof rec.error_code === "string" ? rec.error_code : "unavailable", errMsg))
       } else {
         finish()
       }
@@ -208,6 +211,28 @@ export function createBridgeTerminalDuplex(
     void _type
     void _tid
     void _id
+    if (kind === "control" && !("controller" in fields) && "controller_id" in fields) {
+      const cid = typeof fields.controller_id === "string" ? fields.controller_id : null
+      const clabel = typeof fields.controller_label === "string" ? fields.controller_label : cid
+      const cconn = Boolean(fields.controller_connected)
+      pushFrame({
+        type: "control",
+        controller: cid ? { client_id: cid, label: clabel ?? cid, connected: cconn, since: new Date().toISOString() } : null,
+        generation: typeof fields.generation === "number" ? fields.generation : 0,
+        you: Boolean(fields.you),
+        cols: typeof fields.cols === "number" ? fields.cols : 80,
+        rows: typeof fields.rows === "number" ? fields.rows : 24,
+      })
+      return
+    }
+    if (kind === "exit" && !("exit_signal" in fields) && "signal" in fields) {
+      pushFrame({
+        type: "exit",
+        exit_code: typeof fields.exit_code === "number" ? fields.exit_code : null,
+        exit_signal: typeof fields.signal === "string" ? fields.signal : null,
+      })
+      return
+    }
     pushFrame({ ...fields, type: kind } as TerminalOutputFrame)
   })
 

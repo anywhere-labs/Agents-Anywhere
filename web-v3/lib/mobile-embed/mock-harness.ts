@@ -1054,6 +1054,14 @@ function routeForKind(kind: BridgeRouteKind): BridgeRoute {
         encrypted: true,
         paired: true,
       }
+    case "device_settings":
+      return {
+        kind: "device_settings",
+        device_id: MOCK_DEVICE_ID,
+        tab: "general",
+        encrypted: true,
+        paired: true,
+      }
     case "drive":
       return {
         kind: "drive",

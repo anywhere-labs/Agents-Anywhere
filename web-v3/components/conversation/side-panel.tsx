@@ -86,6 +86,23 @@ const TAB_ICON: Record<PanelViewKind, typeof FilesIcon> = {
   browser: GlobeIcon,
 }
 
+/**
+ * Converts vertical mouse-wheel movement (`deltaY`) into a horizontal `scrollLeft` pixel delta
+ * for the side-panel tab strip while leaving pinch-zoom and native horizontal trackpad swipes untouched.
+ */
+export function computeHorizontalWheelDelta(
+  e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "ctrlKey">,
+  viewportWidth: number
+): number | null {
+  if (e.ctrlKey) return null
+  const absX = Math.abs(e.deltaX)
+  const absY = Math.abs(e.deltaY)
+  if (absY === 0 || absX > absY) return null
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(120, viewportWidth) : 1
+  const delta = e.deltaY * unit
+  return delta === 0 ? null : delta
+}
+
 export const SidePanel = memo(function SidePanel({
   tunnelManager,
   device,
@@ -195,7 +212,38 @@ export const SidePanel = memo(function SidePanel({
   } | null>(null)
   const resolvedDeviceName =
     deviceName ?? workbench?.devices.find((d) => d.id === device?.id)?.name ?? device?.id
+  const tablistRef = useRef<HTMLDivElement | null>(null)
+  const [tabsOverflow, setTabsOverflow] = useState(false)
   const canReorderTabs = Boolean(onReorderTabs && tabs.length > 1)
+  useEffect(() => {
+    const el = tablistRef.current
+    if (!el) return
+    const syncOverflow = () => {
+      const next = el.scrollWidth > el.clientWidth + 1
+      setTabsOverflow((prev) => (prev === next ? prev : next))
+    }
+    syncOverflow()
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncOverflow) : null
+    ro?.observe(el)
+    return () => ro?.disconnect()
+  }, [tabs])
+  useEffect(() => {
+    const el = tablistRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return
+      const delta = computeHorizontalWheelDelta(e, el.clientWidth)
+      if (delta === null) return
+      const maxScrollLeft = el.scrollWidth - el.clientWidth
+      const nextLeft = Math.max(0, Math.min(maxScrollLeft, el.scrollLeft + delta))
+      if (nextLeft !== el.scrollLeft) {
+        el.scrollLeft = nextLeft
+      }
+      e.preventDefault()
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [])
   const clearTabDrag = useCallback(() => {
     setDraggingTabId(null)
     setTabDropTarget(null)
@@ -259,7 +307,9 @@ export const SidePanel = memo(function SidePanel({
         )}
       >
         <div
+          ref={tablistRef}
           role="tablist"
+          data-slot="panel-tablist"
           style={
             hideTopControls
               ? {

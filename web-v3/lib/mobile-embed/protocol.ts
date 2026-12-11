@@ -79,7 +79,7 @@ export interface BridgeTheme {
   high_contrast: boolean
 }
 
-export type BridgeRouteKind = "chat" | "device" | "drive" | "panel" | "providers"
+export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "panel" | "providers"
 
 export type DeviceSettingsSection = "general" | "permissions" | "encryption"
 
@@ -320,6 +320,12 @@ export interface ChromeActionsMessage {
   actions: NativeBarAction[]
 }
 
+export interface ChromeModalMessage {
+  v: 3
+  type: "chrome.modal"
+  open: boolean
+}
+
 export interface AapLoadOlderMessage {
   v: 3
   type: "aap.load_older"
@@ -516,6 +522,7 @@ export type WebToNativeMessage =
   | HapticMessage
   | CopyMessage
   | ChromeActionsMessage
+  | ChromeModalMessage
   | AapLoadOlderMessage
   | AapInteractMessage
   | AapOpenSlotMessage

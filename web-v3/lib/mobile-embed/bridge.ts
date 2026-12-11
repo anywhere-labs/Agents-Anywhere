@@ -537,6 +537,10 @@ export class MobileBridge {
     })
   }
 
+  setChromeModalOpen(open: boolean): void {
+    this.post({ type: "chrome.modal", open })
+  }
+
   haptic(kind: HapticKind = "light"): void {
     this.post({ type: "haptic", kind })
   }

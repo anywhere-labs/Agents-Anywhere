@@ -29,7 +29,8 @@ import { resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/work
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 
-const AT_BOTTOM_PX = 24
+const AT_BOTTOM_PX = 48
+const STICK_REENGAGE_PX = 8
 const LOAD_OLDER_PX = 480
 
 const DocumentItem: ThreadItem = ({ id, children }) => (
@@ -233,7 +234,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           data-embed-view="chat"
           className="aa-mobile-embed-page mx-auto w-full max-w-3xl"
         >
-          <div ref={contentRef} className="flex flex-col gap-6 py-4" data-embed-thread="">
+          <div ref={contentRef} className="flex flex-col gap-6 pt-4 pb-8" data-embed-thread="">
             {state.loadingOlder && (
               <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
                 <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -290,8 +291,16 @@ function useDocumentChatScroller({
   reduceMotion: boolean
 }) {
   const stickRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const touchStartYRef = useRef<number | null>(null)
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
   const smoothUntilRef = useRef(0)
+
+  const setStick = useCallback((next: boolean) => {
+    stickRef.current = next
+    const el = scroller()
+    el.dataset.stickToEnd = next ? "true" : "false"
+  }, [])
 
   const captureAnchor = useCallback(() => {
     anchorRef.current = null
@@ -347,9 +356,10 @@ function useDocumentChatScroller({
   })
 
   useLayoutEffect(() => {
-    stickRef.current = true
+    setStick(true)
     toBottom(false)
-  }, [epoch, toBottom])
+    lastScrollTopRef.current = scroller().scrollTop
+  }, [epoch, setStick, toBottom])
 
   useEffect(() => {
     const el = contentRef.current
@@ -361,41 +371,73 @@ function useDocumentChatScroller({
 
   useEffect(() => {
     let raf = 0
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY
+      if (y !== undefined && touchStartYRef.current !== null && y - touchStartYRef.current > 4) {
+        // Finger dragging downward = scrolling upward away from the bottom; unlock immediately.
+        smoothUntilRef.current = 0
+        setStick(false)
+      }
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        smoothUntilRef.current = 0
+        setStick(false)
+      }
+    }
     const onScroll = () => {
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
+        const el = scroller()
+        const top = el.scrollTop
+        const movedUp = top < lastScrollTopRef.current - 1
+        lastScrollTopRef.current = top
         const dist = distanceFromBottom()
-        const atBottom = dist <= AT_BOTTOM_PX
-        if (atBottom) stickRef.current = true
-        else if (performance.now() > smoothUntilRef.current) stickRef.current = false
+        if (movedUp) {
+          smoothUntilRef.current = 0
+          setStick(false)
+        } else if (dist <= STICK_REENGAGE_PX) {
+          setStick(true)
+        } else if (dist > AT_BOTTOM_PX && performance.now() > smoothUntilRef.current) {
+          setStick(false)
+        }
         captureAnchor()
-        bridge.reportScrollState(atBottom, dist)
-        if (scroller().scrollTop < LOAD_OLDER_PX) {
+        bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
+        if (top < LOAD_OLDER_PX) {
           controller.requestLoadOlder()
         }
       })
     }
+    window.addEventListener("touchstart", onTouchStart, { passive: true })
+    window.addEventListener("touchmove", onTouchMove, { passive: true })
+    window.addEventListener("wheel", onWheel, { passive: true })
     window.addEventListener("scroll", onScroll, { passive: true })
     window.addEventListener("resize", settle)
     return () => {
+      window.removeEventListener("touchstart", onTouchStart)
+      window.removeEventListener("touchmove", onTouchMove)
+      window.removeEventListener("wheel", onWheel)
       window.removeEventListener("scroll", onScroll)
       window.removeEventListener("resize", settle)
       if (raf) cancelAnimationFrame(raf)
     }
-  }, [bridge, captureAnchor, controller, settle])
+  }, [bridge, captureAnchor, controller, setStick, settle])
 
   useEffect(
     () =>
       bridge.on("scroll", (msg) => {
         if (msg.to === "bottom") {
-          stickRef.current = true
+          setStick(true)
           toBottom(!reduceMotion)
         } else {
-          stickRef.current = false
+          setStick(false)
           window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })
         }
       }),
-    [bridge, reduceMotion, toBottom]
+    [bridge, reduceMotion, setStick, toBottom]
   )
 }

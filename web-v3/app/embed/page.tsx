@@ -28,15 +28,17 @@ function EmbedViewFallback() {
 const loadEmbedChatView = () => import("@/components/mobile-embed/embed-chat-view")
 const loadEmbedPanelView = () => import("@/components/mobile-embed/embed-panel-view")
 const loadEmbedDeviceView = () => import("@/components/mobile-embed/embed-device-view")
+const loadEmbedDeviceSettingsView = () => import("@/components/mobile-embed/embed-device-settings-view")
 const loadEmbedDriveView = () => import("@/components/mobile-embed/embed-drive-view")
 const loadEmbedProvidersView = () => import("@/components/mobile-embed/embed-providers-view")
 
-// Eagerly warm all 5 local `aa-app://` view chunks in the background as soon as the runtime boots,
+// Eagerly warm all 6 local `aa-app://` view chunks in the background as soon as the runtime boots,
 // eliminating lazy chunk waterfalls and blank frames when opening conversations, panel sheets, or settings subpages.
 if (typeof window !== "undefined") {
   void loadEmbedChatView()
   void loadEmbedPanelView()
   void loadEmbedDeviceView()
+  void loadEmbedDeviceSettingsView()
   void loadEmbedDriveView()
   void loadEmbedProvidersView()
 }
@@ -44,10 +46,18 @@ if (typeof window !== "undefined") {
 const EmbedChatView = dynamic(loadEmbedChatView, { ssr: false, loading: EmbedViewFallback })
 const EmbedPanelView = dynamic(loadEmbedPanelView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDeviceView = dynamic(loadEmbedDeviceView, { ssr: false, loading: EmbedViewFallback })
+const EmbedDeviceSettingsView = dynamic(loadEmbedDeviceSettingsView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDriveView = dynamic(loadEmbedDriveView, { ssr: false, loading: EmbedViewFallback })
 const EmbedProvidersView = dynamic(loadEmbedProvidersView, { ssr: false, loading: EmbedViewFallback })
 
-const ROUTE_KINDS: readonly BridgeRouteKind[] = ["chat", "panel", "device", "drive", "providers"]
+const ROUTE_KINDS: readonly BridgeRouteKind[] = [
+  "chat",
+  "panel",
+  "device",
+  "device_settings",
+  "drive",
+  "providers",
+]
 
 function parseMockQuery(): { enabled: boolean; kind: BridgeRouteKind; scheme: "light" | "dark" } {
   if (typeof window === "undefined") return { enabled: false, kind: "chat", scheme: "dark" }
@@ -164,6 +174,8 @@ export default function MobileEmbedPage() {
     content = <EmbedPanelView route={route} />
   } else if (route?.kind === "device") {
     content = <EmbedDeviceView route={route} />
+  } else if (route?.kind === "device_settings") {
+    content = <EmbedDeviceSettingsView route={route} />
   } else if (route?.kind === "drive") {
     content = <EmbedDriveView route={route} />
   } else if (route?.kind === "providers") {
