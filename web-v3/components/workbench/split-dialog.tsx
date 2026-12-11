@@ -35,6 +35,7 @@ export function SplitDialog<Id extends string>({
   onSection,
   footer,
   inline = false,
+  hideInlineHeader = false,
   children,
 }: {
   open: boolean
@@ -52,6 +53,8 @@ export function SplitDialog<Id extends string>({
   footer?: React.ReactNode
   /** Render inline directly inside a native sheet WebView without portal/close chrome. */
   inline?: boolean
+  /** Suppress the inline Web back-header when native NavigationStack owns the title, back button, and swipe-back. */
+  hideInlineHeader?: boolean
   /** The open section's content. */
   children: React.ReactNode
 }) {
@@ -138,25 +141,25 @@ export function SplitDialog<Id extends string>({
       <div
         data-split-dialog="true"
         data-inline-sheet="true"
-        className="flex h-dvh min-w-0 flex-1 flex-col bg-background text-foreground"
+        className="flex min-h-full w-full min-w-0 flex-col bg-background text-foreground"
       >
-        {!showList && (
-          <header className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2 py-1.5">
+        {!showList && !hideInlineHeader && (
+          <header className="sticky top-0 z-10 flex min-h-12 shrink-0 items-center gap-1 border-b border-border/60 bg-background/95 px-2 py-1.5 backdrop-blur">
             <Button variant="ghost" size="icon-sm" aria-label={t("common.back")} onClick={() => onSection(null)}>
               <ArrowLeftIcon />
             </Button>
             <h2 className="flex-1 truncate text-base font-semibold">{shown?.label}</h2>
           </header>
         )}
-        <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-w-0 flex-1">
           {showList ? (
             nav
           ) : (
-            <div className="px-4 pt-3 pb-[max(2rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>
+            <div className="px-4 pt-3 pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>
           )}
         </div>
         {!showList && footer && (
-          <div className="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">
+          <div className="sticky bottom-0 z-10 shrink-0 border-t border-border bg-background/95 px-4 pt-3 pb-[max(0.75rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))] backdrop-blur">
             {footer}
           </div>
         )}

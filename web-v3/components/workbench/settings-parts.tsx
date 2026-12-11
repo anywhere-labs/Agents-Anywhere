@@ -32,7 +32,7 @@ export function Row({ label, hint, children }: { label: React.ReactNode; hint?: 
         <div className="text-sm text-foreground">{label}</div>
         {hint && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
       </div>
-      {children !== undefined && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children !== undefined && <div className="flex max-w-full flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
 }

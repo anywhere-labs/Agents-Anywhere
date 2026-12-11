@@ -19,33 +19,41 @@ import { MobileProvidersScope } from "@/lib/state/assistant-context"
 export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge } = useMobileEmbed()
-  const [subview, setSubview] = useState<"providers" | "syncPin">("providers")
+  const nativeSyncPin = route.tab === "syncPin"
+  const [subview, setSubview] = useState<"providers" | "syncPin">(() => (nativeSyncPin ? "syncPin" : "providers"))
+  const [prevRouteTab, setPrevRouteTab] = useState(route.tab)
+  if (route.tab !== prevRouteTab) {
+    setPrevRouteTab(route.tab)
+    setSubview(route.tab === "syncPin" ? "syncPin" : "providers")
+  }
 
   useEffect(() => {
     bridge.setChromeActions({ actions: [] })
-  }, [bridge, route.user_id])
+  }, [bridge, route.user_id, route.tab])
 
   return (
     <MobileProvidersScope>
       <main
         data-embed-view="providers"
-        className="aa-mobile-embed-page mx-auto w-full max-w-2xl px-4 pt-3 pb-10"
+        className="aa-mobile-embed-settings mx-auto min-h-full w-full max-w-2xl min-w-0 px-4 pt-3 pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]"
       >
         {subview === "syncPin" ? (
           <div className="space-y-4">
-            <div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                className="-ml-2 gap-1.5 text-muted-foreground"
-                onClick={() => setSubview("providers")}
-              >
-                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-                {t("settings.nav.providers")}
-              </Button>
-            </div>
-            <SettingsSyncPinSection onClose={() => setSubview("providers")} />
+            {!nativeSyncPin && (
+              <div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="-ml-2 gap-1.5 text-muted-foreground"
+                  onClick={() => setSubview("providers")}
+                >
+                  <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+                  {t("settings.nav.providers")}
+                </Button>
+              </div>
+            )}
+            <SettingsSyncPinSection onClose={() => (nativeSyncPin ? bridge.navOpenPanel({ tab: "close" }) : setSubview("providers"))} />
           </div>
         ) : (
           <AccountProvidersSettings onOpenSyncPin={() => setSubview("syncPin")} />

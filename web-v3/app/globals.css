@@ -1298,9 +1298,18 @@ html[data-mobile-embed="true"][data-high-contrast="true"] {
      top (+0.75rem) and bottom (+1rem) breathing room past native floating chrome.
    - `.aa-mobile-embed-sheet` (panel): flush to native Sheet insets (grabber only, no custom
      native bar buttons) so SidePanel manages its own internal chrome cleanly. */
+html[data-mobile-embed="true"],
+html[data-mobile-embed="true"] body {
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     padding-top: calc(var(--aa-inset-top, 0px) + 12px);
     padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
     padding-left: calc(var(--aa-inset-left, 0px) + 20px);
@@ -1314,9 +1323,19 @@ html[data-mobile-embed="true"][data-high-contrast="true"] {
     }
   }
 
+  .aa-mobile-embed-settings {
+    min-height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
   .aa-mobile-embed-sheet {
     height: 100dvh;
     max-height: 100dvh;
+    max-width: 100%;
     overflow: hidden;
     overscroll-behavior: none;
     background-color: var(--background);

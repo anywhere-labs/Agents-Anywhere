@@ -238,8 +238,8 @@ export function TerminalsPanel({
           <p className="mt-3 text-sm text-muted-foreground">{t("devices.noTerminals")}</p>
         </div>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-3">
-          <div className="space-y-2 rounded-card bg-card p-4">
+        <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-3">
+          <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-card bg-card p-4">
             {terminals.map((term) => (
               <div
                 key={term.id}
@@ -314,7 +314,7 @@ export function TerminalsPanel({
             ))}
           </div>
 
-          <div className="min-w-0 rounded-card bg-card p-3 lg:col-span-2">
+          <div className="min-w-0 max-w-full overflow-hidden rounded-card bg-card p-3 lg:col-span-2">
             {active && transport ? (
               <TerminalView
                 key={active.id}

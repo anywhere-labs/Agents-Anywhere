@@ -232,9 +232,9 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       <ScrollRootContext.Provider value={documentRoot}>
         <main
           data-embed-view="chat"
-          className="aa-mobile-embed-page mx-auto w-full max-w-3xl"
+          className="aa-mobile-embed-page mx-auto w-full max-w-3xl min-w-0"
         >
-          <div ref={contentRef} className="flex flex-col gap-6 pt-4 pb-8" data-embed-thread="">
+          <div ref={contentRef} className="flex min-w-0 flex-col gap-6 pt-4 pb-8" data-embed-thread="">
             {state.loadingOlder && (
               <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
                 <LoaderCircleIcon className="size-3.5 animate-spin" />

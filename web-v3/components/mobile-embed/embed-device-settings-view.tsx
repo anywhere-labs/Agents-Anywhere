@@ -125,14 +125,17 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
     return items
   }, [deviceRecord, encrypted, status, t])
 
+  const nativeNavSection = parseDeviceSection(route.tab)
+
   return (
     <main
       data-embed-view="device_settings"
-      className="aa-mobile-embed-sheet bg-background text-foreground flex h-dvh w-full flex-col"
+      className="aa-mobile-embed-settings bg-background text-foreground min-h-full w-full min-w-0"
     >
       <DeviceSettingsDialog
         open
         inline
+        hideInlineHeader={nativeNavSection !== null}
         onOpenChange={(open) => {
           if (!open) bridge.navOpenPanel({ tab: "close" })
         }}

@@ -683,7 +683,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   return (
     <main
       data-embed-view="device"
-      className="aa-mobile-embed-page mx-auto flex w-full max-w-4xl flex-col gap-6"
+      className="aa-mobile-embed-page mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-6"
     >
       {/* Web device header: inline-renameable title, E2EE lock badge, and status/host summary.
           The "+ New conversation" and "Device settings" icon buttons live in the native top-right Liquid Glass group. */}
@@ -807,7 +807,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             bridge.haptic("selection")
             setTab(resolveDeviceTab(next))
           }}
-          className="flex flex-1 flex-col"
+          className="flex min-w-0 max-w-full flex-1 flex-col"
         >
           <TabsList variant="pill" scrollable aria-label={t("device.agents")}>
             <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
@@ -819,7 +819,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsList>
 
           {/* 1. Overview: Agents + Persistent Projects + Recent Conversations */}
-          <TabsContent value="overview" className="mt-6 space-y-8">
+          <TabsContent value="overview" className="mt-6 min-w-0 max-w-full space-y-8">
             <DeviceAgents
               tunnelManager={tunnelManager}
               device={effectiveDevice}
@@ -869,7 +869,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                 )
               ) : (
                 <>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                     {shownProjects.map((p) => {
                       const pName = displayProjectName(p)
                       return (
@@ -961,7 +961,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                     <span>{t("projects.archivedSection", { count: archivedProjects.length })}</span>
                   </button>
                   {archivedOpen && (
-                    <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+                    <div className="mt-1.5 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                       {archivedProjects.map((ap) => {
                         const apName =
                           tildePath(ap.cwd) === "~" && ap.name === "~" ? t("newConv.homeDirectory") : ap.name
@@ -1054,7 +1054,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsContent>
 
           {/* 2. Conversations: Filter + Project chip + Sort mode + Project-grouped session list */}
-          <TabsContent value="conversations" className="mt-6 space-y-4">
+          <TabsContent value="conversations" className="mt-6 min-w-0 max-w-full space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-48 flex-1">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -1215,7 +1215,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsContent>
 
           {/* 3. Terminals */}
-          <TabsContent value="terminals" className="mt-6 flex flex-col">
+          <TabsContent value="terminals" className="mt-6 flex min-w-0 max-w-full flex-col">
             <TerminalsPanel
               tunnelManager={tunnelManager}
               device={effectiveDevice}
@@ -1226,7 +1226,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsContent>
 
           {/* 4. Files */}
-          <TabsContent value="files" className="mt-6 flex flex-col">
+          <TabsContent value="files" className="mt-6 flex min-w-0 max-w-full flex-col">
             <FileBrowser
               tunnelManager={tunnelManager}
               device={effectiveDevice}
@@ -1235,7 +1235,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsContent>
 
           {/* 5. Previews */}
-          <TabsContent value="previews" className="mt-6 flex flex-col">
+          <TabsContent value="previews" className="mt-6 flex min-w-0 max-w-full flex-col">
             <DevicePreviewsPanel
               tunnelManager={tunnelManager}
               device={effectiveDevice}
@@ -1245,7 +1245,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           </TabsContent>
 
           {/* 6. Logs */}
-          <TabsContent value="logs" className="mt-6 flex flex-col">
+          <TabsContent value="logs" className="mt-6 flex min-w-0 max-w-full flex-col">
             <DeviceLogsPanel tunnelManager={tunnelManager} device={effectiveDevice} online={online} />
           </TabsContent>
         </Tabs>

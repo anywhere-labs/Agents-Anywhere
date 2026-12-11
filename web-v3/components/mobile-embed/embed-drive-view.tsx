@@ -83,7 +83,7 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
   }
 
   return (
-    <main data-embed-view="drive" className="aa-mobile-embed-page w-full">
+    <main data-embed-view="drive" className="aa-mobile-embed-page min-w-0 w-full">
       <DriveBrowser
         embedMode
         path={folderPath}

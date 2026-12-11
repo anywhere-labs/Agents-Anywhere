@@ -82,6 +82,7 @@ export function DeviceSettingsDialog({
   onUnpin,
   onDelete,
   inline = false,
+  hideInlineHeader = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -103,6 +104,7 @@ export function DeviceSettingsDialog({
   onUnpin: () => Promise<void>
   onDelete?: () => void
   inline?: boolean
+  hideInlineHeader?: boolean
 }) {
   const { t } = useI18n()
   const { openSignIn } = useWorkbenchUi()
@@ -382,6 +384,7 @@ export function DeviceSettingsDialog({
         section={section}
         onSection={onSection}
         inline={inline}
+        hideInlineHeader={hideInlineHeader}
       >
         <div className="space-y-6">
           {shown === "general" && (

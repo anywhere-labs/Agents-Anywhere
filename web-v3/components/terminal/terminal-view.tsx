@@ -595,7 +595,7 @@ export function TerminalView({
   const controllerName = state?.controller?.label || t("terminal.anotherDevice")
 
   return (
-    <div className={cn("flex min-w-0 flex-col", fill ? "gap-0" : "gap-2", className)}>
+    <div className={cn("flex min-w-0 max-w-full flex-col overflow-hidden", fill ? "gap-0" : "gap-2", className)}>
       {info.mode !== "pty" && (
         <p
           className={cn(
