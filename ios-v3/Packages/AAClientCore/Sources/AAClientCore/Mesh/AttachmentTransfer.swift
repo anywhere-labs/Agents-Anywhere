@@ -1,6 +1,6 @@
-// Symmetric attachment transfer matching `docs/v3/client-experience-proposal.md` §3.2:
-// - ≤ 8 MiB: inline over device tunnel via `aa.v3.Device/save_attachment`.
-// - > 8 MiB: presigned Cloud Drive upload to `/Transfers/` + `aa.v3.Device/fetch_drive_file`.
+// Symmetric attachment transfer matching unified v3 10 MiB boundary:
+// - ≤ 10 MiB: inline over device tunnel via `aa.v3.Device/save_attachment`.
+// - > 10 MiB: presigned Cloud Drive upload to `/Transfers/` + `aa.v3.Device/fetch_drive_file`.
 //   For encrypted devices, encrypts locally with a random one-time 256-bit AES-GCM key before uploading;
 //   the key and 12-byte IV travel ONLY over the Noise_IK device tunnel.
 
@@ -88,7 +88,7 @@ public enum AttachmentCrypto {
 }
 
 public actor AttachmentTransferService {
-    public static let defaultInlineMaxBytes = 8 * 1024 * 1024
+    public static let defaultInlineMaxBytes = 10 * 1024 * 1024
 
     private let auth: AuthSession
     private let tunnels: DeviceTunnelPool
@@ -130,7 +130,7 @@ public actor AttachmentTransferService {
             )
         }
 
-        // Large file (> 8 MiB): Cloud Drive presigned PUT -> `aa.v3.Device/fetch_drive_file`.
+        // Large file (> 10 MiB): Cloud Drive presigned PUT -> `aa.v3.Device/fetch_drive_file`.
         let isEncrypted = await tunnels.requiresE2EE(deviceID)
         let uploadBytes: Data
         let uploadSHA: String

@@ -1,5 +1,5 @@
-// Real AAP v0.1 conversation controller driving both the native UI (Composer, ApprovalDock, Queue,
-// Selections, Top Bar) and the embedded WebView (raw AAP snapshot / live watch events / older slices).
+// Real AAP v0.1 conversation controller driving both the native UI (Plan B Composer, ApprovalDock, Queue,
+// Model/Thinking Sheet, Slash Commands, Top Bar) and the embedded WebView (raw AAP snapshot / live watch events).
 
 import AAClientCore
 import Foundation
@@ -7,14 +7,87 @@ import MeshCall
 import Observation
 
 struct DraftAttachment: Identifiable, Hashable {
+    enum Source: Hashable {
+        case localFile(data: Data)
+        case workspaceFile(path: String, sizeBytes: Int?)
+    }
+
     let id = UUID()
     let filename: String
     let mimeType: String?
-    let data: Data
+    let source: Source
     var thumbnailData: Data?
 
+    init(filename: String, mimeType: String?, data: Data, thumbnailData: Data? = nil) {
+        self.filename = filename
+        self.mimeType = mimeType
+        self.source = .localFile(data: data)
+        self.thumbnailData = thumbnailData
+    }
+
+    init(workspacePath: String, filename: String? = nil, sizeBytes: Int? = nil) {
+        let resolvedName = filename ?? (workspacePath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? workspacePath)
+        self.filename = resolvedName
+        self.mimeType = nil
+        self.source = .workspaceFile(path: workspacePath, sizeBytes: sizeBytes)
+        self.thumbnailData = nil
+    }
+
+    var isWorkspaceReference: Bool {
+        if case .workspaceFile = source { return true }
+        return false
+    }
+
+    var workspacePath: String? {
+        if case .workspaceFile(let path, _) = source { return path }
+        return nil
+    }
+
+    var localData: Data? {
+        if case .localFile(let data) = source { return data }
+        return nil
+    }
+
+    var sizeBytes: Int {
+        switch source {
+        case .localFile(let data): return data.count
+        case .workspaceFile(_, let bytes): return bytes ?? 0
+        }
+    }
+
+    /// Unified v3 contract: > 10 MiB local files transfer via Cloud Drive; ≤ 10 MiB go inline over the device tunnel.
+    var transfersViaCloudDrive: Bool {
+        if case .localFile(let data) = source {
+            return data.count > AttachmentTransferService.defaultInlineMaxBytes
+        }
+        return false
+    }
+
+    var isImage: Bool {
+        if thumbnailData != nil { return true }
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
+        let ext = filename.lowercased().split(separator: ".").last.map(String.init) ?? ""
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp"].contains(ext)
+    }
+
+    var textPreviewSnippet: String? {
+        guard !isImage, let data = localData, data.count <= 256 * 1024 else { return nil }
+        guard let decoded = String(data: data, encoding: .utf8), !decoded.contains("\0") else { return nil }
+        return decoded
+    }
+
     var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+        switch source {
+        case .workspaceFile(_, let bytes):
+            if let bytes, bytes > 0 {
+                let sz = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                return "工作区 · \(sz)"
+            }
+            return "工作区引用"
+        case .localFile(let data):
+            let sz = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+            return transfersViaCloudDrive ? "\(sz) · 云盘" : sz
+        }
     }
 }
 
@@ -49,11 +122,14 @@ final class ComposerDraft {
 @MainActor
 @Observable
 final class ConversationModel {
+    static let draftStore = ComposerDraftStore()
+
     let deviceID: String
     let sessionID: String
     private let appModel: AppModel
     private let webHost: NativeWebViewHost
     private var watchTask: Task<Void, Never>?
+    private var draftSaveTask: Task<Void, Never>?
     private var lastRawSnapshot: JSONValue?
 
     var session: AAPSession?
@@ -67,14 +143,27 @@ final class ConversationModel {
     var isStaleOffline = false
     var isSending = false
     var isUploadingAttachment = false
+    var isReloading = false
+    var isCompacting = false
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
+    var onNotice: ((String, String) -> Void)?
 
     let draft = ComposerDraft()
 
+    private var draftKey: String {
+        ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID)
+    }
+
+    var latestRawSnapshot: JSONValue? { lastRawSnapshot }
+
     var isStreaming: Bool {
         session?.status == "running"
+    }
+
+    var isWaitingInteraction: Bool {
+        !interactions.isEmpty || session?.status == "waiting_interaction"
     }
 
     var primaryBlockingInteraction: AAPInteraction? {
@@ -93,11 +182,77 @@ final class ConversationModel {
         session?.capabilityAvailable("interrupt") ?? true
     }
 
+    /// Running (`turn_running`) is NOT read-only when queue or steer is available.
+    var isSessionReadOnly: Bool {
+        guard let session else { return false }
+        let sendAvail = session.capabilities["send"]?.isAvailable ?? true
+        if sendAvail { return false }
+        if isStreaming && (canQueue || canSteer) { return false }
+        return true
+    }
+
+    var canFork: Bool {
+        guard !isSessionReadOnly else { return false }
+        return session?.capabilityAvailable("fork") ?? false
+    }
+
+    var canRename: Bool {
+        guard !isSessionReadOnly else { return false }
+        if let cap = session?.capabilities["rename"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var canDelete: Bool {
+        guard !isSessionReadOnly, !isStreaming, !isWaitingInteraction else { return false }
+        if let cap = session?.capabilities["delete"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var canCompact: Bool {
+        guard !isSessionReadOnly, !isCompacting else { return false }
+        if let compactCmd = session?.commands.first(where: { $0.id == "compact" || $0.name == "compact" }) {
+            return compactCmd.disabled != true
+        }
+        return session?.capabilityAvailable("compact") ?? false
+    }
+
+    var canReload: Bool {
+        !isStaleOffline && !isReloading && !isStreaming && !isWaitingInteraction
+    }
+
+    var availableCommands: [AAPCommand] {
+        session?.commands ?? []
+    }
+
     init(deviceID: String, sessionID: String, appModel: AppModel, webHost: NativeWebViewHost) {
         self.deviceID = deviceID
         self.sessionID = sessionID
         self.appModel = appModel
         self.webHost = webHost
+        let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
+        if !restored.isEmpty {
+            self.draft.text = restored
+        }
+    }
+
+    func scheduleDraftPersist() {
+        let key = draftKey
+        let text = draft.text
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, self != nil else { return }
+            Self.draftStore.save(text, for: key)
+        }
+    }
+
+    func flushDraftPersist() {
+        draftSaveTask?.cancel()
+        Self.draftStore.save(draft.text, for: draftKey)
     }
 
     func start() {
@@ -108,6 +263,7 @@ final class ConversationModel {
     }
 
     func stopWatching() {
+        flushDraftPersist()
         watchTask?.cancel()
         watchTask = nil
     }
@@ -124,8 +280,6 @@ final class ConversationModel {
 
     private func runWatchLoop() async {
         // 1. Immediately hydrate offline cache so returning to a conversation paints in <16ms.
-        // Only mark `isStaleOffline` immediately if the device is already known offline; otherwise avoid
-        // flashing an offline notice while the live watch stream opens.
         if let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
             if let meta = cached.metadata {
                 applyMetadata(meta)
@@ -220,6 +374,25 @@ final class ConversationModel {
         let pendingAttachments = draft.attachments
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
 
+        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command`.
+        if pendingAttachments.isEmpty,
+           let slash = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands),
+           slash.command.execution == "action" {
+            let ok = await executeActionCommand(slash.command, args: slash.args)
+            if ok {
+                draft.clear()
+                Self.draftStore.clear(for: draftKey)
+            }
+            return
+        }
+
+        let turnCommand: AAPCommandInvocation? = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands)
+            .flatMap { parsed in
+                parsed.command.execution == "turn"
+                    ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
+                    : nil
+            }
+
         isSending = true
         errorBanner = nil
         defer {
@@ -230,16 +403,24 @@ final class ConversationModel {
         do {
             var parts: [AAPContentPart] = []
             if !pendingAttachments.isEmpty {
-                isUploadingAttachment = true
+                let localFiles = pendingAttachments.filter { !$0.isWorkspaceReference }
+                if !localFiles.isEmpty {
+                    isUploadingAttachment = true
+                }
                 let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
                 for att in pendingAttachments {
-                    let uploaded = try await uploader.upload(
-                        AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: att.data),
-                        to: deviceID,
-                        sessionID: sessionID,
-                        cwd: session?.cwd
-                    )
-                    parts.append(uploaded.toAAPContentPart())
+                    switch att.source {
+                    case .workspaceFile(let path, _):
+                        parts.append(.fileRef(path: path, label: att.filename))
+                    case .localFile(let data):
+                        let uploaded = try await uploader.upload(
+                            AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
+                            to: deviceID,
+                            sessionID: sessionID,
+                            cwd: session?.cwd
+                        )
+                        parts.append(uploaded.toAAPContentPart())
+                    }
                 }
                 isUploadingAttachment = false
             }
@@ -265,10 +446,60 @@ final class ConversationModel {
             _ = try await sessions.send(
                 sessionID: sessionID,
                 parts: parts,
+                command: turnCommand,
                 delivery: effectiveDelivery
             )
             draft.clear()
+            Self.draftStore.clear(for: draftKey)
             appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
+        } catch {
+            // Preserve draft text & attachments on failure so nothing is ever lost.
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func executeActionCommand(_ command: AAPCommand, args: String? = nil) async -> Bool {
+        isSending = true
+        errorBanner = nil
+        defer { isSending = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
+            onNotice?(notice ?? "已执行 /\(command.name)", "success")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func compactContext(instructions: String? = nil) async {
+        guard !isCompacting else { return }
+        isCompacting = true
+        errorBanner = nil
+        defer { isCompacting = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: "compact", args: instructions)
+            onNotice?(notice ?? "正在压缩上下文…", "info")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func reloadSession() async {
+        guard canReload else { return }
+        isReloading = true
+        errorBanner = nil
+        defer { isReloading = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let res = try await sessions.runAction(sessionID: sessionID, actionID: "reload")
+            let notice = res["notice"]?.stringValue
+            start()
+            appModel.refreshSessionLists()
+            onNotice?(notice ?? "已重新加载对话", "success")
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -359,6 +590,7 @@ final class ConversationModel {
         do {
             let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
             try await sessions.delete(sessionID: sessionID)
+            Self.draftStore.clear(for: draftKey)
             return true
         } catch {
             errorBanner = error.localizedDescription

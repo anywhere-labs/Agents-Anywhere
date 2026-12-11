@@ -54,6 +54,30 @@ extension Label where Title == Text, Icon == AppSymbol {
     }
 }
 
+/// Crisp optical-scale `Label` for SwiftUI `Menu` rows, pre-rasterizing Lucide template vectors
+/// to 17pt so menu glyphs match native UIKit `UIMenu` proportions instead of rendering at raw 24pt.
+struct MenuSymbolLabel: View {
+    let title: String
+    let symbol: String
+
+    init(_ title: String, appSymbol symbol: String) {
+        self.title = title
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        if let uiImage = AppSymbolImage.named(symbol, pointSize: 17) {
+            Label {
+                Text(verbatim: title)
+            } icon: {
+                Image(uiImage: uiImage)
+            }
+        } else {
+            Label(title, appSymbol: symbol)
+        }
+    }
+}
+
 extension Button where Label == SwiftUI.Label<Text, AppSymbol> {
     init(_ title: String, appSymbol: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
         self.init(role: role, action: action) { SwiftUI.Label(title, appSymbol: appSymbol) }

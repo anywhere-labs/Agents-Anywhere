@@ -66,10 +66,124 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     // Conversation-specific native chrome layer (sibling above WKWebView)
     private var conversationModel: ConversationModel?
+    private let conversationPresentation = ConversationChromePresentation()
     private let editorController = ComposerEditorController()
     private let chromeLayer = ChromeLayerView()
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
     private var bottomBarFrame: CGRect?
+
+    // Persistent `UIBarButtonItem` instances so streaming `session_upsert` / `devices` updates
+    // NEVER replace bar button instances and NEVER dismiss an open native context `UIMenu`.
+    private lazy var conversationPanelBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("panel.bottom", pointSize: 19),
+            primaryAction: UIAction(title: "工作区面板") { [weak self] _ in
+                guard let self, case .conversation(let deviceID, let sessionID) = self.currentDestination else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.presentPanelSheet(PanelSheetRequest(
+                    deviceID: deviceID,
+                    sessionID: sessionID,
+                    initialTab: "restore",
+                    path: nil,
+                    slotID: nil,
+                    terminalID: nil
+                ))
+            }
+        )
+        item.accessibilityLabel = "工作区面板"
+        return item
+    }()
+
+    private lazy var conversationMenuBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("ellipsis", pointSize: 20),
+            menu: UIMenu(children: [
+                UIDeferredMenuElement.uncached { [weak self] completion in
+                    guard let self, case .conversation(let deviceID, let sessionID) = self.currentDestination else {
+                        completion([])
+                        return
+                    }
+                    completion(self.conversationMenuItems(deviceID: deviceID, sessionID: sessionID))
+                }
+            ])
+        )
+        item.accessibilityLabel = "对话菜单"
+        return item
+    }()
+
+    private lazy var deviceNewSessionBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("plus", pointSize: 20),
+            primaryAction: UIAction(title: "新对话") { [weak self] _ in
+                guard let self, case .device(let deviceID) = self.currentDestination else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.model.destination = .newSession(deviceID: deviceID)
+                self.configure(for: self.model.destination)
+            }
+        )
+        item.accessibilityLabel = "新对话"
+        return item
+    }()
+
+    private lazy var deviceSettingsBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("slider.horizontal.2", pointSize: 19),
+            primaryAction: UIAction(title: "设备设置") { [weak self] _ in
+                guard let self, case .device(let deviceID) = self.currentDestination else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
+            }
+        )
+        item.accessibilityLabel = "设备设置"
+        return item
+    }()
+
+    private lazy var driveNewFolderBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("folder.badge.plus", pointSize: 19),
+            primaryAction: UIAction(title: "新建文件夹") { [weak self] _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.webHost.send(.chromeActionTrigger(actionID: "drive.new_folder"))
+            }
+        )
+        item.accessibilityLabel = "新建文件夹"
+        return item
+    }()
+
+    private lazy var driveUploadBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("arrow.up.to.line", pointSize: 19),
+            menu: UIMenu(children: [
+                UIDeferredMenuElement.uncached { [weak self] completion in
+                    guard let self else {
+                        completion([])
+                        return
+                    }
+                    let fallbackPath: String = {
+                        if case .drive(let path) = self.currentDestination { return path ?? "/" }
+                        return "/"
+                    }()
+                    let folder = self.dynamicSubtitle ?? fallbackPath
+                    completion([
+                        UIAction(
+                            title: "选择文件",
+                            image: AppSymbolImage.named("folder", pointSize: 18)
+                        ) { [weak self] _ in
+                            self?.presentDriveDocumentPicker(targetFolder: folder)
+                        },
+                        UIAction(
+                            title: "从相册选择",
+                            image: AppSymbolImage.named("photo.on.rectangle", pointSize: 18)
+                        ) { [weak self] _ in
+                            self?.presentDrivePhotoPicker(targetFolder: folder)
+                        },
+                    ])
+                }
+            ])
+        )
+        item.accessibilityLabel = "上传"
+        return item
+    }()
     #if DEBUG
     private var didPresentDebugPanel = false
     #endif
@@ -410,16 +524,21 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func mountConversationChrome(deviceID: String, sessionID: String) {
         teardownConversationChrome()
+        conversationPresentation.showsModelSheet = false
 
         let conv = ConversationModel(deviceID: deviceID, sessionID: sessionID, appModel: model, webHost: webHost)
         conv.onSessionTitleChanged = { [weak self] _ in
             self?.updateNavigationBar()
+        }
+        conv.onNotice = { [weak self] message, tone in
+            self?.overlays.presentToast(message: message, tone: tone)
         }
         self.conversationModel = conv
 
         let overlay = ConversationChromeOverlay(
             conversation: conv,
             appModel: model,
+            presentation: conversationPresentation,
             webHost: webHost,
             editor: editorController,
             onSend: { [weak self] delivery in
@@ -487,6 +606,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         withObservationTracking {
             _ = conv.session?.title
             _ = conv.session?.status
+            _ = conv.session?.agent.id
+            _ = conv.session?.selections
             _ = conv.interactions.count
             _ = conv.errorBanner
         } onChange: { [weak self, weak conv] in
@@ -524,161 +645,119 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     // MARK: - Native Liquid Glass Navigation Bar (`LeadingTitleView` + Lucide `AppSymbolImage`)
 
+    private func syncRightBarItems(_ desired: [UIBarButtonItem]?, on navItem: UINavigationItem) {
+        let current = navItem.rightBarButtonItems ?? []
+        let target = desired ?? []
+        if current.count == target.count && zip(current, target).allSatisfy({ $0 === $1 }) {
+            return
+        }
+        navItem.rightBarButtonItems = desired
+    }
+
+    private func syncTitleView(_ desired: UIView?, on navItem: UINavigationItem) {
+        guard navItem.titleView !== desired else { return }
+        navItem.titleView = desired
+    }
+
     private func updateNavigationBar() {
         switch currentDestination {
         case .newSession:
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            navigationItem.titleView = nil
-            navigationItem.rightBarButtonItems = nil
-            floatingNavItem.titleView = floatingWordmarkTitleView
-            floatingNavItem.rightBarButtonItems = nil
+            headerModel.modelPillTitle = nil
+            headerModel.onTapModelPill = nil
+            syncTitleView(nil, on: navigationItem)
+            syncRightBarItems(nil, on: navigationItem)
+            syncTitleView(floatingWordmarkTitleView, on: floatingNavItem)
+            syncRightBarItems(nil, on: floatingNavItem)
 
         case .conversation(let deviceID, let sessionID):
-            floatingNavItem.titleView = nil
-            floatingNavItem.rightBarButtonItems = nil
-            navigationItem.titleView = leadingTitleView
+            syncTitleView(nil, on: floatingNavItem)
+            syncRightBarItems(nil, on: floatingNavItem)
+            syncTitleView(leadingTitleView, on: navigationItem)
+
             let device = model.devices.first { $0.id == deviceID }
             let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
             let rawTitle = conversationModel?.session?.title ?? summary?.title ?? ""
-            headerModel.title = rawTitle.isEmpty ? "会话" : rawTitle
+            let nextTitle = rawTitle.isEmpty ? "对话" : rawTitle
+            if headerModel.title != nextTitle { headerModel.title = nextTitle }
 
             let agentID = conversationModel?.session?.agent.id ?? summary?.agent ?? ""
             let agentDisplay = agentID.isEmpty
                 ? nil
                 : SessionAgentIcon.displayName(for: agentID, fallback: conversationModel?.session?.agent.title)
-            headerModel.subtitle = [agentDisplay, device?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            let partition = ComposerSelectionPartition.partition(conversationModel?.session?.selections ?? [])
+            let navModelLabel = partition.navModelPillLabel
+
+            // Plan B top-bar quick model entry: keep subtitle concise when the interactive model pill sits beside it.
+            let nextSubtitle: String?
+            if navModelLabel != nil {
+                nextSubtitle = agentDisplay ?? device?.name
+            } else {
+                nextSubtitle = [agentDisplay, device?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            }
+            if headerModel.subtitle != nextSubtitle { headerModel.subtitle = nextSubtitle }
 
             let deviceOnline = (device?.presence == "online")
+            let nextStatus: ChatHeaderStatus?
             if !deviceOnline && device != nil {
-                headerModel.status = .deviceOffline
+                nextStatus = .deviceOffline
             } else if !(conversationModel?.interactions.isEmpty ?? true) || conversationModel?.session?.status == "waiting_interaction" {
-                headerModel.status = .waitingForResponse
+                nextStatus = .waitingForResponse
             } else if conversationModel?.isStreaming == true {
-                headerModel.status = .working
+                nextStatus = .working
             } else if conversationModel?.session?.status == "error" {
-                headerModel.status = .failed(conversationModel?.errorBanner ?? "执行出错")
+                nextStatus = .failed(conversationModel?.errorBanner ?? "执行出错")
             } else {
-                headerModel.status = nil
+                nextStatus = nil
+            }
+            if headerModel.status != nextStatus { headerModel.status = nextStatus }
+
+            if headerModel.modelPillTitle != navModelLabel {
+                headerModel.modelPillTitle = navModelLabel
+            }
+            headerModel.onTapModelPill = navModelLabel == nil ? nil : { [weak self] in
+                guard let self else { return }
+                self.editorController.finishEditing()
+                self.conversationPresentation.showsModelSheet = true
             }
 
-            let panelButton = UIBarButtonItem(
-                image: AppSymbolImage.named("panel.bottom", pointSize: 19),
-                primaryAction: UIAction(title: "工作区面板") { [weak self] _ in
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self?.presentPanelSheet(PanelSheetRequest(
-                        deviceID: deviceID,
-                        sessionID: sessionID,
-                        initialTab: "restore",
-                        path: nil,
-                        slotID: nil,
-                        terminalID: nil
-                    ))
-                }
-            )
-            panelButton.accessibilityLabel = "工作区面板"
-
-            let menuButton = UIBarButtonItem(
-                image: AppSymbolImage.named("ellipsis", pointSize: 20),
-                menu: UIMenu(children: [
-                    UIDeferredMenuElement.uncached { [weak self] completion in
-                        completion(self?.conversationMenuItems(deviceID: deviceID, sessionID: sessionID) ?? [])
-                    }
-                ])
-            )
-            menuButton.accessibilityLabel = "会话菜单"
-            navigationItem.rightBarButtonItems = [menuButton, panelButton]
+            syncRightBarItems([conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
 
         case .device(let deviceID):
-            // Web renders the Device `<PageHeader>` (inline-renameable device name, online/offline status,
-            // E2EE lock badge, and 6 tabs); native renders the top-left `[☰]` button and the top-right
-            // icon-only `[+  ⚙️]` Liquid Glass button group.
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            navigationItem.titleView = nil
-            floatingNavItem.titleView = nil
+            headerModel.modelPillTitle = nil
+            headerModel.onTapModelPill = nil
+            syncTitleView(nil, on: navigationItem)
+            syncTitleView(nil, on: floatingNavItem)
 
             let device = model.devices.first { $0.id == deviceID }
             let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
+            deviceNewSessionBarItem.isEnabled = canCreateSession
 
-            let newSessionItem = UIBarButtonItem(
-                image: AppSymbolImage.named("plus", pointSize: 20),
-                primaryAction: UIAction(title: "新对话") { [weak self] _ in
-                    guard let self else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self.model.destination = .newSession(deviceID: deviceID)
-                    self.configure(for: self.model.destination)
-                }
-            )
-            newSessionItem.isEnabled = canCreateSession
-            newSessionItem.accessibilityLabel = "新对话"
+            syncRightBarItems(nil, on: navigationItem)
+            syncRightBarItems([deviceSettingsBarItem, deviceNewSessionBarItem], on: floatingNavItem)
 
-            let settingsItem = UIBarButtonItem(
-                image: AppSymbolImage.named("slider.horizontal.2", pointSize: 19),
-                primaryAction: UIAction(title: "设备设置") { [weak self] _ in
-                    guard let self else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
-                }
-            )
-            settingsItem.accessibilityLabel = "设备设置"
-            navigationItem.rightBarButtonItems = nil
-            floatingNavItem.rightBarButtonItems = [settingsItem, newSessionItem]
-
-        case .drive(let initialPath):
-            // Web renders the Drive `<PageHeader>` (title, description, quota bar, and breadcrumbs/files),
-            // while native provides top-left `[☰]` and top-right icon-only `[新建文件夹  上传]` Liquid Glass group.
+        case .drive:
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            navigationItem.titleView = nil
-            floatingNavItem.titleView = nil
+            headerModel.modelPillTitle = nil
+            headerModel.onTapModelPill = nil
+            syncTitleView(nil, on: navigationItem)
+            syncTitleView(nil, on: floatingNavItem)
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }
             let uploadAction = dynamicActions.first { $0.id == "drive.upload" }
-            let canCreateFolder = newFolderAction.map { !($0.disabled ?? false) } ?? false
-            let canUpload = uploadAction.map { !($0.disabled ?? false) } ?? false
+            driveNewFolderBarItem.isEnabled = newFolderAction.map { !($0.disabled ?? false) } ?? false
+            driveUploadBarItem.isEnabled = uploadAction.map { !($0.disabled ?? false) } ?? false
 
-            let newFolderItem = UIBarButtonItem(
-                image: AppSymbolImage.named("folder.badge.plus", pointSize: 19),
-                primaryAction: UIAction(title: "新建文件夹") { [weak self] _ in
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self?.webHost.send(.chromeActionTrigger(actionID: "drive.new_folder"))
-                }
-            )
-            newFolderItem.isEnabled = canCreateFolder
-            newFolderItem.accessibilityLabel = "新建文件夹"
-
-            let targetFolder = dynamicSubtitle ?? initialPath ?? "/"
-            let uploadItem = UIBarButtonItem(
-                image: AppSymbolImage.named("arrow.up.to.line", pointSize: 19),
-                menu: makeDriveUploadMenu(targetFolder: targetFolder)
-            )
-            uploadItem.isEnabled = canUpload
-            uploadItem.accessibilityLabel = "上传"
-
-            navigationItem.rightBarButtonItems = nil
-            floatingNavItem.rightBarButtonItems = [uploadItem, newFolderItem]
+            syncRightBarItems(nil, on: navigationItem)
+            syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: floatingNavItem)
         }
-    }
-
-    private func makeDriveUploadMenu(targetFolder: String) -> UIMenu {
-        UIMenu(children: [
-            UIAction(
-                title: "选择文件",
-                image: AppSymbolImage.named("folder", pointSize: 18)
-            ) { [weak self] _ in
-                self?.presentDriveDocumentPicker(targetFolder: targetFolder)
-            },
-            UIAction(
-                title: "从相册选择",
-                image: AppSymbolImage.named("photo.on.rectangle", pointSize: 18)
-            ) { [weak self] _ in
-                self?.presentDrivePhotoPicker(targetFolder: targetFolder)
-            },
-        ])
     }
 
     private func presentDriveDocumentPicker(targetFolder: String) {
@@ -807,65 +886,212 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
     }
 
+    /// Synced 1:1 with Web v3 `conversation-header.tsx` 3-section `...` menu.
     private func conversationMenuItems(deviceID: String, sessionID: String) -> [UIMenuElement] {
+        let conv = conversationModel
         let isPinned = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }?.pinned ?? false
-        var items: [UIMenuElement] = [
-            UIAction(
-                title: isPinned ? "取消置顶" : "置顶会话",
-                image: AppSymbolImage.named(isPinned ? "pin.slash" : "pin", pointSize: 18)
-            ) { [weak self] _ in
-                guard let self,
-                      let item = self.model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
-                else { return }
-                Task { await self.model.toggleSessionPinned(item) }
-            },
-            UIAction(title: "重命名会话", image: AppSymbolImage.named("pencil", pointSize: 18)) { [weak self] _ in
-                self?.promptRenameSession()
-            },
-            UIAction(title: "分叉会话", image: AppSymbolImage.named("arrow.triangle.branch", pointSize: 18)) { [weak self] _ in
-                guard let self, let conv = self.conversationModel else { return }
-                Task {
-                    if let forked = await conv.forkSession() {
-                        self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
-                        self.configure(for: self.model.destination)
-                    }
-                }
-            },
-            UIAction(title: "打开所属设备", image: AppSymbolImage.named("desktopcomputer", pointSize: 18)) { [weak self] _ in
-                guard let self else { return }
-                self.model.destination = .device(deviceID: deviceID)
-                self.configure(for: self.model.destination)
-            },
-            UIAction(title: "复制会话 ID", image: AppSymbolImage.named("doc.on.doc", pointSize: 18)) { [weak self] _ in
-                UIPasteboard.general.string = sessionID
-                self?.overlays.presentToast(message: "已复制会话 ID", tone: "success")
-            },
-        ]
+        let isRunning = (conv?.isStreaming == true) || (conv?.isWaitingInteraction == true)
 
-        var danger: [UIMenuElement] = []
-        if conversationModel?.isStreaming == true {
-            danger.append(UIAction(
-                title: "停止生成",
-                image: AppSymbolImage.named("stop.circle", pointSize: 18),
-                attributes: .destructive
-            ) { [weak self] _ in
-                guard let conv = self?.conversationModel else { return }
-                Task { await conv.interrupt() }
-            })
+        let renameAction = UIAction(
+            title: "重命名",
+            image: AppSymbolImage.named("pencil", pointSize: 18),
+            attributes: (conv?.canRename ?? true) ? [] : .disabled
+        ) { [weak self] _ in
+            self?.promptRenameSession()
         }
-        danger.append(UIAction(
-            title: "删除会话",
+
+        let pinAction = UIAction(
+            title: isPinned ? "取消置顶" : "置顶",
+            image: AppSymbolImage.named(isPinned ? "pin.slash" : "pin", pointSize: 18)
+        ) { [weak self] _ in
+            guard let self,
+                  let item = self.model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
+            else { return }
+            Task { await self.model.toggleSessionPinned(item) }
+        }
+
+        let forkAction = UIAction(
+            title: "分叉",
+            image: AppSymbolImage.named("tuningfork", pointSize: 18),
+            attributes: (conv?.canFork ?? false) ? [] : .disabled
+        ) { [weak self] _ in
+            guard let self, let conv = self.conversationModel else { return }
+            Task {
+                if let forked = await conv.forkSession() {
+                    self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
+                    self.configure(for: self.model.destination)
+                }
+            }
+        }
+
+        let canCompact = conv?.canCompact ?? false
+        let compactAction = UIAction(
+            title: canCompact ? "压缩上下文" : "此 Agent 不支持压缩上下文",
+            image: AppSymbolImage.named("shrink", pointSize: 18),
+            attributes: canCompact ? [] : .disabled
+        ) { [weak self] _ in
+            guard let conv = self?.conversationModel else { return }
+            Task { await conv.compactContext() }
+        }
+
+        let canReload = conv?.canReload ?? false
+        let reloadAction = UIAction(
+            title: isRunning ? "停止会话后可重载" : "重载",
+            image: AppSymbolImage.named("arrow.clockwise", pointSize: 18),
+            attributes: canReload ? [] : .disabled
+        ) { [weak self] _ in
+            guard let conv = self?.conversationModel else { return }
+            Task { await conv.reloadSession() }
+        }
+
+        let primaryGroup = UIMenu(options: .displayInline, children: [
+            renameAction,
+            pinAction,
+            forkAction,
+            compactAction,
+            reloadAction,
+        ])
+
+        let detailsAction = UIAction(
+            title: "详情",
+            image: AppSymbolImage.named("info.circle", pointSize: 18)
+        ) { [weak self] _ in
+            self?.presentSessionDetails(deviceID: deviceID, sessionID: sessionID)
+        }
+
+        let copyIDAction = UIAction(
+            title: "复制对话 ID",
+            image: AppSymbolImage.named("doc.on.doc", pointSize: 18)
+        ) { [weak self] _ in
+            UIPasteboard.general.string = sessionID
+            self?.overlays.presentToast(message: "已复制对话 ID", tone: "success")
+        }
+
+        let exportContextAction = UIAction(
+            title: "导出上下文",
+            image: AppSymbolImage.named("file.output", pointSize: 18)
+        ) { [weak self] _ in
+            self?.presentExportContextSheet(deviceID: deviceID)
+        }
+
+        let exportJSONAction = UIAction(
+            title: "导出已加载的消息 (JSON)",
+            image: AppSymbolImage.named("arrow.down.to.line", pointSize: 18)
+        ) { [weak self] _ in
+            self?.exportLoadedMessagesJSON()
+        }
+
+        let openDeviceAction = UIAction(
+            title: "打开设备",
+            image: AppSymbolImage.named("laptopcomputer", pointSize: 18)
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.model.destination = .device(deviceID: deviceID)
+            self.configure(for: self.model.destination)
+        }
+
+        let infoGroup = UIMenu(options: .displayInline, children: [
+            detailsAction,
+            copyIDAction,
+            exportContextAction,
+            exportJSONAction,
+            openDeviceAction,
+        ])
+
+        var deleteAttributes: UIMenuElement.Attributes = [.destructive]
+        if !(conv?.canDelete ?? !isRunning) {
+            deleteAttributes.insert(.disabled)
+        }
+        let deleteAction = UIAction(
+            title: "删除对话",
             image: AppSymbolImage.named("trash", pointSize: 18),
-            attributes: .destructive
+            attributes: deleteAttributes
         ) { [weak self] _ in
             self?.confirmDeleteSession()
-        })
-        items.append(UIMenu(options: .displayInline, children: danger))
-        return items
+        }
+
+        let dangerGroup = UIMenu(options: .displayInline, children: [deleteAction])
+        return [primaryGroup, infoGroup, dangerGroup]
+    }
+
+    private func presentSessionDetails(deviceID: String, sessionID: String) {
+        editorController.finishEditing()
+        let deviceName = model.devices.first(where: { $0.id == deviceID })?.name ?? deviceID
+        let sheet = SessionDetailsSheet(
+            deviceID: deviceID,
+            deviceName: deviceName,
+            sessionID: sessionID,
+            session: conversationModel?.session,
+            onCopy: { [weak self] label, value in
+                UIPasteboard.general.string = value
+                self?.overlays.presentToast(message: "已复制\(label)", tone: "success")
+            }
+        )
+        let host = UIHostingController(rootView: sheet)
+        present(host, animated: true)
+    }
+
+    private func presentExportContextSheet(deviceID: String) {
+        editorController.finishEditing()
+        let deviceName = model.devices.first(where: { $0.id == deviceID })?.name
+        let sheet = ExportContextSheet(
+            snapshot: conversationModel?.latestRawSnapshot,
+            session: conversationModel?.session,
+            deviceName: deviceName,
+            onCopyMarkdown: { [weak self] artifact in
+                UIPasteboard.general.string = artifact.content
+                self?.overlays.presentToast(message: "已复制上下文（约 \(artifact.estimatedTokens) tokens）", tone: "success")
+            },
+            onShareFile: { [weak self] artifact in
+                self?.shareExportArtifact(artifact)
+            },
+            onHandoffNewSession: { [weak self] artifact in
+                guard let self else { return }
+                let cwd = self.conversationModel?.session?.cwd
+                let data = Data(artifact.content.utf8)
+                self.newSessionController.draft.attachments.append(
+                    DraftAttachment(filename: artifact.fileName, mimeType: "text/markdown", data: data)
+                )
+                if self.newSessionController.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.newSessionController.draft.text = "请先阅读附件中的上下文摘要，然后继续推进这项工作。"
+                }
+                let next = MainDestination.newSession(deviceID: deviceID, agentID: nil, cwd: cwd)
+                self.model.destination = next
+                self.configure(for: next)
+                self.overlays.presentToast(message: "已附加 \(artifact.fileName) 到新对话", tone: "success")
+            }
+        )
+        let host = UIHostingController(rootView: sheet)
+        present(host, animated: true)
+    }
+
+    private func exportLoadedMessagesJSON() {
+        guard let artifact = SessionExportBuilder.buildPrettyJSON(
+            snapshot: conversationModel?.latestRawSnapshot,
+            session: conversationModel?.session
+        ) else {
+            overlays.presentToast(message: "暂无可导出的消息数据", tone: "warning")
+            return
+        }
+        shareExportArtifact(artifact)
+    }
+
+    private func shareExportArtifact(_ artifact: SessionExportArtifact) {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(artifact.fileName)
+        do {
+            try artifact.content.write(to: tempURL, atomically: true, encoding: .utf8)
+            let activity = UIActivityViewController(activityItems: [tempURL], applicationActivities: nil)
+            if let pop = activity.popoverPresentationController {
+                pop.sourceItem = conversationMenuBarItem
+            }
+            present(activity, animated: true)
+        } catch {
+            overlays.presentToast(message: "导出文件失败：\(error.localizedDescription)", tone: "error")
+        }
     }
 
     private func promptRenameSession() {
-        let alert = UIAlertController(title: "重命名会话", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "重命名对话", message: nil, preferredStyle: .alert)
         alert.addTextField { field in
             field.text = self.conversationModel?.session?.title
             field.placeholder = "输入新标题"
@@ -883,8 +1109,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func confirmDeleteSession() {
         let alert = UIAlertController(
-            title: "删除会话",
-            message: "将永久删除该会话及其设备端附件目录。",
+            title: "删除对话",
+            message: "将永久删除该对话及其设备端附件目录。",
             preferredStyle: .actionSheet
         )
         alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
@@ -900,12 +1126,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let pop = alert.popoverPresentationController {
-            if let menuItem = navigationItem.rightBarButtonItems?.first {
-                pop.sourceItem = menuItem
-            } else {
-                pop.sourceView = view
-                pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            }
+            pop.sourceItem = conversationMenuBarItem
         }
         present(alert, animated: true)
     }

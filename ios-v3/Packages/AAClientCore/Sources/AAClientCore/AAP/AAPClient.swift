@@ -417,4 +417,42 @@ public struct AAPSessionsClient: Sendable {
             options: options
         )
     }
+
+    public func runCommand(
+        sessionID: String,
+        commandID: String,
+        args: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> String? {
+        struct Request: Encodable {
+            let session_id: String
+            let command_id: String
+            let args: String?
+        }
+        struct Response: Decodable {
+            let notice: String?
+        }
+        return try await rpc.unary(
+            AAPServiceName.sessions,
+            "run_command",
+            Request(session_id: sessionID, command_id: commandID, args: args),
+            as: Response.self,
+            options: options
+        ).notice
+    }
+
+    public func getCommands(
+        sessionID: String,
+        options: CallOptions = CallOptions()
+    ) async throws -> [AAPCommand] {
+        struct Request: Encodable { let session_id: String }
+        struct Response: Decodable { let commands: [AAPCommand] }
+        return try await rpc.unary(
+            AAPServiceName.sessions,
+            "get_commands",
+            Request(session_id: sessionID),
+            as: Response.self,
+            options: CallOptions(idempotent: true).merged(with: options)
+        ).commands
+    }
 }

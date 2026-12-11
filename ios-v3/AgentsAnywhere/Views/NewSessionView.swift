@@ -122,6 +122,7 @@ final class NewSessionController {
     var inventoryErrors: [String: String] = [:]
 
     var contextSelections: [AAPSelection] = []
+    var contextCommands: [AAPCommand] = []
     var draftSelectionValues: [String: JSONValue] = [:]
     var isInspecting = false
     var isCreating = false
@@ -131,12 +132,27 @@ final class NewSessionController {
     let editor = ComposerEditorController()
 
     var showsDirectoryBrowser = false
-    var showsOptionsSheet = false
+    var showsModelSheet = false
 
     private var lastStart = NewSessionLastStartStore.load()
+    private var draftSaveTask: Task<Void, Never>?
 
     init(appModel: AppModel) {
         self.appModel = appModel
+        let savedDraft = ConversationModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
+        if !savedDraft.isEmpty {
+            self.draft.text = savedDraft
+        }
+    }
+
+    func scheduleDraftPersist() {
+        let text = draft.text
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, self != nil else { return }
+            ConversationModel.draftStore.save(text, for: ComposerDraftStore.newSessionKey)
+        }
     }
 
     var workspaceCwd: String {
@@ -316,6 +332,7 @@ final class NewSessionController {
               appModel.isDeviceAccessible(device)
         else {
             contextSelections = []
+            contextCommands = []
             return
         }
         isInspecting = true
@@ -328,6 +345,16 @@ final class NewSessionController {
                 draftSelections: draftSelectionValues.isEmpty ? nil : draftSelectionValues
             )
             contextSelections = resp.selections
+            contextCommands = resp.commands
+            // Drop any stale draft override whose value is no longer valid after model/agent switch.
+            for sel in resp.selections {
+                guard let chosen = draftSelectionValues[sel.id]?.stringValue,
+                      let opts = sel.options, !opts.isEmpty
+                else { continue }
+                if !opts.contains(where: { $0.value == chosen }) {
+                    draftSelectionValues.removeValue(forKey: sel.id)
+                }
+            }
         } catch {
             // Optional context prefill failure never blocks session creation.
         }
@@ -351,13 +378,18 @@ final class NewSessionController {
             if !pendingAttachments.isEmpty {
                 let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
                 for att in pendingAttachments {
-                    let uploaded = try await uploader.upload(
-                        AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: att.data),
-                        to: selectedDeviceID,
-                        sessionID: nil,
-                        cwd: targetCwd
-                    )
-                    parts.append(uploaded.toAAPContentPart())
+                    switch att.source {
+                    case .workspaceFile(let path, _):
+                        parts.append(.fileRef(path: path, label: att.filename))
+                    case .localFile(let data):
+                        let uploaded = try await uploader.upload(
+                            AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
+                            to: selectedDeviceID,
+                            sessionID: nil,
+                            cwd: targetCwd
+                        )
+                        parts.append(uploaded.toAAPContentPart())
+                    }
                 }
             }
             if !trimmed.isEmpty {
@@ -374,6 +406,8 @@ final class NewSessionController {
             rememberCurrentSelection()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
+            draftSaveTask?.cancel()
+            ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
             appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
             appModel.refreshSessionLists()
         } catch {
@@ -390,11 +424,13 @@ struct NewSessionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var showsDeviceFilePicker = false
+    @State private var previewAttachment: DraftAttachment?
     @State private var showsCustomPathAlert = false
     @State private var customPathText = ""
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
-    private enum PickerKind { case photos, files }
+    private enum PickerKind { case camera, photos, files }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     private var placement: NewSessionComposerPlacement {
@@ -406,10 +442,12 @@ struct NewSessionView: View {
             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .onAppear {
                 #if DEBUG
-                if let sample = ProcessInfo.processInfo.environment["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
+                let env = ProcessInfo.processInfo.environment
+                let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
+                if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
                     controller.draft.text = sample
                 }
-                if ProcessInfo.processInfo.environment["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
+                if debugRoute == "new", env["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                         controller.editor.focus()
                     }
@@ -422,8 +460,36 @@ struct NewSessionView: View {
             .sheet(isPresented: $controller.showsDirectoryBrowser) {
                 directoryBrowserSheet
             }
-            .sheet(isPresented: $controller.showsOptionsSheet) {
-                optionsSheet
+            .sheet(isPresented: $controller.showsModelSheet) {
+                modelSheet
+            }
+            .sheet(isPresented: $showsDeviceFilePicker) {
+                if !controller.selectedDeviceID.isEmpty {
+                    DeviceFilePickerSheet(
+                        model: controller.appModel,
+                        deviceID: controller.selectedDeviceID,
+                        initialPath: controller.directoryChoice.browseSeedPath
+                    ) { path, filename, sizeBytes in
+                        controller.draft.attachments.append(
+                            DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+                        )
+                    }
+                }
+            }
+            .sheet(item: $previewAttachment) { att in
+                DraftAttachmentPreviewSheet(attachment: att) {
+                    controller.draft.attachments.removeAll { $0.id == att.id }
+                }
+            }
+            .fullScreenCover(
+                isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
+            ) {
+                CameraPickerView { data, filename in
+                    controller.draft.attachments.append(
+                        DraftAttachment(filename: filename, mimeType: "image/jpeg", data: data, thumbnailData: data)
+                    )
+                }
+                .ignoresSafeArea()
             }
             .alert("输入路径", isPresented: $showsCustomPathAlert) {
                 TextField("~/code/project", text: $customPathText)
@@ -504,7 +570,7 @@ struct NewSessionView: View {
             if placement == .centered {
                 newSessionComposer(
                     maximumEditorHeight: min(148, max(76, viewportHeight * 0.24)),
-                    collapsedHorizontalInset: 10,
+                    collapsedHorizontalInset: 0,
                     expandedHorizontalInset: 0,
                     topPadding: 4,
                     bottomPadding: 6
@@ -540,13 +606,17 @@ struct NewSessionView: View {
         topPadding: CGFloat,
         bottomPadding: CGFloat
     ) -> some View {
-        ChatComposer(
+        let canPickDeviceFile = controller.selectedDevice.map {
+            $0.presence == "online" && controller.appModel.isDeviceAccessible($0)
+        } ?? false
+        return ChatComposer(
             draft: controller.draft,
             editor: controller.editor,
             isStreaming: false,
             isSending: controller.isCreating,
             isUploading: false,
             canSend: controller.canCreate,
+            canQueue: false,
             canSteer: false,
             placeholder: composerPlaceholder,
             maximumEditorHeight: maximumEditorHeight,
@@ -555,34 +625,41 @@ struct NewSessionView: View {
             expandedHorizontalInset: expandedHorizontalInset,
             topPadding: topPadding,
             bottomPadding: bottomPadding,
+            selections: controller.resolvedSelections,
+            commands: controller.contextCommands,
+            usage: nil,
+            isLoadingSelections: controller.isInspecting,
+            canReferenceDeviceFile: canPickDeviceFile,
+            canCompact: false,
             onSend: { _ in Task { await controller.submitCreate() } },
             onStop: {},
-            onOpenOptions: {
+            onTakePhoto: { pickerKind = .camera },
+            onPickPhotos: { pickerKind = .photos },
+            onPickFiles: { pickerKind = .files },
+            onPickDeviceFile: {
                 controller.editor.finishEditing()
-                controller.showsOptionsSheet = true
+                showsDeviceFilePicker = true
+            },
+            onOpenModelSheet: {
+                controller.editor.finishEditing()
+                controller.showsModelSheet = true
+            },
+            onSelectOption: { id, val in
+                controller.setDraftSelection(id: id, value: val)
+            },
+            onExecuteSlashCommand: { cmd in
+                controller.draft.text = "/\(cmd.name) "
+                controller.scheduleDraftPersist()
+                controller.editor.focus()
+            },
+            onPreviewAttachment: { att in
+                controller.editor.finishEditing()
+                previewAttachment = att
+            },
+            onDraftTextChanged: { _ in
+                controller.scheduleDraftPersist()
             }
-        ) {
-            composerQuickSelectionsBar
-        }
-    }
-
-    @ViewBuilder
-    private var composerQuickSelectionsBar: some View {
-        if !controller.resolvedSelections.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(controller.resolvedSelections, id: \.id) { sel in
-                        QuickSelectionChip(selection: sel) { value in
-                            controller.setDraftSelection(id: sel.id, value: value)
-                        }
-                    }
-                }
-            }
-        } else if controller.isInspecting {
-            ProgressView()
-                .controlSize(.mini)
-                .padding(.leading, 4)
-        }
+        )
     }
 
     private func bootstrapSelectionIfNeeded() async {
@@ -608,18 +685,14 @@ struct NewSessionView: View {
         }
     }
 
-    private var optionsSheet: some View {
-        ComposerOptionsSheet(
+    private var modelSheet: some View {
+        ModelAndThinkingSheet(
             selections: controller.resolvedSelections,
             usage: nil,
-            onPhotos: {
-                controller.showsOptionsSheet = false
-                pickerKind = .photos
-            },
-            onFiles: {
-                controller.showsOptionsSheet = false
-                pickerKind = .files
-            },
+            deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
+            agentID: controller.selectedAgentID.isEmpty ? nil : controller.selectedAgentID,
+            appModel: controller.appModel,
+            canCompact: false,
             onSelectOption: { id, val in
                 controller.setDraftSelection(id: id, value: val)
             }
@@ -632,8 +705,15 @@ struct NewSessionView: View {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                    let isImage = mime?.hasPrefix("image/") == true
                     controller.draft.attachments.append(
-                        DraftAttachment(filename: url.lastPathComponent, mimeType: nil, data: data)
+                        DraftAttachment(
+                            filename: url.lastPathComponent,
+                            mimeType: mime,
+                            data: data,
+                            thumbnailData: isImage ? data : nil
+                        )
                     )
                 }
             }
@@ -1048,86 +1128,6 @@ private struct WebCapsuleChip<Icon: View, Title: View>: View {
         )
         .opacity(disabled ? 0.45 : 1)
         .contentShape(Capsule())
-    }
-}
-
-// MARK: - Quick Inline Selection Chip (Model / Mode / Reasoning Toggle)
-
-private struct QuickSelectionChip: View {
-    let selection: AAPSelection
-    let onSelect: (JSONValue) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var currentStringValue: String {
-        selection.stringValue ?? selection.values?.first ?? ""
-    }
-
-    private var shortDisplayValue: String {
-        if let matched = selection.options?.first(where: { $0.value == currentStringValue }) {
-            return matched.shortLabel ?? matched.label
-        }
-        return currentStringValue.isEmpty ? selection.label : currentStringValue
-    }
-
-    var body: some View {
-        if selection.kind == "toggle" {
-            let active = selection.boolValue ?? false
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onSelect(.bool(!active))
-            } label: {
-                HStack(spacing: 5) {
-                    AppSymbol(ComposerOptionsSheet.icon(for: selection.role), size: 12)
-                    Text(selection.label)
-                        .font(.footnote.weight(active ? .medium : .regular))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(active ? AppTheme.primaryText(colorScheme) : AppTheme.mutedForeground(colorScheme))
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(
-                    active ? AppTheme.primaryText(colorScheme).opacity(colorScheme == .dark ? 0.12 : 0.08) : Color.clear,
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(selection.disabled == true)
-        } else {
-            let options = selection.options ?? []
-            Menu {
-                Section(selection.label) {
-                    ForEach(options, id: \.value) { opt in
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onSelect(.string(opt.value))
-                        } label: {
-                            HStack {
-                                Text(opt.label)
-                                if opt.value == currentStringValue {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(shortDisplayValue)
-                        .font(.footnote)
-                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                        .lineLimit(1)
-                    AppSymbol("chevron.down", size: 11)
-                        .foregroundStyle(AppTheme.secondaryText(colorScheme).opacity(0.75))
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .tint(AppTheme.primaryText(colorScheme))
-            .disabled(selection.disabled == true || options.isEmpty)
-        }
     }
 }
 

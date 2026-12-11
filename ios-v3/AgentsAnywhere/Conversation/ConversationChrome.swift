@@ -1,4 +1,4 @@
-// `v3poc/ios` sibling `ChromeLayerView` + `ConversationChromeOverlay` + `LeadingTitleView` + `ChatToolbarSubtitle`.
+// Sibling `ChromeLayerView` + `ConversationChromeOverlay` + `LeadingTitleView` + `PageLeadingTitleView`.
 // Placed as a sibling above the single persistent `WKWebView`; intercepts touches ONLY inside `.chromeRegion`
 // frames so WebKit owns 100% of thread touches.
 
@@ -18,7 +18,7 @@ final class ChromeLayerView: UIView {
     }
 }
 
-/// Expands inside `UINavigationBar` so the title & subtitle read from the leading edge (`v3poc/ios`)
+/// Expands inside `UINavigationBar` so the title & subtitle read from the leading edge
 /// rather than being centered like a generic iOS placeholder bar.
 final class LeadingTitleView: UIView {
     init(content: UIView) {
@@ -73,14 +73,35 @@ final class NavigationHeaderModel {
     var title: String = ""
     var subtitle: String?
     var status: ChatHeaderStatus?
+    /// Plan B quick-access model capsule in the top bar so users can view or switch models
+    /// even when the bottom split composer is collapsed to ~50pt.
+    var modelPillTitle: String?
+    @ObservationIgnored var onTapModelPill: (() -> Void)?
 }
 
 struct PageLeadingTitleView: View {
     let header: NavigationHeaderModel
-    @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 17
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var combinedSubtitle: String {
-        [header.subtitle, header.status?.title]
+    private var showsModelPill: Bool {
+        guard let pill = header.modelPillTitle, !pill.isEmpty else { return false }
+        return header.onTapModelPill != nil
+    }
+
+    private var compactSubtitle: String {
+        if showsModelPill {
+            // When the interactive model pill sits beside the agent subtitle, keep status text
+            // concise so the pill never gets pushed off screen on 375–393pt iPhones.
+            if let status = header.status, !status.isProgress {
+                return [header.subtitle, status.title]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+            }
+            return header.subtitle ?? ""
+        }
+        return [header.subtitle, header.status?.title]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -96,8 +117,8 @@ struct PageLeadingTitleView: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
 
-                if !combinedSubtitle.isEmpty || header.status != nil {
-                    HStack(spacing: 4) {
+                if !compactSubtitle.isEmpty || header.status != nil || showsModelPill {
+                    HStack(spacing: 5) {
                         if let status = header.status {
                             Group {
                                 if status.isProgress {
@@ -106,13 +127,48 @@ struct PageLeadingTitleView: View {
                                     AppSymbol(status.symbol, size: 12)
                                 }
                             }
-                            .frame(width: subtitleHeight, height: subtitleHeight)
+                            .frame(width: 14, height: 14)
                         }
-                        Text(verbatim: combinedSubtitle)
-                            .lineLimit(1)
+
+                        if !compactSubtitle.isEmpty {
+                            Text(verbatim: compactSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+
+                        if showsModelPill, let pill = header.modelPillTitle, let action = header.onTapModelPill {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                action()
+                            } label: {
+                                HStack(spacing: 2.5) {
+                                    Text(pill)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                    AppSymbol("chevron.down", size: 9)
+                                        .opacity(0.75)
+                                }
+                                .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
+                                .padding(.horizontal, 7)
+                                .frame(height: 18)
+                                .background(
+                                    AppTheme.secondaryFill(colorScheme),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
+                                )
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .layoutPriority(1)
+                            .accessibilityLabel("切换模型：\(pill)")
+                            .accessibilityIdentifier("chat.header.modelPill")
+                        }
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                     .frame(height: subtitleHeight)
                 }
             }
@@ -147,9 +203,16 @@ extension View {
     }
 }
 
+@MainActor
+@Observable
+final class ConversationChromePresentation {
+    var showsModelSheet = false
+}
+
 struct ConversationChromeOverlay: View {
     @Bindable var conversation: ConversationModel
     @Bindable var appModel: AppModel
+    @Bindable var presentation: ConversationChromePresentation
     let webHost: NativeWebViewHost
     let editor: ComposerEditorController
     let onSend: (_ delivery: String) -> Void
@@ -158,28 +221,41 @@ struct ConversationChromeOverlay: View {
     let onOpenURL: (_ url: URL) -> Void
     let onRegionsChanged: (_ regions: [CGRect], _ bottomBarFrame: CGRect?) -> Void
 
-    @State private var showsOptions = false
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var showsDeviceFilePicker = false
+    @State private var previewAttachment: DraftAttachment?
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum PickerKind { case photos, files }
+    private enum PickerKind { case camera, photos, files }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
+    private var deviceRecord: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first(where: { $0.id == conversation.deviceID })
+    }
+
     private var deviceOnline: Bool {
-        guard let dev = appModel.devices.first(where: { $0.id == conversation.deviceID }) else {
+        guard let dev = deviceRecord else {
             return !appModel.devicesLoaded
         }
         return dev.presence == "online"
     }
 
-    private var agentLabel: String {
+    private var deviceAccessible: Bool {
+        deviceRecord.map { appModel.isDeviceAccessible($0) } ?? deviceOnline
+    }
+
+    private var agentID: String {
         let summary = appModel.mergedSessions.first {
             $0.deviceID == conversation.deviceID && $0.sessionID == conversation.sessionID
         }
-        let id = conversation.session?.agent.id ?? summary?.agent ?? "Agent"
+        return conversation.session?.agent.id ?? summary?.agent ?? ""
+    }
+
+    private var agentLabel: String {
+        let id = agentID.isEmpty ? "Agent" : agentID
         return SessionAgentIcon.displayName(for: id, fallback: conversation.session?.agent.title)
     }
 
@@ -200,22 +276,47 @@ struct ConversationChromeOverlay: View {
             onRegionsChanged(hitRegions, barFrame)
         }
         .tint(AppTheme.primaryControlBackground(colorScheme))
-        .sheet(isPresented: $showsOptions) {
-            ComposerOptionsSheet(
+        .sheet(isPresented: $presentation.showsModelSheet) {
+            ModelAndThinkingSheet(
                 selections: conversation.session?.selections ?? [],
                 usage: conversation.session?.usage,
-                onPhotos: {
-                    showsOptions = false
-                    pickerKind = .photos
-                },
-                onFiles: {
-                    showsOptions = false
-                    pickerKind = .files
-                },
+                deviceID: conversation.deviceID,
+                agentID: agentID.isEmpty ? nil : agentID,
+                appModel: appModel,
+                canCompact: conversation.canCompact,
                 onSelectOption: { id, val in
                     Task { await conversation.updateSelection(id: id, value: val) }
+                },
+                onCompactContext: {
+                    Task { await conversation.compactContext() }
                 }
             )
+        }
+        .sheet(isPresented: $showsDeviceFilePicker) {
+            DeviceFilePickerSheet(
+                model: appModel,
+                deviceID: conversation.deviceID,
+                initialPath: conversation.session?.cwd ?? "~"
+            ) { path, filename, sizeBytes in
+                conversation.draft.attachments.append(
+                    DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+                )
+            }
+        }
+        .sheet(item: $previewAttachment) { att in
+            DraftAttachmentPreviewSheet(attachment: att) {
+                conversation.draft.attachments.removeAll { $0.id == att.id }
+            }
+        }
+        .fullScreenCover(
+            isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
+        ) {
+            CameraPickerView { data, filename in
+                conversation.draft.attachments.append(
+                    DraftAttachment(filename: filename, mimeType: "image/jpeg", data: data, thumbnailData: data)
+                )
+            }
+            .ignoresSafeArea()
         }
         .photosPicker(
             isPresented: Binding(get: { pickerKind == .photos }, set: { if !$0 { pickerKind = nil } }),
@@ -233,8 +334,15 @@ struct ConversationChromeOverlay: View {
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
+                        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                        let isImage = mime?.hasPrefix("image/") == true
                         conversation.draft.attachments.append(
-                            DraftAttachment(filename: url.lastPathComponent, mimeType: nil, data: data)
+                            DraftAttachment(
+                                filename: url.lastPathComponent,
+                                mimeType: mime,
+                                data: data,
+                                thumbnailData: isImage ? data : nil
+                            )
                         )
                     }
                 }
@@ -261,9 +369,23 @@ struct ConversationChromeOverlay: View {
         }
         #if DEBUG
         .onAppear {
-            if DebugLaunch.shouldOpenOptionsSheetOnLaunch {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    showsOptions = true
+            let env = ProcessInfo.processInfo.environment
+            if let text = env["AA_DEBUG_DRAFT_TEXT"], !text.isEmpty {
+                conversation.draft.text = text
+            }
+            if env["AA_DEBUG_ATTACH_DEMO"] == "1", conversation.draft.attachments.isEmpty {
+                conversation.draft.attachments.append(
+                    DraftAttachment(workspacePath: "/repo/ios-v3/ChatComposer.swift", filename: "ChatComposer.swift", sizeBytes: 14_200)
+                )
+            }
+            if env["AA_DEBUG_FOCUS_COMPOSER"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                    editor.focus()
+                }
+            }
+            if DebugLaunch.shouldOpenOptionsSheetOnLaunch || env["AA_DEBUG_OPEN_MODEL_SHEET"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                    presentation.showsModelSheet = true
                 }
             }
         }
@@ -348,7 +470,7 @@ struct ConversationChromeOverlay: View {
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
-        let canSend = deviceOnline && !conversation.isStaleOffline
+        let canSend = deviceOnline && !conversation.isStaleOffline && !conversation.isSessionReadOnly
         return VStack(spacing: 10) {
             if !conversation.queued.isEmpty {
                 queuedStrip
@@ -377,13 +499,46 @@ struct ConversationChromeOverlay: View {
                 isSending: conversation.isSending,
                 isUploading: conversation.isUploadingAttachment,
                 canSend: canSend,
+                canQueue: conversation.canQueue,
                 canSteer: conversation.canSteer,
-                placeholder: canSend ? "询问 Agents" : "设备离线，暂时不能发送",
+                sendWhileRunning: appModel.sendWhileRunning,
+                placeholder: canSend ? "询问 \(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线，暂时不能发送"),
                 maximumEditorHeight: maximumEditorHeight,
                 controls: controls,
+                selections: conversation.session?.selections ?? [],
+                commands: conversation.availableCommands,
+                usage: conversation.session?.usage,
+                canReferenceDeviceFile: deviceOnline && deviceAccessible,
+                canCompact: conversation.canCompact,
                 onSend: onSend,
                 onStop: onStop,
-                onOpenOptions: { showsOptions = true }
+                onTakePhoto: { pickerKind = .camera },
+                onPickPhotos: { pickerKind = .photos },
+                onPickFiles: { pickerKind = .files },
+                onPickDeviceFile: {
+                    editor.finishEditing()
+                    showsDeviceFilePicker = true
+                },
+                onOpenModelSheet: {
+                    editor.finishEditing()
+                    presentation.showsModelSheet = true
+                },
+                onSelectOption: { id, val in
+                    Task { await conversation.updateSelection(id: id, value: val) }
+                },
+                onExecuteSlashCommand: { cmd in
+                    Task { _ = await conversation.executeActionCommand(cmd) }
+                },
+                onPreviewAttachment: { att in
+                    editor.finishEditing()
+                    previewAttachment = att
+                },
+                onCompactContext: {
+                    Task { await conversation.compactContext() }
+                },
+                onDraftTextChanged: { _ in
+                    conversation.scheduleDraftPersist()
+                }
             )
             .chromeRegion("composer")
         }

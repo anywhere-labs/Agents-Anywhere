@@ -1,0 +1,206 @@
+import Foundation
+import MeshCall
+import Testing
+@testable import AAClientCore
+
+@Suite("ComposerLogic & SessionExportBuilder")
+struct ComposerLogicTests {
+    private func makeSelection(
+        id: String,
+        role: String,
+        kind: String = "single",
+        placement: String? = nil,
+        value: JSONValue? = nil,
+        options: [AAPSelectionOption]? = nil
+    ) -> AAPSelection {
+        AAPSelection(
+            id: id,
+            kind: kind,
+            role: role,
+            label: id,
+            placement: placement,
+            tone: nil,
+            disabled: nil,
+            disabledReason: nil,
+            value: value,
+            values: nil,
+            options: options,
+            ext: nil
+        )
+    }
+
+    @Test("Partitions model, thought, permission mode, and non-toggle before toggle rest")
+    func selectionPartition() {
+        let model = makeSelection(
+            id: "model",
+            role: "model",
+            value: .string("opus-4.6"),
+            options: [
+                AAPSelectionOption(value: "opus-4.6", label: "Claude Opus 4.6", shortLabel: "Opus 4.6", description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let thought = makeSelection(
+            id: "effort",
+            role: "thought_level",
+            value: .string("high"),
+            options: [
+                AAPSelectionOption(value: "high", label: "高", shortLabel: "高", description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let mode = makeSelection(
+            id: "permission",
+            role: "permission",
+            value: .string("bypassPermissions"),
+            options: [
+                AAPSelectionOption(value: "bypassPermissions", label: "全部自动", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let toggle = makeSelection(id: "plan_toggle", role: "other", kind: "toggle", value: .bool(true))
+        let extra = makeSelection(
+            id: "agent_mode",
+            role: "mode",
+            placement: "overflow",
+            value: .string("chat"),
+            options: [
+                AAPSelectionOption(value: "chat", label: "对话", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "code", label: "编程", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+
+        let p = ComposerSelectionPartition.partition([toggle, mode, extra, thought, model])
+        #expect(p.model?.id == "model")
+        #expect(p.thought?.id == "effort")
+        #expect(p.mode?.id == "permission")
+        #expect(p.rest.map(\.id) == ["agent_mode", "plan_toggle"])
+        #expect(p.navModelPillLabel == "Opus 4.6")
+        #expect(p.composerModelParts?.model == "Opus 4.6")
+        #expect(p.composerModelParts?.thought == "高")
+        #expect(p.activeModeLevel == ComposerModeLevel.all)
+        #expect(p.activeModeLevel?.isElevatedWarning == true)
+    }
+
+    @Test("Chip layout solver folds permission icon before model pill")
+    func chipLayoutPriority() {
+        let wide = ComposerChipLayoutSolver.resolve(
+            availableWidth: 260,
+            hasModel: true,
+            modelFullWidth: 130,
+            hasMode: true,
+            modeFullWidth: 100
+        )
+        #expect(wide == ComposerChipLayoutResult(compactModel: false, compactMode: false))
+
+        let medium = ComposerChipLayoutSolver.resolve(
+            availableWidth: 170,
+            hasModel: true,
+            modelFullWidth: 130,
+            hasMode: true,
+            modeFullWidth: 100
+        )
+        #expect(medium == ComposerChipLayoutResult(compactModel: false, compactMode: true))
+
+        let narrow = ComposerChipLayoutSolver.resolve(
+            availableWidth: 120,
+            hasModel: true,
+            modelFullWidth: 130,
+            hasMode: true,
+            modeFullWidth: 100
+        )
+        #expect(narrow == ComposerChipLayoutResult(compactModel: true, compactMode: true))
+
+        let alwaysFoldPermission = ComposerChipLayoutSolver.resolve(
+            availableWidth: 320,
+            hasModel: true,
+            modelFullWidth: 140,
+            hasMode: true,
+            modeFullWidth: 100,
+            alwaysCompactMode: true
+        )
+        #expect(alwaysFoldPermission == ComposerChipLayoutResult(compactModel: false, compactMode: true))
+    }
+
+    @Test("SlashCommandMatcher detects active query, filters enabled commands, and parses submissions")
+    func slashCommands() {
+        let commands = [
+            AAPCommand(id: "compact", name: "compact", title: "压缩上下文", description: "精简历史", source: nil, execution: "action", disabled: nil, disabledReason: nil),
+            AAPCommand(id: "review", name: "review", title: "代码审查", description: "检查改动", source: nil, execution: "turn", disabled: nil, disabledReason: nil),
+            AAPCommand(id: "disabled", name: "secret", title: nil, description: nil, source: nil, execution: "action", disabled: true, disabledReason: "unsupported"),
+        ]
+
+        #expect(SlashCommandMatcher.activeQuery(in: "/") == "")
+        #expect(SlashCommandMatcher.activeQuery(in: "/com") == "com")
+        #expect(SlashCommandMatcher.activeQuery(in: "/compact now") == nil)
+        #expect(SlashCommandMatcher.activeQuery(in: "hello /compact") == nil)
+
+        #expect(SlashCommandMatcher.filter(commands, query: "com").map(\.id) == ["compact"])
+        #expect(SlashCommandMatcher.filter(commands, query: "").map(\.id) == ["compact", "review"])
+
+        let parsed = SlashCommandMatcher.parseSubmission("/compact keep summary", commands: commands)
+        #expect(parsed?.command.id == "compact")
+        #expect(parsed?.args == "keep summary")
+        #expect(SlashCommandMatcher.parseSubmission("/secret", commands: commands) == nil)
+    }
+
+    @Test("DraftStore persists and clears drafts per session key")
+    func draftStoreRoundTrip() {
+        let suiteName = "aa.v3.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = ComposerDraftStore(defaults: defaults)
+        let key = ComposerDraftStore.sessionKey(deviceID: "dev1", sessionID: "sess1")
+        #expect(store.load(for: key) == "")
+
+        store.save("检查底部安全区", for: key)
+        #expect(store.load(for: key) == "检查底部安全区")
+
+        store.save("   \n ", for: key)
+        #expect(store.load(for: key) == "")
+
+        store.save("keep", for: key)
+        store.clear(for: key)
+        #expect(store.load(for: key) == "")
+    }
+
+    @Test("Attachment inline upload boundary matches unified 10 MiB v3 contract")
+    func attachmentInlineBoundary() {
+        #expect(AttachmentTransferService.defaultInlineMaxBytes == 10 * 1024 * 1024)
+    }
+
+    @Test("SessionExportBuilder generates Markdown context and pretty JSON")
+    func sessionExportBuilder() throws {
+        let snapshot: JSONValue = .object([
+            "session": .object([
+                "id": .string("sess_1"),
+                "title": .string("Refactor Composer"),
+                "cwd": .string("/repo/app"),
+                "agent": .object(["id": .string("claude")]),
+            ]),
+            "turns": .array([
+                .object([
+                    "items": .array([
+                        .object([
+                            "kind": .string("user_message"),
+                            "parts": .array([.object(["type": .string("text"), "text": .string("Hello Agent")])]),
+                        ]),
+                        .object([
+                            "kind": .string("assistant_message"),
+                            "parts": .array([.object(["type": .string("text"), "text": .string("Sure, let's do it.")])]),
+                        ]),
+                    ]),
+                ]),
+            ]),
+        ])
+
+        let md = SessionExportBuilder.buildContextMarkdown(snapshot: snapshot, session: nil, deviceName: "Mac Studio")
+        #expect(md.fileName == "Refactor_Composer-context.md")
+        #expect(md.turnCount == 1)
+        #expect(md.content.contains("## User"))
+        #expect(md.content.contains("Hello Agent"))
+        #expect(md.content.contains("## Assistant"))
+        #expect(md.content.contains("Mac Studio"))
+
+        let json = try #require(SessionExportBuilder.buildPrettyJSON(snapshot: snapshot, session: nil))
+        #expect(json.content.contains("Refactor Composer"))
+    }
+}
