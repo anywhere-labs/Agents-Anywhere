@@ -11,10 +11,11 @@
 //   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type * as React from "react"
 import {
   ArrowUpIcon,
+  AtSignIcon,
   FileIcon,
   FolderSearchIcon,
   ImageIcon,
@@ -33,7 +34,20 @@ import {
   type ChipLayoutResult,
   type ModelUsageContext,
 } from "@/components/conversation/config-pickers"
+import {
+  MentionEditor,
+  type ActiveAtTrigger,
+  type MentionEditorHandle,
+} from "@/components/conversation/mention-editor"
+import {
+  MentionPicker,
+  useMentionCandidates,
+  type MentionCategory,
+  type MentionContext,
+} from "@/components/conversation/mention-picker"
 import { useI18n } from "@/components/i18n-provider"
+import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
+import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,15 +58,27 @@ import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
-  InputGroupTextarea,
 } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { findMatchingCommand } from "@/lib/aap/parts"
 import type { SelectionValue } from "@/lib/aap/web-client"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import type { ConfigOption } from "@/lib/types/v3"
+import type { ConfigOption, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import {
+  appendTextToSegments,
+  compileComposerPrompt,
+  decodeComposerDraft,
+  encodeComposerDraft,
+  hasComposerContent,
+  hasMentions,
+  segmentsToPlainText,
+  type ComposerMention,
+  type ComposerSegment,
+} from "@/lib/workbench/composer-mentions"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 /**
  * What floats over the conversation (Effi Cloud): see-through enough to show the thread scrolling under it, frosted so
@@ -149,6 +175,7 @@ export const Composer = memo(function Composer({
   canQueue = true,
   canSetSelections = true,
   onAttachDeviceFile,
+  mentionContext,
   onSubmit,
   onStop,
 }: {
@@ -189,68 +216,90 @@ export const Composer = memo(function Composer({
   canQueue?: boolean
   canSetSelections?: boolean
   onAttachDeviceFile?: () => void
+  /** Context used to rank `@` resource mentions and tailor compiled `orches` prompt guidance. */
+  mentionContext?: MentionContext
   /** Resolve true to clear the input. */
   onSubmit: (text: string, delivery: Delivery) => Promise<boolean> | boolean
   onStop?: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const workbench = useOptionalWorkbench()
   const form = useRef<HTMLFormElement>(null)
+  const editorRef = useRef<MentionEditorHandle>(null)
   const commandListRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const [draft, setDraft] = useState<{ key?: string; text: string }>(() => ({ key: draftKey, text: readDraft(draftKey) }))
+  const [draft, setDraft] = useState<{ key?: string; segments: ComposerSegment[] }>(() => ({
+    key: draftKey,
+    segments: decodeComposerDraft(readDraft(draftKey)),
+  }))
   // Another conversation: its own draft (adjusting state while rendering, not in an effect).
-  if (draft.key !== draftKey) setDraft({ key: draftKey, text: readDraft(draftKey) })
-  const text = draft.key === draftKey ? draft.text : readDraft(draftKey)
-  const setText = (value: string) => setDraft({ key: draftKey, text: value })
+  if (draft.key !== draftKey) setDraft({ key: draftKey, segments: decodeComposerDraft(readDraft(draftKey)) })
+  const segments = draft.key === draftKey ? draft.segments : decodeComposerDraft(readDraft(draftKey))
+  const setSegments = useCallback(
+    (next: ComposerSegment[]) => setDraft({ key: draftKey, segments: next }),
+    [draftKey]
+  )
+  const setPlainText = useCallback(
+    (value: string) => setDraft({ key: draftKey, segments: value ? [{ type: "text", text: value }] : [] }),
+    [draftKey]
+  )
+  const encodedDraft = useMemo(() => encodeComposerDraft(segments), [segments])
+  const plainText = useMemo(() => segmentsToPlainText(segments), [segments])
+  const containsMentions = useMemo(() => hasMentions(segments), [segments])
+
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
   const [menuIndex, setMenuIndex] = useState(0)
   const [menuClosed, setMenuClosed] = useState(false)
   // "+ → Commands" opens the "/" menu over whatever is typed (the text then becomes the command's argument).
   const [menuForced, setMenuForced] = useState(false)
+  // `@` resource mention picker state.
+  const [atTrigger, setAtTrigger] = useState<ActiveAtTrigger | null>(null)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
+  const [mentionCategory, setMentionCategory] = useState<MentionCategory>("all")
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [mentionFileDeviceId, setMentionFileDeviceId] = useState<string | null>(null)
+  const [mentionBrowseTarget, setMentionBrowseTarget] = useState<{ device: DeviceRecord; cwd: string } | null>(null)
+
   const [injected, setInjected] = useState<number | null>(null)
   if (inject && inject.nonce !== injected) {
     setInjected(inject.nonce)
-    setDraft({ key: draftKey, text: text ? `${text}\n${inject.text}` : inject.text })
+    setDraft({ key: draftKey, segments: appendTextToSegments(segments, inject.text) })
   }
 
-  // Focus the textarea and move the caret to the end whenever text is restored/injected (e.g. rewind or unqueue).
+  // Focus the editor and move the caret to the end whenever text is restored/injected (e.g. rewind or unqueue).
   const injectNonce = inject?.nonce ?? null
   useEffect(() => {
     if (injectNonce === null) return
     const frame = requestAnimationFrame(() => {
-      const textarea = form.current?.querySelector("textarea")
-      if (!textarea) return
-      textarea.focus()
-      const end = textarea.value.length
-      textarea.setSelectionRange(end, end)
+      editorRef.current?.focusEnd()
     })
     return () => cancelAnimationFrame(frame)
   }, [injectNonce])
 
   // Saved 300 ms after typing stops; a cleared input (sent) is forgotten at once, and a save still waiting when the
   // reader switches conversations or leaves the page is written then, not dropped.
-  const unsaved = useRef<{ key: string; text: string } | null>(null)
+  const unsaved = useRef<{ key: string; raw: string } | null>(null)
   useEffect(() => {
     if (!draftKey) return
-    if (!text) {
+    if (!encodedDraft) {
       unsaved.current = null
       writeDraft(draftKey, "")
       return
     }
-    unsaved.current = { key: draftKey, text }
+    unsaved.current = { key: draftKey, raw: encodedDraft }
     const timer = window.setTimeout(() => {
-      writeDraft(draftKey, text)
+      writeDraft(draftKey, encodedDraft)
       unsaved.current = null
     }, 300)
     return () => window.clearTimeout(timer)
-  }, [draftKey, text])
+  }, [draftKey, encodedDraft])
   useEffect(() => {
     const box = unsaved
     const flush = () => {
       const pending = box.current
-      if (pending) writeDraft(pending.key, pending.text)
+      if (pending) writeDraft(pending.key, pending.raw)
       box.current = null
     }
     window.addEventListener("pagehide", flush)
@@ -261,7 +310,7 @@ export const Composer = memo(function Composer({
   }, [draftKey])
 
   const hasFiles = !!drafts?.items.length
-  const hasText = Boolean(text.trim())
+  const hasText = hasComposerContent(segments)
   const uploadsReady = !drafts?.blocked && !drafts?.busy
   const canSteer = steer !== "none"
   const canSendWhileRunning = canQueue || canSteer
@@ -291,8 +340,10 @@ export const Composer = memo(function Composer({
       : placeholder
 
   // The "/" menu: built-in commands and skills — prefix matches first, then substring matches.
-  const token = commandToken(text)
+  // Only active when there are no inline mention pills.
+  const token = containsMentions ? null : commandToken(plainText)
   const matches = useMemo(() => {
+    if (containsMentions) return []
     if (token === null) return menuForced ? commands : []
     const q = token.toLowerCase()
     if (!q) return commands
@@ -304,9 +355,44 @@ export const Composer = memo(function Composer({
       else if (name.includes(q)) contains.push(c)
     }
     return [...prefix, ...contains]
-  }, [commands, menuForced, token])
+  }, [commands, containsMentions, menuForced, token])
   const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (token !== null || menuForced)))
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
+
+  const mentionOpen = !disabled && !menuOpen && atTrigger !== null && !mentionDismissed && Boolean(workbench)
+  const mentionCandidates = useMentionCandidates({
+    open: mentionOpen,
+    query: atTrigger?.query ?? "",
+    category: mentionCategory,
+    fileDeviceId: mentionFileDeviceId,
+    context: mentionContext,
+  })
+  const activeMentionIdx = Math.min(mentionIndex, Math.max(0, mentionCandidates.items.length - 1))
+
+  const handleAtTriggerChange = useCallback((next: ActiveAtTrigger | null) => {
+    setAtTrigger((prev) => {
+      if (prev?.query === next?.query && Boolean(prev) === Boolean(next)) return prev
+      return next
+    })
+    if (next === null) {
+      setMentionDismissed(false)
+      setMentionCategory("all")
+      setMentionIndex(0)
+    } else {
+      setMentionDismissed(false)
+      setMentionIndex(0)
+    }
+  }, [])
+
+  const pickMention = useCallback((mention: ComposerMention) => {
+    editorRef.current?.replaceActiveTrigger(mention)
+    setAtTrigger(null)
+    setMentionDismissed(false)
+    setMentionCategory("all")
+    setMentionIndex(0)
+  }, [])
+
+  const removeMentionLabel = useCallback((label: string) => t("composer.mentionRemove", { name: label }), [t])
 
   useEffect(() => {
     if (!onRequestCommands) return
@@ -323,11 +409,11 @@ export const Composer = memo(function Composer({
 
   const submit = async (delivery: Delivery) => {
     if (!canSend) {
-      form.current?.querySelector("textarea")?.focus()
+      editorRef.current?.focus()
       return
     }
     let resolvedCommands: readonly ComposerCommand[] = commands
-    if (text.trimStart().startsWith("/") && onRequestCommands) {
+    if (!containsMentions && plainText.trimStart().startsWith("/") && onRequestCommands) {
       try {
         const loaded = await onRequestCommands()
         if (loaded) resolvedCommands = loaded
@@ -335,18 +421,19 @@ export const Composer = memo(function Composer({
         // Keep current commands list; submit falls back cleanly.
       }
     }
-    const matched = findMatchingCommand(resolvedCommands, text)
+    const matched = containsMentions ? null : findMatchingCommand(resolvedCommands, plainText)
     const isCommand = matched !== null && (!hasFiles || Boolean(matched.command.allowAttachments))
-    const submittedText = text
+    const submittedSegments = segments
+    const submittedEncoded = encodedDraft
     const restoreCommandDraft = () => {
       setDraft((prev) => {
-        if (prev.key !== draftKey || prev.text) return prev
-        if (draftKey) writeDraft(draftKey, submittedText)
-        return { key: draftKey, text: submittedText }
+        if (prev.key !== draftKey || hasComposerContent(prev.segments)) return prev
+        if (draftKey) writeDraft(draftKey, submittedEncoded)
+        return { key: draftKey, segments: submittedSegments }
       })
     }
     if (isCommand) {
-      setText("")
+      setSegments([])
       unsaved.current = null
       if (draftKey) writeDraft(draftKey, "")
     }
@@ -359,10 +446,16 @@ export const Composer = memo(function Composer({
         }
         return
       }
-      const raw = onSubmit(text.trim(), delivery)
+      const compiled = compileComposerPrompt(segments, {
+        currentDeviceId: mentionContext?.deviceId,
+        isOrchesAssistant: mentionContext?.isOrchesAssistant,
+        locale,
+      })
+      const raw = onSubmit(compiled, delivery)
       const ok = raw instanceof Promise ? await raw : raw
       if (ok) {
-        setText("")
+        setSegments([])
+        setAtTrigger(null)
         unsaved.current = null
         if (draftKey) writeDraft(draftKey, "")
       }
@@ -376,10 +469,10 @@ export const Composer = memo(function Composer({
 
   const pickCommand = (c: ComposerCommand) => {
     // From "+ → Commands" over typed text: that text becomes the argument (e.g. /rename <title>).
-    setText(token === null && text.trim() ? `/${c.name} ${text.trim()}` : `/${c.name} `)
+    setPlainText(token === null && plainText.trim() ? `/${c.name} ${plainText.trim()}` : `/${c.name} `)
     setMenuForced(false)
     setMenuClosed(true)
-    requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
+    requestAnimationFrame(() => editorRef.current?.focusEnd())
   }
 
   const hasInput = hasText || hasFiles
@@ -398,7 +491,7 @@ export const Composer = memo(function Composer({
   const modelProbeRef = useRef<HTMLSpanElement>(null)
   const modeProbeRef = useRef<HTMLSpanElement>(null)
   const [chipLayout, setChipLayout] = useState<ChipLayoutResult>({ compactModel: false, compactMode: false })
-  const hasAddMenu = Boolean(drafts || commands.length > 0 || onAttachDeviceFile)
+  const hasAddMenu = Boolean(drafts || commands.length > 0 || onAttachDeviceFile || workbench)
   const hasContext = Boolean(context)
   const pickerSummary = resolveConfigPickerSummary(config, agent, t("composer.defaultModel"))
 
@@ -523,6 +616,31 @@ export const Composer = memo(function Composer({
             </div>
           </div>
         )}
+        <MentionPicker
+          open={mentionOpen}
+          query={atTrigger?.query ?? ""}
+          category={mentionCategory}
+          onCategoryChange={(cat) => {
+            setMentionCategory(cat)
+            setMentionIndex(0)
+          }}
+          candidates={mentionCandidates}
+          activeIndex={activeMentionIdx}
+          onActiveIndexChange={setMentionIndex}
+          onPick={pickMention}
+          onSelectFileDevice={(devId) => {
+            setMentionFileDeviceId(devId)
+            setMentionIndex(0)
+          }}
+          onBrowseFiles={
+            workbench?.tunnelManager
+              ? (device, cwd) => {
+                  editorRef.current?.saveCaretSnapshot()
+                  setMentionBrowseTarget({ device, cwd })
+                }
+              : undefined
+          }
+        />
         <form
           ref={form}
         onSubmit={(e) => {
@@ -552,29 +670,61 @@ export const Composer = memo(function Composer({
             dragging && "ring-2 ring-ring/40"
           )}
         >
-          <InputGroupTextarea
-            value={text}
+          <MentionEditor
+            ref={editorRef}
+            segments={segments}
             disabled={disabled}
             autoFocus={autoFocus}
-            onChange={(e) => {
-              setText(e.target.value)
+            onSegmentsChange={(next) => {
+              setSegments(next)
               setMenuClosed(false)
               setMenuForced(false)
               setMenuIndex(0)
             }}
-            onPaste={(e) => {
-              if (!drafts) return
-              const incoming = extractIncomingFromDataTransfer(e.clipboardData)
-              if (!incoming.length) return
-              e.preventDefault()
+            onAtTriggerChange={handleAtTriggerChange}
+            removeMentionLabel={removeMentionLabel}
+            onPasteFiles={(dataTransfer) => {
+              if (!drafts) return false
+              const incoming = extractIncomingFromDataTransfer(dataTransfer)
+              if (!incoming.length) return false
               drafts.add(incoming)
+              return true
             }}
             placeholder={dragging ? t("composer.dropHere") : shownPlaceholder}
-            aria-label={shownPlaceholder ?? t("composer.send")}
-            className="max-h-60 min-h-12 px-4 pt-3.5 pb-1 text-reading leading-relaxed pointer-coarse:text-reading"
+            ariaLabel={shownPlaceholder ?? t("composer.send")}
+            ariaHasPopup={mentionOpen || menuOpen ? "listbox" : undefined}
+            ariaExpanded={mentionOpen || menuOpen ? true : undefined}
+            ariaActiveDescendant={
+              mentionOpen && mentionCandidates.items.length > 0
+                ? `composer-mention-opt-${activeMentionIdx}`
+                : undefined
+            }
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
               if (isImeComposing(e)) return
+              if (mentionOpen) {
+                const count = mentionCandidates.items.length
+                if ((e.key === "ArrowDown" || e.key === "ArrowUp") && count > 0) {
+                  e.preventDefault()
+                  setMentionIndex((activeMentionIdx + (e.key === "ArrowDown" ? 1 : count - 1)) % count)
+                  return
+                }
+                if (e.key === "Tab" && count > 0) {
+                  e.preventDefault()
+                  pickMention(mentionCandidates.items[activeMentionIdx]!.mention)
+                  return
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault()
+                  setMentionDismissed(true)
+                  return
+                }
+                if (e.key === "Enter" && !e.shiftKey && count > 0) {
+                  e.preventDefault()
+                  pickMention(mentionCandidates.items[activeMentionIdx]!.mention)
+                  return
+                }
+              }
               if (menuOpen) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault()
@@ -612,7 +762,15 @@ export const Composer = memo(function Composer({
               }
             }}
           />
-          <InputGroupAddon ref={barRef} align="block-end" className="relative min-w-0 gap-1 px-2 pt-0 pb-2">
+          <InputGroupAddon
+            ref={barRef}
+            align="block-end"
+            className="relative min-w-0 gap-1 px-2 pt-0 pb-2"
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest("button")) return
+              editorRef.current?.focus()
+            }}
+          >
             <ConfigPickerProbes
               config={config}
               agent={agent}
@@ -656,15 +814,29 @@ export const Composer = memo(function Composer({
                           {t("composer.attachDeviceFile")}
                         </DropdownMenuItem>
                       )}
+                      {workbench && (
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setMenuClosed(true)
+                            setMenuForced(false)
+                            setMentionDismissed(false)
+                            requestAnimationFrame(() => editorRef.current?.insertAtTrigger())
+                          }}
+                        >
+                          <AtSignIcon />
+                          {t("composer.mentionAction")}
+                        </DropdownMenuItem>
+                      )}
                       {(commands.length > 0 || Boolean(onRequestCommands)) && (
                         <DropdownMenuItem
                           onClick={() => {
                             void onRequestCommands?.()
-                            if (!text) setText("/")
+                            setAtTrigger(null)
+                            if (!hasComposerContent(segments)) setPlainText("/")
                             else setMenuForced(true)
                             setMenuClosed(false)
                             setMenuIndex(0)
-                            requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus())
+                            requestAnimationFrame(() => editorRef.current?.focusEnd())
                           }}
                         >
                           <CommandSlashIcon />
@@ -808,6 +980,41 @@ export const Composer = memo(function Composer({
             }}
           />
         </>
+      )}
+      {mentionBrowseTarget && workbench?.tunnelManager && (
+        <DeviceFilePickerDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setMentionBrowseTarget(null)
+              requestAnimationFrame(() => editorRef.current?.focus())
+            }
+          }}
+          tunnelManager={workbench.tunnelManager}
+          device={mentionBrowseTarget.device}
+          deviceName={mentionBrowseTarget.device.name}
+          start={mentionBrowseTarget.cwd}
+          onPick={(file) => {
+            const dev = mentionBrowseTarget.device
+            const cached = deviceInfoCache.get(workbench.tunnelManager, dev.id)
+            const devColor = dev.color ?? cached.settings?.device_color ?? workbench.preferences.deviceColors?.[dev.id] ?? null
+            const devEncrypted = isDeviceEncrypted(dev, workbench.deviceTrusts[dev.id])
+            setMentionBrowseTarget(null)
+            requestAnimationFrame(() => {
+              pickMention({
+                kind: "file",
+                key: `file:${dev.id}:${file.path}`,
+                label: file.name,
+                deviceId: dev.id,
+                deviceName: dev.name,
+                deviceColor: devColor,
+                deviceEncrypted: devEncrypted,
+                path: file.path,
+                isDir: false,
+              })
+            })
+          }}
+        />
       )}
     </div>
   )

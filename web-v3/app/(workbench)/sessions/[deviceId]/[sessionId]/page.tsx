@@ -2553,7 +2553,7 @@ export default function SessionWorkspacePage() {
                       ref={viewportRef}
                       className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
                     >
-                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
+                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">
                         {timelineMeta.loadingOlder ? (
                           <div className="flex justify-center py-2">
                             <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
@@ -2700,6 +2700,7 @@ export default function SessionWorkspacePage() {
                           canQueue={canQueue}
                           canSetSelections={canSetSelections}
                           onAttachDeviceFile={!readOnly ? handleAttachDeviceFile : undefined}
+                          mentionContext={{ deviceId, cwd, sessionId }}
                           context={composerContext}
                           above={queueTray}
                           onSubmit={handleSubmit}

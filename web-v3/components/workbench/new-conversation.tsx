@@ -760,6 +760,7 @@ function NewConversationInner() {
           draftKey="new"
           inject={inject}
           onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
+          mentionContext={{ deviceId, cwd }}
           onSubmit={(text) => start(text)}
         />
       </div>
