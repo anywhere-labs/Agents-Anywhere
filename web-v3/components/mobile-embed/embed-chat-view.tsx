@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/workbench/authors"
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 
@@ -38,6 +39,20 @@ const DocumentItem: ThreadItem = ({ id, children }) => (
 )
 
 const documentRoot = () => null
+
+function detectNativeEmbedPlatform(): ClientAuthorPlatform {
+  if (typeof window !== "undefined") {
+    const w = window as unknown as {
+      webkit?: { messageHandlers?: { aa?: unknown } }
+      aaAndroid?: unknown
+    }
+    if (w.webkit?.messageHandlers?.aa) return "ios"
+    if (w.aaAndroid) return "android"
+  }
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : ""
+  if (/Android/i.test(ua)) return "android"
+  return "ios"
+}
 
 function scroller(): HTMLElement {
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
@@ -104,10 +119,19 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   )
 
   const canAnswer = !readonly && !meta.stale
+  const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
 
   const env = useMemo<ThreadEnv>(
     () => ({
       me: route.me ?? "",
+      whoIs: (author, authorPlatform) =>
+        resolveMessageAuthorLabel({
+          author,
+          authorPlatform,
+          currentPlatform,
+          myUserId: route.user_id ?? null,
+          t,
+        }),
       approvals: canAnswer ? "inline" : "host",
       reduceMotion: theme.reduce_motion,
       imageSrc: (path) => imageCacheRef.current.get(path) ?? "",
@@ -172,10 +196,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       bridge,
       canAnswer,
       controller,
+      currentPlatform,
       deviceId,
       route.me,
+      route.user_id,
       sessionId,
       state.session,
+      t,
       theme.reduce_motion,
       tunnelDevice,
       tunnelManager,
