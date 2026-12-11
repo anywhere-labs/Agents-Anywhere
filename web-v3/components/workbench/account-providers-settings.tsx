@@ -7,7 +7,7 @@
 //   Sync encryption passphrase (PIN) lives exclusively in Settings › Account & Cloud › Sync Encryption (PIN);
 //   this tab displays a compact 1-line sync/lock status bar linking directly there.
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useState, type MutableRefObject } from "react"
 import {
   ArrowRightIcon,
   ChevronDownIcon,
@@ -32,7 +32,11 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ModelGatewayApplyDialog } from "@/components/workbench/model-gateway-apply-dialog"
-import { ModelProfileEditor } from "@/components/workbench/model-profile-editor"
+import {
+  ModelProfileEditor,
+  type ModelProfileEditorActionHandle,
+  type ModelProfileEditorBarState,
+} from "@/components/workbench/model-profile-editor"
 import { Group } from "@/components/workbench/settings-parts"
 import { useDevicesProviderBindings } from "@/components/workbench/use-device-bindings"
 import {
@@ -52,12 +56,23 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
-type EditorMode = null | { kind: "new-custom" } | { kind: "edit"; profileId: string }
+export type ProviderEditorMode = null | { kind: "new-custom" } | { kind: "edit"; profileId: string }
 
 export function AccountProvidersSettings({
   onOpenSyncPin,
+  editorMode: controlledEditorMode,
+  onEditorModeChange,
+  hideEditorHeader = false,
+  onEditorBarStateChange,
+  editorActionRef,
 }: {
   onOpenSyncPin?: () => void
+  /** When defined (including `null` when paired with `onEditorModeChange`), delegates editor navigation to the host (e.g. native iOS NavigationStack). */
+  editorMode?: ProviderEditorMode
+  onEditorModeChange?: (next: ProviderEditorMode, meta?: { title?: string; replace?: boolean }) => void
+  hideEditorHeader?: boolean
+  onEditorBarStateChange?: (state: ModelProfileEditorBarState) => void
+  editorActionRef?: MutableRefObject<ModelProfileEditorActionHandle | null>
 } = {}) {
   const { t } = useI18n()
   const { activeAccount, devices, desktopState, tunnelManager } = useWorkbench()
@@ -82,7 +97,21 @@ export function AccountProvidersSettings({
     encryptionUnlocked,
   } = useAssistant()
 
-  const [editorMode, setEditorMode] = useState<EditorMode>(null)
+  const [internalEditorMode, setInternalEditorMode] = useState<ProviderEditorMode>(null)
+  const isControlledEditor = controlledEditorMode !== undefined || onEditorModeChange !== undefined
+  const editorMode: ProviderEditorMode = isControlledEditor
+    ? (controlledEditorMode ?? null)
+    : internalEditorMode
+  const updateEditorMode = useCallback(
+    (next: ProviderEditorMode, meta?: { title?: string; replace?: boolean }) => {
+      if (onEditorModeChange) {
+        onEditorModeChange(next, meta)
+      } else {
+        setInternalEditorMode(next)
+      }
+    },
+    [onEditorModeChange]
+  )
   const [applyingProfileId, setApplyingProfileId] = useState<string | null>(null)
   const [tokensConnectOpen, setTokensConnectOpen] = useState(false)
 
@@ -225,12 +254,15 @@ export function AccountProvidersSettings({
             editingProfile ? overviewByProfileId[editingProfile.id] : undefined
           }
           tokensLoading={tokensLoading}
-          onBack={() => setEditorMode(null)}
+          hideHeader={hideEditorHeader}
+          onNativeBarStateChange={onEditorBarStateChange}
+          nativeActionRef={editorActionRef}
+          onBack={() => updateEditorMode(null)}
           onSaveCustom={async (input) => {
             const saved = await saveAccountProvider(input)
             if (!saved) return null
             const asProfile = localAccountProviderToProfile(saved)
-            setEditorMode({ kind: "edit", profileId: saved.id })
+            updateEditorMode({ kind: "edit", profileId: saved.id }, { title: saved.name, replace: true })
             refreshBindings()
             return asProfile
           }}
@@ -354,7 +386,10 @@ export function AccountProvidersSettings({
                   <DropdownMenuItem
                     onClick={() => {
                       if (tokensProfile) {
-                        setEditorMode({ kind: "edit", profileId: TOKENS_PROFILE_ID })
+                        updateEditorMode(
+                          { kind: "edit", profileId: TOKENS_PROFILE_ID },
+                          { title: tokensProfile.name }
+                        )
                       } else {
                         void handleStartTokensConnect()
                       }
@@ -370,7 +405,7 @@ export function AccountProvidersSettings({
                     </span>
                   </DropdownMenuItem>
                 )}
-                <DropdownMenuItem onClick={() => setEditorMode({ kind: "new-custom" })}>
+                <DropdownMenuItem onClick={() => updateEditorMode({ kind: "new-custom" })}>
                   {t("providers.addCustomTitle")}
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -472,7 +507,7 @@ export function AccountProvidersSettings({
                   variant={canConnectTokens ? "outline" : "default"}
                   size="sm"
                   className="w-full"
-                  onClick={() => setEditorMode({ kind: "new-custom" })}
+                  onClick={() => updateEditorMode({ kind: "new-custom" })}
                 >
                   {t("providers.addCustomAction")}
                 </Button>
@@ -593,7 +628,7 @@ export function AccountProvidersSettings({
                       variant="outline"
                       size="sm"
                       className="flex-1"
-                      onClick={() => setEditorMode({ kind: "edit", profileId: profile.id })}
+                      onClick={() => updateEditorMode({ kind: "edit", profileId: profile.id }, { title: profile.name })}
                     >
                       {t("providers.cardEdit")}
                     </Button>
