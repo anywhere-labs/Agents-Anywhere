@@ -93,7 +93,12 @@ export function DeviceColorSwatchGroup({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className={cn("flex flex-wrap items-center", size === "lg" ? "gap-2.5" : "gap-1.5", className)}
+      className={cn(
+        size === "compact"
+          ? "flex flex-wrap items-center gap-1.5"
+          : "grid w-full grid-cols-8 justify-items-center gap-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2",
+        className
+      )}
     >
       {DEVICE_COLOR_PALETTE.map((swatch, index) => {
         const selected = swatch.id === value
@@ -112,7 +117,7 @@ export function DeviceColorSwatchGroup({
             onKeyDown={(e) => handleKeyDown(e, index)}
             className={cn(
               "group/swatch relative flex items-center justify-center rounded-full transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
-              size === "lg" ? "size-9 pointer-coarse:size-11" : size === "compact" ? "size-7 pointer-coarse:size-10" : "size-7 pointer-coarse:size-10",
+              size === "lg" ? "size-9" : size === "compact" ? "size-7 pointer-coarse:size-10" : "size-8 sm:size-7",
               !selected && "hover:scale-110",
               selected && "ring-2 ring-foreground/75 ring-offset-2 ring-offset-card"
             )}
@@ -120,7 +125,7 @@ export function DeviceColorSwatchGroup({
             <span
               className={cn(
                 "flex items-center justify-center rounded-full transition-transform",
-                size === "lg" ? "size-7" : size === "compact" ? "size-4.5" : "size-5",
+                size === "lg" ? "size-6 sm:size-7" : size === "compact" ? "size-4.5" : "size-5.5 sm:size-5",
                 swatch.dotClass
               )}
             >

@@ -634,7 +634,7 @@ export function TerminalView({
         ref={hostRef}
         className={cn(
           "relative overflow-auto bg-background",
-          fill ? "min-h-0 flex-1 border-t border-border/60 px-2 py-1" : "min-h-40 h-[min(64dvh,560px)] rounded-xl p-1",
+          fill ? "min-h-0 flex-1 border-t border-border/60 px-3.5 py-1.5" : "min-h-40 h-[min(64dvh,560px)] rounded-xl p-1",
           status !== "live" && status !== "exited" && "opacity-80"
         )}
       >
@@ -717,7 +717,7 @@ export function TerminalView({
       {/* Status / control bar */}
       <div
         className={cn(
-          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-3 py-1.5 text-xs",
+          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-4 py-1.5 text-xs",
           fill ? "min-h-8 border-t border-border/60" : "min-h-9 rounded-xl"
         )}
       >

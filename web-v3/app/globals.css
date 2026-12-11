@@ -1305,6 +1305,15 @@ html[data-mobile-embed="true"] body {
   overscroll-behavior-x: none;
 }
 
+/* Native-feeling horizontal tab strips on mobile embed: hide desktop ScrollArea track under pill tabs. */
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-scrollbar"] {
+  display: none !important;
+}
+
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewport"] {
+  padding-bottom: 0.25rem !important;
+}
+
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;

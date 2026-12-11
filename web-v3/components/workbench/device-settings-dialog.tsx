@@ -419,7 +419,11 @@ export function DeviceSettingsDialog({
                     />
                   </div>
                   {device && (
-                    <Row label={t("device.color")} hint={t("device.colorHint")}>
+                    <div className="space-y-2.5 py-3">
+                      <div>
+                        <div className="text-sm text-foreground">{t("device.color")}</div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("device.colorHint")}</p>
+                      </div>
                       <DeviceColorSwatchGroup
                         value={activeColor.id}
                         ariaLabel={t("device.color")}
@@ -430,7 +434,7 @@ export function DeviceSettingsDialog({
                           )
                         }
                       />
-                    </Row>
+                    </div>
                   )}
                   {settings ? (
                     <>

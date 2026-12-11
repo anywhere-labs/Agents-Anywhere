@@ -444,7 +444,7 @@ export function AccountProvidersSettings({
               <div
                 key={idx}
                 aria-hidden="true"
-                className="flex min-h-[13.5rem] flex-col justify-between rounded-2xl border border-border bg-card p-4"
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4 sm:min-h-[13.5rem]"
               >
                 <div className="space-y-2.5">
                   <Skeleton className="h-4 w-32 rounded-full bg-foreground/10" />
@@ -465,7 +465,7 @@ export function AccountProvidersSettings({
           /* Empty state: 2-option starter grid (Tokens Anywhere template + Custom Configuration) */
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {canConnectTokens && (
-              <article className="flex min-h-[13.5rem] flex-col justify-between rounded-2xl border border-border bg-card p-4">
+              <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4 sm:min-h-[13.5rem]">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="truncate text-sm font-semibold text-foreground">
@@ -492,7 +492,7 @@ export function AccountProvidersSettings({
               </article>
             )}
 
-            <article className="flex min-h-[13.5rem] flex-col justify-between rounded-2xl border border-border bg-card p-4">
+            <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4 sm:min-h-[13.5rem]">
               <div className="space-y-2">
                 <h4 className="truncate text-sm font-semibold text-foreground">
                   {t("providers.addCustomTitle")}
@@ -560,7 +560,7 @@ export function AccountProvidersSettings({
                   key={profile.id}
                   data-slot="profile-card"
                   className={cn(
-                    "flex min-h-[13.5rem] flex-col justify-between rounded-2xl border bg-card p-4 transition-colors hover:border-foreground/20",
+                    "flex flex-col justify-between gap-4 rounded-2xl border bg-card p-4 transition-colors hover:border-foreground/20 sm:min-h-[13.5rem]",
                     outdatedCount > 0 ? "border-warning/45" : "border-border"
                   )}
                 >
