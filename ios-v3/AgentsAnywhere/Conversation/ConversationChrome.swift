@@ -514,13 +514,14 @@ struct ConversationChromeOverlay: View {
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
         let canSend = deviceOnline && !conversation.isStaleOffline && !conversation.isSessionReadOnly
+        let canInteract = deviceOnline && conversation.canInteract
         let blockingInteraction = effectiveBlockingInteraction
         let nonBlockingInteraction = blockingInteraction == nil ? effectiveNonBlockingInteraction : nil
         let dockEnabled: Bool = {
             #if DEBUG
             if debugPreviewInteraction != nil { return true }
             #endif
-            return canSend
+            return canInteract
         }()
 
         return VStack(spacing: 10) {
@@ -559,7 +560,6 @@ struct ConversationChromeOverlay: View {
                         onOpenURL: onOpenURL,
                         onOpenSlot: onOpenSlot
                     )
-                    .chromeRegion("dock")
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),
                         removal: .opacity
@@ -612,10 +612,10 @@ struct ConversationChromeOverlay: View {
                         },
                         glassNamespace: dockGlass
                     )
-                    .chromeRegion("composer")
                     .transition(.opacity)
                 }
             }
+            .chromeRegion("dock_primary")
         }
         .padding(.top, (blockingInteraction == nil && nonBlockingInteraction == nil) ? 0 : 8)
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth)

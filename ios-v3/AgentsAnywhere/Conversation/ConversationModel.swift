@@ -206,12 +206,33 @@ final class ConversationModel {
         session?.capabilityAvailable("interrupt") ?? true
     }
 
-    /// Running (`turn_running`) is NOT read-only when queue or steer is available.
+    /// Matches Web v3 `isSessionLockedByOtherWriter` (`lib/aap/session-lock.ts`).
+    var isLockedByOtherWriter: Bool {
+        guard let sendCap = session?.capabilities["send"] else { return false }
+        return sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer"
+    }
+
+    /// Running (`turn_running`) and pending approvals (`waiting_interaction`) are NOT read-only states.
+    /// A session is read-only only when `send` is unsupported or another client holds the writer lock.
     var isSessionReadOnly: Bool {
         guard let session else { return false }
-        let sendAvail = session.capabilities["send"]?.isAvailable ?? true
-        if sendAvail { return false }
-        if isStreaming && (canQueue || canSteer) { return false }
+        if isLockedByOtherWriter { return true }
+        guard let sendCap = session.capabilities["send"] else { return false }
+        if !sendCap.supported { return true }
+        if sendCap.isAvailable { return false }
+        if sendCap.reason == "waiting_interaction" || isWaitingInteraction { return false }
+        if sendCap.reason == "turn_running" || (isStreaming && (canQueue || canSteer)) { return false }
+        return true
+    }
+
+    /// Answering an interaction uses `sessions.interact`, never `sessions.send` (which is unavailable
+    /// while a blocking interaction is pending).
+    var canInteract: Bool {
+        guard !isStaleOffline, !isLockedByOtherWriter else { return false }
+        if let interactCap = session?.capabilities["interact"] {
+            if !interactCap.supported { return false }
+            if !interactCap.available && interactCap.reason == "locked_by_other_writer" { return false }
+        }
         return true
     }
 

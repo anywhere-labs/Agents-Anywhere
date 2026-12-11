@@ -63,9 +63,14 @@ private struct ApprovalDockCard: View {
     @State private var confirmPromptMessage: String?
     @State private var validationWarning: String?
     @State private var copiedCommand = false
-    @State private var showsFullContentSheet = false
-    @State private var showsFullFormSheet = false
+    @State private var activeDockSheet: DockSheet?
     @FocusState private var focusedTextInputID: String?
+
+    private enum DockSheet: String, Identifiable {
+        case fullContent
+        case fullForm
+        var id: String { rawValue }
+    }
 
     init(
         interaction: AAPInteraction,
@@ -164,28 +169,30 @@ private struct ApprovalDockCard: View {
         .animation(reduceMotion ? nil : .interactiveSpring(response: 0.28, dampingFraction: 0.88), value: isKeyboardCompactMode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: formState.currentStep)
         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: confirmingButtonID)
-        .sheet(isPresented: $showsFullContentSheet) {
-            InteractionFullContentSheet(
-                title: headerTitle,
-                interaction: interaction,
-                toolContext: toolContext
-            )
-            .tint(.primary)
-        }
-        .sheet(isPresented: $showsFullFormSheet) {
-            if let formAction = partition.formAction {
-                InteractionFullFormSheet(
+        .sheet(item: $activeDockSheet) { sheet in
+            switch sheet {
+            case .fullContent:
+                InteractionFullContentSheet(
                     title: headerTitle,
-                    summary: interaction.summary,
-                    formAction: formAction,
-                    formState: $formState,
-                    secondaryButtons: partition.formSecondaryButtons,
-                    enabled: isInteractiveEnabled,
-                    validationWarning: $validationWarning,
-                    onTriggerSecondary: { triggerButton($0) },
-                    onSubmitForm: { submitForm(formAction, fromStep: formState.currentStep) }
+                    interaction: interaction,
+                    toolContext: toolContext
                 )
                 .tint(.primary)
+            case .fullForm:
+                if let formAction = partition.formAction {
+                    InteractionFullFormSheet(
+                        title: headerTitle,
+                        summary: interaction.summary,
+                        formAction: formAction,
+                        formState: $formState,
+                        secondaryButtons: partition.formSecondaryButtons,
+                        enabled: isInteractiveEnabled,
+                        validationWarning: $validationWarning,
+                        onTriggerSecondary: { triggerButton($0) },
+                        onSubmitForm: { submitForm(formAction, fromStep: formState.currentStep) }
+                    )
+                    .tint(.primary)
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -348,7 +355,7 @@ private struct ApprovalDockCard: View {
                 }
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showsFullFormSheet = true
+                    activeDockSheet = .fullForm
                 } label: {
                     AppSymbol("arrow.up.right", size: 13)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -369,7 +376,7 @@ private struct ApprovalDockCard: View {
                 if hasExpandableLongContent && interaction.role != "plan_approval" {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showsFullContentSheet = true
+                        activeDockSheet = .fullContent
                     } label: {
                         AppSymbol("arrow.up.right", size: 13)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -491,7 +498,7 @@ private struct ApprovalDockCard: View {
             .onTapGesture {
                 if !isKeyboardCompactMode && hasExpandableLongContent {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showsFullContentSheet = true
+                    activeDockSheet = .fullContent
                 }
             }
 
@@ -584,7 +591,7 @@ private struct ApprovalDockCard: View {
             if let slotID = interaction.slotID, let onOpenSlot {
                 onOpenSlot(slotID)
             } else {
-                showsFullContentSheet = true
+                activeDockSheet = .fullContent
             }
         }
     }
@@ -652,7 +659,7 @@ private struct ApprovalDockCard: View {
                 .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 .onTapGesture {
                     if hasExpandableLongContent {
-                        showsFullContentSheet = true
+                        activeDockSheet = .fullContent
                     }
                 }
             }
@@ -1122,7 +1129,7 @@ private struct ApprovalDockCard: View {
             validationWarning = "请先完成必填项：\(label)"
         case .submitted(let payload):
             validationWarning = nil
-            showsFullFormSheet = false
+            activeDockSheet = nil
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             submitAction(action.id, input: .object(payload))
         }
@@ -1402,6 +1409,7 @@ private struct InteractionFullContentSheet: View {
     let toolContext: InteractionToolContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
 
     var body: some View {
@@ -1489,6 +1497,7 @@ private struct InteractionFullFormSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
@@ -1536,6 +1545,7 @@ private struct InteractionFullFormSheet: View {
                                 formState: $formState,
                                 colorScheme: colorScheme
                             )
+                            .id("sheet.field.\(activeField.id).\(formState.currentStep)")
                         }
                         if let warn = validationWarning {
                             Text(warn)
@@ -1567,12 +1577,14 @@ private struct InteractionFullFormSheet: View {
                         .id("sheet.form.prev.\(stepSnapshot)")
                     } else {
                         ForEach(secondaryButtons) { act in
+                            let isDanger = InteractionPermissionInference.isDecline(id: act.id, tone: act.tone)
                             Button(act.label) {
                                 dismiss()
                                 onTriggerSecondary(act)
                             }
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                            .foregroundStyle(isDanger ? Color.red : AppTheme.secondaryText(colorScheme))
+                            .disabled(!enabled)
                         }
                     }
 
@@ -1616,6 +1628,7 @@ private struct InteractionFullFormSheet: View {
                 .background(AppTheme.appBackground(colorScheme))
             }
             .background(AppTheme.appBackground(colorScheme))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: formState.currentStep)
             .navigationTitle(formState.isMultiStep ? "\(title) · \(formState.currentStep + 1)/\(formState.fields.count)" : title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetCloseToolbar { dismiss() } }
