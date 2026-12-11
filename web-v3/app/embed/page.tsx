@@ -29,22 +29,25 @@ const loadEmbedChatView = () => import("@/components/mobile-embed/embed-chat-vie
 const loadEmbedPanelView = () => import("@/components/mobile-embed/embed-panel-view")
 const loadEmbedDeviceView = () => import("@/components/mobile-embed/embed-device-view")
 const loadEmbedDriveView = () => import("@/components/mobile-embed/embed-drive-view")
+const loadEmbedProvidersView = () => import("@/components/mobile-embed/embed-providers-view")
 
-// Eagerly warm all 4 local `aa-app://` view chunks in the background as soon as the runtime boots,
-// eliminating lazy chunk waterfalls and blank frames when opening conversations or the panel sheet.
+// Eagerly warm all 5 local `aa-app://` view chunks in the background as soon as the runtime boots,
+// eliminating lazy chunk waterfalls and blank frames when opening conversations, panel sheets, or settings subpages.
 if (typeof window !== "undefined") {
   void loadEmbedChatView()
   void loadEmbedPanelView()
   void loadEmbedDeviceView()
   void loadEmbedDriveView()
+  void loadEmbedProvidersView()
 }
 
 const EmbedChatView = dynamic(loadEmbedChatView, { ssr: false, loading: EmbedViewFallback })
 const EmbedPanelView = dynamic(loadEmbedPanelView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDeviceView = dynamic(loadEmbedDeviceView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDriveView = dynamic(loadEmbedDriveView, { ssr: false, loading: EmbedViewFallback })
+const EmbedProvidersView = dynamic(loadEmbedProvidersView, { ssr: false, loading: EmbedViewFallback })
 
-const ROUTE_KINDS: readonly BridgeRouteKind[] = ["chat", "panel", "device", "drive"]
+const ROUTE_KINDS: readonly BridgeRouteKind[] = ["chat", "panel", "device", "drive", "providers"]
 
 function parseMockQuery(): { enabled: boolean; kind: BridgeRouteKind; scheme: "light" | "dark" } {
   if (typeof window === "undefined") return { enabled: false, kind: "chat", scheme: "dark" }
@@ -163,6 +166,8 @@ export default function MobileEmbedPage() {
     content = <EmbedDeviceView route={route} />
   } else if (route?.kind === "drive") {
     content = <EmbedDriveView route={route} />
+  } else if (route?.kind === "providers") {
+    content = <EmbedProvidersView route={route} />
   } else {
     content = <EmbedViewFallback />
   }

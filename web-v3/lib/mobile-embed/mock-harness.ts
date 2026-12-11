@@ -1059,5 +1059,10 @@ function routeForKind(kind: BridgeRouteKind): BridgeRoute {
         kind: "drive",
         path: "/",
       }
+    case "providers":
+      return {
+        kind: "providers",
+        user_id: "usr_mock_1",
+      }
   }
 }

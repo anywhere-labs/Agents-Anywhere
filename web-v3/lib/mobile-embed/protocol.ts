@@ -5,6 +5,7 @@
 //   - `android-v3` `:core` `BridgeProtocol`
 
 import type { AapSnapshot, AapWatchEvent, TimelineSlice } from "@/lib/aap/web-client"
+import type { DeviceRecord } from "@/lib/types/v3"
 
 export const BRIDGE_PROTOCOL_VERSION = 3 as const
 export const BRIDGE_PROTOCOL_ID = "aa.native/3" as const
@@ -78,7 +79,7 @@ export interface BridgeTheme {
   high_contrast: boolean
 }
 
-export type BridgeRouteKind = "chat" | "device" | "drive" | "panel"
+export type BridgeRouteKind = "chat" | "device" | "drive" | "panel" | "providers"
 
 export type DeviceSettingsSection = "general" | "permissions" | "encryption"
 
@@ -94,6 +95,8 @@ export interface BridgeRoute {
   encrypted?: boolean
   paired?: boolean
   me?: string
+  user_id?: string
+  devices?: DeviceRecord[]
 }
 
 export interface NativeBarAction {
@@ -132,6 +135,21 @@ export interface ChromeLocaleMessage {
   v: 3
   type: "chrome.locale"
   locale: string
+}
+
+export interface ChromePrefsMessage {
+  v: 3
+  type: "chrome.prefs"
+  detail?: "minimal" | "compact" | "normal" | "verbose"
+  send_while_running?: "queue" | "steer"
+  auto_reorder_session_on_send?: boolean
+  auto_reorder_project_on_send?: boolean
+  notifications_enabled?: boolean
+  notify_only_when_background?: boolean
+  notify_sound?: boolean
+  notify_on_approval?: boolean
+  notify_on_complete?: boolean
+  notify_on_error?: boolean
 }
 
 export interface ChromeRouteMessage extends BridgeRoute {
@@ -247,6 +265,7 @@ export type NativeToWebMessage =
   | BatchMessage
   | ChromeThemeMessage
   | ChromeLocaleMessage
+  | ChromePrefsMessage
   | ChromeRouteMessage
   | ChromeActionTriggerMessage
   | AapSnapshotMessage

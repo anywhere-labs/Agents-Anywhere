@@ -21,6 +21,7 @@ function uiValue(headerBlur: boolean): WorkbenchUi {
     openRegisterDevice: noop,
     openSettings: noop,
     openSignIn: noop,
+    openMobileLoginQr: noop,
     openOnboarding: noop,
     requestNormalFallbackConfirm: noop,
     orchesEnabled: true,

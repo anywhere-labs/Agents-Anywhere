@@ -34,6 +34,8 @@ import type {
   McpConsentPreview,
   McpGrantView,
   McpScope,
+  MobileLoginQrCreateResponse,
+  MobileLoginStatusResponse,
   PresignedHttpTarget,
   RegisterDeviceResponse,
   UserProviderRecordView,
@@ -285,6 +287,66 @@ export function claimDeviceAuthorization(
     method: "POST",
     token,
     body: JSON.stringify({ user_code: userCode }),
+  })
+}
+
+/**
+ * Resolves a control-plane `serverUrl` (which may be a relative path like `"/api/control"` in browser deployments)
+ * into an absolute `http(s)://...` URL suitable for a mobile app scanning a QR code on a separate device.
+ */
+export function resolveQrServerUrl(serverUrl: string, browserOrigin?: string): string {
+  const normalized = normalizeServerUrl(serverUrl)
+  if (normalized.startsWith("/")) {
+    const origin = (
+      browserOrigin ?? (typeof window !== "undefined" ? window.location.origin : "")
+    )
+      .trim()
+      .replace(/\/+$/, "")
+    if (!origin) throw new Error("missing_browser_origin")
+    return `${origin}${normalized}`
+  }
+  return normalizeCustomServerUrl(normalized)
+}
+
+export function createMobileLoginQr(
+  serverUrl: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<MobileLoginQrCreateResponse> {
+  return requestJson<MobileLoginQrCreateResponse>(serverUrl, "/auth/mobile-login/qr", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+  })
+}
+
+export function fetchMobileLoginStatus(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  signal?: AbortSignal
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/status", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+    body: JSON.stringify({ login_token: loginToken }),
+  })
+}
+
+export function confirmMobileLogin(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  approved: boolean
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/confirm", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    body: JSON.stringify({ login_token: loginToken, approved }),
   })
 }
 

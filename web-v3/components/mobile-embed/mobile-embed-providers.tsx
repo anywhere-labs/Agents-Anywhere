@@ -51,6 +51,7 @@ import {
   type UserPreferences,
 } from "@/lib/storage/idb"
 import type { DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
+import { updateLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 
@@ -202,6 +203,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
   const [tunnelManager] = useState(() => createMobileTunnelAdapter(bridge))
   const [theme, setTheme] = useState<BridgeTheme>(() => readInitialThemeFromDocument())
   const [route, setRoute] = useState<BridgeRoute | null>(null)
+  const [activeUserId, setActiveUserId] = useState<string>(SYNTHETIC_MOBILE_ACCOUNT.user.id)
   const [deviceMap, setDeviceMap] = useState<Record<string, DeviceRecord>>({})
   const [deviceProjectsMap, setDeviceProjectsMap] = useState<Record<string, ProjectRecordView[]>>({})
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_MOBILE_PREFS)
@@ -264,6 +266,38 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       const next = msg.locale.toLowerCase().startsWith("en") ? "en" : "zh-CN"
       setLocale(next)
     })
+    const offPrefs = bridge.on("chrome.prefs", (msg) => {
+      const patch: Partial<WorkbenchLocalPrefs> = {}
+      if (msg.detail !== undefined) patch.detail = msg.detail
+      if (msg.send_while_running !== undefined) patch.sendWhileRunning = msg.send_while_running
+      if (msg.auto_reorder_session_on_send !== undefined) {
+        patch.autoReorderSessionOnSend = Boolean(msg.auto_reorder_session_on_send)
+      }
+      if (msg.auto_reorder_project_on_send !== undefined) {
+        patch.autoReorderProjectOnSend = Boolean(msg.auto_reorder_project_on_send)
+      }
+      if (msg.notifications_enabled !== undefined) {
+        patch.notificationsEnabled = Boolean(msg.notifications_enabled)
+      }
+      if (msg.notify_only_when_background !== undefined) {
+        patch.notifyOnlyWhenBackground = Boolean(msg.notify_only_when_background)
+      }
+      if (msg.notify_sound !== undefined) {
+        patch.notifySound = Boolean(msg.notify_sound)
+      }
+      if (msg.notify_on_approval !== undefined) {
+        patch.notifyOnApproval = Boolean(msg.notify_on_approval)
+      }
+      if (msg.notify_on_complete !== undefined) {
+        patch.notifyOnComplete = Boolean(msg.notify_on_complete)
+      }
+      if (msg.notify_on_error !== undefined) {
+        patch.notifyOnError = Boolean(msg.notify_on_error)
+      }
+      if (Object.keys(patch).length > 0) {
+        updateLocalPrefs(SYNTHETIC_MOBILE_ACCOUNT.accountId, patch)
+      }
+    })
     const offRoute = bridge.on("chrome.route", (msg) => {
       const nextRoute: BridgeRoute = {
         kind: msg.kind,
@@ -277,6 +311,23 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         ...(msg.encrypted !== undefined ? { encrypted: msg.encrypted } : {}),
         ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
         ...(msg.me !== undefined ? { me: msg.me } : {}),
+        ...(msg.user_id !== undefined ? { user_id: msg.user_id } : {}),
+        ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
+      }
+      if (typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()) {
+        setActiveUserId(nextRoute.user_id.trim())
+      }
+      if (Array.isArray(nextRoute.devices) && nextRoute.devices.length > 0) {
+        const syncedDevices = nextRoute.devices
+        setDeviceMap((prev) => {
+          const next = { ...prev }
+          for (const d of syncedDevices) {
+            if (d && typeof d.id === "string" && d.id) {
+              next[d.id] = { ...next[d.id], ...d }
+            }
+          }
+          return next
+        })
       }
       if (nextRoute.kind === "chat" && nextRoute.device_id && nextRoute.session_id) {
         chatController.resetForSession(nextRoute.device_id, nextRoute.session_id)
@@ -311,6 +362,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       offChat()
       offTheme()
       offLocale()
+      offPrefs()
       offRoute()
     }
   }, [applyTheme, bridge, chatController])
@@ -378,11 +430,22 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     return {}
   }, [route])
 
+  const mobileAccount = useMemo<StoredAccountSession>(
+    () => ({
+      ...SYNTHETIC_MOBILE_ACCOUNT,
+      user: {
+        ...SYNTHETIC_MOBILE_ACCOUNT.user,
+        id: activeUserId,
+      },
+    }),
+    [activeUserId]
+  )
+
   const workbenchValue = useMemo<WorkbenchContextValue>(
     () => ({
       ready: true,
-      accounts: [SYNTHETIC_MOBILE_ACCOUNT],
-      activeAccount: SYNTHETIC_MOBILE_ACCOUNT,
+      accounts: [mobileAccount],
+      activeAccount: mobileAccount,
       clientIdentity: null,
       preferences,
       desktopState: null,
@@ -407,7 +470,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       retryMesh: () => undefined,
       // WebView never holds real tokens; native host injects Keychain/Keystore Bearer token in `http.request`.
       getFreshAccessToken: async () => "",
-      refreshAccountProfile: async () => SYNTHETIC_MOBILE_ACCOUNT.user,
+      refreshAccountProfile: async () => mobileAccount.user,
       signInLocal: () => unsupportedMobileAction("signInLocal"),
       registerLocal: () => unsupportedMobileAction("registerLocal"),
       saveOidcAccount: () => unsupportedMobileAction("saveOidcAccount"),
@@ -494,6 +557,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       deviceTrusts,
       devices,
       mergeState,
+      mobileAccount,
       preferences,
       refreshDeviceProjects,
       route?.encrypted,

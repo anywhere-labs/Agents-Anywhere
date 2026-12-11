@@ -15,6 +15,7 @@ import {
   LockIcon,
   MonitorIcon,
   MoonIcon,
+  QrCodeIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
   SunIcon,
@@ -98,7 +99,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     Icon: OrchesIcon as typeof UserIcon,
     keywords: "orches assistant mode enable byok tokens mcp e2ee model",
   },
-  { id: "account", label: "settings.nav.account", Icon: UserIcon, keywords: "account role limits quota", cloudOnly: true },
+  { id: "account", label: "settings.nav.account", Icon: UserIcon, keywords: "account role limits quota mobile phone qr scan login", cloudOnly: true },
   {
     id: "drive",
     label: "settings.nav.drive",
@@ -252,7 +253,7 @@ function SettingsBody({
 }) {
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
-  const { openOnboarding } = useWorkbenchUi()
+  const { openMobileLoginQr, openOnboarding } = useWorkbenchUi()
   const {
     activeAccount,
     clientIdentity,
@@ -581,6 +582,12 @@ function SettingsBody({
                     ? t("settings.authModeOidc")
                     : t("settings.authModeLocal")}
                 </span>
+              </Row>
+              <Row label={t("settings.mobileLoginTitle")} hint={t("settings.mobileLoginDesc")}>
+                <Button type="button" variant="outline" size="sm" onClick={openMobileLoginQr}>
+                  <QrCodeIcon className="size-3.5" />
+                  {t("settings.mobileLoginAction")}
+                </Button>
               </Row>
             </Card>
           </Group>
