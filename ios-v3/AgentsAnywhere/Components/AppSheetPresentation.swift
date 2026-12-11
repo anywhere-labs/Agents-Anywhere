@@ -100,26 +100,30 @@ private struct NativeMonochromeSwitch: UIViewRepresentable {
     let colorScheme: ColorScheme
     let isEnabled: Bool
 
+    /// Exact visual target matching Web v3's `Switch` (`w-11 h-5` = `2.75rem × 1.25rem`)
+    /// at our body-anchored Web scale (`17/15 = 1.1333x` -> `49.87pt × 22.67pt`).
+    private static let webTargetSize = CGSize(width: 50, height: 22.7)
+
     func makeCoordinator() -> Coordinator {
         Coordinator(isOn: $isOn)
     }
 
-    func makeUIView(context: Context) -> UISwitch {
-        let control = UISwitch()
-        control.isOn = isOn
-        control.isEnabled = isEnabled
-        applyPalette(to: control)
-        control.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
-        return control
+    func makeUIView(context: Context) -> ScaledSwitchContainer {
+        let container = ScaledSwitchContainer(targetSize: Self.webTargetSize)
+        container.control.isOn = isOn
+        container.control.isEnabled = isEnabled
+        applyPalette(to: container.control)
+        container.control.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        return container
     }
 
-    func updateUIView(_ control: UISwitch, context: Context) {
+    func updateUIView(_ container: ScaledSwitchContainer, context: Context) {
         context.coordinator.isOn = $isOn
-        control.isEnabled = isEnabled
-        if control.isOn != isOn {
-            control.setOn(isOn, animated: true)
+        container.control.isEnabled = isEnabled
+        if container.control.isOn != isOn {
+            container.control.setOn(isOn, animated: true)
         }
-        applyPalette(to: control)
+        applyPalette(to: container.control)
     }
 
     private func applyPalette(to control: UISwitch) {
@@ -129,6 +133,53 @@ private struct NativeMonochromeSwitch: UIViewRepresentable {
         // Thumb: Web v3 `--background` (`#000000` dark / `#FFFFFF` light) so the knob cleanly
         // contrasts against the accent track while keeping iOS 26's native Liquid Glass thumb.
         control.thumbTintColor = isDark ? .black : .white
+    }
+
+    /// Hosts a genuine `UISwitch` uniformly scaled to Web v3's exact `w-11 h-5` footprint
+    /// with `clipsToBounds = false` (so iOS 26's expanding Liquid Glass thumb never clips)
+    /// and a generous 44pt touch hit area.
+    final class ScaledSwitchContainer: UIView {
+        let control = UISwitch()
+        private let targetSize: CGSize
+
+        init(targetSize: CGSize) {
+            self.targetSize = targetSize
+            super.init(frame: CGRect(origin: .zero, size: targetSize))
+            backgroundColor = .clear
+            clipsToBounds = false
+            control.sizeToFit()
+            let natural = control.intrinsicContentSize
+            let sx = natural.width > 0 ? targetSize.width / natural.width : 0.8
+            let sy = natural.height > 0 ? targetSize.height / natural.height : 0.8
+            let uniform = min(sx, sy)
+            control.transform = CGAffineTransform(scaleX: uniform, y: uniform)
+            addSubview(control)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var intrinsicContentSize: CGSize { targetSize }
+
+        override func sizeThatFits(_ size: CGSize) -> CGSize { targetSize }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            control.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            let dx = min(0, -(44 - bounds.width) / 2)
+            let dy = min(0, -(44 - bounds.height) / 2)
+            return bounds.insetBy(dx: dx, dy: dy).contains(point)
+        }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else {
+                return nil
+            }
+            return control
+        }
     }
 
     final class Coordinator: NSObject {
