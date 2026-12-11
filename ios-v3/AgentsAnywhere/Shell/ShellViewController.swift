@@ -47,6 +47,11 @@ struct ShellView: View {
             )
         }
         .ignoresSafeArea(.keyboard)
+        .onChange(of: model.destination) { _, _ in
+            if !isRegularSplit && isSidebarOpen {
+                isSidebarOpen = false
+            }
+        }
         .onChange(of: isRegularSplit, initial: true) { _, regular in
             if regular {
                 isSidebarOpen = true

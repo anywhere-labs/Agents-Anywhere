@@ -12,14 +12,14 @@ struct SheetCloseButton: View {
     }
 }
 
-/// Sheet dismissal always uses the same leading X. Native navigation continues
-/// to own the separate Back action on pushed pages.
+/// Sheet dismissal uses a consistent trailing circular Liquid Glass X (matching `AccountSettingsSheet`
+/// and `DeviceSettingsSheet`), keeping the top-left slot clear for native Back navigation on pushed pages.
 struct SheetCloseToolbar: ToolbarContent {
     var disabled = false
     let action: () -> Void
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+        ToolbarItem(placement: .topBarTrailing) {
             SheetCloseButton(action: action).disabled(disabled)
         }
     }
@@ -33,7 +33,9 @@ struct SheetEditorToolbar: ToolbarContent {
     let onSave: () -> Void
 
     var body: some ToolbarContent {
-        SheetCloseToolbar(disabled: isWorking, action: onCancel)
+        ToolbarItem(placement: .topBarLeading) {
+            SheetCloseButton(action: onCancel).disabled(isWorking)
+        }
         SheetSaveToolbar(saveTitle: saveTitle, isWorking: isWorking, saveDisabled: saveDisabled, onSave: onSave)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Native conversation details sheet triggered from the synced top-right `...` menu (`详情`).
+/// Styled 1:1 with `AccountSettingsSheet` (`WebAlignedList` + `.listStyle(.insetGrouped)` + trailing `SheetCloseToolbar`).
 struct SessionDetailsSheet: View {
     let deviceID: String
     let deviceName: String
@@ -11,106 +12,75 @@ struct SessionDetailsSheet: View {
     let onCopy: (_ label: String, _ value: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    sectionCard {
-                        detailRow(label: "标题", value: session?.title.isEmpty == false ? session!.title : "未命名对话")
-                        divider
-                        copyableRow(label: "对话 ID", value: sessionID, monospaced: true)
-                        if let nativeID = session?.nativeSessionID, !nativeID.isEmpty, nativeID != sessionID {
-                            divider
-                            copyableRow(label: "原生会话 ID", value: nativeID, monospaced: true)
-                        }
-                    }
-
-                    sectionCard {
-                        detailRow(label: "设备", value: deviceName)
-                        if let agent = session?.agent {
-                            divider
-                            detailRow(
-                                label: "Agent",
-                                value: SessionAgentIcon.displayName(for: agent.id, fallback: agent.title)
-                            )
-                        }
-                        if let cwd = session?.cwd, !cwd.isEmpty {
-                            divider
-                            copyableRow(label: "工作目录", value: cwd, monospaced: true)
-                        }
-                        if let branch = session?.branch, !branch.isEmpty {
-                            divider
-                            detailRow(label: "分支", value: branch, monospaced: true)
-                        }
-                    }
-
-                    if let session {
-                        sectionCard {
-                            if let turns = session.turnCount {
-                                detailRow(label: "对话轮次", value: "\(turns)")
-                                divider
-                            }
-                            if let usage = session.usage,
-                               let used = usage.contextUsedTokens,
-                               let limit = usage.contextLimitTokens,
-                               limit > 0 {
-                                let pct = Int((Double(used) / Double(limit) * 100).rounded())
-                                detailRow(label: "上下文用量", value: "\(pct)%（\(used / 1000)k / \(limit / 1000)k）")
-                                divider
-                            }
-                            detailRow(label: "创建时间", value: Self.formatISO(session.createdAt))
-                            divider
-                            detailRow(label: "最近更新", value: Self.formatISO(session.updatedAt))
-                        }
+            WebAlignedList {
+                Section {
+                    detailRow(label: "标题", value: session?.title.isEmpty == false ? session!.title : "未命名对话")
+                    copyableRow(label: "对话 ID", value: sessionID, monospaced: true)
+                    if let nativeID = session?.nativeSessionID, !nativeID.isEmpty, nativeID != sessionID {
+                        copyableRow(label: "原生会话 ID", value: nativeID, monospaced: true)
                     }
                 }
-                .padding(16)
+
+                Section("运行环境") {
+                    detailRow(label: "设备", value: deviceName)
+                    if let agent = session?.agent {
+                        detailRow(
+                            label: "Agent",
+                            value: SessionAgentIcon.displayName(for: agent.id, fallback: agent.title)
+                        )
+                    }
+                    if let cwd = session?.cwd, !cwd.isEmpty {
+                        copyableRow(label: "工作目录", value: cwd, monospaced: true)
+                    }
+                    if let branch = session?.branch, !branch.isEmpty {
+                        detailRow(label: "分支", value: branch, monospaced: true)
+                    }
+                }
+
+                if let session {
+                    Section("统计") {
+                        if let turns = session.turnCount {
+                            detailRow(label: "对话轮次", value: "\(turns)")
+                        }
+                        if let usage = session.usage,
+                           let used = usage.contextUsedTokens,
+                           let limit = usage.contextLimitTokens,
+                           limit > 0 {
+                            let pct = Int((Double(used) / Double(limit) * 100).rounded())
+                            detailRow(label: "上下文用量", value: "\(pct)%（\(used / 1000)k / \(limit / 1000)k）")
+                        }
+                        detailRow(label: "创建时间", value: Self.formatISO(session.createdAt))
+                        detailRow(label: "最近更新", value: Self.formatISO(session.updatedAt))
+                    }
+                }
             }
-            .background(AppTheme.appBackground(colorScheme))
+            .listStyle(.insetGrouped)
+            .webAlignedListStyle()
             .navigationTitle("对话详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 SheetCloseToolbar { dismiss() }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(AppTheme.appBackground(colorScheme))
-    }
-
-    private func sectionCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-        )
-    }
-
-    private var divider: some View {
-        Divider()
-            .overlay(AppTheme.border(colorScheme))
-            .padding(.leading, 14)
+        .appSheetPresentation(.compact)
     }
 
     private func detailRow(label: String, value: String, monospaced: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
-                .font(.footnote)
-                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                .font(.body)
+                .foregroundStyle(.primary)
             Spacer(minLength: 8)
             Text(value)
-                .font(monospaced ? .system(.footnote, design: .monospaced) : .footnote)
-                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                .font(monospaced ? .system(.subheadline, design: .monospaced) : .subheadline)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 2)
     }
 
     private func copyableRow(label: String, value: String, monospaced: Bool = false) -> some View {
@@ -118,23 +88,21 @@ struct SessionDetailsSheet: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onCopy(label, value)
         } label: {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 Text(label)
-                    .font(.footnote)
-                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .font(.body)
+                    .foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Text(value)
-                    .font(monospaced ? .system(.footnote, design: .monospaced) : .footnote)
-                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    .font(monospaced ? .system(.subheadline, design: .monospaced) : .subheadline)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
                     .lineLimit(2)
                     .truncationMode(.middle)
-                AppSymbol("doc.on.doc", size: 13)
-                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                    .padding(.top, 1)
+                AppSymbol("doc.on.doc", size: 14)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -45,7 +45,6 @@ struct ChatComposer: View {
     let onPickFiles: () -> Void
     let onPickDeviceFile: () -> Void
     let onOpenModelSheet: () -> Void
-    let onOpenPermissionSheet: () -> Void
     let onExecuteSlashCommand: (_ command: AAPCommand) -> Void
     let onPreviewAttachment: (_ attachment: DraftAttachment) -> Void
     var onCompactContext: (() -> Void)? = nil
@@ -140,7 +139,9 @@ struct ChatComposer: View {
                             }
 
                             // 1. Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
-                            ZStack(alignment: .topLeading) {
+                            // Use `.leading` alignment when collapsed so the placeholder sits dead-center on the
+                            // exact vertical axis of the leading `+` and trailing `↑` circles.
+                            ZStack(alignment: draft.isExpanded ? .topLeading : .leading) {
                                 if draft.text.isEmpty {
                                     Text(placeholder)
                                         .font(.body)
@@ -320,19 +321,20 @@ struct ChatComposer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    /// Unified shared-arc control combining the left Permission circle (`34pt`, `r = 17pt`, flush with zero gap)
-    /// and the right Model capsule (`34pt`, `r = 17pt`) so both share the exact same left semicircular edge.
-    /// Tapping the left circle opens `PermissionModeSheet`; tapping the right side opens `ModelAndThinkingSheet`.
+    /// Unified shared-arc button combining the left Permission circle (`34pt`, `r = 17pt`, flush with zero gap)
+    /// and the right Model capsule (`34pt`, `r = 17pt`). Tapping ANYWHERE on the control opens one unified
+    /// `ModelAndThinkingSheet` containing Model, Thinking, Permission, Usage, and extra options — keeping
+    /// touch targets large and motor-accessible.
     @ViewBuilder
     private func combinedPermissionModelControl(mode: AAPSelection?, hasModel: Bool) -> some View {
         if let mode, hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
-            HStack(spacing: 0) {
-                permissionSharedArcCircleButton(mode)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onOpenModelSheet()
+            } label: {
+                HStack(spacing: 0) {
+                    permissionSharedArcCircleBadge(mode)
 
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onOpenModelSheet()
-                } label: {
                     HStack(spacing: 5) {
                         Text(parts.model)
                             .font(.callout.weight(.medium))
@@ -352,23 +354,23 @@ struct ChatComposer: View {
                     .padding(.leading, 9)
                     .padding(.trailing, 12)
                     .frame(height: 34)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(isSending)
-                .accessibilityLabel(modelAccessibilityLabel)
-                .accessibilityIdentifier("chat.composer.model")
+                .frame(height: 34)
+                .background {
+                    Capsule()
+                        .fill(chipFill)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(chipStroke, lineWidth: 0.5)
+                        )
+                }
+                .clipShape(Capsule())
+                .contentShape(Capsule())
             }
-            .frame(height: 34)
-            .background {
-                Capsule()
-                    .fill(chipFill)
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(chipStroke, lineWidth: 0.5)
-                    )
-            }
-            .clipShape(Capsule())
+            .buttonStyle(.plain)
+            .disabled(isSending)
+            .accessibilityLabel(combinedAccessibilityLabel(mode: mode))
+            .accessibilityIdentifier("chat.composer.model")
         } else if hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -409,11 +411,9 @@ struct ChatComposer: View {
         }
     }
 
-    private func permissionSharedArcCircleButton(_ mode: AAPSelection) -> some View {
+    private func permissionSharedArcCircleBadge(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
         let level = ComposerModeLevel.resolve(value: current)
-        let label = ComposerSelectionPartition.displayLabel(for: mode)
-        let options = mode.options ?? []
 
         let circleFill: Color = {
             if level.isElevatedWarning {
@@ -430,24 +430,14 @@ struct ChatComposer: View {
             ? Color.orange
             : AppTheme.primaryText(colorScheme).opacity(0.82)
 
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onOpenPermissionSheet()
-        } label: {
-            AppSymbol(level.symbolName, size: 16)
-                .foregroundStyle(iconTint)
-                .frame(width: 34, height: 34)
-                .background(circleFill, in: Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(circleStroke, lineWidth: 0.5)
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(mode.disabled == true || options.isEmpty || isSending)
-        .accessibilityLabel("\(agentLabel) 可以做什么：\(label)")
-        .accessibilityIdentifier("chat.composer.permission")
+        return AppSymbol(level.symbolName, size: 16)
+            .foregroundStyle(iconTint)
+            .frame(width: 34, height: 34)
+            .background(circleFill, in: Circle())
+            .overlay(
+                Circle()
+                    .strokeBorder(circleStroke, lineWidth: 0.5)
+            )
     }
 
     private func permissionStandaloneButton(_ mode: AAPSelection) -> some View {
@@ -458,7 +448,7 @@ struct ChatComposer: View {
 
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onOpenPermissionSheet()
+            onOpenModelSheet()
         } label: {
             AppSymbol(level.symbolName, size: 16)
                 .foregroundStyle(level.isElevatedWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.82))
@@ -482,10 +472,37 @@ struct ChatComposer: View {
         .accessibilityIdentifier("chat.composer.permission")
     }
 
+    private func combinedAccessibilityLabel(mode: AAPSelection) -> String {
+        let perm = ComposerSelectionPartition.displayLabel(for: mode)
+        return "\(modelAccessibilityLabel)，权限：\(perm)"
+    }
+
     private var modelAccessibilityLabel: String {
         guard let parts = partition.composerModelParts(agentLabel: agentLabel) else { return "模型" }
         if let t = parts.thought { return "模型：\(parts.model)，\(t)" }
         return "模型：\(parts.model)"
+    }
+
+    private func collapsedPermissionIndicator(_ mode: AAPSelection) -> some View {
+        let current = ComposerSelectionPartition.currentStringValue(for: mode)
+        let level = ComposerModeLevel.resolve(value: current)
+        let label = ComposerSelectionPartition.displayLabel(for: mode)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onOpenModelSheet()
+        } label: {
+            AppSymbol(level.symbolName, size: 17)
+                .foregroundStyle(
+                    level.isElevatedWarning
+                        ? Color.orange
+                        : AppTheme.secondaryText(colorScheme)
+                )
+                .frame(width: 30, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSending)
+        .accessibilityLabel("\(agentLabel) 选项，当前权限：\(label)")
     }
 
     private func contextRingMenu(fraction: Double) -> some View {
@@ -515,9 +532,23 @@ struct ChatComposer: View {
     }
 
     // MARK: - Web-v3 1:1 Pure-Circle Trailing Action Cluster (`[■]`, `[↑]`, or `[■][↑]`)
+    // In collapsed resting state, also surfaces compact Permission + ContextRing status triggers
+    // cleanly ahead of the primary action circle so both stay glanceable & 1-tap accessible.
 
     private var trailingActionCluster: some View {
         HStack(spacing: 6) {
+            if !draft.isExpanded {
+                HStack(spacing: 2) {
+                    if let mode = partition.mode {
+                        collapsedPermissionIndicator(mode)
+                    }
+                    if let fraction = contextFraction {
+                        contextRingMenu(fraction: fraction)
+                    }
+                }
+                .transition(.opacity)
+            }
+
             if showStopButton {
                 let isSecondary = showSendButton
                 Button {

@@ -1,7 +1,6 @@
-// Unified native picker sheets for `NewSessionView` (`设备` · `Agent` · `工作目录`).
-// Uses the app's shared Web-v3 monochrome sheet system (`WebAlignedList`, `.webAlignedListStyle()`,
-// `.appSheetPresentation(.compact)`, `SheetCloseToolbar`), 8-color semantic `DeviceStatusIconView`,
-// and monochrome vector `SessionAgentIcon` marks.
+// Unified Settings-style picker sheets for `NewSessionView` (`设备` · `Agent` · `工作目录`),
+// matching `AccountSettingsSheet` (`WebAlignedList` compact vertical rhythm, crisp single-line rows,
+// trailing values, pure icons with zero rectangular boxes, and trailing `SheetCloseToolbar`).
 
 import AAClientCore
 import SwiftUI
@@ -49,8 +48,6 @@ struct NewSessionDeviceSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("选择设备")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -65,6 +62,7 @@ struct NewSessionDeviceSheet: View {
         let isPaired = appModel.isDevicePaired(device.id)
         let isDowngraded = appModel.isDeviceDowngraded(device)
         let isSelected = device.id == selectedDeviceID
+        let trailingStatus = statusTrailingLabel(device: device, isPaired: isPaired, isDowngraded: isDowngraded)
 
         return Button {
             guard isOnline else { return }
@@ -80,34 +78,30 @@ struct NewSessionDeviceSheet: View {
                 )
                 .frame(width: 22, alignment: .center)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name)
-                        .font(.body.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(
-                            isOnline
-                                ? AppTheme.primaryText(colorScheme)
-                                : AppTheme.secondaryText(colorScheme)
-                        )
-                        .lineLimit(1)
-
-                    Text(statusSubtitle(device: device, isPaired: isPaired, isDowngraded: isDowngraded))
-                        .font(.caption)
-                        .foregroundStyle(
-                            isDowngraded
-                                ? Color.orange
-                                : AppTheme.secondaryText(colorScheme)
-                        )
-                        .lineLimit(1)
-                }
+                Text(device.name)
+                    .font(.body.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(
+                        isOnline
+                            ? AppTheme.primaryText(colorScheme)
+                            : AppTheme.secondaryText(colorScheme)
+                    )
+                    .lineLimit(1)
 
                 Spacer(minLength: 8)
+
+                if let trailingStatus {
+                    Text(trailingStatus.text)
+                        .font(.subheadline)
+                        .foregroundStyle(trailingStatus.isWarning ? Color.orange : .secondary)
+                        .lineLimit(1)
+                }
 
                 if isSelected {
                     AppSymbol("checkmark", size: 16)
                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                 }
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -115,17 +109,17 @@ struct NewSessionDeviceSheet: View {
         .opacity(isOnline ? 1 : 0.65)
     }
 
-    private func statusSubtitle(
+    private func statusTrailingLabel(
         device: ListDevicesResponseDeviceRecord,
         isPaired: Bool,
         isDowngraded: Bool
-    ) -> String {
-        guard device.presence == "online" else { return "离线" }
-        if isDowngraded { return "在线 · 安全状态异常" }
+    ) -> (text: String, isWarning: Bool)? {
+        guard device.presence == "online" else { return ("离线", false) }
+        if isDowngraded { return ("安全异常", true) }
         if device.modeHint == "encrypted" {
-            return isPaired ? "在线 · 已加密" : "在线 · 待配对"
+            return isPaired ? ("已加密", false) : ("待配对", true)
         }
-        return "在线"
+        return ("在线", false)
     }
 }
 
@@ -153,8 +147,6 @@ struct NewSessionAgentSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("选择 Agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -167,7 +159,7 @@ struct NewSessionAgentSheet: View {
     private func agentRow(_ agent: AAPAgentDescriptor) -> some View {
         let isSelected = agent.id == selectedAgentID
         let label = SessionAgentIcon.displayName(for: agent.id, fallback: agent.title)
-        let subtitle = agentSubtitle(agent)
+        let trailing = agentTrailingMeta(agent)
 
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -179,34 +171,32 @@ struct NewSessionAgentSheet: View {
                     .foregroundStyle(AppTheme.primaryText(colorScheme))
                     .frame(width: 22, alignment: .center)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label)
-                        .font(.body.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(AppTheme.primaryText(colorScheme))
-                        .lineLimit(1)
-
-                    if let subtitle {
-                        Text(subtitle.text)
-                            .font(.caption)
-                            .foregroundStyle(subtitle.isWarning ? Color.orange : AppTheme.secondaryText(colorScheme))
-                            .lineLimit(1)
-                    }
-                }
+                Text(label)
+                    .font(.body.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    .lineLimit(1)
 
                 Spacer(minLength: 8)
+
+                if let trailing {
+                    Text(trailing.text)
+                        .font(.subheadline)
+                        .foregroundStyle(trailing.isWarning ? Color.orange : .secondary)
+                        .lineLimit(1)
+                }
 
                 if isSelected {
                     AppSymbol("checkmark", size: 16)
                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                 }
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    private func agentSubtitle(_ agent: AAPAgentDescriptor) -> (text: String, isWarning: Bool)? {
+    private func agentTrailingMeta(_ agent: AAPAgentDescriptor) -> (text: String, isWarning: Bool)? {
         if let err = agent.errorMessage, !err.isEmpty {
             return (err, true)
         }
@@ -245,21 +235,21 @@ struct NewSessionDirectorySheet: View {
         NavigationStack {
             WebAlignedList {
                 Section {
-                    choiceRow(
+                    singleLineChoiceRow(
                         symbol: "bubble.left",
                         title: "不选择项目",
-                        subtitle: "不绑定本地目录，直接对话",
-                        monospacedSubtitle: false,
+                        trailingHint: "临时对话",
+                        monospacedHint: false,
                         selected: currentChoice == .noProject
                     ) {
                         onSelect(.noProject)
                     }
 
-                    choiceRow(
+                    singleLineChoiceRow(
                         symbol: "house",
                         title: "主目录",
-                        subtitle: "~",
-                        monospacedSubtitle: true,
+                        trailingHint: "~",
+                        monospacedHint: true,
                         selected: currentChoice == .home
                     ) {
                         onSelect(.home)
@@ -269,11 +259,9 @@ struct NewSessionDirectorySheet: View {
                 if !recentProjects.isEmpty {
                     Section("最近项目") {
                         ForEach(recentProjects, id: \.id) { project in
-                            choiceRow(
-                                symbol: "folder",
+                            projectRow(
                                 title: project.name,
-                                subtitle: tildePath(project.cwd),
-                                monospacedSubtitle: true,
+                                path: tildePath(project.cwd),
                                 selected: currentChoice == .path(project.cwd)
                             ) {
                                 onSelect(.path(project.cwd))
@@ -293,8 +281,6 @@ struct NewSessionDirectorySheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("选择工作目录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -304,11 +290,11 @@ struct NewSessionDirectorySheet: View {
         .appSheetPresentation(.compact)
     }
 
-    private func choiceRow(
+    private func singleLineChoiceRow(
         symbol: String,
         title: String,
-        subtitle: String,
-        monospacedSubtitle: Bool,
+        trailingHint: String,
+        monospacedHint: Bool,
         selected: Bool,
         action: @escaping () -> Void
     ) -> some View {
@@ -318,7 +304,48 @@ struct NewSessionDirectorySheet: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                iconBadge(symbol)
+                AppSymbol(symbol, size: 18)
+                    .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    .frame(width: 22, alignment: .center)
+
+                Text(title)
+                    .font(.body.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text(trailingHint)
+                    .font(monospacedHint ? .system(.subheadline, design: .monospaced) : .subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                if selected {
+                    AppSymbol("checkmark", size: 16)
+                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                }
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func projectRow(
+        title: String,
+        path: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                AppSymbol("folder", size: 18)
+                    .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    .frame(width: 22, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -326,8 +353,8 @@ struct NewSessionDirectorySheet: View {
                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                         .lineLimit(1)
 
-                    Text(subtitle)
-                        .font(monospacedSubtitle ? .system(.caption, design: .monospaced) : .caption)
+                    Text(path)
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -340,7 +367,7 @@ struct NewSessionDirectorySheet: View {
                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                 }
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -357,7 +384,9 @@ struct NewSessionDirectorySheet: View {
             action()
         } label: {
             HStack(spacing: 12) {
-                iconBadge(symbol)
+                AppSymbol(symbol, size: 18)
+                    .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    .frame(width: 22, alignment: .center)
 
                 Text(title)
                     .font(.body)
@@ -369,18 +398,12 @@ struct NewSessionDirectorySheet: View {
                 AppSymbol("chevron.right", size: 14)
                     .foregroundStyle(AppTheme.secondaryText(colorScheme))
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
-    }
-
-    private func iconBadge(_ symbol: String) -> some View {
-        AppSymbol(symbol, size: 18)
-            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-            .frame(width: 22, alignment: .center)
     }
 
     private func tildePath(_ path: String) -> String {

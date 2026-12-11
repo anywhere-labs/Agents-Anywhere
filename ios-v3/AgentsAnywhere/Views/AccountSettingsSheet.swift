@@ -2171,7 +2171,10 @@ private struct SettingsAboutPage: View {
     }
 
     static var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
+        if let display = Bundle.main.object(forInfoDictionaryKey: "AADisplayVersion") as? String, !display.isEmpty {
+            return display
+        }
+        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0-beta.5"
     }
 
     private var lucideLicense: String {

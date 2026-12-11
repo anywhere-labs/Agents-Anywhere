@@ -111,6 +111,40 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         return item
     }()
 
+    private lazy var homeAccountAvatarHost: UIHostingController<HomeAccountAvatarView> = {
+        let host = UIHostingController(rootView: HomeAccountAvatarView(model: model))
+        host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        return host
+    }()
+
+    private lazy var homeAccountBarItem: UIBarButtonItem = {
+        // Must wrap inside a real `UIButton` (`UIControl`) so `PassthroughNavigationBar.hitTest`
+        // intercepts touches reliably instead of passing them through to views underneath.
+        let button = UIButton(type: .custom)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = "账号与设置"
+        let avatarView = homeAccountAvatarHost.view!
+        button.addSubview(avatarView)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 36),
+            avatarView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            avatarView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            avatarView.widthAnchor.constraint(equalToConstant: 32),
+            avatarView.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        button.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.model.showingSettings = true
+        }, for: .touchUpInside)
+        let item = UIBarButtonItem(customView: button)
+        item.accessibilityLabel = "账号与设置"
+        return item
+    }()
+
     private lazy var deviceNewSessionBarItem: UIBarButtonItem = {
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("plus", pointSize: 20),
@@ -668,7 +702,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             syncTitleView(nil, on: navigationItem)
             syncRightBarItems(nil, on: navigationItem)
             syncTitleView(floatingWordmarkTitleView, on: floatingNavItem)
-            syncRightBarItems(nil, on: floatingNavItem)
+            syncRightBarItems([homeAccountBarItem], on: floatingNavItem)
 
         case .conversation(let deviceID, let sessionID):
             syncTitleView(nil, on: floatingNavItem)
@@ -1547,5 +1581,16 @@ private struct NewSessionTopWordmarkView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel("Agents Anywhere")
+    }
+}
+
+private struct HomeAccountAvatarView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        AccountAvatarView(
+            displayName: model.currentUser?.label ?? "?",
+            size: 32
+        )
     }
 }

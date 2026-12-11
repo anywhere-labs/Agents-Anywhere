@@ -171,14 +171,25 @@ struct ConversationChromeOverlay: View {
 
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var showsDeviceFilePicker = false
-    @State private var showsPermissionSheet = false
-    @State private var previewAttachment: DraftAttachment?
+    @State private var activeSheet: ConversationOverlaySheet?
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum PickerKind { case camera, photos, files }
+    private enum ConversationOverlaySheet: Identifiable {
+        case model
+        case deviceFilePicker
+        case previewAttachment(DraftAttachment)
+
+        var id: String {
+            switch self {
+            case .model: "model"
+            case .deviceFilePicker: "deviceFilePicker"
+            case .previewAttachment(let att): "preview:\(att.id)"
+            }
+        }
+    }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     private var deviceRecord: ListDevicesResponseDeviceRecord? {
@@ -225,43 +236,44 @@ struct ConversationChromeOverlay: View {
             onRegionsChanged(hitRegions, barFrame)
         }
         .tint(AppTheme.primaryControlBackground(colorScheme))
-        .sheet(isPresented: $presentation.showsModelSheet) {
-            ModelAndThinkingSheet(
-                selections: conversation.session?.selections ?? [],
-                usage: conversation.session?.usage,
-                deviceID: conversation.deviceID,
-                agentID: agentID.isEmpty ? nil : agentID,
-                appModel: appModel,
-                canCompact: conversation.canCompact,
-                onSelectOption: { id, val in
-                    Task { await conversation.updateSelection(id: id, value: val) }
-                },
-                onCompactContext: {
-                    Task { await conversation.compactContext() }
-                }
-            )
-        }
-        .sheet(isPresented: $showsPermissionSheet) {
-            if let mode = ComposerSelectionPartition.partition(conversation.session?.selections ?? []).mode {
-                PermissionModeSheet(selection: mode, agentLabel: agentLabel) { value in
-                    Task { await conversation.updateSelection(id: mode.id, value: value) }
-                }
+        .onChange(of: presentation.showsModelSheet) { _, show in
+            if show {
+                activeSheet = .model
+                presentation.showsModelSheet = false
             }
         }
-        .sheet(isPresented: $showsDeviceFilePicker) {
-            DeviceFilePickerSheet(
-                model: appModel,
-                deviceID: conversation.deviceID,
-                initialPath: conversation.session?.cwd ?? "~"
-            ) { path, filename, sizeBytes in
-                conversation.draft.attachments.append(
-                    DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .model:
+                ModelAndThinkingSheet(
+                    selections: conversation.session?.selections ?? [],
+                    usage: conversation.session?.usage,
+                    deviceID: conversation.deviceID,
+                    agentID: agentID.isEmpty ? nil : agentID,
+                    agentLabel: agentLabel,
+                    appModel: appModel,
+                    canCompact: conversation.canCompact,
+                    onSelectOption: { id, val in
+                        Task { await conversation.updateSelection(id: id, value: val) }
+                    },
+                    onCompactContext: {
+                        Task { await conversation.compactContext() }
+                    }
                 )
-            }
-        }
-        .sheet(item: $previewAttachment) { att in
-            DraftAttachmentPreviewSheet(attachment: att) {
-                conversation.draft.attachments.removeAll { $0.id == att.id }
+            case .deviceFilePicker:
+                DeviceFilePickerSheet(
+                    model: appModel,
+                    deviceID: conversation.deviceID,
+                    initialPath: conversation.session?.cwd ?? "~"
+                ) { path, filename, sizeBytes in
+                    conversation.draft.attachments.append(
+                        DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+                    )
+                }
+            case .previewAttachment(let att):
+                DraftAttachmentPreviewSheet(attachment: att) {
+                    conversation.draft.attachments.removeAll { $0.id == att.id }
+                }
             }
         }
         .fullScreenCover(
@@ -459,7 +471,7 @@ struct ConversationChromeOverlay: View {
                 canSteer: conversation.canSteer,
                 sendWhileRunning: appModel.sendWhileRunning,
                 agentLabel: agentLabel,
-                placeholder: canSend ? "给 \(agentLabel) 发消息…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
+                placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
                 maximumEditorHeight: maximumEditorHeight,
                 controls: controls,
                 selections: conversation.session?.selections ?? [],
@@ -474,22 +486,18 @@ struct ConversationChromeOverlay: View {
                 onPickFiles: { pickerKind = .files },
                 onPickDeviceFile: {
                     editor.finishEditing()
-                    showsDeviceFilePicker = true
+                    activeSheet = .deviceFilePicker
                 },
                 onOpenModelSheet: {
                     editor.finishEditing()
-                    presentation.showsModelSheet = true
-                },
-                onOpenPermissionSheet: {
-                    editor.finishEditing()
-                    showsPermissionSheet = true
+                    activeSheet = .model
                 },
                 onExecuteSlashCommand: { cmd in
                     Task { _ = await conversation.executeActionCommand(cmd) }
                 },
                 onPreviewAttachment: { att in
                     editor.finishEditing()
-                    previewAttachment = att
+                    activeSheet = .previewAttachment(att)
                 },
                 onCompactContext: {
                     Task { await conversation.compactContext() }

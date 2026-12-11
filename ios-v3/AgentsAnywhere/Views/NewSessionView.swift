@@ -18,6 +18,28 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+enum NewSessionSheetKind: Identifiable {
+    case device
+    case agent
+    case directory
+    case directoryBrowser
+    case model
+    case deviceFilePicker
+    case previewAttachment(DraftAttachment)
+
+    var id: String {
+        switch self {
+        case .device: "device"
+        case .agent: "agent"
+        case .directory: "directory"
+        case .directoryBrowser: "directoryBrowser"
+        case .model: "model"
+        case .deviceFilePicker: "deviceFilePicker"
+        case .previewAttachment(let att): "preview:\(att.id)"
+        }
+    }
+}
+
 enum NewSessionDirectoryChoice: Equatable {
     case noProject
     case home
@@ -147,9 +169,7 @@ final class NewSessionController {
     let draft = ComposerDraft()
     let editor = ComposerEditorController()
 
-    var showsDirectoryBrowser = false
-    var showsModelSheet = false
-    var showsPermissionSheet = false
+    var activeSheet: NewSessionSheetKind?
 
     private var lastStart = NewSessionLastStartStore.load()
     private var draftSaveTask: Task<Void, Never>?
@@ -488,19 +508,12 @@ struct NewSessionView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pickerKind: PickerKind?
-    @State private var activeSelectorSheet: SelectorSheetKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var showsDeviceFilePicker = false
-    @State private var previewAttachment: DraftAttachment?
     @State private var showsCustomPathAlert = false
     @State private var customPathText = ""
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
     private enum PickerKind { case camera, photos, files }
-    private enum SelectorSheetKind: String, Identifiable {
-        case device, agent, directory
-        var id: String { rawValue }
-    }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     private var placement: NewSessionComposerPlacement {
@@ -527,15 +540,24 @@ struct NewSessionView: View {
                     }
                 }
                 if debugRoute == "new",
-                   let rawPicker = env["AA_DEBUG_OPEN_NEW_PICKER"],
-                   let sheetKind = SelectorSheetKind(rawValue: rawPicker) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                        activeSelectorSheet = sheetKind
+                   let rawPicker = env["AA_DEBUG_OPEN_NEW_PICKER"] {
+                    let target: NewSessionSheetKind? = {
+                        switch rawPicker {
+                        case "device": return .device
+                        case "agent": return .agent
+                        case "directory": return .directory
+                        default: return nil
+                        }
+                    }()
+                    if let target {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                            controller.activeSheet = target
+                        }
                     }
                 }
-                if debugRoute == "new", env["AA_DEBUG_OPEN_PERMISSION_SHEET"] == "1" {
+                if debugRoute == "new", env["AA_DEBUG_OPEN_MODEL_SHEET"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                        controller.showsPermissionSheet = true
+                        controller.activeSheet = .model
                     }
                 }
                 #endif
@@ -543,42 +565,8 @@ struct NewSessionView: View {
             .task(id: controller.appModel.devices.map(\.id)) {
                 await bootstrapSelectionIfNeeded()
             }
-            .sheet(item: $activeSelectorSheet) { kind in
-                selectorSheet(for: kind)
-            }
-            .sheet(isPresented: $controller.showsDirectoryBrowser) {
-                directoryBrowserSheet
-            }
-            .sheet(isPresented: $controller.showsModelSheet) {
-                modelSheet
-            }
-            .sheet(isPresented: $controller.showsPermissionSheet) {
-                if let mode = ComposerSelectionPartition.partition(controller.resolvedSelections).mode {
-                    PermissionModeSheet(
-                        selection: mode,
-                        agentLabel: controller.selectedAgentDisplayName ?? "Agent"
-                    ) { value in
-                        controller.setDraftSelection(id: mode.id, value: value)
-                    }
-                }
-            }
-            .sheet(isPresented: $showsDeviceFilePicker) {
-                if !controller.selectedDeviceID.isEmpty {
-                    DeviceFilePickerSheet(
-                        model: controller.appModel,
-                        deviceID: controller.selectedDeviceID,
-                        initialPath: controller.directoryChoice.browseSeedPath
-                    ) { path, filename, sizeBytes in
-                        controller.draft.attachments.append(
-                            DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
-                        )
-                    }
-                }
-            }
-            .sheet(item: $previewAttachment) { att in
-                DraftAttachmentPreviewSheet(attachment: att) {
-                    controller.draft.attachments.removeAll { $0.id == att.id }
-                }
+            .sheet(item: $controller.activeSheet) { sheet in
+                activeSheetContent(for: sheet)
             }
             .fullScreenCover(
                 isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
@@ -738,15 +726,11 @@ struct NewSessionView: View {
             onPickFiles: { pickerKind = .files },
             onPickDeviceFile: {
                 controller.editor.finishEditing()
-                showsDeviceFilePicker = true
+                controller.activeSheet = .deviceFilePicker
             },
             onOpenModelSheet: {
                 controller.editor.finishEditing()
-                controller.showsModelSheet = true
-            },
-            onOpenPermissionSheet: {
-                controller.editor.finishEditing()
-                controller.showsPermissionSheet = true
+                controller.activeSheet = .model
             },
             onExecuteSlashCommand: { cmd in
                 controller.draft.text = "/\(cmd.name) "
@@ -755,7 +739,7 @@ struct NewSessionView: View {
             },
             onPreviewAttachment: { att in
                 controller.editor.finishEditing()
-                previewAttachment = att
+                controller.activeSheet = .previewAttachment(att)
             },
             onDraftTextChanged: { _ in
                 controller.scheduleDraftPersist()
@@ -792,6 +776,7 @@ struct NewSessionView: View {
             usage: nil,
             deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
             agentID: controller.selectedAgentID.isEmpty ? nil : controller.selectedAgentID,
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent",
             appModel: controller.appModel,
             canCompact: false,
             onSelectOption: { id, val in
@@ -889,7 +874,7 @@ struct NewSessionView: View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             controller.editor.finishEditing()
-            activeSelectorSheet = .device
+            controller.activeSheet = .device
         } label: {
             WebCapsuleChip(disabled: sortedDevices.isEmpty) {
                 if isDevicesBootstrapping {
@@ -920,7 +905,7 @@ struct NewSessionView: View {
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             controller.editor.finishEditing()
-            activeSelectorSheet = .agent
+            controller.activeSheet = .agent
         } label: {
             WebCapsuleChip(disabled: disabled) {
                 if isLoadingAgents {
@@ -954,7 +939,7 @@ struct NewSessionView: View {
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             controller.editor.finishEditing()
-            activeSelectorSheet = .directory
+            controller.activeSheet = .directory
         } label: {
             WebCapsuleChip(disabled: disabled) {
                 if noDevices {
@@ -984,7 +969,7 @@ struct NewSessionView: View {
     }
 
     @ViewBuilder
-    private func selectorSheet(for kind: SelectorSheetKind) -> some View {
+    private func activeSheetContent(for kind: NewSessionSheetKind) -> some View {
         switch kind {
         case .device:
             NewSessionDeviceSheet(
@@ -1012,17 +997,37 @@ struct NewSessionView: View {
                     Task { await controller.selectDirectory(choice) }
                 },
                 onBrowse: {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        controller.showsDirectoryBrowser = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        controller.activeSheet = .directoryBrowser
                     }
                 },
                 onCustomPath: {
                     customPathText = controller.directoryChoice.rpcCwd ?? ""
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                         showsCustomPathAlert = true
                     }
                 }
             )
+        case .directoryBrowser:
+            directoryBrowserSheet
+        case .model:
+            modelSheet
+        case .deviceFilePicker:
+            if !controller.selectedDeviceID.isEmpty {
+                DeviceFilePickerSheet(
+                    model: controller.appModel,
+                    deviceID: controller.selectedDeviceID,
+                    initialPath: controller.directoryChoice.browseSeedPath
+                ) { path, filename, sizeBytes in
+                    controller.draft.attachments.append(
+                        DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+                    )
+                }
+            }
+        case .previewAttachment(let att):
+            DraftAttachmentPreviewSheet(attachment: att) {
+                controller.draft.attachments.removeAll { $0.id == att.id }
+            }
         }
     }
 
@@ -1047,16 +1052,16 @@ struct NewSessionView: View {
             return "正在开始对话…"
         }
         guard let device = controller.selectedDevice else {
-            return "告诉 Agent 该做什么…"
+            return "Agent…"
         }
         if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
-            return "配对这台加密设备后即可开始对话…"
+            return "配对加密设备后即可开始…"
         }
         if device.presence != "online" {
-            return "设备离线，上线后即可开始对话…"
+            return "设备离线"
         }
         let agentLabel = controller.selectedAgentDisplayName ?? "Agent"
-        return "告诉 \(agentLabel) 该做什么…"
+        return "\(agentLabel)…"
     }
 
     @ViewBuilder
