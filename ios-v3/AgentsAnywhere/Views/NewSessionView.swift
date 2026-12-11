@@ -511,6 +511,7 @@ struct NewSessionView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showsCustomPathAlert = false
     @State private var customPathText = ""
+    @State private var stableViewportHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
     private enum PickerKind { case camera, photos, files }
@@ -610,43 +611,55 @@ struct NewSessionView: View {
     }
 
     private var mainCanvas: some View {
-        GeometryReader { geometry in
-            let topReserved: CGFloat = 54
-            let availableHeight = max(220, geometry.size.height - topReserved - (placement == .bottom ? 12 : 20))
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                let topReserved: CGFloat = 54
+                let baseHeight = stableViewportHeight > 0 ? stableViewportHeight : 660
+                let availableHeight = max(220, baseHeight - topReserved - (placement == .bottom ? 12 : 20))
 
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    NewSessionVerticalCenterLayout(
-                        viewportHeight: availableHeight,
-                        verticalBias: placement == .centered ? 0.42 : 0.45
-                    ) {
-                        centeredLauncherStack(viewportHeight: geometry.size.height)
-                    }
-                    .padding(.top, topReserved)
+                NewSessionVerticalCenterLayout(
+                    viewportHeight: availableHeight,
+                    verticalBias: placement == .centered ? 0.42 : 0.45
+                ) {
+                    centeredLauncherStack
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable {
-                    await controller.appModel.refreshDevicesOnce()
-                    if !controller.selectedDeviceID.isEmpty {
-                        await controller.loadInventory(deviceID: controller.selectedDeviceID)
+                .padding(.top, topReserved)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await controller.appModel.refreshDevicesOnce()
+                if !controller.selectedDeviceID.isEmpty {
+                    await controller.loadInventory(deviceID: controller.selectedDeviceID)
+                }
+            }
+            .onChange(of: controller.draft.isFocused) { _, focused in
+                guard focused, placement == .centered else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                        scrollProxy.scrollTo("newSessionCenteredComposer", anchor: .bottom)
                     }
                 }
-                .onChange(of: controller.draft.isFocused) { _, focused in
-                    guard focused, placement == .centered else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
-                            scrollProxy.scrollTo("newSessionCenteredComposer", anchor: .bottom)
+            }
+            .background {
+                // Capture screen height ignoring keyboard so keyboard rise/fall never invalidates hero layout.
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { stableViewportHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, newHeight in
+                            if abs(newHeight - stableViewportHeight) > 20 {
+                                stableViewportHeight = newHeight
+                            }
                         }
-                    }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    bottomComposerInset(viewportHeight: geometry.size.height)
-                }
+                .ignoresSafeArea(.keyboard)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomComposerInset
             }
         }
     }
 
-    private func centeredLauncherStack(viewportHeight: CGFloat) -> some View {
+    private var centeredLauncherStack: some View {
         VStack(spacing: 20) {
             headerSection
 
@@ -656,7 +669,7 @@ struct NewSessionView: View {
 
             if placement == .centered {
                 newSessionComposer(
-                    maximumEditorHeight: min(148, max(76, viewportHeight * 0.24)),
+                    maximumEditorHeight: 132,
                     collapsedHorizontalInset: 0,
                     expandedHorizontalInset: 0,
                     topPadding: 4,
@@ -672,10 +685,10 @@ struct NewSessionView: View {
     }
 
     @ViewBuilder
-    private func bottomComposerInset(viewportHeight: CGFloat) -> some View {
+    private var bottomComposerInset: some View {
         if placement == .bottom {
             newSessionComposer(
-                maximumEditorHeight: min(160, max(72, viewportHeight * 0.30)),
+                maximumEditorHeight: 140,
                 collapsedHorizontalInset: ChatControlMetrics.collapsedHorizontalInset,
                 expandedHorizontalInset: ChatControlMetrics.expandedHorizontalInset,
                 topPadding: 8,

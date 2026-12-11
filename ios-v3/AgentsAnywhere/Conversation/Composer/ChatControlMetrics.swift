@@ -3,8 +3,8 @@ import SwiftUI
 /// Shared geometry tokens for Plan B (`ChatGPT iOS 26` split single-row Liquid Glass capsule
 /// morphing smoothly into a 2-row Liquid Glass card on focus / input / attachments).
 nonisolated struct ChatControlMetrics: Sendable {
-    static let collapsedHorizontalInset: CGFloat = 16
-    static let expandedHorizontalInset: CGFloat = 12
+    static let collapsedHorizontalInset: CGFloat = 14
+    static let expandedHorizontalInset: CGFloat = 14
     static let maximumContentWidth: CGFloat = 780
 
     let diameter: CGFloat
@@ -25,7 +25,8 @@ nonisolated struct ChatControlMetrics: Sendable {
     var expandedPlusDiameter: CGFloat { 34 }
     var collapsedInset: CGFloat { (diameter - touchTarget) / 2 }
     var collapsedCornerRadius: CGFloat { diameter / 2 }
-    var expandedCornerRadius: CGFloat { 26 }
+    /// Match collapsed capsule radius (`24pt`) so iOS 26 Liquid Glass never reallocates its SDF mask mid-morph.
+    var expandedCornerRadius: CGFloat { diameter / 2 }
     let textInset: CGFloat = 16
     /// Generous top breathing room above the editor text when expanded without attachments.
     let textTopInset: CGFloat = 18

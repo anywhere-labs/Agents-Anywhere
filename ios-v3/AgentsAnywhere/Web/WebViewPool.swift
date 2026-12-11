@@ -11,7 +11,7 @@ import WebKit
 /// automatic Jetsam recovery — never recreated across route switches (`newSession` ↔ `chat` ↔ `device` ↔ `drive`).
 @MainActor
 @Observable
-final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     static let messageHandlerName = "aa"
 
     private enum EndButton {
@@ -123,6 +123,8 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         scrollView.isDirectionalLockEnabled = true
         scrollView.minimumZoomScale = 1
         scrollView.maximumZoomScale = 1
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+        scrollView.delegate = self
         scrollView.topEdgeEffect.style = .soft
         // Product decision (matching V2 / v3poc): no double blur behind ChatComposer & ApprovalDock, only their own glass.
         scrollView.bottomEdgeEffect.isHidden = true
@@ -287,7 +289,21 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         onMessage?(parsed)
     }
 
+    // MARK: - UIScrollViewDelegate (Disable WebView Pinch-to-Zoom App-Wide)
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        nil
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
+
     // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
 
     func webView(
         _ webView: WKWebView,
@@ -376,10 +392,24 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
           root.style.setProperty('--aa-inset-left', '\(insets.left)px');
           root.style.setProperty('--aa-inset-right', '\(insets.right)px');
           root.style.setProperty('--aa-font-scale', '\(fontScale)');
+          function lockViewport() {
+            let meta = document.querySelector('meta[name="viewport"]');
+            if (!meta) {
+              meta = document.createElement('meta');
+              meta.name = 'viewport';
+              (document.head || root).appendChild(meta);
+            }
+            meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+          }
+          lockViewport();
+          document.addEventListener('DOMContentLoaded', lockViewport, { once: true });
+          document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, { passive: false });
+          document.addEventListener('gesturechange', function(e) { e.preventDefault(); }, { passive: false });
           const style = document.createElement('style');
           style.textContent = `
             html, body {
               \(bgRule)
+              touch-action: pan-x pan-y;
               -webkit-tap-highlight-color: transparent !important;
               -webkit-touch-callout: none !important;
               font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;

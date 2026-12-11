@@ -119,7 +119,7 @@ struct ChatComposer: View {
                             .frame(width: controls.diameter, height: controls.diameter)
                             .glassEffect(.regular.interactive(), in: .circle)
                             .glassEffectID("composer.plus", in: glass)
-                            .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            .glassEffectTransition(.materialize)
                     }
 
                     VStack(spacing: 0) {
@@ -128,24 +128,19 @@ struct ChatComposer: View {
                         }
 
                         ComposerLayout(
-                            expanded: draft.isExpanded,
+                            expansion: draft.isExpanded ? 1 : 0,
                             hasAttachments: !draft.attachments.isEmpty,
                             maximumEditorHeight: maximumEditorHeight,
                             controls: controls
                         ) {
-                            // 0. Expanded bottom-left `+` menu button.
-                            Group {
-                                if draft.isExpanded {
-                                    insertMenuButton(isStandalone: false)
-                                } else {
-                                    Color.clear
-                                }
-                            }
+                            // 0. Expanded bottom-left `+` menu button (kept mounted for 0-stall 120Hz focus morph).
+                            insertMenuButton(isStandalone: false)
+                                .opacity(draft.isExpanded ? 1 : 0)
+                                .allowsHitTesting(draft.isExpanded)
+                                .accessibilityHidden(!draft.isExpanded)
 
                             // 1. Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
-                            // Use `.leading` alignment when collapsed so the placeholder sits dead-center on the
-                            // exact vertical axis of the leading `+` and trailing `↑` circles.
-                            ZStack(alignment: draft.isExpanded ? .topLeading : .leading) {
+                            ZStack(alignment: .topLeading) {
                                 if draft.text.isEmpty {
                                     Text(placeholder)
                                         .font(.body)
@@ -165,19 +160,17 @@ struct ChatComposer: View {
                                 )
                             }
 
-                            // 2. Expanded bottom-row middle controls (Model pill, Permission menu, ContextRing).
-                            Group {
-                                if draft.isExpanded {
-                                    expandedMiddleControls
-                                } else {
-                                    Color.clear
-                                }
-                            }
-                            .clipped()
+                            // 2. Expanded bottom-row middle controls (kept mounted for 0-stall 120Hz focus morph).
+                            expandedMiddleControls
+                                .clipped()
+                                .opacity(draft.isExpanded ? 1 : 0)
+                                .allowsHitTesting(draft.isExpanded)
+                                .accessibilityHidden(!draft.isExpanded)
 
                             // 3. Trailing Codex pure-circle action cluster.
                             trailingActionCluster
                         }
+                        .clipped()
                         .contentShape(Rectangle())
                         .onTapGesture {
                             editor.focus()
@@ -185,11 +178,7 @@ struct ChatComposer: View {
                     }
                     .glassEffect(
                         .regular.interactive(),
-                        in: .rect(
-                            cornerRadius: draft.isExpanded
-                                ? controls.expandedCornerRadius
-                                : controls.collapsedCornerRadius
-                        )
+                        in: .rect(cornerRadius: controls.collapsedCornerRadius)
                     )
                     .glassEffectID("composer.card", in: glass)
                 }
@@ -201,7 +190,7 @@ struct ChatComposer: View {
         }
         .padding(.top, topPadding)
         .padding(.bottom, bottomPadding)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: draft.isExpanded)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.30, dampingFraction: 0.88), value: draft.isExpanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
         .onChange(of: draft.text) { _, _ in

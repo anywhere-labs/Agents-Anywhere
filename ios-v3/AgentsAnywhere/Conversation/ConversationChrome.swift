@@ -220,15 +220,13 @@ struct ConversationChromeOverlay: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                bannerView
-                Spacer(minLength: 0)
-                endButton
-                bottomBar(maximumEditorHeight: min(160, max(72, geometry.size.height * 0.30)))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            bannerView
+            Spacer(minLength: 0)
+            endButton
+            bottomBar(maximumEditorHeight: 140)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .coordinateSpace(.named(ChromeRegion.space))
         .onPreferenceChange(ChromeRegion.Key.self) { map in
             let barFrame = map[ChromeRegion.bottomBar]

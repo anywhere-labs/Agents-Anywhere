@@ -182,8 +182,13 @@ struct NativeComposerEditor: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
+        let minimum = ceil(uiView.font?.lineHeight ?? 22)
+        // Fast path during collapsed ↔ expanded morph when empty: avoid TextKit 2 layout every frame.
+        if (uiView.text ?? "").isEmpty && uiView.markedTextRange == nil {
+            if uiView.isScrollEnabled { uiView.isScrollEnabled = false }
+            return CGSize(width: width, height: minimum)
+        }
         let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let minimum = ceil(uiView.font?.lineHeight ?? 24)
         let height = min(maximumHeight, max(minimum, ceil(measured)))
         let shouldScroll = measured > maximumHeight + 1
         if uiView.isScrollEnabled != shouldScroll { uiView.isScrollEnabled = shouldScroll }

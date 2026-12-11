@@ -71,6 +71,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private let chromeLayer = ChromeLayerView()
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
     private var bottomBarFrame: CGRect?
+    private var insetSyncTask: Task<Void, Never>?
+    private var lastSyncedInsets: BridgeInsets?
 
     // Persistent `UIBarButtonItem` instances so streaming `session_upsert` / `devices` updates
     // NEVER replace bar button instances and NEVER dismiss an open native context `UIMenu`.
@@ -593,7 +595,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 self.chromeLayer.regions = regions
                 if self.bottomBarFrame != barFrame {
                     self.bottomBarFrame = barFrame
-                    self.pushThemeAndInsets()
+                    self.scheduleInsetOnlySync()
                 }
             }
         )
@@ -1295,8 +1297,48 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         )
     }
 
+    /// Debounces bottom-bar inset updates into `WKWebView` during keyboard / Liquid Glass composer animations
+    /// so we never stall the 120Hz animation with per-frame `evaluateJavaScript` + React reflows.
+    private func scheduleInsetOnlySync() {
+        insetSyncTask?.cancel()
+        insetSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled, let self, self.isViewLoaded else { return }
+            let insets = self.currentInsets()
+            if let prev = self.lastSyncedInsets,
+               abs(prev.top - insets.top) < 1,
+               abs(prev.bottom - insets.bottom) < 1,
+               abs(prev.left - insets.left) < 1,
+               abs(prev.right - insets.right) < 1 {
+                return
+            }
+            self.lastSyncedInsets = insets
+            let scheme = self.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+            let fontMultiplier: Double = {
+                if case .conversation = self.currentDestination {
+                    return self.model.chatFontSize.scaleMultiplier
+                }
+                return 1.0
+            }()
+            let scale = NativeWebViewHost.bodyAnchoredWebFontScale(
+                for: self.traitCollection,
+                multiplier: fontMultiplier
+            )
+            self.webHost.send(.chromeTheme(BridgeTheme(
+                scheme: scheme,
+                insets: insets,
+                fontScale: scale,
+                reduceMotion: UIAccessibility.isReduceMotionEnabled,
+                highContrast: UIAccessibility.isDarkerSystemColorsEnabled
+            )))
+        }
+    }
+
     private func pushThemeAndInsets() {
         guard isViewLoaded else { return }
+        insetSyncTask?.cancel()
+        let insets = currentInsets()
+        lastSyncedInsets = insets
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
         let fontMultiplier: Double = {
             if case .conversation = currentDestination {
@@ -1310,7 +1352,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         )
         webHost.send(.chromeTheme(BridgeTheme(
             scheme: scheme,
-            insets: currentInsets(),
+            insets: insets,
             fontScale: scale,
             reduceMotion: UIAccessibility.isReduceMotionEnabled,
             highContrast: UIAccessibility.isDarkerSystemColorsEnabled

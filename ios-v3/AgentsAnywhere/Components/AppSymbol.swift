@@ -32,16 +32,26 @@ struct AppSymbol: View {
 }
 
 /// AppSymbol's bundled template images for UIKit `UINavigationBar` items and `UIAction` menus.
+/// Cached per `(name, pointSize)` so SwiftUI animations and `Menu` evaluations never re-rasterize bitmaps on the main thread.
+@MainActor
 enum AppSymbolImage {
+    private static var cache: [String: UIImage] = [:]
+
     static func named(_ name: String, pointSize: CGFloat = 20) -> UIImage? {
+        let key = "\(name)@\(Int((pointSize * 10).rounded()))"
+        if let cached = cache[key] {
+            return cached
+        }
         let asset = AppSymbolAssets.names[name] ?? "aa-CircleHelp"
         guard let image = UIImage(named: asset) else {
             return UIImage(systemName: name)
         }
         let size = CGSize(width: pointSize, height: pointSize)
-        return UIGraphicsImageRenderer(size: size)
+        let rendered = UIGraphicsImageRenderer(size: size)
             .image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
             .withRenderingMode(.alwaysTemplate)
+        cache[key] = rendered
+        return rendered
     }
 }
 
