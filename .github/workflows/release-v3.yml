@@ -1,7 +1,7 @@
 name: Release v3
 
 # End-to-end build and delivery workflow for Agents Anywhere v3:
-#   1. Desktop v3 installers (Windows x64, Linux x64 & arm64; macOS signed/notarized builds run locally)
+#   1. Desktop v3 installers (macOS arm64 & x64, Windows x64, Linux x64 & arm64)
 #      using desktop-v3/scripts/dist-desktop.mjs and the existing env-var signing scheme.
 #      When signing secrets are omitted, builds proceed unsigned cleanly without failing.
 #   2. Multi-arch Docker images (linux/amd64 + linux/arm64 built natively without QEMU)
@@ -159,18 +159,32 @@ jobs:
           }
           NODE
 
-  # ── 1. Desktop v3 installers (Windows x64, Linux x64 + arm64; macOS is built & notarized locally) ─────────────
+  # ── 1. Desktop v3 installers (macOS arm64 + x64, Windows x64, Linux x64 + arm64) ──────────────────────────────
 
   desktop:
     name: Desktop (${{ matrix.label }})
     needs: prepare
     if: needs.prepare.outputs.run_desktop == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Notarization queues at Apple can take a while.
+    timeout-minutes: ${{ matrix.platform == 'mac' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Both macOS packages build on an Apple Silicon runner; x64 is cross-built.
+          - label: macOS arm64
+            os: macos-latest
+            platform: mac
+            arch: arm64
+            arch_flag: --arm64
+            artifact: desktop-mac-arm64
+          - label: macOS x64
+            os: macos-latest
+            platform: mac
+            arch: x64
+            arch_flag: --x64
+            artifact: desktop-mac-x64
           - label: Windows x64
             os: windows-latest
             platform: win
@@ -218,6 +232,29 @@ jobs:
           project: desktop-v3
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Package macOS Desktop (Developer ID signed & notarized when secrets are configured)
+        if: matrix.platform == 'mac'
+        working-directory: desktop-v3
+        shell: bash
+        env:
+          # Existing macOS env-var signing scheme (desktop-v3/scripts/release-credentials.mjs).
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AA_DESKTOP_UPDATE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_FEED_URL }}
+          AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL: ${{ vars.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL }}
+        run: |
+          set -euo pipefail
+          node scripts/dist-desktop.mjs mac "${{ matrix.arch_flag }}"
+          # Both macOS jobs emit `<channel>-mac.yml`; tag each with its arch so the release job can merge them.
+          shopt -s nullglob
+          for feed in release/*-mac.yml; do
+            mv "$feed" "${feed%.yml}-${{ matrix.arch }}.yml"
+          done
+
       - name: Package Windows Desktop (Authenticode signed when secrets are configured)
         if: matrix.platform == 'win'
         working-directory: desktop-v3
@@ -246,6 +283,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
+            desktop-v3/release/*.dmg
+            desktop-v3/release/*.zip
             desktop-v3/release/*.exe
             desktop-v3/release/*.AppImage
             desktop-v3/release/*.deb
@@ -597,6 +636,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
+          if compgen -G "release-assets/*-mac-*.yml" >/dev/null 2>&1; then
+            node desktop-v3/scripts/merge-mac-update-feeds.mjs release-assets
+          fi
           if compgen -G "/tmp/npm-asset/*.tgz" >/dev/null 2>&1; then
             cp /tmp/npm-asset/*.tgz release-assets/
           fi
@@ -631,6 +673,7 @@ jobs:
             "",
             "### Desktop Installers",
             "Download the installer for your platform from the assets below (includes `latest*.yml` and `.blockmap` feeds for automatic updates, plus `SHA256SUMS.txt`).",
+            "On macOS, pick `mac-arm64.dmg` for Apple Silicon or `mac-x64.dmg` for Intel.",
             "",
             "### Connector & Orches CLI (`aa-connector` / `orches`)",
             "```bash",

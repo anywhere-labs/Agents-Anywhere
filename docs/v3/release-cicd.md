@@ -4,7 +4,7 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 
 | 产物 | 构建内容 | 交付目标 |
 | --- | --- | --- |
-| **Desktop v3（CI）** | Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`）；**macOS Universal 签名公证包改为本地编译上传** | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
+| **Desktop v3（CI）** | macOS arm64 & x64（`.dmg` + `.zip`，合并为一份 `latest-mac.yml`）、Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`） | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
 | **Connector & Orches CLI** | `@agents-anywhere/connector`（提供 `aa-connector` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
 
@@ -47,30 +47,23 @@ git push origin v3.0.0-beta.2
 
 **所有签名、公证与 npm Secrets 均为可选**：未配置时，Desktop 自动产出未签名安装包，Docker 直接使用内置 `GITHUB_TOKEN` 推送 GHCR，npm 在未配置凭据时给出提示并跳过，不会阻断其余产物的编译与 Release。
 
-### macOS 本地签名与公证编译（不在 CI 中运行）
+### macOS 签名与公证（CI）
 
-macOS Universal 安装包直接在本地 Mac 通过 `.env.release.local`（被 `.gitignore` 忽略）加载现有环境变量凭据并编译、签名、公证：
+macOS 在 Apple Silicon runner 上分两个任务构建 arm64 与 x64（x64 为交叉构建，打包后会校验内嵌二进制均为目标架构）。两个任务各自产出的 `<channel>-mac.yml` 由 Release 任务合并为一份，`electron-updater` 按本机芯片选择对应安装包。在仓库 Secrets 中配置以下凭据即可签名并公证；未配置时产出未签名包：
 
-| 类型 | 环境变量 | 说明 |
+| 类型 | Secret 名称 | 说明 |
 | --- | --- | --- |
-| 签名证书（推荐） | `MAC_CERT_P12_BASE64` + `MACOS_SIGN_IDENTITY` + `CSC_KEY_PASSWORD` | Developer ID Application `.p12` 的 Base64、完整签名身份名（`Developer ID Application: ...`）及证书密码 |
-| 签名证书（备选） | `CSC_LINK` + `CSC_KEY_PASSWORD`（可选 `CSC_NAME`） | `electron-builder` 原生凭据格式，或直接自动发现本机 Keychain 中的 `Developer ID Application` 证书 |
-| 公证（Apple ID） | `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID` | Apple ID + App 专用密码 + Team ID |
-| 公证（API Key） | `APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER` | `.p8` 文件路径 + Key ID + Issuer UUID |
+| 签名证书 | `MAC_CERT_P12_BASE64` + `MACOS_SIGN_IDENTITY` + `CSC_KEY_PASSWORD` | Developer ID Application `.p12` 的 Base64、完整签名身份名（`Developer ID Application: ...`）及证书密码 |
+| 公证 | `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID` | Apple ID + App 专用密码 + Team ID |
 
-本地构建并附加到对应 GitHub Release：
+本地仍可用同一组环境变量（例如写在被 `.gitignore` 忽略的 `.env.release.local` 中）构建，`dist:mac` 默认产出 Universal 包，`--arm64` / `--x64` 产出单架构包：
 
 ```bash
 set -a && source .env.release.local && set +a
-cd desktop-v3 && corepack yarn dist:mac
-
-# 发版时上传 macOS 产物到已创建的 GitHub Release
-gh release upload v3.0.0-beta.x \
-  release/AgentsAnywhere-*-mac-universal.dmg \
-  release/AgentsAnywhere-*-mac-universal.zip \
-  release/AgentsAnywhere-*-mac-universal.zip.blockmap \
-  release/*-mac.yml --clobber
+cd desktop-v3 && corepack yarn dist:mac --arm64
 ```
+
+本地还支持 `CSC_LINK`、Keychain 自动发现、App Store Connect API Key（`APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`）与 `APPLE_KEYCHAIN_PROFILE`，见 [desktop-v3/README.md](../../desktop-v3/README.md)。
 
 ### Windows Authenticode 签名
 

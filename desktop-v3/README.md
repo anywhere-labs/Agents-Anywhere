@@ -45,7 +45,7 @@ corepack yarn build:web
 corepack yarn dev
 
 # 签名 / 公证发布打包（支持 macOS Developer ID + notarytool、Windows Authenticode、Linux）
-corepack yarn dist:mac      # 生成 .dmg + .zip + latest-mac.yml（供无缝自动更新）
+corepack yarn dist:mac      # 生成 Universal .dmg + .zip + latest-mac.yml（--arm64 / --x64 生成单架构包，CI 发布用这两种）
 corepack yarn dist:win      # 生成 NSIS .exe + latest.yml
 corepack yarn dist:linux    # 生成 AppImage / deb + latest-linux.yml
 ```
