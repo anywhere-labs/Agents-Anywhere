@@ -15,6 +15,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 用很长的 prompt 新建会话时，不再因为标题超过长度上限而创建失败；输入校验失败时会直接给出失败提示，不再误报「创建结果未确认」。（[#1027](https://github.com/anywhere-labs/Agents-Anywhere/pull/1027)）
 - 修复本机 MCP、云端 MCP 与 `orches` CLI 将运行中会话（`turn_running`）误判为只读的问题：严格区分真正只读/外部写锁（如 `locked_by_other_writer`）与运行中可排队/可插话（`queue` / `steer`）状态，不再在 `orches sessions read` 输出误导性的只读禁止提示并给出对应的 `--delivery` 建议，同时修复 `wait_session` 对运行中的 Antigravity / ACP / Codex / Claude 会话提前误判为已结束（`settled`）的问题。
 - 桌面端与 Web 端现已完整支持实时通知与离线推送：在「设置 › 通知」中可统一控制通知总开关、等待审批 / 回复完成 / 运行出错三类提醒场景、提示音（支持现场试听）、「仅在后台或非当前对话时提醒」、一键发送测试通知，以及 Web / PWA 的 Service Worker 离线推送订阅；收到提醒时自动同步桌面端程序坞 / 任务栏角标、PWA 应用角标与浏览器标签页未读数，点击通知可直接聚焦窗口并跳转至对应对话。
 - 新增服务端 Web Push 推送通道（支持 VAPID 配置、浏览器订阅管理、短窗口去重与失效订阅自动清理）以及 Connector 实时事件推送触发：当设备上的会话进入等待审批、回复完成或运行出错时自动发送云端推送（加密设备继续严格剥离会话标识与正文内容，并忽略用户主动中断产生的状态切换）。

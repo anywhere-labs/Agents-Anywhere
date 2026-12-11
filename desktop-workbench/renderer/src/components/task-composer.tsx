@@ -913,7 +913,7 @@ export function TaskComposer() {
           selectedRuntime?.runtimeType ?? selectedAgent,
           selectedRuntime?.runtimeId ?? selectedAgent,
         ),
-        title: prompt.trim() || undefined,
+        title: sessionTitleFromPrompt(prompt) ?? undefined,
         cwd: project.workspacePath,
         ...(selectedRuntime?.runtimeType === "dsh" ? {
           runtimeOptions: {
