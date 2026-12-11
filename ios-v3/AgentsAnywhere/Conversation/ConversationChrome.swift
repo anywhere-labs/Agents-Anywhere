@@ -73,35 +73,14 @@ final class NavigationHeaderModel {
     var title: String = ""
     var subtitle: String?
     var status: ChatHeaderStatus?
-    /// Plan B quick-access model capsule in the top bar so users can view or switch models
-    /// even when the bottom split composer is collapsed to ~50pt.
-    var modelPillTitle: String?
-    @ObservationIgnored var onTapModelPill: (() -> Void)?
 }
 
 struct PageLeadingTitleView: View {
     let header: NavigationHeaderModel
     @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 17
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var showsModelPill: Bool {
-        guard let pill = header.modelPillTitle, !pill.isEmpty else { return false }
-        return header.onTapModelPill != nil
-    }
 
     private var compactSubtitle: String {
-        if showsModelPill {
-            // When the interactive model pill sits beside the agent subtitle, keep status text
-            // concise so the pill never gets pushed off screen on 375–393pt iPhones.
-            if let status = header.status, !status.isProgress {
-                return [header.subtitle, status.title]
-                    .compactMap { $0 }
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " · ")
-            }
-            return header.subtitle ?? ""
-        }
-        return [header.subtitle, header.status?.title]
+        [header.subtitle, header.status?.title]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -117,7 +96,7 @@ struct PageLeadingTitleView: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
 
-                if !compactSubtitle.isEmpty || header.status != nil || showsModelPill {
+                if !compactSubtitle.isEmpty || header.status != nil {
                     HStack(spacing: 5) {
                         if let status = header.status {
                             Group {
@@ -136,37 +115,6 @@ struct PageLeadingTitleView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                        }
-
-                        if showsModelPill, let pill = header.modelPillTitle, let action = header.onTapModelPill {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                action()
-                            } label: {
-                                HStack(spacing: 2.5) {
-                                    Text(pill)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .lineLimit(1)
-                                    AppSymbol("chevron.down", size: 9)
-                                        .opacity(0.75)
-                                }
-                                .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
-                                .padding(.horizontal, 7)
-                                .frame(height: 18)
-                                .background(
-                                    AppTheme.secondaryFill(colorScheme),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
-                                )
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .layoutPriority(1)
-                            .accessibilityLabel("切换模型：\(pill)")
-                            .accessibilityIdentifier("chat.header.modelPill")
                         }
                     }
                     .frame(height: subtitleHeight)

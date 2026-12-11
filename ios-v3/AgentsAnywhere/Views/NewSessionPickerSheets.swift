@@ -65,7 +65,6 @@ struct NewSessionDeviceSheet: View {
         let isPaired = appModel.isDevicePaired(device.id)
         let isDowngraded = appModel.isDeviceDowngraded(device)
         let isSelected = device.id == selectedDeviceID
-        let swatch = DevicePalette.resolve(deviceID: device.id, customColorID: device.color)
 
         return Button {
             guard isOnline else { return }
@@ -74,20 +73,12 @@ struct NewSessionDeviceSheet: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            isOnline && !isDowngraded
-                                ? swatch.color(for: colorScheme).opacity(colorScheme == .dark ? 0.16 : 0.12)
-                                : AppTheme.secondaryFill(colorScheme)
-                        )
-                    DeviceStatusIconView(
-                        device: device,
-                        isPaired: isPaired,
-                        isDowngradeProblem: isDowngraded
-                    )
-                }
-                .frame(width: 36, height: 36)
+                DeviceStatusIconView(
+                    device: device,
+                    isPaired: isPaired,
+                    isDowngradeProblem: isDowngraded
+                )
+                .frame(width: 22, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name)
@@ -184,17 +175,9 @@ struct NewSessionAgentSheet: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(AppTheme.secondaryFill(colorScheme))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(AppTheme.border(colorScheme).opacity(0.65), lineWidth: 0.5)
-                        )
-                    SessionAgentIcon(agent: agent.id, name: agent.title, size: 20)
-                        .foregroundStyle(AppTheme.primaryText(colorScheme))
-                }
-                .frame(width: 36, height: 36)
+                SessionAgentIcon(agent: agent.id, name: agent.title, size: 20)
+                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    .frame(width: 22, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label)
@@ -395,22 +378,20 @@ struct NewSessionDirectorySheet: View {
     }
 
     private func iconBadge(_ symbol: String) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(AppTheme.secondaryFill(colorScheme))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(AppTheme.border(colorScheme).opacity(0.65), lineWidth: 0.5)
-                )
-            AppSymbol(symbol, size: 17)
-                .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.85))
-        }
-        .frame(width: 36, height: 36)
+        AppSymbol(symbol, size: 18)
+            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+            .frame(width: 22, alignment: .center)
     }
 
     private func tildePath(_ path: String) -> String {
-        path.replacingOccurrences(
+        let posix = path.replacingOccurrences(
             of: #"^/(Users|home)/[^/]+"#,
+            with: "~",
+            options: .regularExpression
+        )
+        if posix != path { return posix }
+        return path.replacingOccurrences(
+            of: #"^[A-Za-z]:\\Users\\[^\\]+"#,
             with: "~",
             options: .regularExpression
         )

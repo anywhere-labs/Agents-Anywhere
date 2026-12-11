@@ -665,8 +665,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            headerModel.modelPillTitle = nil
-            headerModel.onTapModelPill = nil
             syncTitleView(nil, on: navigationItem)
             syncRightBarItems(nil, on: navigationItem)
             syncTitleView(floatingWordmarkTitleView, on: floatingNavItem)
@@ -687,16 +685,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let agentDisplay = agentID.isEmpty
                 ? nil
                 : SessionAgentIcon.displayName(for: agentID, fallback: conversationModel?.session?.agent.title)
-            let partition = ComposerSelectionPartition.partition(conversationModel?.session?.selections ?? [])
-            let navModelLabel = partition.navModelPillLabel
-
-            // Plan B top-bar quick model entry: keep subtitle concise when the interactive model pill sits beside it.
-            let nextSubtitle: String?
-            if navModelLabel != nil {
-                nextSubtitle = agentDisplay ?? device?.name
-            } else {
-                nextSubtitle = [agentDisplay, device?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            }
+            let nextSubtitle = [agentDisplay, device?.name]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
             if headerModel.subtitle != nextSubtitle { headerModel.subtitle = nextSubtitle }
 
             let deviceOnline = (device?.presence == "online")
@@ -714,23 +706,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if headerModel.status != nextStatus { headerModel.status = nextStatus }
 
-            if headerModel.modelPillTitle != navModelLabel {
-                headerModel.modelPillTitle = navModelLabel
-            }
-            headerModel.onTapModelPill = navModelLabel == nil ? nil : { [weak self] in
-                guard let self else { return }
-                self.editorController.finishEditing()
-                self.conversationPresentation.showsModelSheet = true
-            }
-
             syncRightBarItems([conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
 
         case .device(let deviceID):
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            headerModel.modelPillTitle = nil
-            headerModel.onTapModelPill = nil
             syncTitleView(nil, on: navigationItem)
             syncTitleView(nil, on: floatingNavItem)
 
@@ -745,8 +726,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            headerModel.modelPillTitle = nil
-            headerModel.onTapModelPill = nil
             syncTitleView(nil, on: navigationItem)
             syncTitleView(nil, on: floatingNavItem)
 
