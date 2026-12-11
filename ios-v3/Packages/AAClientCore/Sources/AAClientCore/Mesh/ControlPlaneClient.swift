@@ -13,10 +13,18 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     private var mesh: Mesh?
     private var activeToken: RouterTokenEntry?
     private var activeTokenExpiry: Date?
-    private var refreshedUnavailableTokens: Set<String> = []
 
     public init(auth: AuthSession) {
         self.auth = auth
+    }
+
+    private static func parseISO8601Date(_ raw: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: raw) { return d }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: raw)
     }
 
     private func isTokenFresh() -> Bool {
@@ -46,22 +54,18 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         let newMesh = try Mesh(router, options: MeshOptions(credentials: .bearer(first.token)))
         self.mesh = newMesh
         self.activeToken = first
-        self.activeTokenExpiry = ISO8601DateFormatter().date(from: first.expiresAt)
+        self.activeTokenExpiry = Self.parseISO8601Date(first.expiresAt)
         return ControlClient(newMesh)
     }
 
     private func shouldRefresh(on error: Error) -> Bool {
         guard let mc = error as? MeshCallError else { return false }
-        if mc.code == .unauthenticated { return true }
-        if mc.code == .unavailable {
-            if !isTokenFresh() { return true }
-            if let token = activeToken?.token, !refreshedUnavailableTokens.contains(token) {
-                if refreshedUnavailableTokens.count >= 32 { refreshedUnavailableTokens.removeAll() }
-                refreshedUnavailableTokens.insert(token)
-                return true
-            }
+        switch mc.code {
+        case .unauthenticated, .unavailable, .deadlineExceeded:
+            return true
+        default:
+            return false
         }
-        return false
     }
 
     private func withAutoRefresh<T: Sendable>(_ operation: (ControlClient) async throws -> T) async throws -> T {
@@ -156,8 +160,24 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
     @discardableResult
     public func checkConnection(timeout: Duration = .seconds(3)) async -> Bool {
-        guard let mesh else { return false }
-        return await mesh.checkConnection(timeout: timeout)
+        guard let current = mesh else { return false }
+        if !isTokenFresh() {
+            mesh = nil
+            activeToken = nil
+            activeTokenExpiry = nil
+            await current.close()
+            return false
+        }
+        let alive = await current.checkConnection(timeout: timeout)
+        if !alive {
+            if mesh === current {
+                mesh = nil
+                activeToken = nil
+                activeTokenExpiry = nil
+            }
+            await current.close()
+        }
+        return alive
     }
 
     public func close() async {

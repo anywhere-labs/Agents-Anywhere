@@ -387,6 +387,29 @@ struct ConversationChromeOverlay: View {
                 .padding(.top, 8)
                 .padding(.horizontal, 18)
                 .transition(.move(edge: .top).combined(with: .opacity))
+            } else if deviceOnline && conversation.isReconnecting {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("连接已断开，正在自动重连…")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("重试") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        conversation.reconnectIfNeeded(force: true)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
             } else if showsOfflineCachedNotice {
                 HStack(spacing: 8) {
                     AppSymbol("wifi.slash", size: 15)
@@ -406,6 +429,7 @@ struct ConversationChromeOverlay: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.isReconnecting)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
     }
 

@@ -1,6 +1,7 @@
 import AAClientCore
 import Foundation
 import MeshCall
+import Network
 import Observation
 import SwiftUI
 
@@ -169,8 +170,13 @@ final class AppModel {
     private var merger = SessionMerger()
     private var devicesWatchTask: Task<Void, Never>?
     private var sessionsTask: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
+    private var lastNetworkSignature: String?
+    private var reconnectDebounceTask: Task<Void, Never>?
 
     var isSignedIn = false
+    var connectivityEpoch: Int = 0
     var currentUser: UserView?
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
 
@@ -343,6 +349,29 @@ final class AppModel {
         self.tunnels = tunnels
         self.pairing = pairing
         self.push = push
+        startNetworkMonitor()
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
+            let signature = "\(path.status == .satisfied ? "up" : "down"):\(interfaces)"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.lastNetworkSignature
+                self.lastNetworkSignature = signature
+                guard self.isSignedIn, path.status == .satisfied, let previous, previous != signature else {
+                    return
+                }
+                self.reconnectDebounceTask?.cancel()
+                self.reconnectDebounceTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    await self.handleConnectivityRestored()
+                }
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
     }
 
     func bootstrap() async {
@@ -519,9 +548,28 @@ final class AppModel {
 
     func handleForegroundWake() async {
         guard isSignedIn else { return }
-        _ = await control.checkConnection()
-        await tunnels.checkAllConnections()
+        await recoverConnections()
         await syncPushRegistration()
+    }
+
+    private func handleConnectivityRestored() async {
+        guard isSignedIn else { return }
+        await recoverConnections()
+    }
+
+    private func recoverConnections() async {
+        async let controlAliveTask = control.checkConnection(timeout: .seconds(2))
+        async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(2))
+        let controlAlive = await controlAliveTask
+        let prunedDevices = await prunedDevicesTask
+
+        if !controlAlive || devicesWatchTask == nil || devicesError != nil {
+            startWatchingDevices()
+        }
+        if !controlAlive || !prunedDevices.isEmpty {
+            refreshSessionLists()
+        }
+        connectivityEpoch &+= 1
     }
 
     func handleAPNsDeviceToken(_ tokenData: Data) async {
@@ -912,16 +960,29 @@ final class AppModel {
     private func startWatchingDevices() {
         devicesWatchTask?.cancel()
         devicesWatchTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let stream = try await control.watchDevices()
-                for try await event in stream {
-                    await self.applyDeviceWatchEvent(event)
+            var backoffSeconds: Double = 1.0
+            while !Task.isCancelled {
+                guard let self, self.isSignedIn else { return }
+                do {
+                    let stream = try await self.control.watchDevices()
+                    for try await event in stream {
+                        if Task.isCancelled { return }
+                        backoffSeconds = 1.0
+                        await self.applyDeviceWatchEvent(event)
+                    }
+                    // Stream ended cleanly (e.g. server restart / proxy idle close): reconnect with backoff.
+                    if Task.isCancelled { return }
+                    await self.control.close()
+                } catch {
+                    if Task.isCancelled { return }
+                    if !self.devicesLoaded {
+                        self.devicesError = error.localizedDescription
+                    }
+                    await self.control.close()
                 }
-            } catch {
-                if !Task.isCancelled {
-                    self.devicesError = error.localizedDescription
-                }
+                let jitter = Double.random(in: 0...0.35)
+                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+                backoffSeconds = min(15.0, backoffSeconds * 2.0)
             }
         }
     }
@@ -939,9 +1000,11 @@ final class AppModel {
                 for device in list where isDeviceAccessible(device) {
                     Task { await self.refreshDeviceMetadata(deviceID: device.id) }
                 }
+                connectivityEpoch &+= 1
             }
         case "upsert":
             if let updated = event.device {
+                let wasOnline = devices.first(where: { $0.id == updated.id })?.presence == "online"
                 if let idx = devices.firstIndex(where: { $0.id == updated.id }) {
                     devices[idx] = updated
                 } else {
@@ -951,6 +1014,9 @@ final class AppModel {
                 await cache?.saveDevices(devices)
                 if isDeviceAccessible(updated) {
                     Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
+                }
+                if !wasOnline && updated.presence == "online" {
+                    connectivityEpoch &+= 1
                 }
             }
         case "remove":

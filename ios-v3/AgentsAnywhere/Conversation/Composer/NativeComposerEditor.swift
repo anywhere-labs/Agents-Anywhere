@@ -87,7 +87,16 @@ final class ComposerEditorController {
         guard let textView, let draft, draft.isValid else { return }
         if draft.text != textView.text { draft.text = textView.text ?? "" }
         draft.isComposing = textView.markedTextRange != nil
-        draft.isFocused = textView.isFirstResponder
+        let nextFocused = textView.isFirstResponder
+        if draft.isFocused != nextFocused {
+            if UIAccessibility.isReduceMotionEnabled {
+                draft.isFocused = nextFocused
+            } else {
+                withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.88)) {
+                    draft.isFocused = nextFocused
+                }
+            }
+        }
     }
 }
 

@@ -259,7 +259,7 @@ struct SidebarView: View {
         let hasPinned = !pinnedProjects.isEmpty || !pinnedSessions.isEmpty
 
         return ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
+            LazyVStack(alignment: .leading, spacing: 4) {
                 // 1. Top Primary Group (`+ 新对话` outlined capsule + `云盘`)
                 SidebarNewConversationCapsule(isSelected: isNewSessionSelected) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -361,7 +361,7 @@ struct SidebarView: View {
                     .padding(.top, 12)
 
                     if pinnedExpanded {
-                        VStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(pinnedProjects) { project in
                                 projectBlock(
                                     project: project,
@@ -404,7 +404,7 @@ struct SidebarView: View {
                 .padding(.top, 12)
 
                 if projectsExpanded {
-                    VStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         if regularProjects.isEmpty && recentUnassigned.isEmpty && !hasPinned {
                             if hasActiveFilter {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -461,7 +461,7 @@ struct SidebarView: View {
                     .padding(.top, 12)
 
                     if recentExpanded {
-                        VStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             recentDayBucketedList(recentUnassigned, showsDeviceDot: homeNonEncryptedDevices.count > 1)
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
@@ -502,7 +502,7 @@ struct SidebarView: View {
         let device = targetID.flatMap { id in model.devices.first(where: { $0.id == id }) }
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
+            LazyVStack(alignment: .leading, spacing: 4) {
                 SidebarCapsuleMenuRow(
                     title: "返回工作台",
                     symbol: "arrow.left",
@@ -629,7 +629,7 @@ struct SidebarView: View {
                             SidebarCollapsibleSectionHeader(title: "置顶", isExpanded: $pinnedExpanded, reduceMotion: reduceMotion) {}
                                 .padding(.top, 10)
                             if pinnedExpanded {
-                                VStack(alignment: .leading, spacing: 2) {
+                                LazyVStack(alignment: .leading, spacing: 2) {
                                     ForEach(devPinnedProjects) { proj in
                                         projectBlock(
                                             project: proj,
@@ -664,7 +664,7 @@ struct SidebarView: View {
                         .padding(.top, 10)
 
                         if projectsExpanded {
-                            VStack(alignment: .leading, spacing: 2) {
+                            LazyVStack(alignment: .leading, spacing: 2) {
                                 if devRegularProjects.isEmpty && devRecent.isEmpty && devPinnedSessions.isEmpty {
                                     Text(isOnline ? "这台设备上还没有项目或对话" : "设备离线，上线后将同步加密对话列表")
                                         .font(.footnote)
@@ -690,7 +690,7 @@ struct SidebarView: View {
                             SidebarCollapsibleSectionHeader(title: "最近", isExpanded: $recentExpanded, reduceMotion: reduceMotion) {}
                                 .padding(.top, 10)
                             if recentExpanded {
-                                VStack(alignment: .leading, spacing: 2) {
+                                LazyVStack(alignment: .leading, spacing: 2) {
                                     recentDayBucketedList(devRecent, showsDeviceDot: false)
                                 }
                                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -917,7 +917,7 @@ struct SidebarView: View {
             }
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(partitioned.visible, id: \.compositeKey) { session in
                         sessionRow(
                             session,

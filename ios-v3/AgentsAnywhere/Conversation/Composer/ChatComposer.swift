@@ -102,8 +102,39 @@ struct ChatComposer: View {
         return Double(used) / Double(limit)
     }
 
+    private var collapsedTrailingInset: CGFloat {
+        max(6, (controls.diameter - controls.actionCircleDiameter) / 2)
+    }
+
+    private var collapsedVerticalPad: CGFloat {
+        // Reserve exact vertical centering for single-line 22pt body text inside the 48pt capsule pill.
+        max(10, (controls.diameter - max(22, controls.diameter - 26)) / 2)
+    }
+
+    private var collapsedTrailingReserved: CGFloat {
+        var w = collapsedTrailingInset + controls.actionCircleDiameter + controls.collapsedTextTrailingGap
+        if showsDualStreamingActions {
+            w += controls.actionCircleDiameter + 6
+        }
+        if partition.mode != nil {
+            w += 30 + 6
+        }
+        if contextFraction != nil {
+            w += 30 + 2
+        }
+        return w
+    }
+
+    private var expandedTrailingReserved: CGFloat {
+        let clusterW = showsDualStreamingActions
+            ? (controls.actionCircleDiameter * 2 + 6)
+            : controls.actionCircleDiameter
+        return controls.expandedSideInset + clusterW + 6
+    }
+
     var body: some View {
-        VStack(spacing: 8) {
+        let expanded = draft.isExpanded
+        return VStack(spacing: 8) {
             if !activeSlashCommands.isEmpty {
                 SlashCommandPopover(commands: activeSlashCommands) { cmd in
                     handleSlashPick(cmd)
@@ -113,8 +144,8 @@ struct ChatComposer: View {
             }
 
             GlassEffectContainer(spacing: controls.splitGap) {
-                HStack(alignment: .bottom, spacing: draft.isExpanded ? 0 : controls.splitGap) {
-                    if !draft.isExpanded {
+                HStack(alignment: .bottom, spacing: expanded ? 0 : controls.splitGap) {
+                    if !expanded {
                         insertMenuButton(isStandalone: true)
                             .frame(width: controls.diameter, height: controls.diameter)
                             .glassEffect(.regular.interactive(), in: .circle)
@@ -122,62 +153,79 @@ struct ChatComposer: View {
                             .glassEffectTransition(.materialize)
                     }
 
-                    VStack(spacing: 0) {
-                        if draft.isExpanded && !draft.attachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if expanded && !draft.attachments.isEmpty {
                             attachmentTray
                         }
 
-                        ComposerLayout(
-                            expansion: draft.isExpanded ? 1 : 0,
-                            hasAttachments: !draft.attachments.isEmpty,
-                            maximumEditorHeight: maximumEditorHeight,
-                            controls: controls
-                        ) {
-                            // 0. Expanded bottom-left `+` menu button (kept mounted for 0-stall 120Hz focus morph).
-                            insertMenuButton(isStandalone: false)
-                                .opacity(draft.isExpanded ? 1 : 0)
-                                .allowsHitTesting(draft.isExpanded)
-                                .accessibilityHidden(!draft.isExpanded)
-
-                            // 1. Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
-                            ZStack(alignment: .topLeading) {
-                                if draft.text.isEmpty {
-                                    Text(placeholder)
-                                        .font(.body)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                                        .allowsHitTesting(false)
-                                }
-                                NativeComposerEditor(
-                                    draft: draft,
-                                    controller: editor,
-                                    maximumHeight: maximumEditorHeight,
-                                    onCommandSend: { onSend("auto") },
-                                    onTextChange: { newText, _ in
-                                        onDraftTextChanged?(newText)
-                                    }
-                                )
+                        // Row 1: Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
+                        // Pure standard SwiftUI padding + VStack layout ensures true 120Hz frame-by-frame
+                        // interpolation alongside the rising/falling iOS keyboard.
+                        ZStack(alignment: .topLeading) {
+                            if draft.text.isEmpty {
+                                Text(placeholder)
+                                    .font(.body)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                                    .allowsHitTesting(false)
                             }
+                            NativeComposerEditor(
+                                draft: draft,
+                                controller: editor,
+                                maximumHeight: maximumEditorHeight,
+                                onCommandSend: { onSend("auto") },
+                                onTextChange: { newText, _ in
+                                    onDraftTextChanged?(newText)
+                                }
+                            )
+                        }
+                        .padding(.leading, controls.textInset)
+                        .padding(.trailing, expanded ? controls.textInset : collapsedTrailingReserved)
+                        .padding(
+                            .top,
+                            expanded
+                                ? (draft.attachments.isEmpty ? controls.textTopInset : controls.textTopInsetWithAttachments)
+                                : collapsedVerticalPad
+                        )
+                        .padding(.bottom, expanded ? controls.textToActions : collapsedVerticalPad)
 
-                            // 2. Expanded bottom-row middle controls (kept mounted for 0-stall 120Hz focus morph).
+                        // Row 2: Expanded bottom toolbar (`+` + `[ (🛡️) Model ⌄ ]` + ContextRing).
+                        // Stays persistently mounted (zero Menu rebuild stall on keyboard open) and reveals
+                        // smoothly from height 0 → 44pt at 120Hz.
+                        HStack(spacing: 8) {
+                            insertMenuButton(isStandalone: false)
+                                .frame(width: controls.expandedPlusDiameter, height: controls.toolbarRowHeight)
+
                             expandedMiddleControls
+                                .frame(height: controls.toolbarRowHeight)
                                 .clipped()
-                                .opacity(draft.isExpanded ? 1 : 0)
-                                .allowsHitTesting(draft.isExpanded)
-                                .accessibilityHidden(!draft.isExpanded)
-
-                            // 3. Trailing Codex pure-circle action cluster.
-                            trailingActionCluster
                         }
+                        .padding(.leading, controls.expandedSideInset)
+                        .padding(.trailing, expandedTrailingReserved)
+                        .padding(.bottom, controls.expandedBottomInset)
+                        .frame(
+                            height: expanded ? (controls.toolbarRowHeight + controls.expandedBottomInset) : 0,
+                            alignment: .bottom
+                        )
+                        .opacity(expanded ? 1 : 0)
                         .clipped()
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            editor.focus()
-                        }
+                        .allowsHitTesting(expanded)
+                        .accessibilityHidden(!expanded)
+                    }
+                    .frame(minHeight: controls.diameter)
+                    .overlay(alignment: .bottomTrailing) {
+                        trailingActionCluster
+                            .frame(height: controls.actionCircleDiameter)
+                            .padding(.trailing, expanded ? controls.expandedSideInset : collapsedTrailingInset)
+                            .padding(.bottom, expanded ? controls.expandedBottomInset : collapsedTrailingInset)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        editor.focus()
                     }
                     .glassEffect(
-                        .regular.interactive(),
+                        .regular,
                         in: .rect(cornerRadius: controls.collapsedCornerRadius)
                     )
                     .glassEffectID("composer.card", in: glass)
@@ -185,12 +233,12 @@ struct ChatComposer: View {
             }
             .padding(
                 .horizontal,
-                draft.isExpanded ? expandedHorizontalInset : collapsedHorizontalInset
+                expanded ? expandedHorizontalInset : collapsedHorizontalInset
             )
         }
         .padding(.top, topPadding)
         .padding(.bottom, bottomPadding)
-        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.30, dampingFraction: 0.88), value: draft.isExpanded)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.30, dampingFraction: 0.88), value: expanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
         .onChange(of: draft.text) { _, _ in
@@ -276,10 +324,6 @@ struct ChatComposer: View {
                         .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
                         .frame(width: controls.expandedPlusDiameter, height: controls.expandedPlusDiameter)
                         .background(chipFill, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(chipStroke, lineWidth: 0.5)
-                        )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -364,14 +408,7 @@ struct ChatComposer: View {
                     .frame(height: 34)
                 }
                 .frame(height: 34)
-                .background {
-                    Capsule()
-                        .fill(chipFill)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(chipStroke, lineWidth: 0.5)
-                        )
-                }
+                .background(chipFill, in: Capsule())
                 .clipShape(Capsule())
                 .contentShape(Capsule())
             }
@@ -404,10 +441,6 @@ struct ChatComposer: View {
                 .padding(.trailing, 10)
                 .frame(height: 34)
                 .background(chipFill, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(chipStroke, lineWidth: 0.5)
-                )
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -431,9 +464,6 @@ struct ChatComposer: View {
                 ? Color.white.opacity(0.085)
                 : Color.white.opacity(0.88)
         }()
-        let circleStroke: Color = level.isElevatedWarning
-            ? Color.orange.opacity(colorScheme == .dark ? 0.42 : 0.34)
-            : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.11))
         let iconTint: Color = level.isElevatedWarning
             ? Color.orange
             : AppTheme.primaryText(colorScheme).opacity(0.82)
@@ -442,10 +472,6 @@ struct ChatComposer: View {
             .foregroundStyle(iconTint)
             .frame(width: 34, height: 34)
             .background(circleFill, in: Circle())
-            .overlay(
-                Circle()
-                    .strokeBorder(circleStroke, lineWidth: 0.5)
-            )
     }
 
     private func permissionStandaloneButton(_ mode: AAPSelection) -> some View {
@@ -464,13 +490,6 @@ struct ChatComposer: View {
                 .background(
                     level.isElevatedWarning ? Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11) : chipFill,
                     in: Circle()
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            level.isElevatedWarning ? Color.orange.opacity(colorScheme == .dark ? 0.42 : 0.34) : chipStroke,
-                            lineWidth: 0.5
-                        )
                 )
                 .contentShape(Circle())
         }

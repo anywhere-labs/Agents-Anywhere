@@ -639,6 +639,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func observeConversationChanges(_ conv: ConversationModel) {
+        let lastEpoch = model.connectivityEpoch
         withObservationTracking {
             _ = conv.session?.title
             _ = conv.session?.status
@@ -646,9 +647,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = conv.session?.selections
             _ = conv.interactions.count
             _ = conv.errorBanner
+            _ = model.connectivityEpoch
         } onChange: { [weak self, weak conv] in
             DispatchQueue.main.async {
                 guard let self, let conv, self.conversationModel === conv else { return }
+                if self.model.connectivityEpoch != lastEpoch {
+                    conv.reconnectIfNeeded()
+                }
                 self.updateNavigationBar()
                 self.observeConversationChanges(conv)
             }

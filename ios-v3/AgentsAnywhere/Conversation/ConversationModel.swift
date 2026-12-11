@@ -141,7 +141,9 @@ final class ConversationModel {
     var slots: [AAPSlotSummary] = []
 
     var isStaleOffline = false
+    var isReconnecting = false
     var isSending = false
+    private var isStreamLive = false
     var isUploadingAttachment = false
     var isReloading = false
     var isCompacting = false
@@ -257,8 +259,17 @@ final class ConversationModel {
 
     func start() {
         watchTask?.cancel()
+        isStreamLive = false
         watchTask = Task { [weak self] in
             await self?.runWatchLoop()
+        }
+    }
+
+    /// Immediately wakes and restarts the watch stream when connectivity recovers, app returns to foreground,
+    /// or the target device transitions back online.
+    func reconnectIfNeeded(force: Bool = false) {
+        if force || !isStreamLive {
+            start()
         }
     }
 
@@ -266,6 +277,8 @@ final class ConversationModel {
         flushDraftPersist()
         watchTask?.cancel()
         watchTask = nil
+        isStreamLive = false
+        isReconnecting = false
     }
 
     /// Re-sends the latest raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.
@@ -278,9 +291,34 @@ final class ConversationModel {
         }
     }
 
+    private func isRetryableTransportError(_ error: Error) -> Bool {
+        if let mc = error as? MeshCallError {
+            switch mc.code {
+            case .unauthenticated, .unavailable, .deadlineExceeded:
+                return true
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private func withFreshTunnelRetry<T>(_ operation: (AAPSessionsClient) async throws -> T) async throws -> T {
+        let first = try await appModel.tunnels.aapSessions(for: deviceID)
+        do {
+            return try await operation(first)
+        } catch {
+            guard isRetryableTransportError(error) else { throw error }
+            await appModel.tunnels.invalidate(deviceID: deviceID)
+            let fresh = try await appModel.tunnels.aapSessions(for: deviceID)
+            return try await operation(fresh)
+        }
+    }
+
     private func runWatchLoop() async {
         // 1. Immediately hydrate offline cache so returning to a conversation paints in <16ms.
-        if let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
+        if lastRawSnapshot == nil,
+           let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
             if let meta = cached.metadata {
                 applyMetadata(meta)
             }
@@ -290,46 +328,80 @@ final class ConversationModel {
             webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
         }
 
-        // 2. Open real AAP v0.1 watch stream over device tunnel (plain or Noise_IK).
-        do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let stream = try await sessions.watchRaw(sessionID: sessionID, maxTurns: 30, includeCommands: true)
-            errorBanner = nil
+        // 2. Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
+        var backoffSeconds: Double = 1.0
+        var consecutiveFailures = 0
 
-            for try await rawEvent in stream {
-                if Task.isCancelled { break }
-                isStaleOffline = false
-                let envelope = AAPRawWatchEnvelope(raw: rawEvent)
-                applyEnvelope(envelope)
+        while !Task.isCancelled {
+            do {
+                let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+                let stream = try await sessions.watchRaw(sessionID: sessionID, maxTurns: 30, includeCommands: true)
+                isStreamLive = true
+                isReconnecting = false
+                errorBanner = nil
 
-                if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
-                    lastRawSnapshot = snapshotJSON
-                    webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
-                    await appModel.saveCachedSnapshot(CachedAAPSnapshot(
-                        deviceID: deviceID,
-                        sessionID: sessionID,
-                        snapshot: snapshotJSON
-                    ))
-                } else {
-                    webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
-                }
-            }
-        } catch {
-            if !Task.isCancelled {
-                if lastRawSnapshot != nil {
-                    isStaleOffline = true
-                    errorBanner = nil
-                } else {
-                    errorBanner = error.localizedDescription
-                    if session == nil {
-                        loadState = AAPLoadState(
-                            state: "failed",
-                            error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
-                        )
+                for try await rawEvent in stream {
+                    if Task.isCancelled { break }
+                    backoffSeconds = 1.0
+                    consecutiveFailures = 0
+                    isStaleOffline = false
+                    isReconnecting = false
+                    let envelope = AAPRawWatchEnvelope(raw: rawEvent)
+                    applyEnvelope(envelope)
+
+                    if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
+                        lastRawSnapshot = snapshotJSON
+                        webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
+                        await appModel.saveCachedSnapshot(CachedAAPSnapshot(
+                            deviceID: deviceID,
+                            sessionID: sessionID,
+                            snapshot: snapshotJSON
+                        ))
+                    } else {
+                        webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
                     }
                 }
+                isStreamLive = false
+                if Task.isCancelled { break }
+                // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
+                isReconnecting = true
+                await appModel.tunnels.invalidate(deviceID: deviceID)
+            } catch {
+                isStreamLive = false
+                if Task.isCancelled { break }
+                consecutiveFailures += 1
+                if isRetryableTransportError(error) {
+                    await appModel.tunnels.invalidate(deviceID: deviceID)
+                }
+                let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                if lastRawSnapshot != nil {
+                    isStaleOffline = !deviceOnline
+                    isReconnecting = deviceOnline
+                    errorBanner = nil
+                } else {
+                    isReconnecting = deviceOnline
+                    if !deviceOnline || consecutiveFailures >= 2 {
+                        errorBanner = error.localizedDescription
+                        if session == nil {
+                            loadState = AAPLoadState(
+                                state: "failed",
+                                error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
+                            )
+                        }
+                    }
+                }
+                // Stop rapid spinning on non-retryable auth/pairing errors (e.g. E2EE not paired).
+                if error is PairingError {
+                    isReconnecting = false
+                    break
+                }
             }
+
+            let jitter = Double.random(in: 0...0.35)
+            try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+            backoffSeconds = min(15.0, backoffSeconds * 2.0)
         }
+        isStreamLive = false
     }
 
     private func applyMetadata(_ meta: AAPSnapshotMetadata) {
@@ -442,13 +514,14 @@ final class ConversationModel {
                 effectiveDelivery = delivery
             }
 
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            _ = try await sessions.send(
-                sessionID: sessionID,
-                parts: parts,
-                command: turnCommand,
-                delivery: effectiveDelivery
-            )
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.send(
+                    sessionID: sessionID,
+                    parts: parts,
+                    command: turnCommand,
+                    delivery: effectiveDelivery
+                )
+            }
             draft.clear()
             Self.draftStore.clear(for: draftKey)
             appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
@@ -464,8 +537,9 @@ final class ConversationModel {
         errorBanner = nil
         defer { isSending = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
+            let notice = try await withFreshTunnelRetry { sessions in
+                try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
+            }
             onNotice?(notice ?? "已执行 /\(command.name)", "success")
             return true
         } catch {
@@ -507,8 +581,9 @@ final class ConversationModel {
 
     func interrupt() async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            try await sessions.interrupt(sessionID: sessionID)
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.interrupt(sessionID: sessionID)
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -516,8 +591,9 @@ final class ConversationModel {
 
     func cancelQueued(queueID: String) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            try await sessions.cancelQueued(sessionID: sessionID, queueID: queueID)
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.cancelQueued(sessionID: sessionID, queueID: queueID)
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -525,8 +601,9 @@ final class ConversationModel {
 
     func promoteQueued(queueID: String, mode: String) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            _ = try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -534,13 +611,14 @@ final class ConversationModel {
 
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            _ = try await sessions.interact(
-                sessionID: sessionID,
-                interactionID: interactionID,
-                actionID: actionID,
-                input: input
-            )
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.interact(
+                    sessionID: sessionID,
+                    interactionID: interactionID,
+                    actionID: actionID,
+                    input: input
+                )
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -548,8 +626,9 @@ final class ConversationModel {
 
     func updateSelection(id: String, value: JSONValue) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let updated = try await sessions.setSelections(sessionID: sessionID, values: [id: value])
+            let updated = try await withFreshTunnelRetry { sessions in
+                try await sessions.setSelections(sessionID: sessionID, values: [id: value])
+            }
             if var s = session {
                 s.selections = updated
                 session = s
