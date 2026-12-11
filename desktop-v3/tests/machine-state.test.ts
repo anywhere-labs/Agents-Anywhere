@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   desktopInstallation,
+  desktopV3InstallPath,
   MachineStateStore,
   machineStatePath,
   resolveDesktopExecutablePath,
@@ -349,4 +350,96 @@ test("MachineStateStore serializes concurrent recordInstallation writes cleanly"
   assert.deepEqual(saved.connectorIds, ["conn_1"]);
   assert.equal(saved.desktop.executablePath, fs.realpathSync(process.execPath));
   assert.equal(saved.desktop.appPath, fs.realpathSync(home));
+});
+
+test("MachineStateStore writes v3 desktop-v3.json with silentLaunchArgs, is idempotent, and protects live packaged installs from dev overwrites", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "aa-v3-desktop-install-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const runtimeFile = machineStatePath(home);
+  const v3File = desktopV3InstallPath(home);
+  assert.equal(v3File, path.join(home, ".agents-anywhere", "desktop-v3.json"));
+
+  // Create a fake packaged executable (and .app bundle layout on macOS).
+  const packagedAppRoot =
+    process.platform === "darwin"
+      ? path.join(home, "Applications", "Agents Anywhere.app")
+      : path.join(home, "ProgramFiles", "Agents Anywhere");
+  const packagedExe =
+    process.platform === "darwin"
+      ? path.join(packagedAppRoot, "Contents", "MacOS", "Agents Anywhere")
+      : path.join(packagedAppRoot, process.platform === "win32" ? "Agents Anywhere.exe" : "agents-anywhere");
+  fs.mkdirSync(path.dirname(packagedExe), { recursive: true });
+  fs.writeFileSync(packagedExe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const dataDir = path.join(home, ".agents-anywhere", "connector-v3");
+  const store = new MachineStateStore(runtimeFile);
+
+  const packagedInstall = desktopInstallation({
+    executablePath: packagedExe,
+    appPath: "/ignored-for-packaged",
+    packaged: true,
+    platform: process.platform,
+    appId: "dev.agentsanywhere.desktop.v3",
+    scheme: "dev.agentsanywhere.desktop.v3",
+    version: "3.0.0-beta.3",
+    silentLaunchArgs: ["--hidden"],
+    dataDir,
+  });
+  await store.recordInstallation(packagedInstall);
+
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(v3File).mode & 0o777, 0o600);
+  }
+  const v3Record = JSON.parse(fs.readFileSync(v3File, "utf8")) as Record<string, unknown>;
+  assert.equal(v3Record.v, 1);
+  assert.equal(v3Record.appId, "dev.agentsanywhere.desktop.v3");
+  assert.equal(v3Record.scheme, "dev.agentsanywhere.desktop.v3");
+  assert.equal(v3Record.version, "3.0.0-beta.3");
+  assert.equal(v3Record.packaged, true);
+  assert.equal(v3Record.executablePath, fs.realpathSync(packagedExe));
+  assert.equal(v3Record.appPath, fs.realpathSync(packagedAppRoot));
+  assert.deepEqual(v3Record.launchArgs, []);
+  assert.deepEqual(v3Record.silentLaunchArgs, ["--hidden"]);
+  assert.equal(v3Record.dataDir, path.resolve(dataDir));
+  assert.equal(typeof v3Record.updatedAt, "string");
+
+  // Idempotent write must not touch desktop-v3.json mtime even though updatedAt would change.
+  const v3Mtime = fs.statSync(v3File).mtimeMs;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await store.recordInstallation(packagedInstall);
+  assert.equal(fs.statSync(v3File).mtimeMs, v3Mtime, "unchanged desktop-v3.json must not rewrite");
+
+  // Unpackaged dev run must NOT overwrite a live packaged installation in either file.
+  const devAppDir = path.join(home, "dev-desktop-v3");
+  fs.mkdirSync(devAppDir, { recursive: true });
+  const devInstall = desktopInstallation({
+    executablePath: process.execPath,
+    appPath: devAppDir,
+    packaged: false,
+    platform: process.platform,
+    appId: "dev.agentsanywhere.desktop.v3",
+    scheme: "dev.agentsanywhere.desktop.v3",
+    version: "3.0.0-beta.3",
+    silentLaunchArgs: ["--hidden"],
+    dataDir,
+  });
+  await store.recordInstallation(devInstall);
+
+  const v3AfterDev = JSON.parse(fs.readFileSync(v3File, "utf8")) as Record<string, unknown>;
+  assert.equal(v3AfterDev.packaged, true);
+  assert.equal(v3AfterDev.executablePath, fs.realpathSync(packagedExe));
+
+  const runtimeAfterDev = JSON.parse(fs.readFileSync(runtimeFile, "utf8")) as {
+    desktop: Record<string, unknown>;
+  };
+  assert.equal(runtimeAfterDev.desktop.packaged, true);
+  assert.equal(runtimeAfterDev.desktop.executablePath, fs.realpathSync(packagedExe));
+
+  // Once the packaged executable is uninstalled (removed from disk), dev run may replace the stale record.
+  fs.rmSync(packagedExe, { force: true });
+  await store.recordInstallation(devInstall);
+  const v3AfterUninstall = JSON.parse(fs.readFileSync(v3File, "utf8")) as Record<string, unknown>;
+  assert.equal(v3AfterUninstall.packaged, false);
+  assert.equal(v3AfterUninstall.executablePath, fs.realpathSync(process.execPath));
+  assert.deepEqual(v3AfterUninstall.launchArgs, [fs.realpathSync(devAppDir)]);
 });
