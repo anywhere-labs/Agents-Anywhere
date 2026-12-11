@@ -437,17 +437,25 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
 /// at full priority without visual-idle throttling) and reparents it instantaneously into pushed Level-1 pages
 /// with zero cold-start spinner and zero interference with iOS's interactive edge swipe-back gesture.
 @MainActor
+@Observable
 final class PrewarmedSettingsWebHost {
-    let model: AppModel
-    private let auxHost = NativeWebViewHost(opaqueBackground: true)
-    private var overlays: NativeOverlayCoordinator?
-    private weak var presenterVC: UIViewController?
-    private weak var parkingContainer: UIView?
-    private var activeStreams: [String: Task<Void, Never>] = [:]
-    private var lastRoute: BridgeRoute?
-    private var onDismissSheet: (() -> Void)?
-    private(set) var isMounted = false
-    private var onMountCallbacks: [() -> Void] = []
+    @ObservationIgnored let model: AppModel
+    @ObservationIgnored private let auxHost = NativeWebViewHost(opaqueBackground: true)
+    @ObservationIgnored private var overlays: NativeOverlayCoordinator?
+    @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
+    @ObservationIgnored private weak var parkingContainer: UIView?
+    @ObservationIgnored private var activeStreams: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastRoute: BridgeRoute?
+    @ObservationIgnored private var onDismissSheet: (() -> Void)?
+    @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?
+    @ObservationIgnored private(set) var isMounted = false
+    @ObservationIgnored private var onMountCallbacks: [() -> Void] = []
+
+    /// Published native bar state pushed by the active Web settings route via `chrome.actions`.
+    private(set) var activeRoute: BridgeRoute?
+    private(set) var chromeTitle: String?
+    private(set) var chromeSubtitle: String?
+    private(set) var chromeActions: [NativeBarAction] = []
 
     static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
 
@@ -458,8 +466,20 @@ final class PrewarmedSettingsWebHost {
 
     var webView: WKWebView? { auxHost.webView }
 
+    func isOwned(by vc: PrewarmedSettingsSectionViewController) -> Bool {
+        presenterVC === vc
+    }
+
     func configureDismiss(_ action: @escaping () -> Void) {
         onDismissSheet = action
+    }
+
+    func configureNavigation(_ action: @escaping (_ tab: String, _ path: String?, _ slotID: String?) -> Void) {
+        onNavigateTab = action
+    }
+
+    func triggerAction(_ actionID: String) {
+        auxHost.send(.chromeActionTrigger(actionID: actionID))
     }
 
     func notifyWhenMounted(_ callback: @escaping () -> Void) {
@@ -484,37 +504,68 @@ final class PrewarmedSettingsWebHost {
         pushRoute(initialRoute)
     }
 
-    /// Reparents the already-hot `WKWebView` into a pushed Level-1 ViewController and flips its active section immediately.
+    /// Reparents the already-hot `WKWebView` into a pushed Level-1 / Level-2 ViewController and flips its active section.
+    /// Captures a crisp snapshot on the outgoing VC before detaching so multi-level `NavigationStack` push/pop
+    /// animations and interactive edge swipe-back never expose a blank frame.
     func attach(
-        to vc: UIViewController,
+        to vc: PrewarmedSettingsSectionViewController,
         below overlayView: UIView,
         route: BridgeRoute
     ) {
-        presenterVC = vc
-        overlays = NativeOverlayCoordinator(presenter: vc, model: model)
-        lastRoute = route
+        let previous = presenterVC
         let wv = ensureConfiguredWebView(
             traitCollection: vc.traitCollection,
             bottomInset: Double(vc.view.safeAreaInsets.bottom)
         )
+        if let previous, previous !== vc, wv.superview === previous.view {
+            previous.captureSnapshot(of: wv)
+        }
+
+        let routeChanged = (lastRoute != route)
+        presenterVC = vc
+        overlays = NativeOverlayCoordinator(presenter: vc, model: model)
+        lastRoute = route
+
         if wv.superview !== vc.view {
             wv.removeFromSuperview()
             wv.frame = vc.view.bounds
             wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            vc.view.insertSubview(wv, belowSubview: overlayView)
+            let insertionAnchor = vc.snapshotOverlay ?? overlayView
+            vc.view.insertSubview(wv, belowSubview: insertionAnchor)
         }
-        wv.scrollView.setContentOffset(.zero, animated: false)
+        let targetY = vc.restoredScrollOffsetY ?? -wv.scrollView.adjustedContentInset.top
+        wv.scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
         vc.setContentScrollView(wv.scrollView, for: .top)
         pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
         pushRoute(route)
+        if vc.snapshotOverlay != nil {
+            vc.scheduleSnapshotClear(after: 0.09)
+        }
+        // Defer `@Observable` toolbar-state mutations out of UIKit's `viewWillAppear` layout pass
+        // to avoid synchronous re-entrant SwiftUI body invalidation.
+        Task { @MainActor [weak self] in
+            guard let self, self.presenterVC === vc else { return }
+            if self.activeRoute != route {
+                self.activeRoute = route
+            }
+            if routeChanged {
+                if self.chromeTitle != nil { self.chromeTitle = nil }
+                if self.chromeSubtitle != nil { self.chromeSubtitle = nil }
+                if !self.chromeActions.isEmpty { self.chromeActions = [] }
+            }
+        }
     }
 
     /// Moves the hot `WKWebView` back into the root parking container after a Level-1 page finishes popping,
     /// keeping the WebContent process & React data cache warm for instant subsequent section taps.
-    func parkIfOwned(by vc: UIViewController) {
+    func parkIfOwned(by vc: PrewarmedSettingsSectionViewController) {
         guard presenterVC === vc else { return }
         presenterVC = nil
         overlays = nil
+        activeRoute = nil
+        chromeTitle = nil
+        chromeSubtitle = nil
+        chromeActions = []
         guard let wv = auxHost.webView else { return }
         if let parking = parkingContainer, wv.superview === vc.view {
             wv.removeFromSuperview()
@@ -534,7 +585,15 @@ final class PrewarmedSettingsWebHost {
     }
 
     func syncRoute(_ route: BridgeRoute) {
+        guard lastRoute != route else { return }
         lastRoute = route
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.activeRoute != route { self.activeRoute = route }
+            if self.chromeTitle != nil { self.chromeTitle = nil }
+            if self.chromeSubtitle != nil { self.chromeSubtitle = nil }
+            if !self.chromeActions.isEmpty { self.chromeActions = [] }
+        }
         guard auxHost.isReady else { return }
         pushRoute(route)
     }
@@ -546,6 +605,11 @@ final class PrewarmedSettingsWebHost {
         presenterVC = nil
         overlays = nil
         parkingContainer = nil
+        onNavigateTab = nil
+        activeRoute = nil
+        chromeTitle = nil
+        chromeSubtitle = nil
+        chromeActions = []
         auxHost.onMessage = nil
         auxHost.onReady = nil
         auxHost.teardownAuxiliaryWebView()
@@ -619,8 +683,16 @@ final class PrewarmedSettingsWebHost {
         auxHost.onMessage = { [weak self] msg in
             guard let self else { return }
             switch msg {
-            case .chromeActions:
+            case .chromeActions(let title, let subtitle, let actions):
                 self.markMounted()
+                if self.chromeTitle != title { self.chromeTitle = title }
+                if self.chromeSubtitle != subtitle { self.chromeSubtitle = subtitle }
+                if self.chromeActions != actions { self.chromeActions = actions }
+                if let vc = self.presenterVC, vc.snapshotOverlay != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak vc] in
+                        vc?.clearSnapshotImmediately()
+                    }
+                }
 
             case .haptic(let kind):
                 self.overlays?.triggerHaptic(kind)
@@ -629,9 +701,11 @@ final class PrewarmedSettingsWebHost {
                 UIPasteboard.general.string = text
                 self.overlays?.triggerHaptic("success")
 
-            case .navOpenPanel(let tab, _, _, _):
+            case .navOpenPanel(let tab, let path, let slotID, _):
                 if tab == "close" {
                     self.onDismissSheet?()
+                } else {
+                    self.onNavigateTab?(tab, path, slotID)
                 }
 
             case .navOpenLink(let url), .navOpenPreview(let url):
@@ -818,6 +892,9 @@ final class PrewarmedSettingsSectionViewController: UIViewController {
     private let host: PrewarmedSettingsWebHost
     private var route: BridgeRoute
     private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+    private(set) var snapshotOverlay: UIView?
+    private(set) var restoredScrollOffsetY: CGFloat?
+    private var pendingSnapshotClearWorkItem: DispatchWorkItem?
 
     init(host: PrewarmedSettingsWebHost, route: BridgeRoute) {
         self.host = host
@@ -849,32 +926,86 @@ final class PrewarmedSettingsSectionViewController: UIViewController {
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.view.backgroundColor = PrewarmedSettingsWebHost.webCanvasBackgroundColor
-            self.host.updateTheme(traitCollection: self.traitCollection, bottomInset: Double(self.view.safeAreaInsets.bottom))
+            if self.host.isOwned(by: self) {
+                self.host.updateTheme(traitCollection: self.traitCollection, bottomInset: Double(self.view.safeAreaInsets.bottom))
+            }
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        host.attach(to: self, below: loadingSpinner, route: route)
-        if host.isMounted {
-            loadingSpinner.stopAnimating()
+        if let tc = transitionCoordinator, tc.isInteractive {
+            // Keep our crisp snapshot visible during interactive edge swipe-back so the top VC keeps
+            // the live WKWebView undisturbed while dragging — only claim it once the pop commits.
+            tc.animate(alongsideTransition: nil) { [weak self] context in
+                guard let self, !context.isCancelled else { return }
+                self.attachLiveWebView()
+            }
+            return
+        }
+        attachLiveWebView()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !host.isOwned(by: self) {
+            attachLiveWebView()
         }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        host.updateTheme(traitCollection: traitCollection, bottomInset: Double(view.safeAreaInsets.bottom))
+        if host.isOwned(by: self) {
+            host.updateTheme(traitCollection: traitCollection, bottomInset: Double(view.safeAreaInsets.bottom))
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isMovingFromParent {
+            clearSnapshotImmediately()
             host.parkIfOwned(by: self)
         }
     }
 
     func updateRoute(_ next: BridgeRoute) {
         route = next
-        host.syncRoute(next)
+        if host.isOwned(by: self) {
+            host.syncRoute(next)
+        }
+    }
+
+    func captureSnapshot(of webView: WKWebView) {
+        restoredScrollOffsetY = webView.scrollView.contentOffset.y
+        clearSnapshotImmediately()
+        guard let snap = webView.snapshotView(afterScreenUpdates: false) else { return }
+        snap.frame = view.bounds
+        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        snap.isUserInteractionEnabled = false
+        view.insertSubview(snap, belowSubview: loadingSpinner)
+        snapshotOverlay = snap
+    }
+
+    func scheduleSnapshotClear(after delay: TimeInterval) {
+        pendingSnapshotClearWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.clearSnapshotImmediately()
+        }
+        pendingSnapshotClearWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func clearSnapshotImmediately() {
+        pendingSnapshotClearWorkItem?.cancel()
+        pendingSnapshotClearWorkItem = nil
+        snapshotOverlay?.removeFromSuperview()
+        snapshotOverlay = nil
+    }
+
+    private func attachLiveWebView() {
+        host.attach(to: self, below: loadingSpinner, route: route)
+        if host.isMounted {
+            loadingSpinner.stopAnimating()
+        }
     }
 }

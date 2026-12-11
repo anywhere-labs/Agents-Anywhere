@@ -84,9 +84,11 @@ struct SettingsRow: View {
 
 // MARK: - Root Settings Sheet
 
-private enum SettingsSubpageRoute: String, Hashable {
+private enum SettingsSubpageRoute: Hashable {
     case account
     case providers
+    case providerNewCustom
+    case providerEdit(profileID: String, title: String)
     case drive
     case apps
     case syncPin
@@ -101,6 +103,29 @@ private enum SettingsSubpageRoute: String, Hashable {
     case encryption
     case privacy
     case about
+
+    init?(debugName: String) {
+        switch debugName {
+        case "account": self = .account
+        case "providers": self = .providers
+        case "providerNewCustom": self = .providerNewCustom
+        case "drive": self = .drive
+        case "apps": self = .apps
+        case "syncPin": self = .syncPin
+        case "general": self = .general
+        case "appearance": self = .appearance
+        case "chatFontSize": self = .chatFontSize
+        case "language": self = .language
+        case "chatDetail": self = .chatDetail
+        case "sendWhileRunning": self = .sendWhileRunning
+        case "newSessionComposer": self = .newSessionComposer
+        case "notifications": self = .notifications
+        case "encryption": self = .encryption
+        case "privacy": self = .privacy
+        case "about": self = .about
+        default: return nil
+        }
+    }
 }
 
 struct AccountSettingsSheet: View {
@@ -121,7 +146,7 @@ struct AccountSettingsSheet: View {
         _webHost = State(initialValue: PrewarmedSettingsWebHost(model: model))
     }
 
-    private func providersRoute(tab: String) -> BridgeRoute {
+    private func providersRoute(tab: String, path: String? = nil) -> BridgeRoute {
         let encodedDevices: JSONValue? = {
             guard let data = try? JSONEncoder().encode(model.devices),
                   let val = try? JSONDecoder().decode(JSONValue.self, from: data)
@@ -131,6 +156,7 @@ struct AccountSettingsSheet: View {
         return BridgeRoute(
             kind: "providers",
             tab: tab,
+            path: path,
             userID: model.currentUser?.id,
             devices: encodedDevices
         )
@@ -237,7 +263,7 @@ struct AccountSettingsSheet: View {
                 }
             }
             .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     SheetCloseButton { dismiss() }
@@ -251,7 +277,19 @@ struct AccountSettingsSheet: View {
                     EmbeddedProvidersSettingsPage(
                         host: webHost,
                         route: providersRoute(tab: "providers"),
-                        title: "模型凭据"
+                        fallbackTitle: "模型凭据"
+                    )
+                case .providerNewCustom:
+                    EmbeddedProvidersSettingsPage(
+                        host: webHost,
+                        route: providersRoute(tab: "new-custom"),
+                        fallbackTitle: "新建自定义配置"
+                    )
+                case .providerEdit(let profileID, let title):
+                    EmbeddedProvidersSettingsPage(
+                        host: webHost,
+                        route: providersRoute(tab: "edit", path: profileID),
+                        fallbackTitle: title
                     )
                 case .drive:
                     DriveStorageSettingsPage(model: model, onOpenDrive: {
@@ -264,7 +302,7 @@ struct AccountSettingsSheet: View {
                     EmbeddedProvidersSettingsPage(
                         host: webHost,
                         route: providersRoute(tab: "syncPin"),
-                        title: "同步加密（PIN）"
+                        fallbackTitle: "同步加密（PIN）"
                     )
                 case .general:
                     GeneralSettingsPage(model: model)
@@ -302,14 +340,56 @@ struct AccountSettingsSheet: View {
             }
             .task {
                 webHost.configureDismiss { dismiss() }
+                webHost.configureNavigation { tab, routePath, slotID in
+                    switch tab {
+                    case "syncPin":
+                        if path.last != .syncPin {
+                            path.append(.syncPin)
+                        }
+                    case "new-custom":
+                        if path.last != .providerNewCustom {
+                            path.append(.providerNewCustom)
+                        }
+                    case "edit":
+                        if let profileID = routePath, !profileID.isEmpty {
+                            let target = SettingsSubpageRoute.providerEdit(
+                                profileID: profileID,
+                                title: (slotID?.isEmpty == false ? slotID! : "编辑配置")
+                            )
+                            if path.last != target {
+                                path.append(target)
+                            }
+                        }
+                    case "replace_edit":
+                        if let profileID = routePath, !profileID.isEmpty {
+                            let target = SettingsSubpageRoute.providerEdit(
+                                profileID: profileID,
+                                title: (slotID?.isEmpty == false ? slotID! : "编辑配置")
+                            )
+                            if path.last == .providerNewCustom {
+                                path[path.count - 1] = target
+                            } else if path.last != target {
+                                path.append(target)
+                            }
+                        }
+                    case "pop":
+                        if !path.isEmpty {
+                            path.removeLast()
+                        }
+                    default:
+                        break
+                    }
+                }
                 #if DEBUG
                 if !didApplyDebugSubpage,
                    let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SETTINGS_SUBPAGE"],
-                   let target = SettingsSubpageRoute(rawValue: raw)
+                   let target = SettingsSubpageRoute(debugName: raw)
                 {
                     didApplyDebugSubpage = true
                     if [.appearance, .chatFontSize, .language, .chatDetail, .sendWhileRunning, .newSessionComposer].contains(target) {
                         path = [.general, target]
+                    } else if target == .providerNewCustom {
+                        path = [.providers, .providerNewCustom]
                     } else {
                         path = [target]
                     }
@@ -422,17 +502,17 @@ private struct GeneralSettingsPage: View {
                 )) {
                     SettingsRow(title: "项目分组侧边栏", symbol: "folder")
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
 
                 Toggle(isOn: $model.autoReorderSessionOnSend) {
                     SettingsRow(title: "发送后自动前移对话", symbol: "arrow.up")
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
 
                 Toggle(isOn: $model.autoReorderProjectOnSend) {
                     SettingsRow(title: "发送后自动前移项目", symbol: "pin")
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
             }
         }
         .settingsPage("通用")
@@ -507,7 +587,7 @@ private struct AppearanceSettingsPage: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
             } header: {
                 Text("外观")
             } footer: {
@@ -1120,7 +1200,7 @@ private struct NotificationsSettingsPage: View {
                     Label("启用通知", appSymbol: "bell")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
 
                 LabeledContent("系统通知权限", value: systemPermissionText)
 
@@ -1144,14 +1224,14 @@ private struct NotificationsSettingsPage: View {
                     Label("仅在后台时横幅提醒", appSymbol: "moon")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifySound) {
                     Label("提示音", appSymbol: "sparkles")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 LabeledContent("推送通道", value: pushChannelDescription)
@@ -1166,21 +1246,21 @@ private struct NotificationsSettingsPage: View {
                     Label("等待审批时", appSymbol: "hand.raised")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnComplete) {
                     Label("任务完成时", appSymbol: "checkmark.circle")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
                 Toggle(isOn: $model.notifyOnError) {
                     Label("执行出错时", appSymbol: "exclamationmark.circle")
                         .labelStyle(.titleAndIcon)
                 }
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
             }
 
@@ -1237,29 +1317,60 @@ private struct NotificationsSettingsPage: View {
 private struct EmbeddedProvidersSettingsPage: View {
     let host: PrewarmedSettingsWebHost
     let route: BridgeRoute
-    let title: String
+    let fallbackTitle: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.closeSettings) private var close
+
+    private var isActiveRoute: Bool {
+        guard let active = host.activeRoute else { return false }
+        return active.kind == route.kind && active.tab == route.tab && active.path == route.path
+    }
+
+    private var resolvedTitle: String {
+        if isActiveRoute, let live = host.chromeTitle, !live.isEmpty {
+            return live
+        }
+        return fallbackTitle
+    }
+
+    private var liveActions: [NativeBarAction] {
+        isActiveRoute ? host.chromeActions : []
+    }
 
     var body: some View {
         PrewarmedSettingsSectionWebContainer(host: host, route: route)
             .ignoresSafeArea(edges: [.top, .bottom])
             .background(AppTheme.appBackground(colorScheme))
-            .navigationTitle(title)
+            .navigationTitle(resolvedTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                EmbeddedProvidersCloseToolbar()
+                if liveActions.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        SheetCloseButton(action: close)
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        ForEach(liveActions, id: \.id) { action in
+                            if action.id == "profile.save" {
+                                Button(action.label) {
+                                    host.triggerAction(action.id)
+                                }
+                                .fontWeight(.semibold)
+                                .disabled(action.disabled == true)
+                            } else {
+                                Button {
+                                    host.triggerAction(action.id)
+                                } label: {
+                                    AppSymbol(action.symbol, size: 17)
+                                }
+                                .accessibilityLabel(action.label)
+                                .disabled(action.disabled == true)
+                            }
+                        }
+                    }
+                }
             }
-    }
-}
-
-private struct EmbeddedProvidersCloseToolbar: ToolbarContent {
-    @Environment(\.closeSettings) private var close
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            SheetCloseButton(action: close)
-        }
     }
 }
 

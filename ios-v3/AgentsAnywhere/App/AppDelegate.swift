@@ -10,6 +10,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // Align native iOS 26 Liquid Glass UISwitch track & thumb with Web v3's monochrome palette
+        // without wrapping or intercepting SwiftUI Toggle hit-testing.
+        UISwitch.appearance().onTintColor = UIColor { $0.userInterfaceStyle == .dark ? .white : .black }
+        UISwitch.appearance().thumbTintColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
         UNUserNotificationCenter.current().delegate = self
         JPushAdapter.shared.onRegistrationID = { [weak self] registrationID in
             Task { @MainActor in

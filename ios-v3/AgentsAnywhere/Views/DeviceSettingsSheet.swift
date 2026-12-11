@@ -115,12 +115,13 @@ struct DeviceSettingsSheet: View {
                         }
                     }
                 } header: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 8) {
                         if let device {
                             DeviceStatusIconView(
                                 device: device,
                                 isPaired: model.isDevicePaired(device.id),
-                                isDowngradeProblem: model.isDeviceDowngraded(device)
+                                isDowngradeProblem: model.isDeviceDowngraded(device),
+                                compactLeading: true
                             )
                         }
                         Text(deviceName)
@@ -129,9 +130,10 @@ struct DeviceSettingsSheet: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 10, trailing: 0))
                 }
             }
-            .contentMargins(.top, 8, for: .scrollContent)
+            .contentMargins(.top, 4, for: .scrollContent)
             .background {
                 // Pre-warm WebView + `useDevice(deviceId)` immediately on sheet open behind the opaque list.
                 SettingsWebPrewarmAnchor(
@@ -142,7 +144,7 @@ struct DeviceSettingsSheet: View {
                 .accessibilityHidden(true)
             }
             .navigationTitle("设备设置")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     SheetCloseButton { dismiss() }

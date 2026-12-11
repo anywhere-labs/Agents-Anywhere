@@ -105,7 +105,7 @@ struct AddDeviceGuideSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .navigationTitle("配对设备")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 SheetCloseToolbar { dismiss() }
             }

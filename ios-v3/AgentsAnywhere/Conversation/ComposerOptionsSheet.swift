@@ -117,7 +117,7 @@ struct ComposerOptionsSheet: View {
                     set: { onSelectOption(sel.id, .bool($0)) }
                 ))
                 .labelsHidden()
-                .toggleStyle(AppMonochromeToggleStyle())
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(sel.disabled == true)
             }
             .padding(16)

@@ -91,11 +91,18 @@ struct DeviceStatusIconView: View {
     let device: ListDevicesResponseDeviceRecord
     let isPaired: Bool
     let isDowngradeProblem: Bool
+    /// When `true`, collapses the fixed 16pt alignment box around simple 8pt dots so a leading dot
+    /// aligns flush with a navigation large title above it (e.g. `DeviceSettingsSheet` header).
+    var compactLeading: Bool = false
 
     private var isOnline: Bool { device.presence == "online" }
     private var isEncrypted: Bool { device.modeHint == "encrypted" }
     private var swatchColor: Color {
         DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme)
+    }
+
+    private var isDotVariant: Bool {
+        !isOnline || isDowngradeProblem || !isEncrypted
     }
 
     var body: some View {
@@ -129,7 +136,7 @@ struct DeviceStatusIconView: View {
                     .frame(width: 8, height: 8)
             }
         }
-        .frame(width: 16, height: 16)
+        .frame(width: (compactLeading && isDotVariant) ? 8 : 16, height: 16)
         .accessibilityHidden(true)
     }
 }

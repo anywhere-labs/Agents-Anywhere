@@ -44,6 +44,10 @@ struct SidebarView: View {
 
     @State private var drillDeviceID: String?
     @State private var retainedDrillDeviceID: String?
+    @State private var paneWidth: CGFloat = 0
+    #if DEBUG
+    @State private var debugScrollPosition = ScrollPosition(edge: .top)
+    #endif
 
     @State private var collapsedProjects: Set<String> = []
     @State private var expandedSessionProjects: Set<String> = []
@@ -108,23 +112,27 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let paneWidth = max(geo.size.width, 1)
-            let isDrilled = (drillDeviceID != nil)
+        let isDrilled = (drillDeviceID != nil)
 
-            HStack(spacing: 0) {
-                homePane
-                    .frame(width: paneWidth)
-                    .accessibilityHidden(isDrilled)
+        ZStack {
+            homePane
+                .opacity(isDrilled ? 0 : 1)
+                .allowsHitTesting(!isDrilled)
+                .accessibilityHidden(isDrilled)
+                .offset(x: isDrilled ? -max(paneWidth, 320) : 0)
 
+            if isDrilled || retainedDrillDeviceID != nil {
                 encryptedDevicePane
-                    .frame(width: paneWidth)
+                    .opacity(isDrilled ? 1 : 0)
+                    .allowsHitTesting(isDrilled)
                     .accessibilityHidden(!isDrilled)
+                    .offset(x: isDrilled ? 0 : max(paneWidth, 320))
             }
-            .offset(x: isDrilled ? -paneWidth : 0)
-            .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0), value: isDrilled)
         }
-        .clipped()
+        .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0), value: isDrilled)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0 { paneWidth = newWidth }
+        }
         .overlay(alignment: .bottom) {
             bottomFloatingBar
         }
@@ -466,7 +474,18 @@ struct SidebarView: View {
             .padding(.bottom, safeAreaInsets.bottom + 88)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        #if DEBUG
+        .scrollPosition($debugScrollPosition)
+        .task(id: model.mergedSessions.count) {
+            if model.mergedSessions.count > 0,
+               let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_SCROLL_Y"],
+               let y = Double(raw), y > 0 {
+                try? await Task.sleep(for: .milliseconds(350))
+                debugScrollPosition.scrollTo(y: y)
+            }
+        }
+        #endif
         .refreshable {
             model.refreshSessionLists()
             for dev in model.devices where model.isDeviceAccessible(dev) {
@@ -686,7 +705,7 @@ struct SidebarView: View {
             .padding(.bottom, safeAreaInsets.bottom + 88)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
     }
 
     // MARK: - Shared Project & Session Subtrees
@@ -1161,6 +1180,12 @@ struct SidebarView: View {
 
     private func closeEncryptedDrill() {
         drillDeviceID = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            if drillDeviceID == nil {
+                retainedDrillDeviceID = nil
+            }
+        }
     }
 
     private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool) -> String {
