@@ -523,8 +523,8 @@ struct ChatComposer: View {
             }
         } label: {
             ContextRing(fraction: fraction)
-                .frame(width: 20, height: 20)
-                .frame(width: 32, height: 34)
+                .frame(width: 16, height: 16)
+                .frame(width: 30, height: 34)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
