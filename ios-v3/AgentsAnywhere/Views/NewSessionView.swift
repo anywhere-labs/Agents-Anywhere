@@ -514,6 +514,10 @@ struct NewSessionView: View {
                 #if DEBUG
                 let env = ProcessInfo.processInfo.environment
                 let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
+                if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
+                    controller.draft.text = ""
+                    ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+                }
                 if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
                     controller.draft.text = sample
                 }

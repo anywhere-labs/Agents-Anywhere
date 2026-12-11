@@ -203,6 +203,14 @@ struct ChatComposer: View {
 
     // MARK: - Compact Native `+` Insert Menu (17pt Harmonious Lucide Glyphs)
 
+    private var chipFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.045)
+    }
+
+    private var chipStroke: Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+    }
+
     private func insertMenuButton(isStandalone: Bool) -> some View {
         Menu {
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -256,12 +264,12 @@ struct ChatComposer: View {
                         .frame(width: controls.diameter, height: controls.diameter)
                 } else {
                     AppSymbol("plus", size: 18)
-                        .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.9))
+                        .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
                         .frame(width: controls.expandedPlusDiameter, height: controls.expandedPlusDiameter)
-                        .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                        .background(chipFill, in: Circle())
                         .overlay(
                             Circle()
-                                .strokeBorder(AppTheme.border(colorScheme).opacity(0.7), lineWidth: 0.5)
+                                .strokeBorder(chipStroke, lineWidth: 0.5)
                         )
                 }
             }
@@ -312,15 +320,14 @@ struct ChatComposer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    /// Unified concentric control combining the left Permission circle (`28pt`, `r = 14pt`, inset `3pt`)
-    /// inside the `34pt` (`r = 17pt`) Model capsule (`14 + 3 = 17pt` exact concentricity).
+    /// Unified shared-arc control combining the left Permission circle (`34pt`, `r = 17pt`, flush with zero gap)
+    /// and the right Model capsule (`34pt`, `r = 17pt`) so both share the exact same left semicircular edge.
     /// Tapping the left circle opens `PermissionModeSheet`; tapping the right side opens `ModelAndThinkingSheet`.
     @ViewBuilder
     private func combinedPermissionModelControl(mode: AAPSelection?, hasModel: Bool) -> some View {
         if let mode, hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
             HStack(spacing: 0) {
-                permissionInsetCircleButton(mode)
-                    .padding(.leading, 3)
+                permissionSharedArcCircleButton(mode)
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -342,8 +349,8 @@ struct ChatComposer: View {
                         AppSymbol("chevron.down", size: 12)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 11)
+                    .padding(.leading, 9)
+                    .padding(.trailing, 12)
                     .frame(height: 34)
                     .contentShape(Rectangle())
                 }
@@ -353,11 +360,15 @@ struct ChatComposer: View {
                 .accessibilityIdentifier("chat.composer.model")
             }
             .frame(height: 34)
-            .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-            .overlay(
+            .background {
                 Capsule()
-                    .strokeBorder(AppTheme.border(colorScheme).opacity(0.75), lineWidth: 0.5)
-            )
+                    .fill(chipFill)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(chipStroke, lineWidth: 0.5)
+                    )
+            }
+            .clipShape(Capsule())
         } else if hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -382,10 +393,10 @@ struct ChatComposer: View {
                 .padding(.leading, 13)
                 .padding(.trailing, 10)
                 .frame(height: 34)
-                .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                .background(chipFill, in: Capsule())
                 .overlay(
                     Capsule()
-                        .strokeBorder(AppTheme.border(colorScheme).opacity(0.75), lineWidth: 0.5)
+                        .strokeBorder(chipStroke, lineWidth: 0.5)
                 )
                 .contentShape(Capsule())
             }
@@ -398,7 +409,7 @@ struct ChatComposer: View {
         }
     }
 
-    private func permissionInsetCircleButton(_ mode: AAPSelection) -> some View {
+    private func permissionSharedArcCircleButton(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
         let level = ComposerModeLevel.resolve(value: current)
         let label = ComposerSelectionPartition.displayLabel(for: mode)
@@ -406,26 +417,26 @@ struct ChatComposer: View {
 
         let circleFill: Color = {
             if level.isElevatedWarning {
-                return Color.orange.opacity(colorScheme == .dark ? 0.24 : 0.16)
+                return Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11)
             }
             return colorScheme == .dark
-                ? Color.white.opacity(0.11)
-                : AppTheme.appBackground(colorScheme)
+                ? Color.white.opacity(0.085)
+                : Color.white.opacity(0.88)
         }()
         let circleStroke: Color = level.isElevatedWarning
-            ? Color.orange.opacity(0.45)
-            : AppTheme.border(colorScheme).opacity(0.75)
+            ? Color.orange.opacity(colorScheme == .dark ? 0.42 : 0.34)
+            : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.11))
         let iconTint: Color = level.isElevatedWarning
             ? Color.orange
-            : AppTheme.primaryText(colorScheme).opacity(0.85)
+            : AppTheme.primaryText(colorScheme).opacity(0.82)
 
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onOpenPermissionSheet()
         } label: {
-            AppSymbol(level.symbolName, size: 15)
+            AppSymbol(level.symbolName, size: 16)
                 .foregroundStyle(iconTint)
-                .frame(width: 28, height: 28)
+                .frame(width: 34, height: 34)
                 .background(circleFill, in: Circle())
                 .overlay(
                     Circle()
@@ -450,16 +461,16 @@ struct ChatComposer: View {
             onOpenPermissionSheet()
         } label: {
             AppSymbol(level.symbolName, size: 16)
-                .foregroundStyle(level.isElevatedWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.85))
+                .foregroundStyle(level.isElevatedWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.82))
                 .frame(width: 34, height: 34)
                 .background(
-                    level.isElevatedWarning ? Color.orange.opacity(0.16) : AppTheme.secondaryFill(colorScheme),
+                    level.isElevatedWarning ? Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11) : chipFill,
                     in: Circle()
                 )
                 .overlay(
                     Circle()
                         .strokeBorder(
-                            level.isElevatedWarning ? Color.orange.opacity(0.45) : AppTheme.border(colorScheme).opacity(0.75),
+                            level.isElevatedWarning ? Color.orange.opacity(colorScheme == .dark ? 0.42 : 0.34) : chipStroke,
                             lineWidth: 0.5
                         )
                 )
