@@ -8,28 +8,38 @@ import type { DesktopUpdateState } from "../src/shared/bridge.js";
 import {
   DesktopUpdateService,
   parseGenericFeedYaml,
+  parseGitHubReleasesAtom,
   type AutoUpdaterAdapter,
+  type AutoUpdaterFeedConfig,
   type AutoUpdaterProgressInfo,
   type AutoUpdaterUpdateInfo,
 } from "../src/main/update-service.js";
-import { compareUpdateVersions, isPrereleaseVersion } from "../src/main/update-version.js";
+import { compareUpdateVersions, isPrereleaseVersion, prereleaseChannelOf } from "../src/main/update-version.js";
 
 function createMockAutoUpdater(options?: {
   available?: AutoUpdaterUpdateInfo | null;
+  checkByProvider?: (cfg: AutoUpdaterFeedConfig) => Promise<AutoUpdaterUpdateInfo | null>;
   failDownloadWith?: Error;
 }) {
   const progressListeners = new Set<(info: AutoUpdaterProgressInfo) => void>();
   const downloadedListeners = new Set<(info: AutoUpdaterUpdateInfo) => void>();
   const errorListeners = new Set<(err: Error) => void>();
-  const configured: Array<{ feedUrl: string; allowPrerelease: boolean; channel?: string }> = [];
+  const configured: AutoUpdaterFeedConfig[] = [];
+  let lastConfigured: AutoUpdaterFeedConfig | null = null;
+  let lastAvailable: AutoUpdaterUpdateInfo | null = options?.available ?? null;
   let downloadCalls = 0;
   let quitAndInstallCalls = 0;
 
   const adapter: AutoUpdaterAdapter = {
     configure(cfg) {
       configured.push(cfg);
+      lastConfigured = cfg;
     },
     async checkForUpdates() {
+      if (options?.checkByProvider && lastConfigured) {
+        lastAvailable = await options.checkByProvider(lastConfigured);
+        return lastAvailable;
+      }
       return options?.available ?? null;
     },
     async downloadUpdate() {
@@ -41,8 +51,8 @@ function createMockAutoUpdater(options?: {
       for (const l of progressListeners) {
         l({ percent: 50, transferred: 5_000_000, total: 10_000_000, bytesPerSecond: 2_500_000 });
       }
-      if (options?.available) {
-        for (const l of downloadedListeners) l(options.available);
+      if (lastAvailable) {
+        for (const l of downloadedListeners) l(lastAvailable);
       }
     },
     quitAndInstall() {
@@ -70,7 +80,10 @@ function createMockAutoUpdater(options?: {
   };
 }
 
-function fakeResponse(body: string | Uint8Array, init?: { status?: number; contentType?: string; url?: string }): Response {
+function fakeResponse(
+  body: string | Uint8Array,
+  init?: { status?: number; contentType?: string; url?: string; headers?: Record<string, string> },
+): Response {
   const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -83,6 +96,7 @@ function fakeResponse(body: string | Uint8Array, init?: { status?: number; conte
     headers: {
       "content-type": init?.contentType ?? "application/json",
       "content-length": String(bytes.byteLength),
+      ...(init?.headers ?? {}),
     },
   });
   if (init?.url) {
@@ -165,7 +179,11 @@ test("seamless auto-update silently downloads on background check and stops conn
   assert.equal(ready.dialogOpen, false, "background seamless download should not pop a blocking modal");
   assert.equal(ready.progressPercent, 100);
   assert.equal(mock.getDownloadCalls(), 1);
-  assert.equal(mock.configured[0]?.feedUrl, "https://updates.example.com/v3/prerelease");
+  assert.equal(mock.configured[0]?.provider, "generic");
+  assert.equal(
+    mock.configured[0]?.provider === "generic" ? mock.configured[0].feedUrl : null,
+    "https://updates.example.com/v3/prerelease",
+  );
 
   await svc.install();
   assert.deepEqual(events, ["beforeQuitAndInstall"]);
@@ -486,4 +504,278 @@ test("cleans stale downloads on startup, ignores stale-version installer cache, 
   assert.equal(abortedInFlight, true);
   assert.equal(svc.getState().status, "idle");
   assert.equal(fs.existsSync(downloadsDir) ? fs.readdirSync(downloadsDir).length : 0, 0);
+});
+
+test("primary generic feed 404 falls back cleanly to GitHub Releases in packaged autoUpdater mode", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-gh-auto-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      if (cfg.provider !== "github") {
+        throw new Error("HttpError: 404 Not Found");
+      }
+      return {
+        version: "3.0.0-beta.5",
+        tag: "v3.0.0-beta.5",
+        releaseNotes: "Beta 5 fixes.",
+        files: [
+          { url: "AgentsAnywhere-3.0.0-beta.5-mac-universal.zip" },
+          { url: "AgentsAnywhere-3.0.0-beta.5-mac-universal.dmg" },
+        ],
+      };
+    },
+  });
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      prereleaseFeedUrl: "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+      github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
+    },
+    fetcher: async (input) => {
+      if (String(input).endsWith("/healthz")) {
+        return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  const state = svc.getState();
+  assert.equal(state.status, "available");
+  assert.equal(state.mode, "auto");
+  assert.equal(state.latestVersion, "3.0.0-beta.5");
+  assert.equal(mock.configured.length, 2);
+  assert.equal(mock.configured[0]?.provider, "generic");
+  assert.equal(mock.configured[1]?.provider, "github");
+});
+
+test("primary feed failure is NOT swallowed as fake upToDate when /healthz only returns matching serverVersion", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-no-swallow-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      prereleaseFeedUrl: "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+    },
+    fetcher: async (input) => {
+      if (String(input).endsWith("/healthz")) {
+        return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+      }
+      return fakeResponse('{"error":"Not found"}', { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  const state = await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  assert.equal(state.status, "error");
+  assert.equal(state.error, "checkFailed");
+  assert.match(state.errorDetail ?? "", /404/);
+});
+
+test("unpackaged GitHub Releases Atom fallback resolves beta-mac.yml and prefers .dmg installer", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-gh-atom-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  assert.equal(prereleaseChannelOf("3.0.0-beta.4"), "beta");
+  assert.equal(prereleaseChannelOf("3.0.0"), null);
+
+  const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/anywhere-labs/Agents-Anywhere/releases/tag/v3.0.0-beta.5"/>
+    <updated>2026-12-12T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;Fix updater &amp;amp; scrolling&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/anywhere-labs/Agents-Anywhere/releases/tag/v2.2.0"/>
+    <updated>2026-11-15T00:00:00Z</updated>
+  </entry>
+</feed>`;
+  assert.equal(parseGitHubReleasesAtom(atomXml).length, 2);
+
+  const requestedUrls: string[] = [];
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
+    },
+    fetcher: async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === "https://www.agents-anywhere.com/api/download/v3/update/beta-mac.yml") {
+        return fakeResponse("not found", { status: 404 });
+      }
+      if (url === "https://github.com/anywhere-labs/Agents-Anywhere/releases.atom") {
+        return fakeResponse(atomXml, { contentType: "application/atom+xml" });
+      }
+      if (
+        url ===
+        "https://github.com/anywhere-labs/Agents-Anywhere/releases/download/v3.0.0-beta.5/beta-mac.yml"
+      ) {
+        return fakeResponse(
+          [
+            "version: 3.0.0-beta.5",
+            "files:",
+            "  - url: AgentsAnywhere-3.0.0-beta.5-mac-universal.zip",
+            "  - url: AgentsAnywhere-3.0.0-beta.5-mac-universal.dmg",
+            "path: AgentsAnywhere-3.0.0-beta.5-mac-universal.zip",
+            "releaseDate: '2026-12-12T00:00:00.000Z'",
+          ].join("\n"),
+          { contentType: "text/yaml" },
+        );
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  const checked = await svc.check({ manual: true });
+  assert.equal(checked.status, "available");
+  assert.equal(checked.latestVersion, "3.0.0-beta.5");
+  assert.equal(checked.releaseNotes, "Fix updater & scrolling");
+  assert.ok(requestedUrls.includes("https://www.agents-anywhere.com/api/download/v3/update/beta-mac.yml"));
+  assert.ok(requestedUrls.includes("https://github.com/anywhere-labs/Agents-Anywhere/releases.atom"));
+});
+
+test("stable channel treats X-AA-Update-Status: no-release and older GitHub v2 tag missing latest-mac.yml as upToDate", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-stable-empty-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Case 1: Primary generic feed explicitly signals no v3 stable release yet.
+  const svcGeneric = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: false,
+    initialAllowPrerelease: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
+    },
+    fetcher: async () =>
+      fakeResponse('{"error":"no_stable_v3_release"}', {
+        status: 404,
+        headers: { "x-aa-update-status": "no-release" },
+      }),
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svcGeneric.dispose());
+  assert.equal((await svcGeneric.check({ manual: true })).status, "upToDate");
+
+  // Case 2: Packaged GitHub fallback sees v2.2.0 missing latest-mac.yml (< 3.0.0-beta.4).
+  const mock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      if (cfg.provider !== "github") {
+        throw new Error("HttpError: 404 Not Found");
+      }
+      const err = new Error(
+        "Cannot find latest-mac.yml in the latest release artifacts (https://github.com/anywhere-labs/Agents-Anywhere/releases/download/v2.2.0/latest-mac.yml): HttpError: 404",
+      ) as Error & { code?: string };
+      err.code = "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+      throw err;
+    },
+  });
+  const svcGithub = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAllowPrerelease: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
+    },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svcGithub.dispose());
+  assert.equal((await svcGithub.check({ manual: true })).status, "upToDate");
+});
+
+test("manual check upgrades in-flight background check dialogOpen and preserves already-ready state", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-manual-race-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let releaseCheck!: () => void;
+  const checkGate = new Promise<void>((resolve) => {
+    releaseCheck = resolve;
+  });
+  let checkCount = 0;
+
+  const mock = createMockAutoUpdater({
+    checkByProvider: async () => {
+      checkCount += 1;
+      if (checkCount === 1) await checkGate;
+      return { version: "3.0.0-beta.5", releaseNotes: "Ready update" };
+    },
+  });
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.4",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      prereleaseFeedUrl: "https://updates.example.com/v3/prerelease",
+    },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  // Start background check, then trigger manual check while it is still in flight.
+  const bg = svc.check({ manual: false });
+  const manual = svc.check({ manual: true });
+  releaseCheck();
+  await Promise.all([bg, manual]);
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(svc.getState().status, "ready");
+  assert.equal(svc.getState().dialogOpen, true, "manual check during in-flight bg check should open dialog");
+  assert.equal(mock.getDownloadCalls(), 1);
+
+  // Manual re-check finding the same already-downloaded version must preserve `ready` without re-downloading.
+  svc.closeDialog();
+  const rechecked = await svc.check({ manual: true });
+  assert.equal(rechecked.status, "ready");
+  assert.equal(rechecked.dialogOpen, true);
+  assert.equal(mock.getDownloadCalls(), 1);
 });

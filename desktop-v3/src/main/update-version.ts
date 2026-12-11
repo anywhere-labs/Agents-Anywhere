@@ -28,6 +28,14 @@ export function isPrereleaseVersion(value: string): boolean {
   return Boolean(parsed && parsed.pre.length > 0);
 }
 
+/** Extracts the leading prerelease channel name (e.g. `beta` from `3.0.0-beta.4`), or `null` for stable versions. */
+export function prereleaseChannelOf(value: string): string | null {
+  const parsed = parseVersion(value);
+  const first = parsed?.pre[0]?.trim().toLowerCase();
+  if (!first || /^\d+$/.test(first)) return null;
+  return first;
+}
+
 /**
  * Compares two version strings. Returns `1` if `left > right`, `-1` if `left < right`, `0` if equal,
  * or `null` if either string is not a supported version format.

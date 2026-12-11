@@ -480,6 +480,12 @@ export function DesktopUpdateSettingsGroup() {
           </div>
         )}
 
+        {state.status === "error" && state.errorDetail && (
+          <div role="alert" className="py-2.5 text-xs leading-relaxed break-words text-destructive">
+            {state.errorDetail}
+          </div>
+        )}
+
         <Row label={t("updates.autoDownloadLabel")} hint={t("updates.autoDownloadHint")}>
           <Switch
             checked={state.autoDownload}

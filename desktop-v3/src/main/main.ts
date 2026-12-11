@@ -759,8 +759,27 @@ function updateMenuItem(): MenuItemConstructorOptions {
     click: () => {
       showWindow();
       void updates?.check({ manual: true }).then((next) => {
-        if (next && (next.status === "available" || next.status === "ready" || next.status === "error")) {
+        if (!next) return;
+        if (next.status === "available" || next.status === "ready" || next.status === "error") {
           updates?.openDialog();
+          return;
+        }
+        if (next.status === "upToDate") {
+          const opts = {
+            type: "info" as const,
+            title: tr("检查更新", "Check for Updates"),
+            message: tr("已是最新版本", "You’re Up to Date"),
+            detail: tr(
+              `Agents Anywhere v${next.currentVersion} 已是当前最新版本。`,
+              `Agents Anywhere v${next.currentVersion} is currently the newest version available.`,
+            ),
+            buttons: [tr("好", "OK")],
+          };
+          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            void dialog.showMessageBox(mainWindow, opts);
+          } else {
+            void dialog.showMessageBox(opts);
+          }
         }
       });
     },

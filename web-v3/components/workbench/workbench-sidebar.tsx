@@ -32,7 +32,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   LaptopIcon,
-  ListFilterIcon,
   LoaderCircleIcon,
   LockIcon,
   LogOutIcon,
@@ -1099,6 +1098,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const displayName =
       tildePath(project.cwd) === "~" && project.name === "~" ? t("newConv.homeDirectory") : project.name
     const containsActiveSession = project.sessions.some((s) => sessionKey(s) === activeSessionKey)
+    const showCollapsedRunningSpinner = !isExpanded && project.sessions.some((s) => s.state === "running")
     const menuOpen = openProjectMenuKey === project.key
     const keepActionsVisible = containsActiveSession || menuOpen
     const showAllSessions = Boolean(expandedSessionProjects[project.key])
@@ -1124,10 +1124,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const projDropEdge = dropTarget?.key === projDropKey ? dropTarget.edge : null
     const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === project.key
 
+    const showDeviceDot =
+      !opts?.hideDeviceName &&
+      (duplicateProjectNames.has(displayName) || Boolean(project.pinned))
+    const projectDeviceDotClass = showDeviceDot
+      ? resolveDeviceColor(
+          project.deviceId,
+          devices.find((d) => d.id === project.deviceId)?.color ?? preferences.deviceColors?.[project.deviceId]
+        ).dotClass
+      : null
+
     const identityParts: string[] = []
-    if (!opts?.hideDeviceName && (sidebarFilter.deviceId !== "all" || duplicateProjectNames.has(displayName))) {
-      identityParts.push(project.deviceName)
-    }
     if (!opts?.hideDeviceName && sidebarFilter.agent !== "all" && project.agents.length > 0) {
       const [primary, ...rest] = project.agents
       identityParts.push(rest.length > 0 ? `${primary!.label} +${rest.length}` : primary!.label)
@@ -1311,7 +1318,20 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   />
                 }
               >
-                {isExpanded ? <FolderOpenIcon /> : <FolderIcon />}
+                <span className="relative flex shrink-0 items-center">
+                  {isExpanded ? <FolderOpenIcon /> : <FolderIcon />}
+                  {showDeviceDot && projectDeviceDotClass && (
+                    <span
+                      aria-hidden
+                      data-slot="project-device-dot"
+                      title={project.deviceName}
+                      className={cn(
+                        "absolute -right-1 -bottom-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
+                        projectDeviceDotClass
+                      )}
+                    />
+                  )}
+                </span>
                 {identityLine ? (
                   <span className="flex min-w-0 flex-1 flex-col leading-tight">
                     <span className="truncate text-sm">{displayName}</span>
@@ -1319,6 +1339,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   </span>
                 ) : (
                   <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                )}
+                {showCollapsedRunningSpinner && (
+                  <span
+                    data-slot="project-running-indicator"
+                    className={cn(
+                      "flex shrink-0 items-center overflow-visible!",
+                      !keepActionsVisible && "group-hover/project:hidden group-focus-within/project:hidden"
+                    )}
+                  >
+                    <SessionStatus state="running" unread={false} />
+                  </span>
                 )}
               </TooltipTrigger>
               <TooltipContent side="right" className="max-w-64">
@@ -2535,7 +2566,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     />
                   }
                 >
-                  <ListFilterIcon className="size-3.5" />
+                  <EllipsisIcon className="size-3.5" />
                   {filterActive && (
                     <span
                       aria-hidden
