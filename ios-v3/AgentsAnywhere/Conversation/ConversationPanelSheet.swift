@@ -120,6 +120,7 @@ final class ConversationPanelViewController: UIViewController {
         self.model = model
         self.request = request
         self.auxHost = warmHost ?? NativeWebViewHost(opaqueBackground: true)
+        self.auxHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
         self.onReturnWarmHost = onReturnWarmHost
         self.activeTab = Self.normalizeTab(request.initialTab)
         self.activePath = request.path

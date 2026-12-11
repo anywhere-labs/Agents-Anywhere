@@ -73,6 +73,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var bottomBarFrame: CGRect?
     private var insetSyncTask: Task<Void, Never>?
     private var lastSyncedInsets: BridgeInsets?
+    private var lastPushedTheme: BridgeTheme?
+    private var lastPushedLocale: String?
+    private var lastPushedPrefs: [String: JSONValue]?
 
     // Persistent `UIBarButtonItem` instances so streaming `session_upsert` / `devices` updates
     // NEVER replace bar button instances and NEVER dismiss an open native context `UIMenu`.
@@ -1168,6 +1171,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
         let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
         let host = warmPanelHost ?? NativeWebViewHost(opaqueBackground: true)
+        host.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
         warmPanelHost = host
         let wv = host.ensureWebView(
             initialScheme: scheme,
@@ -1339,17 +1343,21 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 for: self.traitCollection,
                 multiplier: fontMultiplier
             )
-            self.webHost.send(.chromeTheme(BridgeTheme(
+            let theme = BridgeTheme(
                 scheme: scheme,
                 insets: insets,
                 fontScale: scale,
                 reduceMotion: UIAccessibility.isReduceMotionEnabled,
                 highContrast: UIAccessibility.isDarkerSystemColorsEnabled
-            )))
+            )
+            if self.lastPushedTheme != theme {
+                self.lastPushedTheme = theme
+                self.webHost.send(.chromeTheme(theme))
+            }
         }
     }
 
-    private func pushThemeAndInsets() {
+    private func pushThemeAndInsets(force: Bool = false) {
         guard isViewLoaded else { return }
         insetSyncTask?.cancel()
         let insets = currentInsets()
@@ -1365,16 +1373,27 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             for: traitCollection,
             multiplier: fontMultiplier
         )
-        webHost.send(.chromeTheme(BridgeTheme(
+        let theme = BridgeTheme(
             scheme: scheme,
             insets: insets,
             fontScale: scale,
             reduceMotion: UIAccessibility.isReduceMotionEnabled,
             highContrast: UIAccessibility.isDarkerSystemColorsEnabled
-        )))
+        )
+        if force || lastPushedTheme != theme {
+            lastPushedTheme = theme
+            webHost.send(.chromeTheme(theme))
+        }
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
-        webHost.send(.chromeLocale(lang))
-        webHost.send(.chromePrefs(model.chromePrefsPayload()))
+        if force || lastPushedLocale != lang {
+            lastPushedLocale = lang
+            webHost.send(.chromeLocale(lang))
+        }
+        let prefs = model.chromePrefsPayload()
+        if force || lastPushedPrefs != prefs {
+            lastPushedPrefs = prefs
+            webHost.send(.chromePrefs(prefs))
+        }
         let safeTopPx = Int(max(0, view.safeAreaInsets.top.rounded()))
         if webHost.isReady && safeTopPx != lastSyncedSafeTop {
             lastSyncedSafeTop = safeTopPx
@@ -1385,13 +1404,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     // MARK: - `aa.native/3` Bridge Dispatch
 
     private func bindBridge() {
+        webHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
+
         webHost.onReady = { [weak self] in
             guard let self else { return }
             self.lastSyncedSafeTop = -1
             UIView.animate(withDuration: 0.14) {
                 self.webView?.alpha = 1
             }
-            self.pushThemeAndInsets()
+            self.pushThemeAndInsets(force: true)
             self.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -1404,6 +1425,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         model.onChromePrefsChanged = { [weak self] prefs in
+            self?.lastPushedPrefs = prefs
             self?.webHost.send(.chromePrefs(prefs))
             self?.warmPanelHost?.send(.chromePrefs(prefs))
         }

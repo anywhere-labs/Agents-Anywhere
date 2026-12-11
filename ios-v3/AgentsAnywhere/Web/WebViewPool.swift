@@ -34,13 +34,27 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     private(set) var webReportedAtBottom = true
     private(set) var showsEndButton = false
 
+    /// Constant JS trampoline passed to `WKWebView.callAsyncJavaScript` so JavaScriptCore compiles it once
+    /// and parses the payload string via its native C++ `JSON.parse` fast path instead of lexing megabytes
+    /// of JS source literals on every dispatch.
+    private static let receiveJSONScript = "window.aa && window.aa.receive(JSON.parse(p));"
+
     @ObservationIgnored private var lastTheme: BridgeTheme = BridgeTheme(scheme: "light")
+    @ObservationIgnored private var hasSentTheme = false
     @ObservationIgnored private var lastLocale: String = "zh-CN"
+    @ObservationIgnored private var hasSentLocale = false
+    @ObservationIgnored private var lastPrefs: [String: JSONValue]?
     @ObservationIgnored private var lastRoute: BridgeRoute?
 
     @ObservationIgnored var onMessage: ((WebToNativeMessage) -> Void)?
     @ObservationIgnored var onReady: (() -> Void)?
     @ObservationIgnored var onProcessTerminated: (() -> Void)?
+
+    /// Optional binary device-file loader powering `aa-app://device-file/<deviceID>?path=...` bypass.
+    var deviceFileLoader: StaticBundleSchemeHandler.DeviceFileLoader? {
+        get { schemeHandler.deviceFileLoader }
+        set { schemeHandler.deviceFileLoader = newValue }
+    }
 
     init(
         bundleRoot: URL = StaticBundleSchemeHandler.defaultBundleRoot(),
@@ -170,12 +184,19 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         webView = nil
         isReady = false
         inFlight = false
+        hasSentTheme = false
+        hasSentLocale = false
+        lastPrefs = nil
         outboundQueue.reset()
     }
 
     func send(_ message: NativeToWebMessage) {
         switch message {
         case .chromeTheme(let theme):
+            if hasSentTheme && lastTheme == theme {
+                return
+            }
+            hasSentTheme = true
             lastTheme = theme
             webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
                 top: theme.insets.top,
@@ -184,7 +205,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 right: 0
             )
         case .chromeLocale(let locale):
+            if hasSentLocale && lastLocale == locale {
+                return
+            }
+            hasSentLocale = true
             lastLocale = locale
+        case .chromePrefs(let prefs):
+            if lastPrefs == prefs {
+                return
+            }
+            lastPrefs = prefs
         case .chromeRoute(let route):
             lastRoute = route
             webReportedAtBottom = true
@@ -219,13 +249,45 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func dispatch(_ envelope: JSONValue) {
-        guard let webView, let js = try? BridgeOutboundQueue.javaScriptDispatchCall(for: envelope) else { return }
+        guard let webView else { return }
         inFlight = true
         let epoch = pageEpoch
-        webView.evaluateJavaScript(js) { [weak self] _, error in
+
+        if BridgeOutboundQueue.isHeavyEnvelope(envelope) {
+            // Serialize heavy payloads (`aap.snapshot`, `http.response`, large `batch`, `rpc.unary.result`)
+            // completely off `@MainActor` to protect 120Hz ProMotion scrolling & Liquid Glass animations.
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let encoded = try? BridgeOutboundQueue.jsonString(for: envelope)
+                await MainActor.run { [weak self] in
+                    guard let self, self.pageEpoch == epoch else { return }
+                    guard let jsonString = encoded, let activeWebView = self.webView else {
+                        self.inFlight = false
+                        self.pump()
+                        return
+                    }
+                    self.deliverJSONString(jsonString, on: activeWebView, epoch: epoch)
+                }
+            }
+        } else {
+            guard let jsonString = try? BridgeOutboundQueue.jsonString(for: envelope) else {
+                inFlight = false
+                pump()
+                return
+            }
+            deliverJSONString(jsonString, on: webView, epoch: epoch)
+        }
+    }
+
+    private func deliverJSONString(_ jsonString: String, on webView: WKWebView, epoch: Int) {
+        webView.callAsyncJavaScript(
+            Self.receiveJSONScript,
+            arguments: ["p": jsonString],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
             #if DEBUG
-            if let error {
-                NSLog("[WebViewBridge] evaluateJavaScript error: %@", error.localizedDescription)
+            if case .failure(let error) = result {
+                NSLog("[WebViewBridge] callAsyncJavaScript error: %@", error.localizedDescription)
             }
             #endif
             guard let self, self.pageEpoch == epoch else { return }
@@ -262,9 +324,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
         #endif
         guard message.name == Self.messageHandlerName,
-              JSONSerialization.isValidJSONObject(message.body),
-              let data = try? JSONSerialization.data(withJSONObject: message.body),
-              let raw = try? JSONValue(json: data),
+              let raw = BridgeFoundationCodec.toJSONValue(message.body),
               let parsed = WebToNativeMessage.parse(raw)
         else {
             return
@@ -340,10 +400,17 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         isReady = false
         inFlight = false
         showsEndButton = false
+        hasSentTheme = false
+        hasSentLocale = false
+        let prevPrefs = lastPrefs
+        lastPrefs = nil
         pageEpoch += 1
         outboundQueue.reset()
         outboundQueue.enqueue(.chromeTheme(lastTheme))
         outboundQueue.enqueue(.chromeLocale(lastLocale))
+        if let prevPrefs {
+            outboundQueue.enqueue(.chromePrefs(prevPrefs))
+        }
         if let lastRoute {
             outboundQueue.enqueue(.chromeRoute(lastRoute))
         }

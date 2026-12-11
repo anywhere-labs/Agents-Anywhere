@@ -405,12 +405,49 @@ public struct AAPSlotSummary: Codable, Sendable, Hashable, Identifiable {
     public var parentTurnID: String?
     public var parentItemID: String?
     public var updatedAt: String
+    public var ext: [String: JSONValue]?
+
+    public init(
+        id: String,
+        kind: String,
+        role: String = "other",
+        title: String = "",
+        status: String = "running",
+        summary: String? = nil,
+        parentTurnID: String? = nil,
+        parentItemID: String? = nil,
+        updatedAt: String = "",
+        ext: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.role = role
+        self.title = title
+        self.status = status
+        self.summary = summary
+        self.parentTurnID = parentTurnID
+        self.parentItemID = parentItemID
+        self.updatedAt = updatedAt
+        self.ext = ext
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, role, title, status, summary
+        case id, kind, role, title, status, summary, ext
         case parentTurnID = "parent_turn_id"
         case parentItemID = "parent_item_id"
         case updatedAt = "updated_at"
+    }
+}
+
+public struct AAPChecklistEntry: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var text: String
+    public var status: String // "pending" | "in_progress" | "completed" | "failed" | "skipped"
+
+    public init(id: String, text: String, status: String) {
+        self.id = id
+        self.text = text
+        self.status = status
     }
 }
 

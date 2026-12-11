@@ -455,4 +455,44 @@ public struct AAPSessionsClient: Sendable {
             options: CallOptions(idempotent: true).merged(with: options)
         ).commands
     }
+
+    public func getSlotRaw(
+        sessionID: String,
+        slotID: String,
+        maxTurns: Int? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> JSONValue {
+        struct Request: Encodable {
+            let session_id: String
+            let slot_id: String
+            let max_turns: Int?
+        }
+        return try await rpc.unary(
+            AAPServiceName.sessions,
+            "get_slot",
+            Request(session_id: sessionID, slot_id: slotID, max_turns: maxTurns),
+            as: JSONValue.self,
+            options: CallOptions(idempotent: true).merged(with: options)
+        )
+    }
+
+    public func watchSlotRaw(
+        sessionID: String,
+        slotID: String,
+        maxTurns: Int? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> ServerStream<JSONValue> {
+        struct Request: Encodable {
+            let session_id: String
+            let slot_id: String
+            let max_turns: Int?
+        }
+        return try await rpc.serverStream(
+            AAPServiceName.sessions,
+            "watch_slot",
+            Request(session_id: sessionID, slot_id: slotID, max_turns: maxTurns),
+            of: JSONValue.self,
+            options: CallOptions(idempotent: true).merged(with: options)
+        )
+    }
 }

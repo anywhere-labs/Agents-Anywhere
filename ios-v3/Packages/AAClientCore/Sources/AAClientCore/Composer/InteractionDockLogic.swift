@@ -416,3 +416,150 @@ public struct InteractionFormState: Sendable, Equatable {
         return .submitted(payload)
     }
 }
+
+// MARK: - Checklist / Todo Slot Progress Logic (1:1 parity with `web-v3/components/conversation/todo-pill.tsx`)
+
+public struct AAPChecklistProgress: Sendable, Equatable {
+    public let done: Int
+    public let total: Int
+    public let hasInProgress: Bool
+    public let hasFailed: Bool
+    public let activeText: String?
+
+    public init(
+        done: Int,
+        total: Int,
+        hasInProgress: Bool,
+        hasFailed: Bool,
+        activeText: String? = nil
+    ) {
+        self.done = done
+        self.total = total
+        self.hasInProgress = hasInProgress
+        self.hasFailed = hasFailed
+        self.activeText = activeText
+    }
+
+    public var fraction: Double {
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(done) / Double(total)))
+    }
+}
+
+public enum AAPChecklistLogic {
+    /// Picks the primary checklist slot for a conversation: prefers `id == "todos"`,
+    /// otherwise the most recently updated `kind == "checklist"` slot.
+    public static func selectPrimarySlot(from slots: [AAPSlotSummary]) -> AAPSlotSummary? {
+        let checklists = slots.filter { $0.kind == "checklist" }
+        guard !checklists.isEmpty else { return nil }
+        if let todos = checklists.first(where: { $0.id == "todos" }) {
+            return todos
+        }
+        return checklists.sorted { $0.updatedAt > $1.updatedAt }.first
+    }
+
+    /// Parses `entries` from a raw `get_slot` snapshot or `slot_snapshot` watch event payload.
+    public static func parseEntries(fromSlotSnapshot raw: JSONValue) -> [AAPChecklistEntry]? {
+        let snapshot = raw["snapshot"] ?? raw
+        guard snapshot["kind"]?.stringValue == "checklist",
+              let arr = snapshot["entries"]?.arrayValue
+        else {
+            return nil
+        }
+        var out: [AAPChecklistEntry] = []
+        out.reserveCapacity(arr.count)
+        for (idx, item) in arr.enumerated() {
+            guard let text = item["text"]?.stringValue else { continue }
+            let id = item["id"]?.stringValue ?? "todo_\(idx)"
+            let status = item["status"]?.stringValue ?? "pending"
+            out.append(AAPChecklistEntry(id: id, text: text, status: status))
+        }
+        return out
+    }
+
+    /// Derives compact progress counters from live entries or zero-RPC slot `ext`/`summary` metadata.
+    public static func readProgress(
+        slot: AAPSlotSummary,
+        entries: [AAPChecklistEntry]? = nil
+    ) -> AAPChecklistProgress {
+        if let entries {
+            let done = entries.filter { $0.status == "completed" }.count
+            let active = entries.first(where: { $0.status == "in_progress" })?.text
+            let hasFailed = entries.contains { $0.status == "failed" }
+            return AAPChecklistProgress(
+                done: done,
+                total: entries.count,
+                hasInProgress: active != nil,
+                hasFailed: hasFailed,
+                activeText: active
+            )
+        }
+
+        let ext = slot.ext ?? [:]
+        let extDone: Int? = {
+            if case .int(let i) = ext["aap/checklist_done"] { return Int(i) }
+            if case .double(let d) = ext["aap/checklist_done"] { return Int(d) }
+            return nil
+        }()
+        let extTotal: Int? = {
+            if case .int(let i) = ext["aap/checklist_total"] { return Int(i) }
+            if case .double(let d) = ext["aap/checklist_total"] { return Int(d) }
+            return nil
+        }()
+        let extActive = ext["aap/checklist_active"]?.stringValue
+        let extFailed = (ext["aap/checklist_failed"]?.boolValue == true) || (slot.status == "failed")
+
+        if let done = extDone, let total = extTotal {
+            return AAPChecklistProgress(
+                done: done,
+                total: total,
+                hasInProgress: (extActive?.isEmpty == false) || (slot.status == "running" && done < total),
+                hasFailed: extFailed,
+                activeText: extActive
+            )
+        }
+
+        if let summary = slot.summary?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let parts = summary.split(separator: "/", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]) {
+                return AAPChecklistProgress(
+                    done: done,
+                    total: total,
+                    hasInProgress: slot.status == "running" && done < total,
+                    hasFailed: extFailed
+                )
+            }
+        }
+
+        return AAPChecklistProgress(
+            done: 0,
+            total: 0,
+            hasInProgress: slot.status == "running",
+            hasFailed: extFailed
+        )
+    }
+
+    public static func isAllCompleted(
+        progress: AAPChecklistProgress,
+        entries: [AAPChecklistEntry]? = nil
+    ) -> Bool {
+        guard !progress.hasFailed, !progress.hasInProgress, progress.total > 0 else { return false }
+        if progress.done >= progress.total { return true }
+        if let entries, !entries.isEmpty {
+            return entries.allSatisfy { $0.status == "completed" || $0.status == "skipped" }
+        }
+        return false
+    }
+
+    /// Hides the Todo pill when the session is not actively running or when all items are completed.
+    public static func shouldDisplayPill(
+        sessionRunning: Bool,
+        slot: AAPSlotSummary?,
+        progress: AAPChecklistProgress?,
+        entries: [AAPChecklistEntry]? = nil
+    ) -> Bool {
+        guard sessionRunning, let slot, let progress else { return false }
+        if isAllCompleted(progress: progress, entries: entries) { return false }
+        return progress.total > 0 || slot.status == "running"
+    }
+}

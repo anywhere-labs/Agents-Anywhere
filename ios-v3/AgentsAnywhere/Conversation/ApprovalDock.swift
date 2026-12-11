@@ -122,8 +122,9 @@ private struct ApprovalDockCard: View {
     }
 
     private var cornerRadius: CGFloat {
-        // Matches `ChatComposer`'s 24pt capsule/card corner radius so iOS 26 Liquid Glass morphs cleanly.
-        isBlocking ? 24 : 22
+        // Strict iOS 26 concentricity: 32pt outer glass card = 22pt bottom Capsule button (44pt height) + 10pt tray padding,
+        // and 32pt - 14pt horizontal body inset = 18pt inner cards (matching `AccountSettingsSheet`).
+        isBlocking ? 32 : 26
     }
 
     private var softSurfaceFill: Color {
@@ -147,7 +148,7 @@ private struct ApprovalDockCard: View {
             // Subtle stacked depth peek cards when multiple interactions are queued.
             if behindPeekCount > 0 {
                 ForEach((1...behindPeekCount).reversed(), id: \.self) { depth in
-                    RoundedRectangle(cornerRadius: max(18, cornerRadius - CGFloat(depth * 2)), style: .continuous)
+                    RoundedRectangle(cornerRadius: max(22, cornerRadius - CGFloat(depth * 2)), style: .continuous)
                         .fill(
                             colorScheme == .dark
                                 ? Color.white.opacity(depth == 1 ? 0.08 : 0.045)
@@ -493,8 +494,8 @@ private struct ApprovalDockCard: View {
                     }
                 }
             }
-            .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
                 if !isKeyboardCompactMode && hasExpandableLongContent {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -514,10 +515,10 @@ private struct ApprovalDockCard: View {
                     AppSymbol(copiedCommand ? "checkmark" : "doc.on.doc", size: 13)
                         .foregroundStyle(copiedCommand ? Color.green : AppTheme.secondaryText(colorScheme))
                         .frame(width: 26, height: 26)
-                        .background(softSurfaceFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(softSurfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .padding(6)
+                .padding(7)
                 .accessibilityLabel("复制命令")
             }
         }
@@ -584,8 +585,8 @@ private struct ApprovalDockCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onTapGesture {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if let slotID = interaction.slotID, let onOpenSlot {
@@ -617,7 +618,7 @@ private struct ApprovalDockCard: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
     }
@@ -656,7 +657,7 @@ private struct ApprovalDockCard: View {
                         argsContent
                     }
                 }
-                .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .background(codeSurfaceFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .onTapGesture {
                     if hasExpandableLongContent {
                         activeDockSheet = .fullContent
@@ -703,9 +704,9 @@ private struct ApprovalDockCard: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(hairlineDividerColor)
@@ -779,11 +780,11 @@ private struct ApprovalDockCard: View {
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
                 }
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
             .frame(minHeight: 40)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(softSurfaceFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(softSurfaceFill, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -1029,8 +1030,8 @@ private struct ApprovalDockCard: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(AppTheme.primaryText(colorScheme))
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
                     .background(softSurfaceFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1044,8 +1045,8 @@ private struct ApprovalDockCard: View {
                         Text(act.label)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(isDanger ? Color.red : AppTheme.secondaryText(colorScheme))
-                            .padding(.horizontal, 12)
-                            .frame(height: 40)
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1065,8 +1066,8 @@ private struct ApprovalDockCard: View {
                         AppSymbol("chevron.right", size: 13)
                     }
                     .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
                     .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1085,17 +1086,17 @@ private struct ApprovalDockCard: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
+                    .padding(.horizontal, 20)
+                    .frame(height: 44)
                     .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .id("interaction.form.submit.\(stepSnapshot)")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(hairlineDividerColor)
@@ -1248,8 +1249,8 @@ private struct InteractionFormFieldView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 11)
                     .frame(minHeight: 48, alignment: .leading)
-                    .background(isSelected ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(isSelected ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -1285,7 +1286,7 @@ private struct InteractionFormFieldView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(minHeight: 48)
-                .background(customSelected ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background(customSelected ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
     }
@@ -1343,8 +1344,8 @@ private struct InteractionFormFieldView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 11)
                     .frame(minHeight: 48, alignment: .leading)
-                    .background(isChecked ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(isChecked ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -1374,7 +1375,7 @@ private struct InteractionFormFieldView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(minHeight: 48)
-                .background(hasCustom ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .background(hasCustom ? selectedFill : unselectedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
     }
@@ -1397,7 +1398,7 @@ private struct InteractionFormFieldView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
         .frame(minHeight: 46)
-        .background(unselectedFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(unselectedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -1445,7 +1446,7 @@ private struct InteractionFullContentSheet: View {
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
-                                .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
                     }
                     if let cwd = toolContext.cwd, !cwd.isEmpty {
@@ -1466,7 +1467,7 @@ private struct InteractionFullContentSheet: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
-                            .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
                 }
                 .padding(18)

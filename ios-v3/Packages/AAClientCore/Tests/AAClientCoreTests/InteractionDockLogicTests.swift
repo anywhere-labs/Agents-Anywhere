@@ -147,4 +147,96 @@ struct InteractionDockLogicTests {
         #expect(ctx.cwd == "~/code/github/Agents-Anywhere")
         #expect(InteractionToolContext.abbreviateHomePath(#"C:\Users\t4wefan\repo"#) == "~/repo")
     }
+
+    @Test("AAPChecklistLogic selects primary todo slot, parses progress, and hides when idle or all completed")
+    func checklistLogicParity() {
+        let older = AAPSlotSummary(id: "plan_check", kind: "checklist", status: "running", updatedAt: "2026-12-12T01:00:00Z")
+        let todos = AAPSlotSummary(
+            id: "todos",
+            kind: "checklist",
+            status: "running",
+            summary: "1/3",
+            updatedAt: "2026-12-12T00:00:00Z",
+            ext: [
+                "aap/checklist_done": .int(2),
+                "aap/checklist_total": .int(5),
+                "aap/checklist_active": .string("实现待办事项胶囊"),
+            ]
+        )
+        let primary = AAPChecklistLogic.selectPrimarySlot(from: [older, todos])
+        #expect(primary?.id == "todos")
+
+        let extProgress = AAPChecklistLogic.readProgress(slot: todos, entries: nil)
+        #expect(extProgress.done == 2)
+        #expect(extProgress.total == 5)
+        #expect(extProgress.hasInProgress == true)
+        #expect(extProgress.activeText == "实现待办事项胶囊")
+        #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: true, slot: todos, progress: extProgress) == true)
+        #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: false, slot: todos, progress: extProgress) == false)
+
+        let allDoneEntries = [
+            AAPChecklistEntry(id: "1", text: "A", status: "completed"),
+            AAPChecklistEntry(id: "2", text: "B", status: "skipped"),
+        ]
+        let doneProgress = AAPChecklistLogic.readProgress(slot: todos, entries: allDoneEntries)
+        #expect(AAPChecklistLogic.isAllCompleted(progress: doneProgress, entries: allDoneEntries) == true)
+        #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: true, slot: todos, progress: doneProgress, entries: allDoneEntries) == false)
+    }
+
+    @Test("BridgeFoundationCodec converts NSNumber booleans, ints, doubles, arrays, and dicts without double JSON")
+    func foundationCodecZeroDoubleSerialization() {
+        let raw: [String: Any] = [
+            "v": NSNumber(value: 3),
+            "type": "scroll_state",
+            "at_bottom": NSNumber(value: true),
+            "flag_false": NSNumber(value: false),
+            "zero_int": NSNumber(value: 0),
+            "distance": NSNumber(value: 42.5),
+            "empty": NSNull(),
+            "tags": ["a", NSNumber(value: 7)],
+        ]
+        let converted = BridgeFoundationCodec.toJSONValue(raw)
+        #expect(converted?["v"] == .int(3))
+        #expect(converted?["at_bottom"] == .bool(true))
+        #expect(converted?["flag_false"] == .bool(false))
+        #expect(converted?["zero_int"] == .int(0))
+        #expect(converted?["distance"] == .double(42.5))
+        #expect(converted?["empty"] == .null)
+        #expect(converted?["tags"] == .array([.string("a"), .int(7)]))
+    }
+
+    @Test("BridgeOutboundQueue coalesces duplicate chrome state via Last-Write-Wins and classifies heavy envelopes")
+    func outboundQueueCoalescingAndHeavyClassification() {
+        let queue = BridgeOutboundQueue()
+        queue.enqueue(.chromeTheme(BridgeTheme(scheme: "light", insets: BridgeInsets(top: 44, bottom: 80))))
+        queue.enqueue(.chromeLocale("en"))
+        queue.enqueue(.chromeTheme(BridgeTheme(scheme: "dark", insets: BridgeInsets(top: 59, bottom: 120))))
+        queue.enqueue(.chromeLocale("zh-CN"))
+        queue.enqueue(.scroll(to: "bottom"))
+
+        let drained = queue.markReady()
+        #expect(drained?["type"]?.stringValue == "batch")
+        let messages = drained?["messages"]?.arrayValue ?? []
+        #expect(messages.count == 3)
+        #expect(messages[0]["type"]?.stringValue == "chrome.theme")
+        #expect(messages[0]["scheme"]?.stringValue == "dark")
+        #expect(messages[1]["type"]?.stringValue == "chrome.locale")
+        #expect(messages[1]["locale"]?.stringValue == "zh-CN")
+        #expect(messages[2]["type"]?.stringValue == "scroll")
+        #expect(BridgeOutboundQueue.isHeavyEnvelope(drained!) == false)
+
+        let snapEnvelope = NativeToWebMessage.aapSnapshot(deviceID: "d1", sessionID: "s1", snapshot: .object([:])).toJSONValue()
+        #expect(BridgeOutboundQueue.isHeavyEnvelope(snapEnvelope) == true)
+
+        let blobHttp = NativeToWebMessage.httpResponse(
+            reqID: "r1",
+            status: 200,
+            headers: ["content-type": "application/json"],
+            bodyBase64: "",
+            bodyBlobURL: "aa-app://blob/abc",
+            error: nil
+        ).toJSONValue()
+        #expect(blobHttp["body_blob_url"]?.stringValue == "aa-app://blob/abc")
+        #expect(BridgeOutboundQueue.isHeavyEnvelope(blobHttp) == true)
+    }
 }

@@ -129,6 +129,8 @@ final class ConversationModel {
     private let appModel: AppModel
     private let webHost: NativeWebViewHost
     private var watchTask: Task<Void, Never>?
+    private var todoWatchTask: Task<Void, Never>?
+    private var watchedTodoSlotID: String?
     private var draftSaveTask: Task<Void, Never>?
     private var lastRawSnapshot: JSONValue?
 
@@ -139,6 +141,9 @@ final class ConversationModel {
     var interactions: [AAPInteraction] = []
     var queued: [AAPQueuedMessage] = []
     var slots: [AAPSlotSummary] = []
+    var todoEntries: [AAPChecklistEntry]? = nil
+    var isLoadingTodo = false
+    var todoError: String? = nil
     /// Live index of AAP v0.1 `tool` items keyed by `item.id`, so `ApprovalDock` renders the
     /// real `$ command`, `cwd`, and structured arguments for tool permission requests.
     private(set) var toolItemsByID: [String: JSONValue] = [:]
@@ -169,6 +174,28 @@ final class ConversationModel {
 
     var isWaitingInteraction: Bool {
         !interactions.isEmpty || session?.status == "waiting_interaction"
+    }
+
+    var isSessionActive: Bool {
+        isStreaming || isWaitingInteraction
+    }
+
+    var primaryChecklistSlot: AAPSlotSummary? {
+        AAPChecklistLogic.selectPrimarySlot(from: slots)
+    }
+
+    var checklistProgress: AAPChecklistProgress? {
+        guard let slot = primaryChecklistSlot else { return nil }
+        return AAPChecklistLogic.readProgress(slot: slot, entries: todoEntries)
+    }
+
+    var showsTodoPill: Bool {
+        AAPChecklistLogic.shouldDisplayPill(
+            sessionRunning: isSessionActive,
+            slot: primaryChecklistSlot,
+            progress: checklistProgress,
+            entries: todoEntries
+        )
     }
 
     /// Blocking interaction (`blocking == true`) seamlessly replaces `ChatComposer`.
@@ -320,8 +347,87 @@ final class ConversationModel {
         flushDraftPersist()
         watchTask?.cancel()
         watchTask = nil
+        stopWatchingTodo()
         isStreamLive = false
         isReconnecting = false
+    }
+
+    /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
+    /// (zero extra RPCs while collapsed, 1:1 with Web v3 `todo-pill.tsx`).
+    func startWatchingTodo(slotID: String, forceRestart: Bool = false) {
+        if !forceRestart, watchedTodoSlotID == slotID, todoWatchTask != nil {
+            return
+        }
+        todoWatchTask?.cancel()
+        watchedTodoSlotID = slotID
+        todoError = nil
+        if todoEntries == nil {
+            isLoadingTodo = true
+        }
+
+        todoWatchTask = Task { [weak self] in
+            guard let self else { return }
+            var backoffSeconds = 1.0
+            while !Task.isCancelled {
+                do {
+                    let sessions = try await self.appModel.tunnels.aapSessions(for: self.deviceID)
+                    let stream = try await sessions.watchSlotRaw(sessionID: self.sessionID, slotID: slotID)
+                    for try await event in stream {
+                        if Task.isCancelled { break }
+                        backoffSeconds = 1.0
+                        let eventType = event["type"]?.stringValue ?? ""
+                        if eventType == "slot_deleted" {
+                            self.todoEntries = nil
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                            return
+                        }
+                        if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: event) {
+                            self.todoEntries = parsed
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                        }
+                    }
+                    if Task.isCancelled { break }
+                    return
+                } catch {
+                    if Task.isCancelled { break }
+                    // Older Connector without `watch_slot`: fall back cleanly to one-shot `get_slot`.
+                    if let mc = error as? MeshCallError, mc.code == .methodNotFound {
+                        do {
+                            let snap = try await self.withFreshTunnelRetry { sessions in
+                                try await sessions.getSlotRaw(sessionID: self.sessionID, slotID: slotID)
+                            }
+                            if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: snap) {
+                                self.todoEntries = parsed
+                            }
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                        } catch {
+                            self.isLoadingTodo = false
+                            self.todoError = error.localizedDescription
+                        }
+                        return
+                    }
+                    if !self.isRetryableTransportError(error) || error is PairingError {
+                        self.isLoadingTodo = false
+                        self.todoError = error.localizedDescription
+                        return
+                    }
+                    await self.appModel.tunnels.invalidate(deviceID: self.deviceID)
+                    let jitter = Double.random(in: 0...0.3)
+                    try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+                    backoffSeconds = min(10.0, backoffSeconds * 2.0)
+                }
+            }
+        }
+    }
+
+    func stopWatchingTodo() {
+        todoWatchTask?.cancel()
+        todoWatchTask = nil
+        watchedTodoSlotID = nil
+        isLoadingTodo = false
     }
 
     /// Re-sends the latest raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.

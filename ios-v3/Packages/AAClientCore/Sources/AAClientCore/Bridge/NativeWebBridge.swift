@@ -179,7 +179,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
     case rpcUnaryResult(reqID: String, ok: Bool, data: JSONValue?, errorCode: String?, errorMessage: String?)
     case rpcStreamFrame(streamID: String, item: JSONValue)
     case rpcStreamClose(streamID: String, errorCode: String?, errorMessage: String?)
-    case httpResponse(reqID: String, status: Int, headers: [String: String], bodyBase64: String, error: String?)
+    case httpResponse(reqID: String, status: Int, headers: [String: String], bodyBase64: String, bodyBlobURL: String? = nil, error: String?)
     case uiResult(reqID: String, result: JSONValue)
 
     public func toJSONValue() -> JSONValue {
@@ -287,12 +287,13 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let errorCode { obj["error_code"] = .string(errorCode) }
             if let errorMessage { obj["error_message"] = .string(errorMessage) }
 
-        case .httpResponse(let reqID, let status, let headers, let bodyBase64, let error):
+        case .httpResponse(let reqID, let status, let headers, let bodyBase64, let bodyBlobURL, let error):
             obj["type"] = .string("http.response")
             obj["req_id"] = .string(reqID)
             obj["status"] = .int(Int64(status))
             obj["headers"] = .object(headers.mapValues { .string($0) })
             obj["body_base64"] = .string(bodyBase64)
+            if let bodyBlobURL, !bodyBlobURL.isEmpty { obj["body_blob_url"] = .string(bodyBlobURL) }
             if let error { obj["error"] = .string(error) }
 
         case .uiResult(let reqID, let result):
@@ -545,10 +546,87 @@ public enum WebToNativeMessage: Sendable, Hashable {
     }
 }
 
-// MARK: - Frame Batching Queue (Pre-ready buffering + ~16ms coalescing)
+// MARK: - Zero-Copy Foundation → JSONValue Codec (Web → Native Fast Path)
 
-/// Coalesces outbound `NativeToWebMessage` payloads into single `batch` frames and holds messages until `ready`.
+/// Converts Foundation objects returned by `WKScriptMessage.body` (`NSDictionary`, `NSArray`,
+/// `NSString`, `NSNumber`, `NSNull`) directly into `JSONValue` without a redundant
+/// `JSONSerialization.data` → `JSONValue(json:)` round-trip on the main thread.
+public enum BridgeFoundationCodec {
+    public static func toJSONValue(_ raw: Any) -> JSONValue? {
+        switch raw {
+        case is NSNull:
+            return .null
+        case let str as String:
+            return .string(str)
+        case let num as NSNumber:
+            #if canImport(CoreFoundation)
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return .bool(num.boolValue)
+            }
+            if !CFNumberIsFloatType(num) {
+                return .int(num.int64Value)
+            }
+            #else
+            if type(of: num) == type(of: NSNumber(value: true)) {
+                return .bool(num.boolValue)
+            }
+            #endif
+            let d = num.doubleValue
+            if d.isFinite, d == floor(d), d >= Double(Int64.min), d <= Double(Int64.max),
+               num.objCType.pointee != Int8(UInt8(ascii: "d")),
+               num.objCType.pointee != Int8(UInt8(ascii: "f")) {
+                return .int(num.int64Value)
+            }
+            return .double(d)
+        case let boolVal as Bool:
+            return .bool(boolVal)
+        case let intVal as Int:
+            return .int(Int64(intVal))
+        case let int64Val as Int64:
+            return .int(int64Val)
+        case let doubleVal as Double:
+            return .double(doubleVal)
+        case let array as [Any]:
+            var out: [JSONValue] = []
+            out.reserveCapacity(array.count)
+            for item in array {
+                guard let converted = toJSONValue(item) else { return nil }
+                out.append(converted)
+            }
+            return .array(out)
+        case let dict as [String: Any]:
+            var out: [String: JSONValue] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                guard let converted = toJSONValue(v) else { return nil }
+                out[k] = converted
+            }
+            return .object(out)
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - Frame Batching Queue (Pre-ready buffering + ~16ms coalescing + Last-Write-Wins state merge)
+
+/// Coalesces outbound `NativeToWebMessage` payloads into single `batch` frames, deduplicates
+/// high-frequency overwrite-only chrome state (`chrome.theme` / `chrome.locale` / `chrome.prefs`),
+/// and holds messages until `ready`.
 public final class BridgeOutboundQueue: @unchecked Sendable {
+    private static let coalescableStateTypes: Set<String> = [
+        "chrome.theme",
+        "chrome.locale",
+        "chrome.prefs",
+    ]
+    private static let heavyMessageTypes: Set<String> = [
+        "aap.snapshot",
+        "aap.cached",
+        "aap.older",
+        "http.response",
+        "rpc.unary.result",
+    ]
+
     private let lock = NSLock()
     private var isReady = false
     private var pending: [JSONValue] = []
@@ -556,8 +634,15 @@ public final class BridgeOutboundQueue: @unchecked Sendable {
     public init() {}
 
     public func enqueue(_ message: NativeToWebMessage) {
+        let json = message.toJSONValue()
+        let msgType = json["type"]?.stringValue
         lock.withLock {
-            pending.append(message.toJSONValue())
+            if let msgType, Self.coalescableStateTypes.contains(msgType),
+               let existingIndex = pending.lastIndex(where: { $0["type"]?.stringValue == msgType }) {
+                pending[existingIndex] = json
+            } else {
+                pending.append(json)
+            }
         }
     }
 
@@ -597,12 +682,35 @@ public final class BridgeOutboundQueue: @unchecked Sendable {
         ])
     }
 
-    /// Encodes a `JSONValue` envelope as a safe `window.aa.receive(<json>)` JavaScript snippet.
-    public static func javaScriptDispatchCall(for envelope: JSONValue) throws -> String {
+    /// Returns `true` when encoding `envelope` to JSON should move off `@MainActor` to protect 120Hz UI smoothness.
+    public static func isHeavyEnvelope(_ envelope: JSONValue) -> Bool {
+        guard let type = envelope["type"]?.stringValue else { return false }
+        if heavyMessageTypes.contains(type) {
+            return true
+        }
+        if type == "batch", let items = envelope["messages"]?.arrayValue {
+            if items.count >= 6 { return true }
+            return items.contains { item in
+                guard let innerType = item["type"]?.stringValue else { return false }
+                return heavyMessageTypes.contains(innerType)
+            }
+        }
+        return false
+    }
+
+    /// Encodes a `JSONValue` envelope into a clean UTF-8 JSON string suitable for `WKWebView.callAsyncJavaScript`
+    /// (`JSON.parse(p)` fast path in JavaScriptCore, completely bypassing JS source parsing).
+    public static func jsonString(for envelope: JSONValue) throws -> String {
         let data = try envelope.jsonData()
         guard let json = String(data: data, encoding: .utf8) else {
             throw NSError(domain: "NativeBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid UTF-8 JSON"])
         }
+        return json
+    }
+
+    /// Legacy `evaluateJavaScript` snippet helper (kept for diagnostics and backwards compatibility).
+    public static func javaScriptDispatchCall(for envelope: JSONValue) throws -> String {
+        let json = try jsonString(for: envelope)
         // Escape U+2028 / U+2029 for JS literal safety.
         let safe = json
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")

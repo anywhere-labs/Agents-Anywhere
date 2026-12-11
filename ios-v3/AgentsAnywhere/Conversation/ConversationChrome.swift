@@ -174,10 +174,13 @@ struct ConversationChromeOverlay: View {
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var activeSheet: ConversationOverlaySheet?
+    @State private var isTodoExpanded = false
     #if DEBUG
     @State private var debugPreviewInteraction: AAPInteraction?
     @State private var debugPreviewToolContext: InteractionToolContext = .empty
     @State private var debugPreviewTotalCount: Int = 1
+    @State private var debugPreviewTodoEntries: [AAPChecklistEntry]?
+    @State private var debugForceEndButton = false
     #endif
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
@@ -250,6 +253,28 @@ struct ConversationChromeOverlay: View {
         .onChange(of: effectiveBlockingInteraction != nil) { _, isBlocking in
             if isBlocking {
                 editor.finishEditing()
+                isTodoExpanded = false
+            }
+        }
+        .onChange(of: isTodoExpanded) { _, expanded in
+            if expanded, let slot = conversation.primaryChecklistSlot {
+                conversation.startWatchingTodo(slotID: slot.id)
+            } else {
+                conversation.stopWatchingTodo()
+            }
+        }
+        .onChange(of: conversation.showsTodoPill) { _, shows in
+            if !shows && isTodoExpanded {
+                isTodoExpanded = false
+            }
+        }
+        .onChange(of: conversation.primaryChecklistSlot?.id) { _, newSlotID in
+            if isTodoExpanded {
+                if let newSlotID {
+                    conversation.startWatchingTodo(slotID: newSlotID, forceRestart: true)
+                } else {
+                    isTodoExpanded = false
+                }
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -368,6 +393,9 @@ struct ConversationChromeOverlay: View {
             }
             if let previewKind = env["AA_DEBUG_PREVIEW_INTERACTION"], !previewKind.isEmpty {
                 loadDebugPreviewInteraction(kind: previewKind)
+            }
+            if let todoMode = env["AA_DEBUG_PREVIEW_TODO"], !todoMode.isEmpty {
+                loadDebugPreviewTodo(mode: todoMode)
             }
         }
         #endif
@@ -488,28 +516,45 @@ struct ConversationChromeOverlay: View {
 
     @ViewBuilder
     private var endButton: some View {
-        ZStack {
-            if webHost.showsEndButton {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onScrollToBottom()
-                } label: {
-                    Label("到底部", appSymbol: "arrow.down")
-                        .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 34)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                        .frame(minHeight: 44)
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .chromeRegion("pill")
-                .padding(.bottom, 6)
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
-                .accessibilityLabel("滚动到底部")
+        let previewEntries: [AAPChecklistEntry]? = {
+            #if DEBUG
+            return debugPreviewTodoEntries
+            #else
+            return nil
+            #endif
+        }()
+        let forceEnd: Bool = {
+            #if DEBUG
+            return debugForceEndButton
+            #else
+            return false
+            #endif
+        }()
+        let effectiveProgress: AAPChecklistProgress? = {
+            if let previewEntries {
+                let fakeSlot = AAPSlotSummary(id: "todos", kind: "checklist", status: "running")
+                return AAPChecklistLogic.readProgress(slot: fakeSlot, entries: previewEntries)
             }
-        }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: webHost.showsEndButton)
+            return conversation.checklistProgress
+        }()
+        let showsTodo = (previewEntries != nil) || conversation.showsTodoPill
+        let showsEnd = forceEnd || webHost.showsEndButton
+
+        ConversationFloatingPillRow(
+            showsTodo: showsTodo,
+            progress: effectiveProgress,
+            entries: previewEntries ?? conversation.todoEntries,
+            isLoadingTodo: previewEntries == nil && conversation.isLoadingTodo,
+            todoError: previewEntries == nil ? conversation.todoError : nil,
+            showsScrollToBottom: showsEnd,
+            isTodoExpanded: $isTodoExpanded,
+            onRetryTodo: {
+                if let slot = conversation.primaryChecklistSlot {
+                    conversation.startWatchingTodo(slotID: slot.id, forceRestart: true)
+                }
+            },
+            onScrollToBottom: onScrollToBottom
+        )
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
@@ -816,6 +861,18 @@ struct ConversationChromeOverlay: View {
            let decoded = try? JSONDecoder().decode(AAPInteraction.self, from: data) {
             debugPreviewInteraction = decoded
         }
+    }
+
+    private func loadDebugPreviewTodo(mode: String) {
+        debugPreviewTodoEntries = [
+            AAPChecklistEntry(id: "t1", text: "统一 ApprovalDock 32 / 18 / 22pt 同心圆角体系", status: "completed"),
+            AAPChecklistEntry(id: "t2", text: "去重原生到 WebView 的主题与安全区推送", status: "completed"),
+            AAPChecklistEntry(id: "t3", text: "实现滚动到底部同行的液态玻璃待办胶囊与展开清单", status: "in_progress"),
+            AAPChecklistEntry(id: "t4", text: "升级 callAsyncJavaScript 与后台大包序列化", status: "pending"),
+            AAPChecklistEntry(id: "t5", text: "补齐 WKURLSchemeHandler 二进制旁路并真机安装", status: "pending"),
+        ]
+        debugForceEndButton = true
+        isTodoExpanded = (mode == "expanded")
     }
     #endif
 }

@@ -251,7 +251,40 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
-    // MARK: - HTTP Proxy (`http.request` -> `http.response`)
+    // MARK: - Device Binary File Loader (for `aa-app://device-file/...` WKURLSchemeHandler bypass)
+
+    static func makeDeviceFileLoader(tunnels: DeviceTunnelPool) -> StaticBundleSchemeHandler.DeviceFileLoader {
+        { deviceID, path, maxBytes in
+            let device = try await tunnels.deviceClient(for: deviceID)
+            var assembled = Data()
+            var offset = 0
+            let chunkCap = min(maxBytes, 1024 * 1024)
+            for _ in 0..<32 {
+                if Task.isCancelled { throw CancellationError() }
+                let remaining = maxBytes - assembled.count
+                if remaining <= 0 { break }
+                let chunk = try await device.fsRead(
+                    filePath: path,
+                    maxBytes: min(chunkCap, remaining),
+                    offsetBytes: offset
+                )
+                let bytes: Data
+                if chunk.encoding == "base64", let decoded = Data(base64Encoded: chunk.content) {
+                    bytes = decoded
+                } else {
+                    bytes = Data(chunk.content.utf8)
+                }
+                assembled.append(bytes)
+                offset += chunk.bytesRead
+                if chunk.eof || chunk.bytesRead == 0 { break }
+            }
+            return (data: assembled, mimeType: nil)
+        }
+    }
+
+    // MARK: - HTTP Proxy (`http.request` -> `http.response`, with `aa-app://blob/` bypass >= 64 KiB)
+
+    private static let httpBlobBypassThresholdBytes = 64 * 1024
 
     func forwardHTTPRequest(
         reqID: String,
@@ -271,19 +304,35 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                     headers: headers,
                     body: body
                 )
-                host.send(.httpResponse(
-                    reqID: reqID,
-                    status: resp.status,
-                    headers: resp.headers,
-                    bodyBase64: resp.body.base64EncodedString(),
-                    error: nil
-                ))
+                if resp.body.count >= Self.httpBlobBypassThresholdBytes {
+                    let contentType = resp.headers.first { $0.key.lowercased() == "content-type" }?.value
+                        ?? "application/octet-stream"
+                    let blobURL = NativeBlobStore.shared.store(data: resp.body, mimeType: contentType)
+                    host.send(.httpResponse(
+                        reqID: reqID,
+                        status: resp.status,
+                        headers: resp.headers,
+                        bodyBase64: "",
+                        bodyBlobURL: blobURL,
+                        error: nil
+                    ))
+                } else {
+                    host.send(.httpResponse(
+                        reqID: reqID,
+                        status: resp.status,
+                        headers: resp.headers,
+                        bodyBase64: resp.body.base64EncodedString(),
+                        bodyBlobURL: nil,
+                        error: nil
+                    ))
+                }
             } catch {
                 host.send(.httpResponse(
                     reqID: reqID,
                     status: 0,
                     headers: [:],
                     bodyBase64: "",
+                    bodyBlobURL: nil,
                     error: error.localizedDescription
                 ))
             }

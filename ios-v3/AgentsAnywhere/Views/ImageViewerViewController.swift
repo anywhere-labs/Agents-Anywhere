@@ -214,6 +214,14 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
             return
         }
 
+        // Instant zero-Base64 hit when already fetched by the `aa-app://device-file/` WKURLSchemeHandler bypass.
+        let cacheKey = StaticBundleSchemeHandler.deviceFileCacheKey(deviceID: deviceID, path: path)
+        if let cached = NativeBlobStore.shared.fetchByCacheKey(cacheKey),
+           let image = UIImage(data: cached.data) {
+            applyLoadedImage(image, data: cached.data)
+            return
+        }
+
         spinner.startAnimating()
         Task { [weak self] in
             guard let self else { return }
