@@ -51,15 +51,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         super.init()
     }
 
-    /// Computes the Web `rem` font scale anchored on iOS's native 17pt `.body` typography reference
-    /// (`--reading-size: 0.9375rem` = 15px at scale 1.0 → `17px` at default Dynamic Type `17 / 15 = 1.133`),
-    /// scaling proportionally with `UITraitPreferredContentSizeCategory` and optional user chat multiplier.
+    /// Computes the Web `rem` font scale anchored on iOS's native 17pt `.body` typography reference.
+    /// On iOS WebKit (`@supports (-webkit-touch-callout: none)` in `globals.css`), `--reading-size` is `1rem`
+    /// (`16px` at scale `1.0`), so `bodyPoints / 16.0` makes default chat body text render at exact `17.0pt`,
+    /// matching the native Composer `UIFont.preferredFont(forTextStyle: .body)` 1:1.
     static func bodyAnchoredWebFontScale(
         for traitCollection: UITraitCollection,
         multiplier: Double = 1.0
     ) -> Double {
         let bodyPoints = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection)
-        let scaled = (bodyPoints / 15.0) * max(0.75, min(1.6, multiplier))
+        let scaled = (bodyPoints / 16.0) * max(0.75, min(1.6, multiplier))
         return Double((scaled * 1000).rounded() / 1000)
     }
 
@@ -73,7 +74,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     /// Creates the single WKWebView ONLY once the host view is in a window (prevents UIKit delayed-touch crashes).
-    func ensureWebView(initialScheme: String, initialInsets: BridgeInsets, initialFontScale: Double = 1.133) -> WKWebView {
+    func ensureWebView(initialScheme: String, initialInsets: BridgeInsets, initialFontScale: Double = 1.0625) -> WKWebView {
         if let existing = webView { return existing }
 
         let config = WKWebViewConfiguration()
