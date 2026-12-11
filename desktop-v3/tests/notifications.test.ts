@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   formatDockBadge,
   sanitizeNotificationCount,
+  sanitizeNotificationIconDataUrl,
   sanitizeNotificationPayload,
   sanitizeNotificationRoute,
 } from "../src/main/notifications.js";
@@ -72,4 +73,16 @@ test("sanitizeNotificationPayload trims fields, drops unsafe routes, and rejects
     silent: false,
     urgent: false,
   });
+
+  const validPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  assert.equal(sanitizeNotificationIconDataUrl(validPng), validPng);
+  assert.equal(sanitizeNotificationIconDataUrl("data:image/svg+xml;base64,PHN2Zz4="), undefined);
+  assert.equal(sanitizeNotificationIconDataUrl("https://evil.test/icon.png"), undefined);
+  assert.equal(sanitizeNotificationIconDataUrl(`data:image/png;base64,${"A".repeat(100_000)}`), undefined);
+
+  const withIcon = sanitizeNotificationPayload({
+    title: "Reply done",
+    iconDataUrl: validPng,
+  });
+  assert.equal(withIcon?.iconDataUrl, validPng);
 });

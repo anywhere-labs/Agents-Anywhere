@@ -340,6 +340,7 @@ class PushNotificationRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
 

@@ -447,6 +447,8 @@ export interface DesktopNotificationPayload {
   route?: string;
   silent?: boolean;
   urgent?: boolean;
+  /** Optional PNG data URL (`data:image/png;base64,...`) rendering the sidebar-matching Agent + device color icon. */
+  iconDataUrl?: string;
 }
 
 export interface DesktopBridge {

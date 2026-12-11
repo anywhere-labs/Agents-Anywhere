@@ -16,6 +16,16 @@ const ALLOWED_NOTIFICATION_ROUTES: ReadonlyArray<RegExp> = [
 const MAX_TITLE_LEN = 160;
 const MAX_BODY_LEN = 500;
 const MAX_BADGE_COUNT = 999;
+const MAX_ICON_DATA_URL_LEN = 96_000;
+const PNG_DATA_URL_RE = /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u;
+
+export function sanitizeNotificationIconDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_ICON_DATA_URL_LEN) return undefined;
+  if (!PNG_DATA_URL_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
 
 /** Validate an app-relative route handed to `showWindow(route)` from a notification click. */
 export function sanitizeNotificationRoute(raw: unknown): string | undefined {
@@ -56,10 +66,12 @@ export function sanitizeNotificationPayload(raw: unknown): DesktopNotificationPa
   if (!title) return null;
   const body = typeof rec.body === "string" ? rec.body.trim().slice(0, MAX_BODY_LEN) : "";
   const route = sanitizeNotificationRoute(rec.route);
+  const iconDataUrl = sanitizeNotificationIconDataUrl(rec.iconDataUrl);
   return {
     title,
     ...(body ? { body } : {}),
     ...(route ? { route } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
     silent: rec.silent === true,
     urgent: rec.urgent === true,
   };

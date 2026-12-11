@@ -71,6 +71,8 @@ class PushRetryWorker:
             session_id=job.get("session_id"),
             attempt=attempt,
             live_activity=job.get("live_activity") if isinstance(job.get("live_activity"), dict) else None,
+            agent_id=job.get("agent_id"),
+            device_color=job.get("device_color"),
         )
         try:
             await self._provider.send(envelope)

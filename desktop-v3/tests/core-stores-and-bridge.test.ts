@@ -170,7 +170,7 @@ test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => 
   assert.ok(!("connectorStop" in IPC));
 });
 
-test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matching AA v2", () => {
+test("resolveTrayIconPath uses browser favicon (>_) across macOS, Windows, and Linux", () => {
   const macTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "darwin" });
   assert.equal(path.basename(macTray), "trayTemplate.png");
   assert.equal(existsSync(macTray), true, "trayTemplate.png must exist");
@@ -179,6 +179,22 @@ test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matchin
     true,
     "trayTemplate@2x.png must exist for Retina menu bars",
   );
-  const winTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32" });
-  assert.equal(path.basename(winTray), "icon.ico");
+  const winDark = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32", dark: true });
+  assert.equal(path.basename(winDark), "tray-dark.png");
+  assert.equal(existsSync(winDark), true, "tray-dark.png must exist for dark Windows taskbars");
+
+  const winLight = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32", dark: false });
+  assert.equal(path.basename(winLight), "tray-light.png");
+  assert.equal(existsSync(winLight), true, "tray-light.png must exist for light Windows taskbars");
+
+  // Windows tray icons must match the browser favicon PNGs byte-for-byte.
+  const webPublic = path.resolve(DESKTOP_ROOT, "..", "web-v3", "public");
+  assert.deepEqual(
+    readFileSync(winDark),
+    readFileSync(path.join(webPublic, "favicon-dark-mode.png")),
+  );
+  assert.deepEqual(
+    readFileSync(winLight),
+    readFileSync(path.join(webPublic, "favicon-light-mode.png")),
+  );
 });

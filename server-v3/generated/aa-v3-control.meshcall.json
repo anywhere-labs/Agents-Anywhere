@@ -2652,6 +2652,18 @@
                   "default": null,
                   "title": "Session Id"
                 },
+                "agent_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Agent Id"
+                },
                 "title": {
                   "anyOf": [
                     {
@@ -2689,6 +2701,7 @@
             "device_id",
             "event_type",
             "session_id",
+            "agent_id",
             "title",
             "body"
           ],

@@ -385,6 +385,7 @@ export interface DesktopNotificationPayload {
   route?: string
   silent?: boolean
   urgent?: boolean
+  iconDataUrl?: string
 }
 
 export interface DesktopBridge {

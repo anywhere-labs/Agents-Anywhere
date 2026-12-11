@@ -6,6 +6,11 @@ import { describe, expect, it, vi } from "vitest"
 
 import { settingsSectionFrom } from "@/components/workbench/settings-dialog"
 import {
+  buildNotificationIconSvg,
+  DEVICE_COLOR_HEX,
+  resolveNotificationDeviceColorHex,
+} from "@/lib/notifications/notification-icon"
+import {
   detectSessionTransition,
   formatDocumentTitleWithBadge,
   shouldDeliverClientNotification,
@@ -256,5 +261,33 @@ describe("notifications core logic & settings", () => {
     })
     await Promise.all(waitPromises.splice(0))
     expect(openWindow).toHaveBeenCalledWith("/")
+  })
+
+  it("builds sidebar-matching Agent + device color notification SVG badges", () => {
+    const agySvg = buildNotificationIconSvg({
+      agent: "antigravity",
+      deviceId: "dev_mac",
+      deviceColor: "crimson",
+    })
+    expect(agySvg).toBeTruthy()
+    expect(agySvg).toContain(DEVICE_COLOR_HEX.crimson!)
+    expect(agySvg).toContain('viewBox="0 0 308 308"')
+
+    const orchesSvg = buildNotificationIconSvg({ isOrches: true })
+    expect(orchesSvg).toBeTruthy()
+    expect(orchesSvg).toContain('cx="19" cy="5"')
+    expect(orchesSvg).not.toContain('cx="96" cy="96"')
+
+    const customAgentSvg = buildNotificationIconSvg({
+      agent: "my-custom-bot",
+      deviceId: "dev_custom",
+    })
+    expect(customAgentSvg).toBeTruthy()
+    expect(customAgentSvg).toContain(">M</text>")
+
+    // Deterministic device color matches resolveDeviceColor even when customColor is unset.
+    const resolved = resolveNotificationDeviceColorHex("dev_abc", null)
+    expect(resolved).toBeTruthy()
+    expect(Object.keys(DEVICE_COLOR_HEX)).toContain(resolved!.id)
   })
 })

@@ -62,6 +62,7 @@ import {
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
+import { resolveNativeMenuIcon } from "./menu-icons.js";
 import { resolveWindowChromeColors } from "./window-chrome.js";
 import { lockWindowZoom } from "./window-zoom.js";
 import {
@@ -746,10 +747,25 @@ function ownershipLabel(state: DesktopStateSnapshot): string {
   }
 }
 
-function updateMenuItem(): MenuItemConstructorOptions {
+function systemDarkMode(): boolean {
+  return nativeTheme.shouldUseDarkColorsForSystemIntegratedUI ?? nativeTheme.shouldUseDarkColors;
+}
+
+function trayMenuIcon(
+  name: Parameters<typeof resolveNativeMenuIcon>[0],
+  opts?: { destructive?: boolean; enabled?: boolean },
+): { icon?: Electron.NativeImage } {
+  const icon = resolveNativeMenuIcon(name, { ...opts, systemTheme: true });
+  return icon ? { icon } : {};
+}
+
+function updateMenuItem(opts?: { withIcon?: boolean }): MenuItemConstructorOptions {
   const u = updates?.getState();
+  const icon = (name: Parameters<typeof resolveNativeMenuIcon>[0]) =>
+    opts?.withIcon ? trayMenuIcon(name) : {};
   if (u?.status === "ready" && u.latestVersion) {
     return {
+      ...icon("download"),
       label:
         u.mode === "auto"
           ? tr(`重启以更新至 v${u.latestVersion}…`, `Restart to Update to v${u.latestVersion}…`)
@@ -762,6 +778,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   if (u?.status === "downloading") {
     const pct = u.progressPercent !== null ? ` (${u.progressPercent}%)` : "";
     return {
+      ...icon("download"),
       label: tr(`正在下载更新${pct}…`, `Downloading Update${pct}…`),
       click: () => {
         showWindow();
@@ -771,6 +788,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   }
   if (u?.status === "available" && u.latestVersion) {
     return {
+      ...icon("download"),
       label: tr(`发现新版本 v${u.latestVersion}…`, `Update Available (v${u.latestVersion})…`),
       click: () => {
         showWindow();
@@ -779,6 +797,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
     };
   }
   return {
+    ...icon("refresh"),
     label: tr("检查更新…", "Check for Updates…"),
     click: () => {
       showWindow();
@@ -815,8 +834,10 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   const s = state ?? supervisor.getState();
   const u = updates?.getState();
   const allowDevTools = Boolean(settings.get().allowDevTools);
+  const sysDark = systemDarkMode();
   const signature = JSON.stringify([
     currentLocale(),
+    sysDark,
     allowDevTools,
     s.ownership,
     s.status?.online ?? false,
@@ -838,16 +859,31 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   tray.setToolTip(`${APP_NAME} — ${ownershipLabel(s)}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`), click: () => showWindow() },
-      updateMenuItem(),
+      {
+        ...trayMenuIcon("laptop"),
+        label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`),
+        click: () => showWindow(),
+      },
+      updateMenuItem({ withIcon: true }),
       { type: "separator" },
-      { label: ownershipLabel(s), enabled: false },
+      {
+        ...trayMenuIcon(active ? "check-circle" : "info", { enabled: false }),
+        label: ownershipLabel(s),
+        enabled: false,
+      },
       ...(s.localConnection
-        ? [{ label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`, enabled: false }]
+        ? [
+            {
+              ...trayMenuIcon("link", { enabled: false }),
+              label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`,
+              enabled: false,
+            },
+          ]
         : []),
       ...(s.pendingPairings.length > 0
         ? [
             {
+              ...trayMenuIcon("shield"),
               label: tr(`待审批配对：${s.pendingPairings.length} 个`, `Pending pairings: ${s.pendingPairings.length}`),
               click: () => showWindow(),
             },
@@ -855,45 +891,68 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
         : []),
       active
         ? {
+            ...trayMenuIcon("refresh"),
             label:
               s.ownership === "attached"
                 ? tr("重连外部 Connector", "Reconnect external Connector")
                 : tr("重启 Connector", "Restart Connector"),
             click: () => void supervisor.restart(),
           }
-        : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
-      { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
+        : {
+            ...trayMenuIcon("power"),
+            label: tr("启动 / 连接 Connector", "Start / Connect Connector"),
+            click: () => void supervisor.start(),
+          },
+      {
+        ...trayMenuIcon("folder-open"),
+        label: tr("打开日志目录", "Open logs folder"),
+        click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)),
+      },
       ...(allowDevTools
         ? [
             {
+              ...trayMenuIcon("code"),
               label: tr("打开浏览器调试工具", "Open DevTools"),
               click: () => openMainWindowDevTools(),
             },
           ]
         : []),
       { type: "separator" },
-      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => void quitFlow.requestQuit({ confirm: true }) },
+      {
+        ...trayMenuIcon("power"),
+        label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`),
+        click: () => void quitFlow.requestQuit({ confirm: true }),
+      },
     ]),
   );
 }
 
-function createTray(): void {
+function buildTrayIconImage(): Electron.NativeImage {
   const iconPath = resolveTrayIconPath(app.getAppPath(), {
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
+    dark: systemDarkMode(),
   });
-  let image: Electron.NativeImage | string;
-  if (process.platform === "win32") {
-    image = iconPath;
-  } else if (process.platform === "darwin") {
-    const raw = nativeImage.createFromPath(iconPath);
+  const raw = nativeImage.createFromPath(iconPath);
+  if (process.platform === "darwin") {
     const sized = raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
     sized.setTemplateImage(true);
-    image = sized;
-  } else {
-    image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+    return sized;
   }
-  tray = new Tray(image);
+  if (process.platform === "win32") {
+    // 64x64 crisp favicon PNG; Electron downscales cleanly for 100%-200% Windows taskbar DPI.
+    return raw;
+  }
+  return raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
+}
+
+function refreshTrayIcon(): void {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(buildTrayIconImage());
+}
+
+function createTray(): void {
+  tray = new Tray(buildTrayIconImage());
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
   });
@@ -1393,11 +1452,24 @@ function installIpc(): void {
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
+    let customIcon: Electron.NativeImage | undefined;
+    if (payload.iconDataUrl) {
+      try {
+        const decoded = nativeImage.createFromDataURL(payload.iconDataUrl);
+        if (!decoded.isEmpty()) customIcon = decoded;
+      } catch {
+        // Fall back to app icon if decoding fails.
+      }
+    }
     const note = new Notification({
       title: payload.title,
       ...(payload.body ? { body: payload.body } : {}),
       silent: payload.silent ?? false,
-      ...(process.platform === "darwin" ? {} : { icon: appIconPath() }),
+      ...(customIcon
+        ? { icon: customIcon }
+        : process.platform === "darwin"
+          ? {}
+          : { icon: appIconPath() }),
     });
     note.on("click", () => {
       showWindow(payload.route);
@@ -1528,7 +1600,11 @@ if (!app.requestSingleInstanceLock()) {
       app.dock?.hide();
     }
     applyTheme(settings.get().theme);
-    nativeTheme.on("updated", () => syncWindowChromeTheme());
+    nativeTheme.on("updated", () => {
+      syncWindowChromeTheme();
+      refreshTrayIcon();
+      refreshTray(undefined, true);
+    });
 
     keychainNoticeGate = new MacKeychainNoticeGate({
       platform: process.platform,

@@ -1714,6 +1714,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
             device_id: binding.deviceId,
             event_type: event.eventType,
             session_id: event.sessionId,
+            ...(event.agentId ? { agent_id: event.agentId } : {}),
             title: formatSessionPushTitle(event),
             body: `${event.agentName} · ${deviceName}`.slice(0, 512),
           };

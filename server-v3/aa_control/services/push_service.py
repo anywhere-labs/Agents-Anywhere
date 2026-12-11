@@ -18,6 +18,7 @@ from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
+    resolve_device_color_id,
     validate_mobile_push_token,
     validate_web_push_subscription,
 )
@@ -239,16 +240,19 @@ class PushService:
         effective_mode = presence.mode_hint if presence is not None else device.mode_hint
         is_encrypted = effective_mode == "encrypted"
 
+        device_color = resolve_device_color_id(device.id, device.color)
         if is_encrypted:
-            # Strictly strip all content and session identifiers for encrypted devices.
+            # Strictly strip all content, agent, and session identifiers for encrypted devices.
             title = ENCRYPTED_PUSH_TITLE
             body: str | None = GENERIC_ENCRYPTED_ALERTS[req.event_type]
             session_id: str | None = None
+            agent_id: str | None = None
             content_stripped = True
         else:
             title = (req.title or "").strip() or DEFAULT_NORMAL_TITLES[req.event_type]
             body = (req.body or "").strip() or None
             session_id = req.session_id
+            agent_id = (req.agent_id or "").strip() or None
             content_stripped = False
 
         if self._dedup_window_seconds > 0:
@@ -281,6 +285,8 @@ class PushService:
                 "title": title,
                 "body": body,
                 "session_id": session_id,
+                "agent_id": agent_id,
+                "device_color": device_color,
                 "attempt": 0,
                 "created_at": utc_now_iso(),
             }
