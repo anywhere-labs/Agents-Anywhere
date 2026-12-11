@@ -35,9 +35,11 @@ export function creationFailure(error: unknown, requestSent: boolean) {
   const retryable = isApiError(error) && error.status === 409 && error.code === "runtime_starting"
     && payload?.detail?.retryable === true
   const phaseMessage = payload?.detail?.phase?.message
+  // A 422 is FastAPI rejecting the body before the handler ran: nothing was created.
+  const rejectedBeforeCreation = isApiError(error) && error.status === 422
   return {
     retryable,
-    resultUnknown: requestSent && !retryable && !(
+    resultUnknown: requestSent && !retryable && !rejectedBeforeCreation && !(
       payload?.detail?.platformSessionCreated === false && payload.detail.created === false
       && payload.detail.messageAccepted === false && payload.detail.resultUnknown === false
     ),
