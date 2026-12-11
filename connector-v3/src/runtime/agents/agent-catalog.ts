@@ -21,6 +21,7 @@ import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
 import { resolveScratchDir } from "../../common/paths.js";
+import { probeDshBridgeInstallation } from "./dsh-bridge.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
@@ -439,6 +440,12 @@ function platformOf(): AgentPlatform {
   return "linux";
 }
 
+function nodePlatformOf(platform: AgentPlatform): NodeJS.Platform {
+  if (platform === "macos") return "darwin";
+  if (platform === "windows") return "win32";
+  return "linux";
+}
+
 /** Finds a program by name on `PATH` and in the agents' own installer folders. */
 export function findProgram(
   names: readonly string[],
@@ -584,14 +591,17 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const toolAvail = new Map<string, boolean>(toolEntries);
 
   const entries = await Promise.all([
-    ...options.catalog.map(async (agent) =>
-      scanEntryOfCatalog(
-        agent,
-        await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined })),
-        platform,
-        toolAvail,
-      ),
-    ),
+    ...options.catalog.map(async (agent) => {
+      const probed =
+        !options.probeBinary && agent.native === "dsh"
+          ? await probeDshBridgeInstallation({
+              env,
+              platform: nodePlatformOf(platform),
+              dirCache,
+            }).catch(() => ({ path: undefined, version: null }))
+          : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
+      return scanEntryOfCatalog(agent, probed, platform, toolAvail);
+    }),
     ...options.customAgents.map(async (agent) =>
       scanEntryOfCustom(agent, await probe([agent.command], { folders: [], env }).catch(() => ({ path: undefined }))),
     ),

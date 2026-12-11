@@ -2,7 +2,7 @@
 
 // Installing a built-in catalog agent on a device (`aa.v3.Agents/install`):
 // one-click execution (with full exit_code/error/output feedback) or copy command into device terminal.
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { Group } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
@@ -24,6 +24,9 @@ const METHOD_NAMES: Record<string, string> = { npm: "npm", brew: "Homebrew", win
 const LAUNCHERS: Record<string, { name: string; href: string }> = {
   npx: { name: "Node.js", href: "https://nodejs.org" },
 }
+export const DSH_PLUGIN_PACKAGE = "@agents-anywhere/dsh-agent-bridge"
+export const DSH_PLUGIN_CLI_COMMAND = `dsh plugin --profile desktop add ${DSH_PLUGIN_PACKAGE}`
+const AUTO_RECHECK_COOLDOWN_MS = 1_500
 
 export function AgentInstallDialog({
   open,
@@ -64,7 +67,7 @@ export function AgentInstallDialog({
   )
 }
 
-function AgentInstallBody({
+export function AgentInstallBody({
   tunnelManager,
   device,
   entry,
@@ -89,14 +92,56 @@ function AgentInstallBody({
   const [pending, setPending] = useState<"install" | "search" | null>(null)
   const [lastResult, setLastResult] = useState<InstallAgentResponse | null>(null)
   const [showLogs, setShowLogs] = useState(true)
+  const [dshCheckedNotFound, setDshCheckedNotFound] = useState(false)
+  const searchInFlightRef = useRef(false)
+  const lastAutoRecheckRef = useRef(0)
   const installing = pending === "install" || isInstalling(job)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
   const installed = isInstalled(entry)
+  const isDshPluginSetup = !launcher && !method && entry.id === "dsh"
 
   useEffect(() => {
     if (installed) onClose()
   }, [installed, onClose])
+
+  const search = useCallback(
+    async (source: "manual" | "auto" = "manual") => {
+      if (searchInFlightRef.current || !online) return
+      searchInFlightRef.current = true
+      if (source === "manual") {
+        setPending("search")
+        setDshCheckedNotFound(false)
+      }
+      try {
+        await onSearch()
+        if (source === "manual" && isDshPluginSetup) {
+          setDshCheckedNotFound(true)
+        }
+      } finally {
+        searchInFlightRef.current = false
+        if (source === "manual") setPending(null)
+      }
+    },
+    [isDshPluginSetup, onSearch, online]
+  )
+
+  useEffect(() => {
+    if (!isDshPluginSetup || !online || installed) return
+    const triggerAutoRecheck = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      const now = Date.now()
+      if (now - lastAutoRecheckRef.current < AUTO_RECHECK_COOLDOWN_MS) return
+      lastAutoRecheckRef.current = now
+      void search("auto")
+    }
+    window.addEventListener("focus", triggerAutoRecheck)
+    document.addEventListener("visibilitychange", triggerAutoRecheck)
+    return () => {
+      window.removeEventListener("focus", triggerAutoRecheck)
+      document.removeEventListener("visibilitychange", triggerAutoRecheck)
+    }
+  }, [installed, isDshPluginSetup, online, search])
 
   const runInstall = async () => {
     if (!tunnelManager || !device || !method) return
@@ -124,21 +169,19 @@ function AgentInstallBody({
     }
   }
 
-  const search = async () => {
-    setPending("search")
-    await onSearch()
-    setPending(null)
-  }
-
-  const copyAndOpen = async () => {
-    if (!method) return
+  const copyCommandAndOpenTerminal = async (command: string) => {
     try {
-      await navigator.clipboard.writeText(method.command)
+      await navigator.clipboard.writeText(command)
       toast.success(t("install.copied"))
     } catch {
       toast.error(t("common.copyFailed"))
     }
     onOpenTerminal()
+  }
+
+  const copyAndOpen = async () => {
+    if (!method) return
+    await copyCommandAndOpenTerminal(method.command)
   }
 
   const effectiveState = lastResult?.state ?? job?.state
@@ -162,7 +205,9 @@ function AgentInstallBody({
         <AgentIcon agent={entry.id} name={entry.name} className="size-6 shrink-0" />
         <div className="min-w-0 space-y-0.5">
           <DialogTitle className="truncate">{t("install.title", { agent: entry.name })}</DialogTitle>
-          <DialogDescription className="truncate">{t("install.subtitle")}</DialogDescription>
+          <DialogDescription className="truncate">
+            {isDshPluginSetup ? t("install.dsh.subtitle") : t("install.subtitle")}
+          </DialogDescription>
         </div>
       </DialogHeader>
 
@@ -272,7 +317,18 @@ function AgentInstallBody({
           </Group>
         )}
 
-        {!launcher && !method && (
+        {isDshPluginSetup && (
+          <DshPluginInstallSection
+            website={entry.website}
+            online={online}
+            searching={pending === "search"}
+            notDetectedYet={dshCheckedNotFound && !installed}
+            onSearch={() => void search("manual")}
+            onCopyCliAndOpenTerminal={() => void copyCommandAndOpenTerminal(DSH_PLUGIN_CLI_COMMAND)}
+          />
+        )}
+
+        {!launcher && !method && !isDshPluginSetup && (
           <Group
             title={t("install.manualTitle")}
             action={
@@ -285,7 +341,7 @@ function AgentInstallBody({
                   nativeButton={false}
                 >
                   {t("install.docs")}
-                  <ExternalLinkIcon className="size-3.5" />
+                  <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
                 </Button>
               )
             }
@@ -304,11 +360,11 @@ function AgentInstallBody({
                     nativeButton={false}
                   >
                     {t("install.docs")}
-                    <ExternalLinkIcon className="size-3.5" />
+                    <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
                   </Button>
                 )}
                 <Button variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
-                  <TerminalIcon className="size-3.5" />
+                  <TerminalIcon className="size-3.5" aria-hidden="true" />
                   {t("install.openTerminal")}
                 </Button>
               </div>
@@ -316,13 +372,170 @@ function AgentInstallBody({
           </Group>
         )}
 
-        <div className="flex justify-end">
-          <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search()}>
-            {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+        {!isDshPluginSetup && (
+          <div className="flex justify-end">
+            <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search("manual")}>
+              {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
+              {t("install.search")}
+            </Button>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+export function DshPluginInstallSection({
+  website,
+  online,
+  searching,
+  notDetectedYet,
+  initialMode = "desktop",
+  onSearch,
+  onCopyCliAndOpenTerminal,
+}: {
+  website?: string | null
+  online: boolean
+  searching: boolean
+  notDetectedYet: boolean
+  initialMode?: "desktop" | "cli"
+  onSearch: () => void
+  onCopyCliAndOpenTerminal: () => void
+}) {
+  const { t } = useI18n()
+  const [mode, setMode] = useState<"desktop" | "cli">(initialMode)
+
+  return (
+    <Group
+      title={t("install.dsh.title")}
+      action={
+        website && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground"
+            render={<a href={website} target="_blank" rel="noreferrer" />}
+            nativeButton={false}
+          >
+            {t("install.docs")}
+            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        )
+      }
+    >
+      <div className="space-y-4 rounded-2xl bg-card p-4">
+        <p className="text-sm text-muted-foreground">{t("install.dsh.intro")}</p>
+
+        <Tabs value={mode} onValueChange={(v) => setMode(v === "cli" ? "cli" : "desktop")}>
+          <TabsList variant="pill">
+            <TabsTrigger value="desktop">{t("install.dsh.tabDesktop")}</TabsTrigger>
+            <TabsTrigger value="cli">{t("install.dsh.tabCli")}</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="desktop" className="pt-2">
+            <ol role="list" className="space-y-3 text-sm text-foreground">
+              <li className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+                >
+                  1
+                </span>
+                <span className="min-w-0 flex-1 leading-relaxed">{t("install.dsh.desktopStep1")}</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+                >
+                  2
+                </span>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="leading-relaxed">{t("install.dsh.desktopStep2")}</p>
+                  <div className="flex items-center gap-1 rounded-lg bg-background py-1.5 pr-1.5 pl-3">
+                    <code className="min-w-0 flex-1 overflow-x-auto py-1 font-mono text-[13px] whitespace-nowrap">
+                      {DSH_PLUGIN_PACKAGE}
+                    </code>
+                    <CopyButton
+                      value={DSH_PLUGIN_PACKAGE}
+                      copyLabel={t("install.dsh.copyPackage")}
+                      copyFailedLabel={t("common.copyFailed")}
+                    />
+                  </div>
+                </div>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+                >
+                  3
+                </span>
+                <span className="min-w-0 flex-1 leading-relaxed">{t("install.dsh.desktopStep3")}</span>
+              </li>
+            </ol>
+          </TabsContent>
+
+          <TabsContent value="cli" className="space-y-3 pt-2">
+            <ol role="list" className="space-y-3 text-sm text-foreground">
+              <li className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+                >
+                  1
+                </span>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p className="leading-relaxed">{t("install.dsh.cliStep1")}</p>
+                  <div className="flex items-start gap-1 rounded-lg bg-background py-1.5 pr-1.5 pl-3">
+                    <code className="min-w-0 flex-1 py-1 font-mono text-[13px] leading-relaxed break-words">
+                      {DSH_PLUGIN_CLI_COMMAND}
+                    </code>
+                    <CopyButton
+                      value={DSH_PLUGIN_CLI_COMMAND}
+                      copyLabel={t("install.dsh.copyCommand")}
+                      copyFailedLabel={t("common.copyFailed")}
+                    />
+                  </div>
+                </div>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+                >
+                  2
+                </span>
+                <span className="min-w-0 flex-1 leading-relaxed">{t("install.dsh.cliStep2")}</span>
+              </li>
+            </ol>
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" disabled={!online} onClick={onCopyCliAndOpenTerminal}>
+                <TerminalIcon className="size-3.5" aria-hidden="true" />
+                {t("install.terminal")}
+              </Button>
+            </div>
+          </TabsContent>
+        </Tabs>
+
+        {notDetectedYet && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="rounded-xl bg-background/70 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          >
+            {t("install.dsh.notDetectedYet")}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
+          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+            {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>
         </div>
       </div>
-    </>
+    </Group>
   )
 }
