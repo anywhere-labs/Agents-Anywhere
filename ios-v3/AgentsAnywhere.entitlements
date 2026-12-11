@@ -6,9 +6,5 @@
 	<string>development</string>
 	<key>com.apple.developer.usernotifications.communication</key>
 	<true/>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>group.dev.agentsanywhere.v3</string>
-	</array>
 </dict>
 </plist>
