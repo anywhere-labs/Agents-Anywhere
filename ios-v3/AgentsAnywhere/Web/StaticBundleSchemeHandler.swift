@@ -54,7 +54,7 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
             "Content-Length": String(data.count),
             "Cache-Control": "no-cache",
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'self' aa-app:; img-src 'self' aa-app: data: blob:; font-src 'self' aa-app: data:; style-src 'self' aa-app: 'unsafe-inline'; script-src 'self' aa-app: 'unsafe-inline'; connect-src 'none';",
+            "Content-Security-Policy": "default-src 'self' aa-app:; img-src 'self' aa-app: data: blob: https: http:; font-src 'self' aa-app: data:; style-src 'self' aa-app: 'unsafe-inline'; script-src 'self' aa-app: 'unsafe-inline'; connect-src 'self' aa-app: data: blob: https: http:;",
         ]
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
         urlSchemeTask.didReceive(response)

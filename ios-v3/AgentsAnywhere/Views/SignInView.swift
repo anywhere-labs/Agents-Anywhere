@@ -149,13 +149,13 @@ struct AuthResultView: View {
 
 private enum ActiveAuthSheet: Identifiable {
     case qrCode(debugPayload: String?)
-    case manual
+    case manual(ManualLoginView.InitialLaunch)
     case privacy
 
     var id: String {
         switch self {
         case .qrCode: return "qr"
-        case .manual: return "manual"
+        case .manual(let mode): return "manual-\(mode)"
         case .privacy: return "privacy"
         }
     }
@@ -185,7 +185,7 @@ struct SignInView: View {
                         "手动登录",
                         systemImage: "link"
                     ) {
-                        activeSheet = .manual
+                        activeSheet = .manual(.chooser)
                     }
                 }
                 .frame(maxWidth: 340)
@@ -203,14 +203,18 @@ struct SignInView: View {
             }
         }
         .sheet(item: $activeSheet) { item in
-            switch item {
-            case .qrCode(let debugPayload):
-                QRCodeLoginView(model: model, initialDebugPayloadJSON: debugPayload)
-            case .manual:
-                ManualLoginView(model: model)
-            case .privacy:
-                PrivacyPolicySheet()
+            Group {
+                switch item {
+                case .qrCode(let debugPayload):
+                    QRCodeLoginView(model: model, initialDebugPayloadJSON: debugPayload)
+                case .manual(let mode):
+                    ManualLoginView(model: model, initialLaunch: mode)
+                case .privacy:
+                    PrivacyPolicySheet()
+                }
             }
+            .preferredColorScheme(model.appearance.colorScheme)
+            .tint(.primary)
         }
         .onAppear {
             #if DEBUG
@@ -219,10 +223,14 @@ struct SignInView: View {
                !raw.isEmpty
             {
                 didApplyDebugSheet = true
-                if raw == "qr" {
+                if raw == "cloud" {
+                    activeSheet = .manual(.connectCloud)
+                } else if raw == "qr" {
                     activeSheet = .qrCode(debugPayload: ProcessInfo.processInfo.environment["AA_DEBUG_QR_PAYLOAD"])
+                } else if raw == "self_hosted" {
+                    activeSheet = .manual(.selfHosted)
                 } else if raw == "manual" {
-                    activeSheet = .manual
+                    activeSheet = .manual(.chooser)
                 } else if raw == "privacy" {
                     activeSheet = .privacy
                 }
@@ -242,7 +250,14 @@ private enum ManualLoginRoute: Hashable {
 }
 
 struct ManualLoginView: View {
+    enum InitialLaunch: String, Hashable {
+        case chooser
+        case connectCloud
+        case selfHosted
+    }
+
     @Bindable var model: AppModel
+    var initialLaunch: InitialLaunch = .chooser
 
     static let cloudServer = "https://v3.agents-anywhere.com/api/control"
 
@@ -251,39 +266,15 @@ struct ManualLoginView: View {
     @State private var serverInput: String = ""
     @State private var isProbing = false
     @State private var isEnteringWorkspace = false
+    @State private var didRunInitialLaunch = false
+    @State private var cloudRootStarted: (serverURL: String, started: DeviceAuthStartResponse)?
+    @State private var cloudRootError: String?
     @State private var probeTask: Task<Void, Never>?
     @State private var alertMessage: String?
 
     var body: some View {
         NavigationStack(path: $path) {
-            AuthScreen(title: "手动登录", onCancel: close) {
-                VStack(spacing: 16) {
-                    AppGlassButton(
-                        "连接 Anywhere Cloud",
-                        systemImage: "cloud",
-                        style: .prominent,
-                        isLoading: isProbing && path.isEmpty,
-                        disabled: isProbing
-                    ) {
-                        startProbe(rawServer: Self.cloudServer, isCloud: true)
-                    }
-
-                    AppGlassButton(
-                        "连接自托管服务器",
-                        systemImage: "server.rack",
-                        disabled: isProbing
-                    ) {
-                        path.append(.selfHosted)
-                    }
-
-                    if isProbing && path.isEmpty {
-                        Button("取消连接") { cancelProbe() }
-                            .font(.subheadline)
-                    }
-                }
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
-            }
+            rootStepView
             .navigationDestination(for: ManualLoginRoute.self) { route in
                 switch route {
                 case .selfHosted:
@@ -334,10 +325,20 @@ struct ManualLoginView: View {
                 }
             }
         }
-        .appSheetPresentation(path.isEmpty ? .compact : .expanded)
+        .appSheetPresentation(path.isEmpty && initialLaunch == .chooser ? .compact : .expanded)
         .onAppear {
             if serverInput.isEmpty && !model.serverURLText.isEmpty && model.serverURLText != Self.cloudServer {
                 serverInput = model.serverURLText
+            }
+            guard !didRunInitialLaunch else { return }
+            didRunInitialLaunch = true
+            switch initialLaunch {
+            case .chooser:
+                break
+            case .connectCloud:
+                startProbe(rawServer: Self.cloudServer, isCloud: true)
+            case .selfHosted:
+                break
             }
         }
         .onDisappear { cancelProbe() }
@@ -351,6 +352,91 @@ struct ManualLoginView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "请检查服务器地址与网络连接。")
+        }
+    }
+
+    @ViewBuilder
+    private var rootStepView: some View {
+        switch initialLaunch {
+        case .chooser:
+            AuthScreen(title: "手动登录", onCancel: close) {
+                VStack(spacing: 16) {
+                    AppGlassButton(
+                        "连接 Anywhere Cloud",
+                        systemImage: "cloud",
+                        style: .prominent,
+                        isLoading: isProbing && path.isEmpty,
+                        disabled: isProbing
+                    ) {
+                        startProbe(rawServer: Self.cloudServer, isCloud: true)
+                    }
+
+                    AppGlassButton(
+                        "连接自托管服务器",
+                        systemImage: "server.rack",
+                        disabled: isProbing
+                    ) {
+                        path.append(.selfHosted)
+                    }
+
+                    if isProbing && path.isEmpty {
+                        Button("取消连接") { cancelProbe() }
+                            .font(.subheadline)
+                    }
+                }
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+            }
+
+        case .selfHosted:
+            selfHostedAddressView
+
+        case .connectCloud:
+            if let ready = cloudRootStarted {
+                DeviceFlowBrowserStepView(
+                    model: model,
+                    serverURL: ready.serverURL,
+                    started: ready.started,
+                    onCancel: close,
+                    onSignedIn: {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        path.append(.success)
+                    }
+                )
+            } else {
+                AuthScreen(
+                    title: "连接 Anywhere Cloud",
+                    subtitle: "正在向云端控制面申请安全登录会话…",
+                    onCancel: close
+                ) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let cloudRootError {
+                            Text(cloudRootError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            AppGlassButton(
+                                "重试连接",
+                                systemImage: "arrow.clockwise",
+                                style: .prominent,
+                                isLoading: isProbing,
+                                disabled: isProbing
+                            ) {
+                                startProbe(rawServer: Self.cloudServer, isCloud: true)
+                            }
+                        } else {
+                            HStack(spacing: 12) {
+                                ProgressView()
+                                Text("正在准备浏览器授权…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.top, 6)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -407,6 +493,7 @@ struct ManualLoginView: View {
         guard !isProbing, !trimmed.isEmpty else { return }
         isProbing = true
         alertMessage = nil
+        cloudRootError = nil
         probeTask = Task {
             defer { isProbing = false }
             do {
@@ -420,13 +507,21 @@ struct ManualLoginView: View {
                         platform: "ios"
                     )
                     guard !Task.isCancelled else { return }
-                    path.append(.deviceFlowWaiting(serverURL: resolvedURL, started: started))
+                    if isCloud && initialLaunch == .connectCloud && path.isEmpty {
+                        cloudRootStarted = (resolvedURL, started)
+                    } else {
+                        path.append(.deviceFlowWaiting(serverURL: resolvedURL, started: started))
+                    }
                 } else {
                     path.append(.credentials(serverURL: resolvedURL, config: cfg))
                 }
             } catch {
                 if !Task.isCancelled {
-                    alertMessage = error.localizedDescription
+                    if isCloud && initialLaunch == .connectCloud && path.isEmpty {
+                        cloudRootError = error.localizedDescription
+                    } else {
+                        alertMessage = error.localizedDescription
+                    }
                 }
             }
         }
@@ -758,7 +853,15 @@ private struct DeviceFlowBrowserStepView: View {
                 .ignoresSafeArea()
         }
         .onAppear {
-            openVerificationBrowser()
+            var shouldAutoOpen = true
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["AA_DEBUG_SKIP_SAFARI_AUTO_OPEN"] == "1" {
+                shouldAutoOpen = false
+            }
+            #endif
+            if shouldAutoOpen {
+                openVerificationBrowser()
+            }
             startPolling()
         }
         .onDisappear {
@@ -787,12 +890,15 @@ private struct DeviceFlowBrowserStepView: View {
                     case .pending(let nextInterval):
                         waitSeconds = max(1, nextInterval)
                     case .approved(let tokens):
-                        safariURL = nil
                         try await model.completeTokenLogin(
                             serverURL: serverURL,
                             response: tokens,
                             activateImmediately: false
                         )
+                        if safariURL != nil {
+                            safariURL = nil
+                            try? await Task.sleep(for: .milliseconds(380))
+                        }
                         onSignedIn()
                         return
                     case .denied:

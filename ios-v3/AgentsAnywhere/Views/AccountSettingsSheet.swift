@@ -95,7 +95,6 @@ struct AccountSettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SidebarPreferences.sessionListKey) private var showsSessionList = false
-    @AppStorage(SidebarPreferences.compactSessionListKey) private var compactSessionList = false
 
     @State private var path: [SettingsSubpageRoute] = []
     @State private var confirmsSignOut = false
@@ -133,8 +132,48 @@ struct AccountSettingsSheet: View {
                     .listRowSeparator(.hidden)
                 }
 
-                // 1. 常规 (`general` — Web appearance + sidebar + conversation preferences)
-                Section("常规") {
+                // Group 1 (when signed in): 账号与云端 (`account`, `providers`, `drive`, `apps`)
+                // Per v3-client-design-and-pitfalls §7.1: placed ABOVE「此应用」when signed in, hidden when signed out.
+                if model.currentUser != nil {
+                    Section {
+                        NavigationLink(value: SettingsSubpageRoute.account) {
+                            SettingsRow(
+                                title: "账号",
+                                symbol: "person.crop.circle",
+                                value: URL(string: model.serverURLText)?.host ?? model.serverURLText
+                            )
+                        }
+
+                        NavigationLink(value: SettingsSubpageRoute.providers) {
+                            SettingsRow(
+                                title: "模型凭据",
+                                symbol: "sparkles"
+                            )
+                        }
+
+                        NavigationLink(value: SettingsSubpageRoute.drive) {
+                            SettingsRow(
+                                title: "云端服务",
+                                symbol: "cloud",
+                                value: driveQuotaSummary
+                            )
+                        }
+
+                        NavigationLink(value: SettingsSubpageRoute.apps) {
+                            SettingsRow(
+                                title: "授权应用",
+                                symbol: "key"
+                            )
+                        }
+                    } header: {
+                        Text("账号与云端")
+                    } footer: {
+                        Text("在这里统一保存模型密钥，随时一键配置到各台在线电脑上的 Agent。")
+                    }
+                }
+
+                // Group 2: 此应用 (`general`, `notifications`, `advanced`, `about`)
+                Section("此应用 · 通用") {
                     NavigationLink(value: SettingsSubpageRoute.appearance) {
                         SettingsRow(
                             title: "外观",
@@ -179,95 +218,43 @@ struct AccountSettingsSheet: View {
                         get: { !showsSessionList },
                         set: { showsSessionList = !$0 }
                     )) {
-                        Label("项目模式", appSymbol: "folder")
+                        Label("项目分组侧边栏", appSymbol: "folder")
                             .labelStyle(.titleAndIcon)
                     }
                     .tint(.green)
+                }
 
-                    Toggle(isOn: $compactSessionList) {
-                        Label("单行会话", appSymbol: "sidebar.left")
-                            .labelStyle(.titleAndIcon)
+                Section("通知与高级") {
+                    NavigationLink(value: SettingsSubpageRoute.notifications) {
+                        SettingsRow(
+                            title: "通知",
+                            symbol: "bell",
+                            value: pushShortSummary
+                        )
                     }
-                    .tint(.green)
-                    .disabled(!showsSessionList)
+
+                    NavigationLink(value: SettingsSubpageRoute.encryption) {
+                        let pinnedCount = model.trust.allRecords().count
+                        SettingsRow(
+                            title: "设备信任与密钥",
+                            symbol: "lock",
+                            value: pinnedCount > 0 ? "\(pinnedCount) 台已批准" : "未配对"
+                        )
+                    }
 
                     Toggle(isOn: $model.autoReorderSessionOnSend) {
-                        Label("发送时自动置顶会话", appSymbol: "arrow.up")
+                        Label("发送后自动前移对话", appSymbol: "arrow.up")
                             .labelStyle(.titleAndIcon)
                     }
                     .tint(.green)
 
                     Toggle(isOn: $model.autoReorderProjectOnSend) {
-                        Label("发送时自动置顶项目", appSymbol: "pin")
+                        Label("发送后自动前移项目", appSymbol: "pin")
                             .labelStyle(.titleAndIcon)
                     }
                     .tint(.green)
                 }
 
-                // 2. 通知 (`notifications`)
-                Section("通知") {
-                    NavigationLink(value: SettingsSubpageRoute.notifications) {
-                        SettingsRow(
-                            title: "消息与审批通知",
-                            symbol: "bell",
-                            value: pushShortSummary
-                        )
-                    }
-                }
-
-                // 3. 模型与工作区 (`providers`, omitting `orches`)
-                Section {
-                    NavigationLink(value: SettingsSubpageRoute.providers) {
-                        SettingsRow(
-                            title: "模型供应商",
-                            symbol: "sparkles"
-                        )
-                    }
-                } header: {
-                    Text("模型与工作区")
-                } footer: {
-                    Text("统一保存模型密钥，随时一键配置到各台在线电脑上的 Agent。")
-                }
-
-                // 4. 账户与云服务 (`account`, `drive`, `apps`)
-                Section("账户与云服务") {
-                    NavigationLink(value: SettingsSubpageRoute.account) {
-                        SettingsRow(
-                            title: "账户与配额",
-                            symbol: "person.crop.circle",
-                            value: URL(string: model.serverURLText)?.host ?? model.serverURLText
-                        )
-                    }
-
-                    NavigationLink(value: SettingsSubpageRoute.drive) {
-                        SettingsRow(
-                            title: "云盘存储",
-                            symbol: "cloud",
-                            value: driveQuotaSummary
-                        )
-                    }
-
-                    NavigationLink(value: SettingsSubpageRoute.apps) {
-                        SettingsRow(
-                            title: "已授权应用",
-                            symbol: "key"
-                        )
-                    }
-                }
-
-                // 5. 加密与信任 (`encryption`)
-                Section("加密与信任") {
-                    NavigationLink(value: SettingsSubpageRoute.encryption) {
-                        let pinnedCount = model.trust.allRecords().count
-                        SettingsRow(
-                            title: "加密与信任设备",
-                            symbol: "lock",
-                            value: pinnedCount > 0 ? "\(pinnedCount) 台已验证" : "未配对"
-                        )
-                    }
-                }
-
-                // 6. 关于 (`privacy` + `changelog/about`)
                 Section("关于") {
                     NavigationLink(value: SettingsSubpageRoute.privacy) {
                         SettingsRow(title: PrivacyPolicyCopy.title, symbol: "hand.raised")
@@ -275,26 +262,27 @@ struct AccountSettingsSheet: View {
 
                     NavigationLink(value: SettingsSubpageRoute.about) {
                         SettingsRow(
-                            title: "关于与更新",
+                            title: "关于与更新日志",
                             symbol: "info.circle",
                             value: SettingsAboutPage.version
                         )
                     }
                 }
 
-                // 7. 退出登录 + V2 页脚
-                Section {
-                    Button(role: .destructive) {
-                        confirmsSignOut = true
-                    } label: {
-                        SettingsRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.forward")
-                            .foregroundStyle(.red)
+                if model.currentUser != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            confirmsSignOut = true
+                        } label: {
+                            SettingsRow(title: "退出登录", symbol: "rectangle.portrait.and.arrow.forward")
+                                .foregroundStyle(.red)
+                        }
+                    } footer: {
+                        Text("Agents Anywhere · \(SettingsAboutPage.version)")
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
                     }
-                } footer: {
-                    Text("Agents Anywhere · \(SettingsAboutPage.version)")
-                        .font(.footnote)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 16)
                 }
             }
             .listStyle(.insetGrouped)
@@ -593,6 +581,20 @@ private struct NotificationsSettingsPage: View {
                 }
                 .tint(.green)
                 .disabled(!model.pushEnabledByUser)
+            }
+
+            Section {
+                Button {
+                    Task {
+                        try? await LocalNotificationDispatcher.postTestNotification(from: model)
+                        await refreshAuthorizationStatus()
+                    }
+                } label: {
+                    Label("发送测试通知", appSymbol: "bell")
+                }
+                .disabled(!model.pushEnabledByUser)
+            } footer: {
+                Text("将发送一条带 Agent 标志与设备颜色圆点的本地通知横幅。")
             }
         }
         .settingsPage("通知")

@@ -5,6 +5,7 @@
 //   Step 4: `AuthResultView` ("登录成功" -> "进入工作台")
 
 import AAClientCore
+import SafariServices
 import SwiftUI
 import UIKit
 
@@ -98,6 +99,7 @@ private struct QRScanStepView: View {
 
     @State private var parseError: String?
     @State private var didReadPayload = false
+    @State private var claimBrowserURL: URL?
 
     var body: some View {
         AuthScreen(
@@ -144,12 +146,32 @@ private struct QRScanStepView: View {
                 }
             }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { claimBrowserURL != nil },
+                set: { if !$0 { claimBrowserURL = nil } }
+            )
+        ) {
+            if let url = claimBrowserURL {
+                QRClaimSafariSheet(url: url)
+                    .ignoresSafeArea()
+            }
+        }
     }
 
     private func parsePayload(_ value: String) {
         parseError = nil
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "https" || scheme == "http"),
+           url.path.contains("/claim")
+        {
+            claimBrowserURL = url
+            return
+        }
         do {
-            let data = Data(value.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+            let data = Data(trimmed.utf8)
             let decoded = try JSONDecoder().decode(MobileLoginPayload.self, from: data)
             guard decoded.isSupportedMobileLoginCode else {
                 parseError = "这不是有效的 Agents Anywhere 手机扫码登录二维码。"
@@ -161,6 +183,18 @@ private struct QRScanStepView: View {
             parseError = "无法识别该二维码，请扫描网页端显示的 Agents Anywhere 登录二维码。"
         }
     }
+}
+
+private struct QRClaimSafariSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let vc = SFSafariViewController(url: url)
+        vc.dismissButtonStyle = .close
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 private struct QRConfirmStepView: View {

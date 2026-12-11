@@ -8,18 +8,65 @@
 
 /* Begin PBXBuildFile section */
 		A30000000000000000000011 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000041 /* AAClientCore */; };
+		A30000000000000000000051 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000052 /* AAClientCore */; };
+		A30000000000000000000053 /* AgentsAnywhereNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A30000000000000000000054 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A30000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000000000000000000060;
+			remoteInfo = AgentsAnywhereNotificationService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000000000000000000055 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A30000000000000000000053 /* AgentsAnywhereNotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A30000000000000000000002 /* AgentsAnywhere.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentsAnywhere.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A30000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A30000000000000000000004 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		A30000000000000000000007 /* AgentsAnywhere.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AgentsAnywhere.entitlements; sourceTree = "<group>"; };
+		A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentsAnywhereNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A30000000000000000000057 /* Exceptions for "NotificationServiceExtension" folder in "AgentsAnywhereNotificationService" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				AgentsAnywhereNotificationService.entitlements,
+				Info.plist,
+			);
+			target = A30000000000000000000060 /* AgentsAnywhereNotificationService */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A30000000000000000000005 /* AgentsAnywhere */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = AgentsAnywhere;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000056 /* NotificationServiceExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A30000000000000000000057 /* Exceptions for "NotificationServiceExtension" folder in "AgentsAnywhereNotificationService" target */,
+			);
+			path = NotificationServiceExtension;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,6 +80,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000062 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30000000000000000000051 /* AAClientCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -40,7 +95,9 @@
 			isa = PBXGroup;
 			children = (
 				A30000000000000000000005 /* AgentsAnywhere */,
+				A30000000000000000000056 /* NotificationServiceExtension */,
 				A30000000000000000000003 /* Info.plist */,
+				A30000000000000000000007 /* AgentsAnywhere.entitlements */,
 				A30000000000000000000004 /* README.md */,
 				A30000000000000000000006 /* Products */,
 			);
@@ -50,6 +107,7 @@
 			isa = PBXGroup;
 			children = (
 				A30000000000000000000002 /* AgentsAnywhere.app */,
+				A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -65,10 +123,12 @@
 				A30000000000000000000012 /* Frameworks */,
 				A30000000000000000000014 /* Resources */,
 				A30000000000000000000015 /* Copy web-v3 embed bundle */,
+				A30000000000000000000055 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A30000000000000000000058 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A30000000000000000000005 /* AgentsAnywhere */,
@@ -81,6 +141,29 @@
 			productReference = A30000000000000000000002 /* AgentsAnywhere.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A30000000000000000000060 /* AgentsAnywhereNotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A30000000000000000000065 /* Build configuration list for PBXNativeTarget "AgentsAnywhereNotificationService" */;
+			buildPhases = (
+				A30000000000000000000061 /* Sources */,
+				A30000000000000000000062 /* Frameworks */,
+				A30000000000000000000063 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A30000000000000000000056 /* NotificationServiceExtension */,
+			);
+			name = AgentsAnywhereNotificationService;
+			packageProductDependencies = (
+				A30000000000000000000052 /* AAClientCore */,
+			);
+			productName = AgentsAnywhereNotificationService;
+			productReference = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -92,6 +175,9 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					A30000000000000000000020 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					A30000000000000000000060 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -115,12 +201,20 @@
 			projectRoot = "";
 			targets = (
 				A30000000000000000000020 /* AgentsAnywhere */,
+				A30000000000000000000060 /* AgentsAnywhereNotificationService */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A30000000000000000000014 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000063 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -160,7 +254,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000061 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A30000000000000000000058 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000000000000000000060 /* AgentsAnywhereNotificationService */;
+			targetProxy = A30000000000000000000054 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A30000000000000000000033 /* Debug */ = {
@@ -214,8 +323,10 @@
 		A30000000000000000000035 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "ios-dark";
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = AgentsAnywhere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
@@ -248,8 +359,10 @@
 		A30000000000000000000036 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "ios-dark";
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = AgentsAnywhere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
@@ -279,6 +392,60 @@
 			};
 			name = Release;
 		};
+		A30000000000000000000066 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NotificationServiceExtension/AgentsAnywhereNotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = NotificationServiceExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Agents Anywhere Notifications";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.notification-service";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A30000000000000000000067 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NotificationServiceExtension/AgentsAnywhereNotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = NotificationServiceExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Agents Anywhere Notifications";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.notification-service";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -300,6 +467,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A30000000000000000000065 /* Build configuration list for PBXNativeTarget "AgentsAnywhereNotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A30000000000000000000066 /* Debug */,
+				A30000000000000000000067 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -311,6 +487,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A30000000000000000000041 /* AAClientCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
+			productName = AAClientCore;
+		};
+		A30000000000000000000052 /* AAClientCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
 			productName = AAClientCore;

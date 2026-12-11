@@ -44,6 +44,17 @@ public actor DeviceTunnelPool {
         public let info: DeviceTunnelInfo
     }
 
+    public static let clientPlatformMetadataKey = "aa-client-platform"
+    public static let clientPlatformMetadataValue = "ios"
+
+    private static var defaultMeshOptions: MeshOptions {
+        MeshOptions(
+            callOptions: CallOptions(
+                metadata: [clientPlatformMetadataKey: clientPlatformMetadataValue]
+            )
+        )
+    }
+
     private let issuer: any TunnelIssuer
     private let trust: TrustStore
     private let identity: ClientIdentityStore
@@ -140,7 +151,7 @@ public actor DeviceTunnelPool {
             // Pure Noise_IK mutual authentication (IKpsk2 is permanently retired in v3).
             let e2eIdentity = E2EIdentity(privateKey: privateKey, instanceID: deviceID)
             do {
-                let mesh = try Mesh(tunnel: grant, identity: e2eIdentity)
+                let mesh = try Mesh(tunnel: grant, identity: e2eIdentity, options: Self.defaultMeshOptions)
                 try await mesh.connect()
                 return PooledTunnel(
                     mesh: mesh,
@@ -158,7 +169,7 @@ public actor DeviceTunnelPool {
             tunnelID: response.tunnelID,
             e2eKey: nil
         )
-        let mesh = try Mesh(tunnel: grant)
+        let mesh = try Mesh(tunnel: grant, options: Self.defaultMeshOptions)
         return PooledTunnel(
             mesh: mesh,
             info: DeviceTunnelInfo(deviceID: deviceID, encrypted: false, tunnelID: response.tunnelID)

@@ -45,14 +45,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        let rawEvent = (userInfo["event_type"] as? String)?.lowercased() ?? ""
+        if (userInfo["aa_preview_banner"] as? Bool) == true {
+            return [.banner, .list, .sound]
+        }
+        let parsedDest = PushNotificationDestination.parse(userInfo: userInfo)
+        let rawEvent = (parsedDest?.eventType ?? (userInfo["event_type"] as? String) ?? "").lowercased()
         return await MainActor.run { [weak self] in
             guard let model = self?.appModel else {
-                return [.banner, .sound, .badge]
+                return [.banner, .list, .sound, .badge]
             }
             guard model.pushEnabledByUser else { return [] }
             if model.notifyOnlyWhenBackground {
-                return [.badge]
+                return [.badge, .list]
             }
             switch rawEvent {
             case "approval" where !model.notifyOnApproval:
@@ -64,7 +68,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             default:
                 break
             }
-            return model.notifySound ? [.banner, .sound, .badge] : [.banner, .badge]
+            return model.notifySound ? [.banner, .list, .sound, .badge] : [.banner, .list, .badge]
         }
     }
 

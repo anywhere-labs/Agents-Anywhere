@@ -9,42 +9,74 @@ public struct PushNotificationDestination: Sendable, Hashable {
     public let sessionID: String?
     public let eventType: String
     public let encryptedDevice: Bool
+    public let agentID: String?
+    public let deviceColor: String?
 
-    public init(deviceID: String, sessionID: String?, eventType: String, encryptedDevice: Bool) {
+    public init(
+        deviceID: String,
+        sessionID: String?,
+        eventType: String,
+        encryptedDevice: Bool,
+        agentID: String? = nil,
+        deviceColor: String? = nil
+    ) {
         self.deviceID = deviceID
         self.sessionID = sessionID
         self.eventType = eventType
         self.encryptedDevice = encryptedDevice
+        self.agentID = encryptedDevice ? nil : agentID
+        self.deviceColor = deviceColor
     }
 
-    /// Parses APNs / JPush notification `userInfo` dictionaries produced by `server-v3/aa_control/infra/push/payload.py`.
+    /// Parses APNs (`aa.*`) and JPush (`aa_*` top-level or `extras.aa_*`) notification `userInfo` dictionaries
+    /// produced by `server-v3/aa_control/infra/push/payload.py`.
     public static func parse(userInfo: [AnyHashable: Any]) -> PushNotificationDestination? {
-        // Payload fields may live at top level (JPush extras / APNs custom keys) or nested under `"aa"`.
-        let root: [AnyHashable: Any]
-        if let nested = userInfo["aa"] as? [AnyHashable: Any] {
-            root = nested
-        } else {
-            root = userInfo
-        }
-        guard let deviceID = (root["device_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !deviceID.isEmpty
-        else {
+        let aaDict = userInfo["aa"] as? [AnyHashable: Any]
+        let extrasDict = userInfo["extras"] as? [AnyHashable: Any]
+
+        func readString(_ keys: [String]) -> String? {
+            for dict in [aaDict, extrasDict, userInfo].compactMap({ $0 }) {
+                for key in keys {
+                    if let val = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !val.isEmpty
+                    {
+                        return val
+                    }
+                }
+            }
             return nil
         }
-        let encrypted: Bool = {
-            if let b = root["encrypted_device"] as? Bool { return b }
-            if let s = root["encrypted_device"] as? String { return s == "true" || s == "1" }
-            if let n = root["encrypted_device"] as? NSNumber { return n.boolValue }
+
+        func readBool(_ keys: [String]) -> Bool {
+            for dict in [aaDict, extrasDict, userInfo].compactMap({ $0 }) {
+                for key in keys {
+                    if let b = dict[key] as? Bool { return b }
+                    if let s = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                        if s == "true" || s == "1" { return true }
+                        if s == "false" || s == "0" { return false }
+                    }
+                    if let n = dict[key] as? NSNumber { return n.boolValue }
+                }
+            }
             return false
-        }()
-        let rawSession = (root["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sessionID = encrypted ? nil : (rawSession?.isEmpty == false ? rawSession : nil)
-        let eventType = (root["event_type"] as? String) ?? "activity"
+        }
+
+        guard let deviceID = readString(["device_id", "aa_device_id"]) else {
+            return nil
+        }
+        let encrypted = readBool(["encrypted", "encrypted_device", "aa_encrypted", "aa_encrypted_device"])
+        let sessionID = encrypted ? nil : readString(["session_id", "aa_session_id"])
+        let eventType = readString(["event_type", "aa_event_type", "event"]) ?? "activity"
+        let agentID = encrypted ? nil : readString(["agent_id", "aa_agent_id"])
+        let deviceColor = readString(["device_color", "aa_device_color"])
+
         return PushNotificationDestination(
             deviceID: deviceID,
             sessionID: sessionID,
             eventType: eventType,
-            encryptedDevice: encrypted
+            encryptedDevice: encrypted,
+            agentID: agentID,
+            deviceColor: deviceColor
         )
     }
 }

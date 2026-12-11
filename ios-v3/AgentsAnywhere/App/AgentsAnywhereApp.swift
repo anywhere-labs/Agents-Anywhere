@@ -68,6 +68,6 @@ private struct RootContainerView: View {
                 SignInView(model: model)
             }
         }
-        .tint(AppTheme.primaryText(colorScheme))
+        .tint(.primary)
     }
 }

@@ -41,8 +41,10 @@ enum DebugLaunch {
         }
         if env["AA_DEBUG_SIGN_OUT"] == "1" {
             await model.signOut()
+            scheduleSampleNotificationIfRequested()
             return true
         }
+        scheduleSampleNotificationIfRequested()
         if let server = env["AA_DEBUG_SERVER_URL"], !server.isEmpty,
            let email = env["AA_DEBUG_EMAIL"], !email.isEmpty,
            let password = env["AA_DEBUG_PASSWORD"], !password.isEmpty {
@@ -86,6 +88,51 @@ enum DebugLaunch {
                 if let dev = model.devices.first(where: { $0.id == pairID }) {
                     model.pairingDeviceTarget = dev
                 }
+            }
+        }
+    }
+
+    private static func scheduleSampleNotificationIfRequested() {
+        guard let sample = env["AA_DEBUG_POST_SAMPLE_NOTIFICATION"], !sample.isEmpty else { return }
+        let style: NotificationDecorationStyle = env["AA_DEBUG_NOTIFICATION_STYLE"] == "attachment"
+            ? .attachmentThumbnail
+            : (env["AA_DEBUG_NOTIFICATION_STYLE"] == "communication" ? .communicationIntent : .automatic)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            if sample == "encrypted" {
+                try? await LocalNotificationDispatcher.postSessionAlert(
+                    title: "Agents Anywhere",
+                    body: "加密设备有新动态，请打开应用查看。",
+                    deviceID: "dev_e2ee_studio",
+                    sessionID: nil,
+                    eventType: "approval",
+                    encryptedDevice: true,
+                    agentID: "claude",
+                    deviceColor: "violet",
+                    soundEnabled: false,
+                    forceForegroundBanner: true,
+                    style: style
+                )
+            } else {
+                // Format: `<agent>:<color>:<title>:<body>` or default `claude:emerald`
+                let parts = sample.split(separator: ":", maxSplits: 3).map(String.init)
+                let agent = parts.count >= 1 ? parts[0] : "claude"
+                let color = parts.count >= 2 ? parts[1] : "emerald"
+                let title = parts.count >= 3 ? parts[2] : "回复已完成"
+                let body = parts.count >= 4 ? parts[3] : "\(SessionAgentIcon.displayName(for: agent)) · Mac Studio"
+                try? await LocalNotificationDispatcher.postSessionAlert(
+                    title: title,
+                    body: body,
+                    deviceID: "dev_mac_studio",
+                    sessionID: "\(agent):sess_demo",
+                    eventType: "activity",
+                    encryptedDevice: false,
+                    agentID: agent,
+                    deviceColor: color,
+                    soundEnabled: false,
+                    forceForegroundBanner: true,
+                    style: style
+                )
             }
         }
     }
