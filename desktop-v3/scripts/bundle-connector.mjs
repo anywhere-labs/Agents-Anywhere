@@ -162,6 +162,8 @@ for (const dir of [...externalPackages].sort()) {
 // (meshcall-router-darwin-*, @lydell/node-pty-darwin-*, @anthropic-ai/claude-agent-sdk-darwin-*)
 // are staged into build/connector/node_modules so Intel Macs run natively without missing binaries.
 const universalMac = process.platform === "darwin" && process.env.AA_DESKTOP_MAC_UNIVERSAL === "1";
+const targetArch = (process.env.AA_DESKTOP_TARGET_ARCH || process.arch).trim();
+const crossArch = !universalMac && targetArch !== process.arch;
 const registry = (
   process.env.npm_config_registry ||
   process.env.YARN_NPM_REGISTRY_SERVER ||
@@ -206,10 +208,36 @@ if (universalMac) {
   }
 }
 
+// Cross-arch builds (e.g. an x64 package on an arm64 runner): `yarn install` only fetched the host's
+// platform packages, so swap each `-<platform>-<hostArch>` package for its `-<platform>-<targetArch>` sibling.
+if (crossArch) {
+  if (!["arm64", "x64"].includes(targetArch)) {
+    console.error(`unsupported AA_DESKTOP_TARGET_ARCH: ${targetArch}`);
+    process.exit(1);
+  }
+  const hostSuffix = `-${process.platform}-${process.arch}`;
+  for (const dir of [...externalPackages]) {
+    const pkg = readJson(path.join(dir, "package.json"));
+    if (!pkg.name?.endsWith(hostSuffix) || !pkg.version) continue;
+    const siblingName = `${pkg.name.slice(0, -hostSuffix.length)}-${process.platform}-${targetArch}`;
+    rmSync(path.join(target, "node_modules", ...pkg.name.split("/")), { recursive: true, force: true });
+    externalPackages.delete(dir);
+    const destDir = path.join(target, "node_modules", ...siblingName.split("/"));
+    if (!existsSync(path.join(destDir, "package.json"))) {
+      fetchRegistryPackage(siblingName, pkg.version, destDir);
+    }
+    externalPackages.add(destDir);
+  }
+  const routerPkg = path.join(target, "node_modules", `meshcall-router-${process.platform}-${targetArch}`, "package.json");
+  if (!existsSync(routerPkg)) {
+    console.error(`${targetArch} build missing required package meshcall-router-${process.platform}-${targetArch}`);
+    process.exit(1);
+  }
+}
+
 // Stage prebuilt `frpc` binary package(s) (`@corsair-dev/frpc-<platform>-<arch>`) for Desktop port previews.
 // Note: upstream npm tarballs ship Unix `frpc` with mode 0644, so we explicitly chmod 0755 after staging.
 const desktopManifest = readJson(path.join(root, "package.json"));
-const targetArch = (process.env.AA_DESKTOP_TARGET_ARCH || process.arch).trim();
 const requiredFrpcPackages = universalMac
   ? ["@corsair-dev/frpc-darwin-arm64", "@corsair-dev/frpc-darwin-x64"]
   : ["darwin", "linux", "win32"].includes(process.platform) && ["arm64", "x64"].includes(targetArch)

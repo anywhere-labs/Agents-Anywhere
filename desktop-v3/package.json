@@ -44,6 +44,7 @@
     "@corsair-dev/frpc-win32-x64": "0.1.117"
   },
   "devDependencies": {
+    "@electron/notarize": "^2.5.0",
     "@types/node": "^22.15.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",

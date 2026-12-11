@@ -218,6 +218,21 @@ function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
   const connectorBinaries = findMachOBinaries(connectorDir);
   log(`Discovered ${connectorBinaries.length} native Mach-O binaries inside bundled connector`);
 
+  if (!universal) {
+    // A single-arch package must not carry another architecture's binaries (e.g. a cross-built x64
+    // package picking up the arm64 runner's native packages).
+    const expected = (targetArch ?? process.arch) === "x64" ? "x86_64" : "arm64";
+    const mainBinary = join(app, "Contents", "MacOS", "Agents Anywhere");
+    for (const bin of [mainBinary, ...connectorBinaries]) {
+      const lipo = spawnSync("lipo", ["-archs", bin], { encoding: "utf8" });
+      const archs = (lipo.stdout ?? "").trim().split(/\s+/).filter(Boolean);
+      if (lipo.status !== 0 || !archs.includes(expected)) {
+        fail(`Expected ${expected} in ${relative(app, bin)}, got: ${archs.join(" ") || "unknown"}`);
+      }
+    }
+    log(`Architecture check: main binary and ${connectorBinaries.length} connector binaries include ${expected}`);
+  }
+
   if (!signed) {
     log("Artifact is unsigned; Gatekeeper will prompt on first launch and Squirrel.Mac auto-update will fall back to DMG download.");
     return;
