@@ -6,6 +6,7 @@ export const zhCN: Messages = {
   "common.save": "保存",
   "common.saving": "正在保存…",
   "common.cancel": "取消",
+  "common.undo": "撤销",
   "common.delete": "删除",
   "common.edit": "编辑",
   "common.create": "新建",

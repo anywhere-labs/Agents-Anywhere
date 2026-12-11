@@ -1688,6 +1688,16 @@
                       "title": "Pinned",
                       "type": "boolean"
                     },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "title": "Updated At",
                       "type": "string"
@@ -1957,6 +1967,16 @@
                     "pinned": {
                       "default": false,
                       "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
                       "type": "boolean"
                     },
                     "updated_at": {
@@ -2469,6 +2489,11 @@
                     "pinned": {
                       "default": false,
                       "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
                       "type": "boolean"
                     },
                     "updated_at": {

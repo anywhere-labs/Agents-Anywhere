@@ -235,6 +235,33 @@ export function prependDeviceSession(
   }
 }
 
+/** Optimistically patch metadata fields (such as `archived` or `pinned`) on a single session. */
+export function patchDeviceSessionMeta(
+  state: SessionMergeState,
+  deviceId: string,
+  sessionId: string,
+  patch: Partial<Pick<SessionSummary, "archived" | "pinned">>
+): SessionMergeState {
+  const prev = state.byDevice[deviceId]
+  if (!prev) return state
+  let changed = false
+  const sessions = prev.sessions.map((s) => {
+    if (s.id !== sessionId) return s
+    changed = true
+    return { ...s, ...patch }
+  })
+  if (!changed) return state
+  return {
+    byDevice: {
+      ...state.byDevice,
+      [deviceId]: {
+        ...prev,
+        sessions,
+      },
+    },
+  }
+}
+
 function compareAscii(a: string, b: string): number {
   if (a < b) return -1
   if (a > b) return 1

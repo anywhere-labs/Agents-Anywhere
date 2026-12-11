@@ -250,6 +250,8 @@ export type NativeContextMenuIcon =
   | "trash"
   | "archive"
   | "archive-restore"
+  | "eye"
+  | "eye-off"
   | "plus"
   | "square-pen"
   | "folder"

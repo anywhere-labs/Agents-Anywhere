@@ -622,6 +622,8 @@ export const enV3 = {
   "projects.renamePlaceholder": "Project name",
   "projects.pin": "Pin project",
   "projects.unpin": "Unpin project",
+  "projects.hide": "Hide project",
+  "projects.hiddenToast": "Project hidden. Unhide anytime in Device Settings.",
   "projects.archive": "Archive project",
   "projects.delete": "Remove project",
   "projects.deleteConfirmTitle": "Remove {name}?",

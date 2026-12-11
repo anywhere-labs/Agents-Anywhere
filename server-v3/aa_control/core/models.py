@@ -88,6 +88,7 @@ class PresenceSessionDigest(BaseModel):
     state: SessionState | None = None
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
     updated_at: str | None = None
 
 
@@ -186,6 +187,8 @@ class SessionSummary(BaseModel):
     state: SessionState
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
+    hidden: bool = False
     updated_at: str
 
 

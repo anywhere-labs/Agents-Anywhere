@@ -624,6 +624,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "projects.renamePlaceholder": "输入项目名称",
   "projects.pin": "置顶项目",
   "projects.unpin": "取消置顶",
+  "projects.hide": "隐藏项目",
+  "projects.hiddenToast": "已隐藏项目，可在设备设置中找回。",
   "projects.archive": "归档项目",
   "projects.delete": "移除项目",
   "projects.deleteConfirmTitle": "移除项目 {name}？",

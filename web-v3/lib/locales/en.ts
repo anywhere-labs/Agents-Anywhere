@@ -5,6 +5,7 @@ export const en = {
   "common.save": "Save",
   "common.saving": "Saving…",
   "common.cancel": "Cancel",
+  "common.undo": "Undo",
   "common.delete": "Delete",
   "common.edit": "Edit",
   "common.create": "Create",

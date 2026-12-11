@@ -15,7 +15,6 @@ import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
-  ArchiveIcon,
   ArrowDownIcon,
   ArrowLeftIcon,
   ArrowUpIcon,
@@ -29,6 +28,7 @@ import {
   CopyIcon,
   EllipsisIcon,
   ExternalLinkIcon,
+  EyeOffIcon,
   FolderIcon,
   FolderOpenIcon,
   LaptopIcon,
@@ -143,6 +143,7 @@ import {
   buildSidebarSections,
   capSidebarSessions,
   deviceHref,
+  filterVisibleSessions,
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
   partitionSidebarSessions,
@@ -295,6 +296,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     updateDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    setDeviceSessionHidden,
     revokedRepairDevice,
     clearRevokedRepairDevice,
   } = useWorkbench()
@@ -308,8 +310,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
   const [renamingOrches, setRenamingOrches] = useState<{ id: string; title: string } | null>(null)
   const [deletingOrches, setDeletingOrches] = useState<{ id: string; title: string } | null>(null)
-  const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
-  const [deletingSessionPending, setDeletingSessionPending] = useState(false)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
@@ -575,12 +575,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     [deviceProjectsMap, deviceSortModes, devices, excludedDeviceIds, pins, sessions, sidebarFilter, tempContext]
   )
 
+  const visibleSessions = useMemo(
+    () => filterVisibleSessions(sessions, deviceProjectsMap, { tempContext, localPins: pins }),
+    [deviceProjectsMap, pins, sessions, tempContext]
+  )
+
   const filterAgents = useMemo(
     () =>
-      Array.from(new Set(sessions.filter((s) => !excludedDeviceIds.has(s.device_id)).map((s) => s.agent))).toSorted(
-        (a, b) => agentLabel(a).localeCompare(agentLabel(b))
-      ),
-    [excludedDeviceIds, sessions]
+      Array.from(
+        new Set(visibleSessions.filter((s) => !excludedDeviceIds.has(s.device_id)).map((s) => s.agent))
+      ).toSorted((a, b) => agentLabel(a).localeCompare(agentLabel(b))),
+    [excludedDeviceIds, visibleSessions]
   )
 
   const filterActive = sidebarFilter.deviceId !== "all" || sidebarFilter.agent !== "all"
@@ -606,8 +611,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   )
 
   const unreadSessions = useMemo(
-    () => sessions.filter((s) => s.unread && !excludedDeviceIds.has(s.device_id)),
-    [excludedDeviceIds, sessions]
+    () => visibleSessions.filter((s) => s.unread && !excludedDeviceIds.has(s.device_id)),
+    [excludedDeviceIds, visibleSessions]
   )
 
   const go = (href: string) => {
@@ -803,12 +808,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       },
       { type: "separator" },
       {
-        id: "delete",
-        label: t("common.delete"),
-        icon: "trash",
-        destructive: true,
+        id: "hide",
+        label: t("conv.hide"),
+        icon: "eye-off",
         disabled: !devOnline,
-        onSelect: () => setDeletingSession(s),
+        onSelect: () => void hideSession(s),
       },
     ])
   }
@@ -876,39 +880,62 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          variant="destructive"
           disabled={devices.find((d) => d.id === s.device_id)?.presence !== "online"}
-          onClick={() => setDeletingSession(s)}
+          onClick={() => void hideSession(s)}
         >
-          <Trash2Icon />
-          {t("common.delete")}
+          <EyeOffIcon />
+          {t("conv.hide")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 
-  const submitDeleteSession = async () => {
-    if (!deletingSession || !tunnelManager) return
-    const target = deletingSession
-    const dev = devices.find((d) => d.id === target.device_id)
-    if (!dev) {
-      setDeletingSession(null)
-      return
-    }
-    setDeletingSessionPending(true)
+  const hideSession = async (target: SessionSummary) => {
+    const wasPinned = isPinned(target)
     try {
-      await tunnelManager.deleteSession(dev, target.id)
       setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(target), false) }))
-      setDeletingSession(null)
-      await refreshSessions()
+      await setDeviceSessionHidden(target.device_id, target.id, true, { unpin: wasPinned })
       if (pathname === sessionHref(target.device_id, target.id)) {
         go("/")
       }
-      toast.success(t("common.saved"))
+      toast.success(t("conv.hiddenToast"), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void setDeviceSessionHidden(target.device_id, target.id, false)
+              .then(() => toast.success(t("conv.unhiddenToast")))
+              .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+          },
+        },
+      })
+    } catch (err) {
+      if (wasPinned) {
+        setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(target), true) }))
+      }
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const hideProject = async (project: CrossDeviceProjectGroup) => {
+    try {
+      const id = await ensureProjectId(project.deviceId, project)
+      const wasPinned = Boolean(project.pinned)
+      await updateDeviceProject(project.deviceId, id, { pinned: false, archived: true })
+      toast.success(t("projects.hiddenToast"), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void updateDeviceProject(project.deviceId, id, {
+              archived: false,
+              ...(wasPinned ? { pinned: true } : {}),
+            })
+              .then(() => toast.success(t("device.unhiddenToast")))
+              .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+          },
+        },
+      })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setDeletingSessionPending(false)
     }
   }
 
@@ -1287,21 +1314,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   },
                   { type: "separator" },
                   {
-                    id: "archive",
-                    label: t("projects.archive"),
-                    icon: "archive",
-                    destructive: true,
+                    id: "hide",
+                    label: t("projects.hide"),
+                    icon: "eye-off",
                     disabled: !project.deviceOnline,
-                    onSelect: () =>
-                      void (async () => {
-                        try {
-                          const id = await ensureProjectId(project.deviceId, project)
-                          await updateDeviceProject(project.deviceId, id, { archived: true })
-                          toast.success(t("common.saved"))
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err))
-                        }
-                      })(),
+                    onSelect: () => void hideProject(project),
                   },
                 ],
               })
@@ -1439,22 +1456,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   }) && <LocalPathDropdownActions path={project.cwd} kind="folder" />}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
-                    variant="destructive"
                     disabled={!project.deviceOnline}
-                    onClick={() =>
-                      void (async () => {
-                        try {
-                          const id = await ensureProjectId(project.deviceId, project)
-                          await updateDeviceProject(project.deviceId, id, { archived: true })
-                          toast.success(t("common.saved"))
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err))
-                        }
-                      })()
-                    }
+                    onClick={() => void hideProject(project)}
                   >
-                    <ArchiveIcon />
-                    {t("projects.archive")}
+                    <EyeOffIcon />
+                    {t("projects.hide")}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -3133,21 +3139,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           await updateDeviceProject(deviceId, id, { name })
           toast.success(t("common.saved"))
         }}
-      />
-
-      {/* Delete conversation confirmation */}
-      <ConfirmDialog
-        open={Boolean(deletingSession)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingSession(null)
-        }}
-        title={t("conv.deleteTitle")}
-        description={t("conv.deleteDesc", { title: deletingSession?.title || t("wb.untitled") })}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={deletingSessionPending}
-        onConfirm={() => void submitDeleteSession()}
       />
 
       {/* Rename Orches conversation dialog */}

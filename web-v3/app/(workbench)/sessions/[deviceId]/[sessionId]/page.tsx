@@ -21,7 +21,6 @@ import type * as React from "react"
 import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { ApprovalDock } from "@/components/conversation/approval-dock"
 import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from "@/components/conversation/attachments"
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
@@ -554,6 +553,7 @@ export default function SessionWorkspacePage() {
     ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
   } = useWorkbench()
@@ -583,8 +583,6 @@ export default function SessionWorkspacePage() {
   const [retryNonce, setRetryNonce] = useState(0)
   useForegroundWake()
   const [pairOpen, setPairOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
   const activeSessionRef = useRef(sessionId)
@@ -1421,25 +1419,59 @@ export default function SessionWorkspacePage() {
     tunnelManager,
   ])
 
-  const handleDelete = async () => {
-    if (!tunnelManager || !tunnelDevice) return
-    setDeleting(true)
+  const sessionHidden = Boolean(summary?.archived)
+  const canHideSession = Boolean(
+    tunnelManager && tunnelDevice && !offline && (!encrypted || paired || isLocalDevice(deviceId))
+  )
+  const handleToggleHide = useCallback(async () => {
+    if (!canHideSession) return
+    const nextHidden = !sessionHidden
+    const key = `${deviceId}:${sessionId}`
+    const wasPinned = Boolean(summary?.pinned || prefs.pins.includes(key))
     try {
-      await tunnelManager.deleteSession(tunnelDevice, sessionId)
-      const deletedKey = `${deviceId}:${sessionId}`
-      if (prefs.pins.includes(deletedKey)) {
-        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== deletedKey) }))
+      if (nextHidden && prefs.pins.includes(key)) {
+        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== key) }))
       }
-      toast.success(t("conv.deleted"))
-      setDeleteOpen(false)
-      void refreshSessions()
-      router.replace("/")
+      const res = await setDeviceSessionHidden(deviceId, sessionId, nextHidden, { unpin: wasPinned })
+      if (nextHidden) {
+        toast.success(t("conv.hiddenToast"), {
+          action: {
+            label: t("common.undo"),
+            onClick: () => {
+              void setDeviceSessionHidden(deviceId, sessionId, false)
+                .then(() => toast.success(t("conv.unhiddenToast")))
+                .catch((err) => toast.error(errorText(err)))
+            },
+          },
+        })
+        router.replace("/")
+      } else if (res.unhidParentProject) {
+        toast.success(
+          t("conv.unhiddenWithProjectToast", {
+            project: res.unhidParentProject.name || res.unhidParentProject.cwd,
+          })
+        )
+      } else {
+        toast.success(t("conv.unhiddenToast"))
+      }
     } catch (err) {
+      if (nextHidden && wasPinned) {
+        setPrefs((p) => ({ pins: p.pins.includes(key) ? p.pins : [...p.pins, key] }))
+      }
       toast.error(errorText(err))
-    } finally {
-      setDeleting(false)
     }
-  }
+  }, [
+    canHideSession,
+    deviceId,
+    prefs.pins,
+    router,
+    sessionHidden,
+    sessionId,
+    setDeviceSessionHidden,
+    setPrefs,
+    summary?.pinned,
+    t,
+  ])
 
   const exportJson = useCallback(() => {
     const snap = store.get()
@@ -2038,7 +2070,6 @@ export default function SessionWorkspacePage() {
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
-  const canDelete = caps?.delete ? caps.delete.available : true
   const canFork = caps?.fork ? caps.fork.available : true
   const canRewind = caps?.rewind ? caps.rewind.available : true
   const canQueue = caps?.queue ? caps.queue.available : true
@@ -2347,9 +2378,9 @@ export default function SessionWorkspacePage() {
       copyId: () => copy(sessionId),
       exportContext: () => setExportContextOpen(true),
       exportJson,
-      remove: () => setDeleteOpen(true),
+      toggleHide: () => void handleToggleHide(),
     }),
-    [canFork, compact, copy, exportJson, forkAt, handleTogglePin, lastAssistantId, reload, rename, sessionId]
+    [canFork, compact, copy, exportJson, forkAt, handleToggleHide, handleTogglePin, lastAssistantId, reload, rename, sessionId]
   )
   const runtimeSupportsUsage = Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage)
   const composerUsageContext = useMemo(
@@ -2728,11 +2759,12 @@ export default function SessionWorkspacePage() {
             encrypted={encrypted}
             paired={Boolean(trust || isLocalDevice(deviceId))}
             pinned={pinned}
+            hidden={sessionHidden}
             panelOpen={panelOpen}
             onTogglePanel={handleTogglePanel}
             canCompact={canCompact}
             canRename={canRename}
-            canDelete={canDelete}
+            canHide={canHideSession}
             reloading={reloading || retryingTakeover}
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
@@ -2864,18 +2896,6 @@ export default function SessionWorkspacePage() {
           nextParams.set("handoff", handoffId)
           router.push(`/new?${nextParams.toString()}`)
         }}
-      />
-
-      <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={t("conv.deleteTitle", { title })}
-        description={t("conv.deleteDesc")}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={deleting}
-        onConfirm={() => void handleDelete()}
       />
 
       <Dialog

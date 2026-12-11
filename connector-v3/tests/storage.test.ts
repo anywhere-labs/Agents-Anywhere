@@ -291,14 +291,30 @@ test("StateDb unarchives projects on ensureProjectForCwd, normalizes recent-orde
   const db = new StateDb(dir);
   t.after(() => db.close());
 
-  // 1. Archiving then ensuring with unarchive restores project and updates name.
+  // 1. Archiving then ensuring with unarchive restores project and updates name; hiding a pinned project/session unpins it.
   const proj = db.ensureProjectForCwd("/tmp/reopen-me", "Old Name");
+  db.updateProject(proj.id, { pinned: true });
+  assert.equal(db.getProject(proj.id)?.pinned, true);
   db.updateProject(proj.id, { archived: true });
   assert.equal(db.getProject(proj.id)?.archived, true);
+  assert.equal(db.getProject(proj.id)?.pinned, false);
   const restored = db.ensureProjectForCwd("/tmp/reopen-me", "New Name", { unarchive: true });
   assert.equal(restored.id, proj.id);
   assert.equal(restored.archived, false);
   assert.equal(restored.name, "New Name");
+
+  const pinnedSess = db.upsertSessionMeta({
+    nativeSessionId: "s-pin-hide",
+    agentId: "codex",
+    cwd: "/tmp/reopen-me",
+    title: "Pinned then hidden",
+    updatedAt: "2026-12-01T00:30:00.000Z",
+  });
+  db.updateSessionMeta(pinnedSess.id, { pinned: true });
+  assert.equal(db.getSessionMeta(pinnedSess.id)?.pinned, true);
+  db.updateSessionMeta(pinnedSess.id, { archived: true });
+  assert.equal(db.getSessionMeta(pinnedSess.id)?.archived, true);
+  assert.equal(db.getSessionMeta(pinnedSess.id)?.pinned, false);
 
   // 2. Reordering projects whose visual recent order differs from fractional sort_key order.
   const pA = db.ensureProjectForCwd("/tmp/ord-a");

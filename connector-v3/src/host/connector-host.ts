@@ -1669,7 +1669,15 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         return {
           summary: this.#hub.getPresenceSummary(),
           projects: this.#stateDb.listProjects().map((p) => ({ id: p.id, cwd: p.cwd, name: p.name, updated_at: p.updated_at })),
-          sessions: sessions.map((s) => ({ id: s.id, agent_id: s.agent_id, cwd: s.cwd, title: s.title, updated_at: s.updated_at })),
+          sessions: sessions.map((s) => ({
+            id: s.id,
+            agent_id: s.agent_id,
+            cwd: s.cwd,
+            title: s.title,
+            pinned: s.pinned,
+            archived: s.archived,
+            updated_at: s.updated_at,
+          })),
         } as PresenceSnapshot;
       },
       tokens: entries,

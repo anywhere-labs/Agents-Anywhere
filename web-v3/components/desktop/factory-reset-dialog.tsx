@@ -112,6 +112,7 @@ export function buildFactoryResetBackupPayload(args: {
   const projects: NonNullable<FactoryResetBackupPayload["projects"]> = []
   for (const [deviceId, list] of Object.entries(deviceProjectsMap)) {
     for (const p of list) {
+      if (p.archived) continue
       projects.push({
         deviceId,
         cwd: p.cwd,

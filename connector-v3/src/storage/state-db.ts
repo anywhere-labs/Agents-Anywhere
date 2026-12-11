@@ -898,13 +898,19 @@ export class StateDb {
   ): ProjectRecord | null {
     const existing = this.getProject(id);
     if (!existing) return null;
-    const nextPinned = patch.pinned ?? existing.pinned;
+    const nextArchived = patch.archived ?? existing.archived;
+    // Hiding a project automatically unpins it unless the caller explicitly sets `pinned`.
+    const nextPinned =
+      patch.pinned !== undefined
+        ? patch.pinned
+        : patch.archived === true
+          ? false
+          : existing.pinned;
     let nextSortKey = existing.sort_key;
-    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+    if (nextPinned !== existing.pinned) {
       nextSortKey = midpoint(this.lastProjectSortKey(nextPinned), null);
     }
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
-    const nextArchived = patch.archived ?? existing.archived;
     const nextManual =
       patch.manual ??
       (existing.manual || patch.name !== undefined || patch.pinned !== undefined || patch.archived !== undefined);
@@ -1235,9 +1241,16 @@ export class StateDb {
   ): WorkbenchSessionMeta | null {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
-    const nextPinned = patch.pinned ?? existing.pinned;
+    const nextArchived = patch.archived ?? existing.archived;
+    // Hiding a conversation automatically unpins it unless the caller explicitly sets `pinned`.
+    const nextPinned =
+      patch.pinned !== undefined
+        ? patch.pinned
+        : patch.archived === true
+          ? false
+          : existing.pinned;
     let sortKey = existing.sort_key;
-    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+    if (nextPinned !== existing.pinned) {
       sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
     }
     const updated: WorkbenchSessionMeta = {
@@ -1246,7 +1259,7 @@ export class StateDb {
       pinned: nextPinned,
       sort_key: sortKey,
       unread: patch.unread ?? existing.unread,
-      archived: patch.archived ?? existing.archived,
+      archived: nextArchived,
       hidden: patch.hidden ?? existing.hidden,
       updated_at: patch.updatedAt ?? existing.updated_at,
       selections: patch.selections ?? existing.selections,

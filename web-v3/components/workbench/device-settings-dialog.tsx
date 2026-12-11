@@ -1,16 +1,19 @@
 "use client"
 
 // Device Settings (the gear on a device page, also reached directly from Global Settings signposts & ⌘K):
-// Three orthogonal tabs, zero duplication with Global Settings (⌘,):
+// Four orthogonal tabs, zero duplication with Global Settings (⌘,):
 //   1. General: name, device color, idle sleep, sidebar sort mode, default workspace folder, hardware info, sign-out/unbind
 //   2. Remote & Encryption: (local Desktop) allow remote access toggle + Standard vs End-to-End protection level +
 //      pending pairings + approved devices + collapsible security fingerprint; (remote) protection status / pairing / approved devices
 //   3. External Control: MCP access (shown on normal devices AND on local encrypted devices for loopback-only Local MCP;
 //      remote encrypted devices never open external cloud MCP)
+//   4. Hidden: recover hidden projects and hidden conversations for this device
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronRightIcon,
+  EyeIcon,
+  EyeOffIcon,
   FolderIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -31,6 +34,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
@@ -43,11 +47,18 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode, DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
-import { tildePath } from "@/lib/workbench/tree"
+import { deviceInfoCache, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { shortAgo } from "@/lib/workbench/time"
+import {
+  agentLabel,
+  collectHiddenItemsForDevice,
+  formatProjectDisplayName,
+  tildePath,
+} from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
-export type DeviceSection = "general" | "encryption" | "permissions"
+export type DeviceSection = "general" | "encryption" | "permissions" | "hidden"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -106,17 +117,27 @@ export function DeviceSettingsDialog({
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { openSignIn } = useWorkbenchUi()
   const {
+    activeAccount,
     preferences,
     desktopState,
     devices,
+    sessions,
+    deviceProjectsMap,
     updateDeviceAppearance,
+    updateDeviceProject,
+    setDeviceSessionHidden,
     refreshDeviceProjects,
     refreshDesktopState,
     refreshDevices,
   } = useWorkbench()
+  const [prefs] = useLocalPrefs(activeAccount?.accountId)
+  const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
+  const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
+  const tempContext = useTemporarySessionContext(deviceIdsForTemp)
+  const [restoringKey, setRestoringKey] = useState<string | null>(null)
   const online = device?.presence === "online"
   const deviceColorId = device
     ? device.color ?? settings?.device_color ?? preferences.deviceColors?.[device.id]
@@ -175,8 +196,59 @@ export function DeviceSettingsDialog({
     ...(showPermissionsTab
       ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ZapIcon }]
       : []),
+    { id: "hidden", label: t("device.navHidden"), Icon: EyeOffIcon },
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
+
+  const hiddenItems = useMemo(() => {
+    if (!device) return { hiddenProjects: [], hiddenSessions: [] }
+    return collectHiddenItemsForDevice(device.id, sessions, deviceProjectsMap[device.id] ?? [], {
+      tempContext,
+      localPins,
+    })
+  }, [device, deviceProjectsMap, localPins, sessions, tempContext])
+
+  useEffect(() => {
+    if (!open || shown !== "hidden" || !device || !online) return
+    void refreshDeviceProjects(device.id)
+  }, [device, online, open, refreshDeviceProjects, shown])
+
+  const restoreProject = async (projectId: string) => {
+    if (!device) return
+    const key = `proj:${projectId}`
+    setRestoringKey(key)
+    try {
+      await updateDeviceProject(device.id, projectId, { archived: false })
+      toast.success(t("device.unhiddenToast"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestoringKey((prev) => (prev === key ? null : prev))
+    }
+  }
+
+  const restoreSession = async (sessionId: string) => {
+    if (!device) return
+    const key = `sess:${sessionId}`
+    setRestoringKey(key)
+    try {
+      const res = await setDeviceSessionHidden(device.id, sessionId, false)
+      if (res.unhidParentProject) {
+        const projLabel = formatProjectDisplayName(
+          res.unhidParentProject.cwd,
+          res.unhidParentProject.name,
+          t("newConv.homeDirectory")
+        )
+        toast.success(t("conv.unhiddenWithProjectToast", { project: projLabel }))
+      } else {
+        toast.success(t("conv.unhiddenToast"))
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestoringKey((prev) => (prev === key ? null : prev))
+    }
+  }
 
   const call = async (task: () => Promise<unknown>, ok?: string) => {
     try {
@@ -872,6 +944,165 @@ export function DeviceSettingsDialog({
                 )}
               </Card>
             </Group>
+          )}
+
+          {shown === "hidden" && (
+            <div className="space-y-6" data-slot="device-hidden-panel">
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("device.hiddenIntro")}</p>
+              {!online && (
+                <Card>
+                  <Note>{t("device.hiddenOfflineHint")}</Note>
+                </Card>
+              )}
+              {hiddenItems.hiddenProjects.length === 0 && hiddenItems.hiddenSessions.length === 0 ? (
+                <Card>
+                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                    <EyeOffIcon className="size-5 text-muted-foreground/70" aria-hidden="true" />
+                    <p className="text-sm text-muted-foreground">{t("device.hiddenEmpty")}</p>
+                  </div>
+                </Card>
+              ) : (
+                <>
+                  {hiddenItems.hiddenProjects.length > 0 && (
+                    <Group title={t("device.hiddenProjectsTitle", { count: hiddenItems.hiddenProjects.length })}>
+                      <Card>
+                        {hiddenItems.hiddenProjects.map((entry) => {
+                          const projLabel = formatProjectDisplayName(
+                            entry.canonicalCwd,
+                            entry.record.name,
+                            t("newConv.homeDirectory")
+                          )
+                          const key = `proj:${entry.record.id}`
+                          const busy = restoringKey === key
+                          return (
+                            <div
+                              key={entry.record.id}
+                              data-slot="hidden-project-row"
+                              className="flex min-w-0 items-center justify-between gap-3 py-3"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium text-foreground">{projLabel}</p>
+                                  <div
+                                    className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+                                    title={entry.record.cwd}
+                                  >
+                                    <span className="min-w-0 truncate">{tildePath(entry.canonicalCwd)}</span>
+                                    {entry.hiddenSessionCount > 0 && (
+                                      <span className="shrink-0">
+                                        ·{" "}
+                                        {t("device.hiddenProjectSessionsCount", {
+                                          count: entry.hiddenSessionCount,
+                                        })}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={!online || busy}
+                                onClick={() => void restoreProject(entry.record.id)}
+                              >
+                                {busy ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <EyeIcon className="size-3.5" />
+                                )}
+                                {t("device.unhide")}
+                              </Button>
+                            </div>
+                          )
+                        })}
+                      </Card>
+                    </Group>
+                  )}
+
+                  {hiddenItems.hiddenSessions.length > 0 && (
+                    <Group
+                      title={t("device.hiddenConversationsTitle", {
+                        count: hiddenItems.hiddenSessions.length,
+                      })}
+                    >
+                      <Card>
+                        {hiddenItems.hiddenSessions.map((entry) => {
+                          const s = entry.session
+                          const key = `sess:${s.id}`
+                          const busy = restoringKey === key
+                          const parentLabel = entry.parentProjectName
+                            ? formatProjectDisplayName(
+                                entry.projectCwd ?? s.cwd,
+                                entry.parentProjectName,
+                                t("newConv.homeDirectory")
+                              )
+                            : null
+                          const locationPath = entry.projectCwd ?? (s.cwd || null)
+                          const locationLabel = locationPath
+                            ? formatProjectDisplayName(
+                                locationPath,
+                                entry.parentProjectName ?? undefined,
+                                t("newConv.homeDirectory")
+                              )
+                            : null
+                          return (
+                            <div
+                              key={s.id}
+                              data-slot="hidden-session-row"
+                              className="flex min-w-0 items-center justify-between gap-3 py-3"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <AgentIcon
+                                  agent={s.agent}
+                                  name={agentLabel(s.agent)}
+                                  className="shrink-0 text-muted-foreground"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium text-foreground">
+                                    {s.title || t("wb.untitled")}
+                                  </p>
+                                  <div
+                                    className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+                                    title={locationPath ? tildePath(locationPath) : undefined}
+                                  >
+                                    <span className="shrink-0">{agentLabel(s.agent)}</span>
+                                    {locationLabel && (
+                                      <span className="min-w-0 truncate">· {locationLabel}</span>
+                                    )}
+                                    <span className="shrink-0">· {shortAgo(s.updated_at, locale)}</span>
+                                  </div>
+                                  {parentLabel && (
+                                    <p className="mt-0.5 truncate text-xs text-muted-foreground/80">
+                                      {t("device.hiddenSessionParentNote", { name: parentLabel })}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={!online || busy}
+                                onClick={() => void restoreSession(s.id)}
+                              >
+                                {busy ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <EyeIcon className="size-3.5" />
+                                )}
+                                {t("device.unhide")}
+                              </Button>
+                            </div>
+                          )
+                        })}
+                      </Card>
+                    </Group>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
       </SplitDialog>

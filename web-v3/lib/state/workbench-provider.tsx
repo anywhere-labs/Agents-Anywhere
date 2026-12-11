@@ -34,6 +34,7 @@ import {
   createSessionMergeState,
   getMergedProjects,
   getMergedSessions,
+  patchDeviceSessionMeta,
   prependDeviceSession,
   removeDeviceSessions,
   retainDeviceSessions,
@@ -69,7 +70,12 @@ import {
   invalidateDriveQuota,
 } from "@/lib/workbench/device-info"
 import { isPlaceholderDeviceName } from "@/lib/workbench/device-name"
-import { explicitProjectCwdSet, isRemoteEncryptedDevice, resolveProjectCwd } from "@/lib/workbench/tree"
+import {
+  explicitProjectCwdSet,
+  findHiddenParentProject,
+  isRemoteEncryptedDevice,
+  resolveProjectCwd,
+} from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
   DevicePlatform,
@@ -360,6 +366,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useIsomorphicLayoutEffect(() => {
     deviceProjectsMapRef.current = deviceProjectsMap
   }, [deviceProjectsMap])
+  const mergeStateRef = useRef<SessionMergeState>(mergeState)
+  useIsomorphicLayoutEffect(() => {
+    mergeStateRef.current = mergeState
+  }, [mergeState])
 
   const isLocalDevice = useCallback(
     (deviceId: string) => Boolean(localDevice && localDevice.id === deviceId),
@@ -1218,7 +1228,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await Promise.all(
         targets.map(async (dev) => {
           try {
-            const res = await tunnels.listProjects(dev, false)
+            const res = await tunnels.listProjects(dev, true)
             setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: res.projects }))
           } catch {
             // Keep last known projects for this device
@@ -1423,7 +1433,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       try {
         const [sessionsPayload, projectsRes] = await Promise.all([
           tunnels.listSessions(dev),
-          tunnels.listProjects(dev, false),
+          tunnels.listProjects(dev, true),
         ])
         setMergeState((prev) =>
           applySessionMergeEvent(
@@ -1513,14 +1523,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
-      const updated = await tunnels.updateProject(dev, projectId, patch)
+      const effectivePatch =
+        patch.archived === true && patch.pinned === undefined ? { ...patch, pinned: false } : patch
+      const updated = await tunnels.updateProject(dev, projectId, effectivePatch)
       setDeviceProjectsMap((prev) => {
         const list = prev[deviceId] ?? []
-        const next = updated.archived
-          ? list.filter((p) => p.id !== projectId)
-          : list.some((p) => p.id === projectId)
-            ? list.map((p) => (p.id === projectId ? updated : p))
-            : [updated, ...list]
+        const next = list.some((p) => p.id === projectId)
+          ? list.map((p) => (p.id === projectId ? updated : p))
+          : [updated, ...list]
         return { ...prev, [deviceId]: next }
       })
       return updated
@@ -1567,6 +1577,52 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await refreshSessions()
     },
     [findOnlineDevice, refreshSessions]
+  )
+
+  const setDeviceSessionHidden = useCallback(
+    async (
+      deviceId: string,
+      sessionId: string,
+      hidden: boolean,
+      opts?: { unpin?: boolean }
+    ): Promise<{ unhidParentProject?: ProjectRecordView }> => {
+      const tunnels = tunnelsRef.current
+      if (!tunnels) throw new Error("Not connected")
+      const dev = findOnlineDevice(deviceId)
+      const currentSession = mergeStateRef.current.byDevice[deviceId]?.sessions.find(
+        (s) => s.id === sessionId
+      )
+      setMergeState((prev) =>
+        patchDeviceSessionMeta(prev, deviceId, sessionId, {
+          archived: hidden,
+          ...(hidden ? { pinned: false } : {}),
+        })
+      )
+      try {
+        await tunnels.setSessionHidden(dev, sessionId, hidden, {
+          unpin: hidden && Boolean(opts?.unpin || currentSession?.pinned),
+        })
+        let unhidParentProject: ProjectRecordView | undefined
+        if (!hidden && currentSession) {
+          const hiddenParent = findHiddenParentProject(
+            deviceId,
+            currentSession,
+            deviceProjectsMapRef.current[deviceId] ?? [],
+            buildTemporarySessionContext([deviceId], tunnels)
+          )
+          if (hiddenParent) {
+            unhidParentProject = await updateDeviceProject(deviceId, hiddenParent.id, {
+              archived: false,
+            })
+          }
+        }
+        return { ...(unhidParentProject ? { unhidParentProject } : {}) }
+      } catch (err) {
+        void refreshSessions()
+        throw err
+      }
+    },
+    [findOnlineDevice, refreshSessions, updateDeviceProject]
   )
 
   const signInLocal = useCallback(
@@ -2084,6 +2140,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      setDeviceSessionHidden,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,
@@ -2143,6 +2200,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      setDeviceSessionHidden,
       startSasPairing,
       pollSasPairingStatus,
       completeSasPairing,

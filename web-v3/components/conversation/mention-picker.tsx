@@ -21,11 +21,13 @@ import type { ClientDeviceTrustRecord, DeviceRecord, ProjectRecordView, SessionS
 import { cn } from "@/lib/utils"
 import type { ComposerMention, MentionKind } from "@/lib/workbench/composer-mentions"
 import { buildTemporarySessionContext, deviceInfoCache } from "@/lib/workbench/device-info"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceProjects,
   explicitProjectCwdSet,
+  filterVisibleSessions,
   formatProjectDisplayName,
   matchesQuery,
   resolveProjectCwd,
@@ -134,12 +136,14 @@ export function useMentionCandidates({
   )
 
   const devices = workbench?.devices ?? EMPTY_DEVICES
-  const sessions = workbench?.sessions ?? EMPTY_SESSIONS
+  const rawSessions = workbench?.sessions ?? EMPTY_SESSIONS
   const deviceProjectsMap = workbench?.deviceProjectsMap ?? EMPTY_PROJECTS_MAP
   const deviceTrusts = workbench?.deviceTrusts ?? EMPTY_TRUSTS
   const deviceColors = workbench?.preferences?.deviceColors
   const tunnelManager = workbench?.tunnelManager ?? null
   const isLocalDevice = workbench?.isLocalDevice
+  const [prefs] = useLocalPrefs(workbench?.activeAccount?.accountId)
+  const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const contextDeviceId = context?.deviceId ?? null
   const contextCwd = context?.cwd ?? null
   const contextSessionId = context?.sessionId ?? null
@@ -189,6 +193,11 @@ export function useMentionCandidates({
       tunnelManager
     )
   }, [devices, infoVersion, tunnelManager])
+
+  const sessions = useMemo(
+    () => filterVisibleSessions(rawSessions, deviceProjectsMap, { tempContext, localPins }),
+    [deviceProjectsMap, localPins, rawSessions, tempContext]
+  )
 
   const effectiveFileCwd = useMemo(() => {
     void infoVersion

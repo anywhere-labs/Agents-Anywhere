@@ -68,7 +68,10 @@ def _normalize_aap_sessions(
         if not agent and ":" in sid:
             agent = sid.split(":", 1)[0]
         cwd = str(item.get("cwd") or item.get("workspace") or "")
-        _add_project(cwd)
+        archived = bool(item.get("archived") if "archived" in item else ext.get("aa/archived", False))
+        hidden = bool(item.get("hidden") if "hidden" in item else ext.get("aa/hidden", False))
+        if not archived and not hidden:
+            _add_project(cwd)
         raw_state = str(item.get("state") or item.get("status") or "idle").strip().lower()
         if raw_state in ("active", "streaming", "busy"):
             state: SessionState = "running"
@@ -92,6 +95,8 @@ def _normalize_aap_sessions(
                 state=state,
                 unread=unread,
                 pinned=pinned,
+                archived=archived,
+                hidden=hidden,
                 updated_at=updated_at,
             )
         )
