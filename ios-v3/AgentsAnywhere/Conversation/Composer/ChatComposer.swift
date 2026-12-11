@@ -53,6 +53,7 @@ struct ChatComposer: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
+    @State private var slashMenuForced = false
 
     private var partition: ComposerSelectionPartition {
         ComposerSelectionPartition.partition(selections)
@@ -82,11 +83,14 @@ struct ChatComposer: View {
     }
 
     private var activeSlashCommands: [AAPCommand] {
-        guard draft.isExpanded,
-              let query = SlashCommandMatcher.activeQuery(in: draft.text),
-              !commands.isEmpty
-        else { return [] }
-        return SlashCommandMatcher.filter(commands, query: query)
+        guard draft.isExpanded, !commands.isEmpty else { return [] }
+        if let query = SlashCommandMatcher.activeQuery(in: draft.text) {
+            return SlashCommandMatcher.filter(commands, query: query)
+        }
+        if slashMenuForced {
+            return SlashCommandMatcher.filter(commands, query: "")
+        }
+        return []
     }
 
     private var contextFraction: Double? {
@@ -200,6 +204,12 @@ struct ChatComposer: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: draft.isExpanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
+        .onChange(of: draft.text) { _, _ in
+            if slashMenuForced { slashMenuForced = false }
+        }
+        .onChange(of: draft.isExpanded) { _, expanded in
+            if !expanded, slashMenuForced { slashMenuForced = false }
+        }
     }
 
     // MARK: - Compact Native `+` Insert Menu (17pt Harmonious Lucide Glyphs)
@@ -250,9 +260,18 @@ struct ChatComposer: View {
                 Divider()
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    draft.text = "/"
-                    onDraftTextChanged?("/")
-                    editor.focus()
+                    let existing = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if existing.isEmpty {
+                        slashMenuForced = false
+                        editor.setText("/", focus: true)
+                        onDraftTextChanged?("/")
+                    } else if existing.hasPrefix("/") {
+                        slashMenuForced = false
+                        editor.setText(draft.text, focus: true)
+                    } else {
+                        slashMenuForced = true
+                        editor.setText(draft.text, focus: true)
+                    }
                 } label: {
                     MenuSymbolLabel("斜杠命令", appSymbol: "command")
                 }
@@ -714,15 +733,15 @@ struct ChatComposer: View {
 
     private func handleSlashPick(_ cmd: AAPCommand) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        slashMenuForced = false
         if cmd.execution == "action" {
-            draft.text = ""
+            editor.setText("", focus: false)
             onDraftTextChanged?("")
             onExecuteSlashCommand(cmd)
         } else {
             let filled = "/\(cmd.name) "
-            draft.text = filled
+            editor.setText(filled, focus: true)
             onDraftTextChanged?(filled)
-            editor.focus()
         }
     }
 }

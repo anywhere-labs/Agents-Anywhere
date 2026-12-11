@@ -1150,6 +1150,7 @@ struct SidebarView: View {
             } label: {
                 AccountAvatarView(
                     displayName: model.currentUser?.label ?? "?",
+                    avatarURL: model.currentUserAvatarURL,
                     size: 38
                 )
             }

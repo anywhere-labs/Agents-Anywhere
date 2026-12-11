@@ -1590,6 +1590,7 @@ private struct HomeAccountAvatarView: View {
     var body: some View {
         AccountAvatarView(
             displayName: model.currentUser?.label ?? "?",
+            avatarURL: model.currentUserAvatarURL,
             size: 32
         )
     }

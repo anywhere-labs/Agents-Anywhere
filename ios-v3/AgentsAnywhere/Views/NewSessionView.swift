@@ -733,9 +733,8 @@ struct NewSessionView: View {
                 controller.activeSheet = .model
             },
             onExecuteSlashCommand: { cmd in
-                controller.draft.text = "/\(cmd.name) "
+                controller.editor.setText("/\(cmd.name) ", focus: true)
                 controller.scheduleDraftPersist()
-                controller.editor.focus()
             },
             onPreviewAttachment: { att in
                 controller.editor.finishEditing()

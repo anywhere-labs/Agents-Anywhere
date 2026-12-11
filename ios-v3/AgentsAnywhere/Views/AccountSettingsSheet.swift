@@ -171,7 +171,11 @@ struct AccountSettingsSheet: View {
                     Section {
                         NavigationLink(value: SettingsSubpageRoute.account) {
                             HStack(spacing: 14) {
-                                AccountAvatarView(displayName: me.label, size: 52)
+                                AccountAvatarView(
+                                    displayName: me.label,
+                                    avatarURL: model.currentUserAvatarURL,
+                                    size: 52
+                                )
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(me.label)
                                         .font(.title3.weight(.semibold))
@@ -1553,7 +1557,11 @@ private struct AccountAndQuotaSettingsPage: View {
             if let me = model.currentUser {
                 Section {
                     HStack(spacing: 14) {
-                        AccountAvatarView(displayName: me.label, size: 46)
+                        AccountAvatarView(
+                            displayName: me.label,
+                            avatarURL: model.currentUserAvatarURL,
+                            size: 46
+                        )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(me.label)
                                 .font(.headline)

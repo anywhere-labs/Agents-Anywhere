@@ -173,6 +173,20 @@ final class AppModel {
     var isSignedIn = false
     var currentUser: UserView?
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
+
+    /// Resolves `currentUser.avatarURL` (supporting both absolute OIDC avatar URLs and server-relative paths).
+    var currentUserAvatarURL: URL? {
+        guard let raw = currentUser?.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        if let direct = URL(string: raw), direct.scheme != nil {
+            return direct
+        }
+        if let base = URL(string: serverURLText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return URL(string: raw, relativeTo: base)?.absoluteURL
+        }
+        return nil
+    }
     var appearance: AppAppearance = AppAppearance(
         rawValue: UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? "system"
     ) ?? .system {
@@ -873,6 +887,12 @@ final class AppModel {
     // MARK: - Live Streams & Offline Hydration
 
     private func startConnectedSession() async {
+        Task { [weak self] in
+            guard let self else { return }
+            if let fresh = try? await self.auth.refreshCurrentUser(force: false) {
+                self.currentUser = fresh
+            }
+        }
         if let uid = currentUser?.id {
             let localCache = LocalCache.forAccount(uid)
             self.cache = localCache

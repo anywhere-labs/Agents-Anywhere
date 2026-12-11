@@ -21,6 +21,46 @@ final class ComposerEditorController {
         }
     }
 
+    /// Programmatically replaces the editor's text without `synchronize()` clobbering it back to stale `UITextView.text`,
+    /// places the caret at the end, and optionally focuses after any dismissing `UIMenu` finishes.
+    func setText(_ newText: String, focus shouldFocus: Bool = true) {
+        draft?.text = newText
+        if let textView {
+            textView.text = newText
+            let end = (newText as NSString).length
+            textView.selectedRange = NSRange(location: end, length: 0)
+            textView.invalidateIntrinsicContentSize()
+        }
+        if shouldFocus {
+            draft?.isFocused = true
+            DispatchQueue.main.async { [weak self] in
+                self?.attemptFocusAfterMenuDismiss(remainingRetries: 4)
+            }
+        } else {
+            synchronize()
+        }
+    }
+
+    private func attemptFocusAfterMenuDismiss(remainingRetries: Int) {
+        guard let textView, textView.window != nil else {
+            draft?.isFocused = true
+            return
+        }
+        if textView.isFirstResponder || textView.becomeFirstResponder() {
+            let end = (textView.text as NSString? ?? "").length
+            textView.selectedRange = NSRange(location: end, length: 0)
+            synchronize()
+            return
+        }
+        guard remainingRetries > 0 else {
+            synchronize()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.attemptFocusAfterMenuDismiss(remainingRetries: remainingRetries - 1)
+        }
+    }
+
     func finishEditing() {
         guard let textView else { return }
         textView.resignFirstResponder()
