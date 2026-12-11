@@ -133,6 +133,14 @@ public struct ClientIdentityStore: Sendable {
         try E2EKeyPair.publicKey(of: privateKey())
     }
 
+    /// Generates and persists a fresh X25519 keypair for this installation (preserving `clientID`).
+    @discardableResult
+    public func regenerateKeyPair() throws -> String {
+        let pair = E2EKeyPair.generate()
+        try store.set(pair.privateKey, for: Self.privateKeyAccount)
+        return pair.publicKey
+    }
+
     public func clientID() throws -> String {
         if let existing = try store.string(for: Self.clientIDAccount), !existing.isEmpty {
             return existing

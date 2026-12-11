@@ -1100,6 +1100,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         )))
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         webHost.send(.chromeLocale(lang))
+        webHost.send(.chromePrefs(model.chromePrefsPayload()))
     }
 
     // MARK: - `aa.native/3` Bridge Dispatch
@@ -1120,6 +1121,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         webHost.onMessage = { [weak self] msg in
             self?.handleWebMessage(msg)
+        }
+
+        model.onChromePrefsChanged = { [weak self] prefs in
+            self?.webHost.send(.chromePrefs(prefs))
+            self?.warmPanelHost?.send(.chromePrefs(prefs))
         }
     }
 

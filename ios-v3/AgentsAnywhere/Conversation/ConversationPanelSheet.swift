@@ -82,6 +82,10 @@ final class ConversationPanelViewController: UIViewController {
     private var ctrlLatched = false
     private var activeStreams: [String: Task<Void, Never>] = [:]
     private let inertTopScrollView = UIScrollView(frame: .zero)
+    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+    private var panelContentMounted = false
+    private var delayedSpinnerWorkItem: DispatchWorkItem?
+    private var fallbackRevealWorkItem: DispatchWorkItem?
     private var lastSyncedPanelCSS: String = ""
 
     /// Exact Web `--background` palette (`#FFFFFF` light / `#000000` dark) so the panel sheet
@@ -148,6 +152,18 @@ final class ConversationPanelViewController: UIViewController {
         view.addSubview(inertTopScrollView)
         setContentScrollView(inertTopScrollView, for: .top)
 
+        loadingSpinner.hidesWhenStopped = true
+        loadingSpinner.color = .secondaryLabel
+        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingSpinner)
+        NSLayoutConstraint.activate([
+            loadingSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingSpinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        if !auxHost.isReady {
+            loadingSpinner.startAnimating()
+        }
+
         let addTabItem = UIBarButtonItem(
             image: AppSymbolImage.named("plus", pointSize: 20),
             primaryAction: UIAction(title: "新建标签页") { [weak self] _ in
@@ -185,9 +201,19 @@ final class ConversationPanelViewController: UIViewController {
         attachAuxWebViewIfNeeded()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        attachAuxWebViewIfNeeded()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || parent?.isBeingDismissed == true || navigationController?.isBeingDismissed == true {
+            delayedSpinnerWorkItem?.cancel()
+            delayedSpinnerWorkItem = nil
+            fallbackRevealWorkItem?.cancel()
+            fallbackRevealWorkItem = nil
+            loadingSpinner.stopAnimating()
             terminalBridge.detachAll()
             for task in activeStreams.values { task.cancel() }
             activeStreams.removeAll()
@@ -206,6 +232,7 @@ final class ConversationPanelViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        attachAuxWebViewIfNeeded()
         pushThemeAndInsets()
     }
 
@@ -251,7 +278,22 @@ final class ConversationPanelViewController: UIViewController {
         let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: currentInsets(), initialFontScale: scale)
         wv.frame = view.bounds
         wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        wv.alpha = auxHost.isReady ? 1 : 0
+        // Keep `wv` unoccluded and `alpha = 1` so WebKit never enters visual-idle throttling;
+        // `wv` itself uses `opaqueBackground: true` (`#000000` / `#FFFFFF`), and `loadingSpinner` sits cleanly above it.
+        wv.alpha = 1
+        panelContentMounted = false
+        if auxHost.isReady {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.panelContentMounted else { return }
+                self.view.bringSubviewToFront(self.loadingSpinner)
+                self.loadingSpinner.startAnimating()
+            }
+            delayedSpinnerWorkItem?.cancel()
+            delayedSpinnerWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        } else {
+            loadingSpinner.startAnimating()
+        }
         // Lock the outer sheet WebView scrollView so pulling down inside `<SidePanel>` never rubber-bands
         // the Web tab strip away from the native `[+ ×]` Liquid Glass button group; inner panel views scroll
         // within their own overflow containers while downward sheet pulls drive native sheet dismissal.
@@ -261,7 +303,7 @@ final class ConversationPanelViewController: UIViewController {
         wv.scrollView.alwaysBounceHorizontal = false
         wv.scrollView.isScrollEnabled = false
         wv.scrollView.contentOffset = .zero
-        view.addSubview(wv)
+        view.insertSubview(wv, belowSubview: loadingSpinner)
         self.webView = wv
 
         sendRoute()
@@ -364,12 +406,29 @@ final class ConversationPanelViewController: UIViewController {
         syncPanelHeaderCSSVariables()
     }
 
+    private func markPanelContentMounted() {
+        guard !panelContentMounted else { return }
+        panelContentMounted = true
+        delayedSpinnerWorkItem?.cancel()
+        delayedSpinnerWorkItem = nil
+        fallbackRevealWorkItem?.cancel()
+        fallbackRevealWorkItem = nil
+        loadingSpinner.stopAnimating()
+    }
+
     private func bindAuxBridge() {
         auxHost.onReady = { [weak self] in
             guard let self else { return }
             self.lastSyncedPanelCSS = ""
-            UIView.animate(withDuration: 0.14) { self.webView?.alpha = 1 }
             self.pushThemeAndInsets()
+            // Primary reveal is driven by `<EmbedPanelView>` emitting `chrome.actions` on mount;
+            // keep a 2.5s safety fallback so an unexpected error never leaves the WebView hidden.
+            let fallback = DispatchWorkItem { [weak self] in
+                self?.markPanelContentMounted()
+            }
+            self.fallbackRevealWorkItem?.cancel()
+            self.fallbackRevealWorkItem = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
         }
 
         auxHost.onMessage = { [weak self] message in
@@ -383,6 +442,7 @@ final class ConversationPanelViewController: UIViewController {
                 self.overlays.triggerHaptic("success")
 
             case .chromeActions(_, let subtitle, _):
+                self.markPanelContentMounted()
                 if let subtitle, !subtitle.isEmpty {
                     let normalized = Self.normalizeTab(subtitle)
                     if normalized != self.activeTab {

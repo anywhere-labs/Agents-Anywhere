@@ -10,6 +10,7 @@ from aa_control.api.deps import (
     current_user,
     current_user_session,
     get_auth_service,
+    optional_full_user_session,
     public_origin,
     require_full_user,
     require_full_user_session,
@@ -28,6 +29,13 @@ from aa_control.core.models import (
     DeviceAuthStartResponse,
     LoginRequest,
     LogoutRequest,
+    MobileLoginConfirmRequest,
+    MobileLoginExchangeRequest,
+    MobileLoginQrCreateResponse,
+    MobileLoginRequestPayload,
+    MobileLoginRequestResponse,
+    MobileLoginStatusRequest,
+    MobileLoginStatusResponse,
     OkResponse,
     RefreshRequest,
     RegisterRequest,
@@ -206,6 +214,70 @@ async def device_auth_poll(
         },
         headers=_NO_STORE_HEADERS,
     )
+
+
+# ---------------------------------------------------------------------------
+# Mobile QR Code Login (Web displays QR -> Mobile scans -> Web confirms -> Mobile exchanges)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/auth/mobile-login/qr", response_model=MobileLoginQrCreateResponse)
+async def mobile_login_create_qr(
+    response: Response,
+    session: Annotated[AuthenticatedUserSession, Depends(require_full_user_session)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> MobileLoginQrCreateResponse:
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.create_mobile_login_qr(session=session)
+
+
+@router.post("/auth/mobile-login/request", response_model=MobileLoginRequestResponse)
+async def mobile_login_request(
+    request: Request,
+    response: Response,
+    payload: MobileLoginRequestPayload,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> MobileLoginRequestResponse:
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.request_mobile_login(req=payload, rate_key=_client_host(request))
+
+
+@router.post("/auth/mobile-login/status", response_model=MobileLoginStatusResponse)
+async def mobile_login_status(
+    request: Request,
+    response: Response,
+    payload: MobileLoginStatusRequest,
+    session: Annotated[AuthenticatedUserSession | None, Depends(optional_full_user_session)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> MobileLoginStatusResponse:
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.get_mobile_login_status(
+        req=payload,
+        session=session,
+        rate_key=_client_host(request),
+    )
+
+
+@router.post("/auth/mobile-login/confirm", response_model=MobileLoginStatusResponse)
+async def mobile_login_confirm(
+    response: Response,
+    payload: MobileLoginConfirmRequest,
+    session: Annotated[AuthenticatedUserSession, Depends(require_full_user_session)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> MobileLoginStatusResponse:
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.confirm_mobile_login(session=session, req=payload)
+
+
+@router.post("/auth/mobile-login/exchange", response_model=AuthTokenResponse)
+async def mobile_login_exchange(
+    request: Request,
+    response: Response,
+    payload: MobileLoginExchangeRequest,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> AuthTokenResponse:
+    response.headers.update(_NO_STORE_HEADERS)
+    return await auth.exchange_mobile_login(req=payload, rate_key=_client_host(request))
 
 
 # ---------------------------------------------------------------------------

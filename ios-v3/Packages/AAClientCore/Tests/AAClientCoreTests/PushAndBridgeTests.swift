@@ -263,4 +263,91 @@ private actor FakePushRegistrar: PushTokenRegistrar {
         paired: false
     )).toJSONValue()
     #expect(route["paired"]?.boolValue == false)
+
+    let providersRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "providers",
+        userID: "usr_123"
+    )).toJSONValue()
+    #expect(providersRoute["kind"]?.stringValue == "providers")
+    #expect(providersRoute["user_id"]?.stringValue == "usr_123")
+
+    let prefsMsg = NativeToWebMessage.chromePrefs([
+        "detail": .string("verbose"),
+        "send_while_running": .string("steer"),
+    ]).toJSONValue()
+    #expect(prefsMsg["type"]?.stringValue == "chrome.prefs")
+    #expect(prefsMsg["detail"]?.stringValue == "verbose")
+    #expect(prefsMsg["send_while_running"]?.stringValue == "steer")
+}
+
+@Test("MobileLoginPayload, OIDC AuthConfigResponse, and UserView decode v3 contracts")
+func mobileLoginAndAuthContractDecoding() throws {
+    let v3QR = Data("""
+    {
+      "type": "agents-anywhere.mobile-login",
+      "version": 3,
+      "serverUrl": "https://v3.agents-anywhere.com/api/control",
+      "userId": "usr_42",
+      "userLabel": "Alice · alice@example.com",
+      "loginToken": "aaml_0123456789abcdef0123456789abcdef",
+      "expiresAt": "2026-12-11T04:00:00Z"
+    }
+    """.utf8)
+    let decodedV3 = try JSONDecoder().decode(MobileLoginPayload.self, from: v3QR)
+    #expect(decodedV3.isSupportedMobileLoginCode)
+    #expect(decodedV3.serverURL == "https://v3.agents-anywhere.com/api/control")
+    #expect(decodedV3.userID == "usr_42")
+    #expect(decodedV3.userLabel == "Alice · alice@example.com")
+
+    let v1QR = Data("""
+    {
+      "type": "agents-anywhere.mobile-login",
+      "version": 1,
+      "webUrl": "https://web.example.com",
+      "userId": "usr_legacy",
+      "loginToken": "aaml_legacy_0123456789abcdef"
+    }
+    """.utf8)
+    let decodedV1 = try JSONDecoder().decode(MobileLoginPayload.self, from: v1QR)
+    #expect(decodedV1.isSupportedMobileLoginCode)
+    #expect(decodedV1.serverURL == "https://web.example.com")
+    #expect(decodedV1.userLabel == "usr_legacy")
+
+    let oidcConfig = Data("""
+    {
+      "auth_mode": "oidc",
+      "needs_bootstrap": false,
+      "registration_open": false,
+      "oauth_enabled": true,
+      "oauth_provider_label": "Anywhere Account",
+      "oidc": {
+        "issuer": "https://account.agents-anywhere.com",
+        "client_id": "aa-v3",
+        "scopes": "openid profile email"
+      },
+      "server_time": "2026-12-11T03:00:00Z"
+    }
+    """.utf8)
+    let cfg = try JSONDecoder().decode(AuthConfigResponse.self, from: oidcConfig)
+    #expect(cfg.authMode == "oidc")
+    #expect(cfg.oidc?.scopes == "openid profile email")
+
+    let userJSON = Data("""
+    {
+      "id": "usr_admin",
+      "email": null,
+      "display_name": "Admin",
+      "avatar": "https://example.com/a.png",
+      "role": "admin",
+      "created_at": "2026-12-11T00:00:00Z",
+      "plan": "pro",
+      "entitlements": { "aa.max_devices": 8 }
+    }
+    """.utf8)
+    let user = try JSONDecoder().decode(UserView.self, from: userJSON)
+    #expect(user.isAdmin == true)
+    #expect(user.email == "")
+    #expect(user.label == "Admin")
+    #expect(user.plan == "pro")
+    #expect(user.entitlements?["aa.max_devices"]?.intValue == 8)
 }

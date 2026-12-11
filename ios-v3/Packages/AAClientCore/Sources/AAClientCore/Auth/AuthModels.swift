@@ -1,16 +1,53 @@
 import Foundation
+import MeshCall
 
 public struct OidcPublicConfig: Codable, Sendable, Hashable {
     public var issuer: String?
     public var authorizationEndpoint: String?
+    public var tokenEndpoint: String?
+    public var userinfoEndpoint: String?
     public var clientID: String?
-    public var scopes: [String]?
+    public var scopes: String?
 
     enum CodingKeys: String, CodingKey {
         case issuer
         case authorizationEndpoint = "authorization_endpoint"
+        case tokenEndpoint = "token_endpoint"
+        case userinfoEndpoint = "userinfo_endpoint"
         case clientID = "client_id"
         case scopes
+    }
+
+    public init(
+        issuer: String? = nil,
+        authorizationEndpoint: String? = nil,
+        tokenEndpoint: String? = nil,
+        userinfoEndpoint: String? = nil,
+        clientID: String? = nil,
+        scopes: String? = nil
+    ) {
+        self.issuer = issuer
+        self.authorizationEndpoint = authorizationEndpoint
+        self.tokenEndpoint = tokenEndpoint
+        self.userinfoEndpoint = userinfoEndpoint
+        self.clientID = clientID
+        self.scopes = scopes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.issuer = try c.decodeIfPresent(String.self, forKey: .issuer)
+        self.authorizationEndpoint = try c.decodeIfPresent(String.self, forKey: .authorizationEndpoint)
+        self.tokenEndpoint = try c.decodeIfPresent(String.self, forKey: .tokenEndpoint)
+        self.userinfoEndpoint = try c.decodeIfPresent(String.self, forKey: .userinfoEndpoint)
+        self.clientID = try c.decodeIfPresent(String.self, forKey: .clientID)
+        if let str = try? c.decodeIfPresent(String.self, forKey: .scopes) {
+            self.scopes = str
+        } else if let arr = try? c.decodeIfPresent([String].self, forKey: .scopes) {
+            self.scopes = arr.joined(separator: " ")
+        } else {
+            self.scopes = nil
+        }
     }
 }
 
@@ -42,30 +79,76 @@ public struct UserView: Codable, Sendable, Hashable {
     public var id: String
     public var email: String
     public var displayName: String?
+    public var role: String?
     public var isAdmin: Bool?
     public var avatarURL: String?
+    public var plan: String?
+    public var entitlements: [String: JSONValue]?
 
     enum CodingKeys: String, CodingKey {
         case id
         case email
         case displayName = "display_name"
+        case role
         case isAdmin = "is_admin"
+        case avatar
         case avatarURL = "avatar_url"
+        case plan
+        case entitlements
     }
 
-    public init(id: String, email: String, displayName: String? = nil, isAdmin: Bool? = nil, avatarURL: String? = nil) {
+    public init(
+        id: String,
+        email: String,
+        displayName: String? = nil,
+        role: String? = nil,
+        isAdmin: Bool? = nil,
+        avatarURL: String? = nil,
+        plan: String? = nil,
+        entitlements: [String: JSONValue]? = nil
+    ) {
         self.id = id
         self.email = email
         self.displayName = displayName
-        self.isAdmin = isAdmin
+        self.role = role
+        self.isAdmin = isAdmin ?? (role == "admin" ? true : nil)
         self.avatarURL = avatarURL
+        self.plan = plan
+        self.entitlements = entitlements
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.email = (try? c.decodeIfPresent(String.self, forKey: .email)) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        let decodedRole = try c.decodeIfPresent(String.self, forKey: .role)
+        self.role = decodedRole
+        let decodedIsAdmin = try c.decodeIfPresent(Bool.self, forKey: .isAdmin)
+        self.isAdmin = decodedIsAdmin ?? (decodedRole == "admin")
+        self.avatarURL = (try? c.decodeIfPresent(String.self, forKey: .avatar))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .avatarURL))
+        self.plan = try c.decodeIfPresent(String.self, forKey: .plan)
+        self.entitlements = try? c.decodeIfPresent([String: JSONValue].self, forKey: .entitlements)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(email, forKey: .email)
+        try c.encodeIfPresent(displayName, forKey: .displayName)
+        try c.encodeIfPresent(role, forKey: .role)
+        try c.encodeIfPresent(isAdmin, forKey: .isAdmin)
+        try c.encodeIfPresent(avatarURL, forKey: .avatar)
+        try c.encodeIfPresent(plan, forKey: .plan)
+        try c.encodeIfPresent(entitlements, forKey: .entitlements)
     }
 
     public var label: String {
         if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             return name
         }
-        return email
+        return email.isEmpty ? id : email
     }
 }
 
@@ -202,4 +285,187 @@ public struct ProxiedHTTPResponse: Sendable, Hashable {
         self.headers = headers
         self.body = body
     }
+}
+
+// MARK: - Mobile QR Code Login & RFC 8628 Device Flow
+
+public struct MobileLoginPayload: Codable, Sendable, Hashable {
+    public var type: String
+    public var version: Int
+    public var serverURL: String
+    public var userID: String
+    public var userLabel: String
+    public var loginToken: String
+    public var expiresAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case version
+        case serverURL = "serverUrl"
+        case webURL = "webUrl"
+        case userID = "userId"
+        case userLabel
+        case loginToken
+        case expiresAt
+    }
+
+    public init(
+        type: String = "agents-anywhere.mobile-login",
+        version: Int = 3,
+        serverURL: String,
+        userID: String,
+        userLabel: String,
+        loginToken: String,
+        expiresAt: String? = nil
+    ) {
+        self.type = type
+        self.version = version
+        self.serverURL = serverURL
+        self.userID = userID
+        self.userLabel = userLabel
+        self.loginToken = loginToken
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.type = try c.decode(String.self, forKey: .type)
+        self.version = try c.decode(Int.self, forKey: .version)
+        let resolvedServer = (try? c.decodeIfPresent(String.self, forKey: .serverURL))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .webURL))
+            ?? ""
+        self.serverURL = resolvedServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userID = try c.decode(String.self, forKey: .userID)
+        let rawLabel = try? c.decodeIfPresent(String.self, forKey: .userLabel)
+        let cleanedLabel = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.userLabel = cleanedLabel.isEmpty ? self.userID : cleanedLabel
+        self.loginToken = try c.decode(String.self, forKey: .loginToken)
+        self.expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(type, forKey: .type)
+        try c.encode(version, forKey: .version)
+        try c.encode(serverURL, forKey: .serverURL)
+        try c.encode(userID, forKey: .userID)
+        try c.encode(userLabel, forKey: .userLabel)
+        try c.encode(loginToken, forKey: .loginToken)
+        try c.encodeIfPresent(expiresAt, forKey: .expiresAt)
+    }
+
+    public var isSupportedMobileLoginCode: Bool {
+        type == "agents-anywhere.mobile-login"
+            && (version == 3 || version == 1)
+            && !serverURL.isEmpty
+            && !userID.isEmpty
+            && !loginToken.isEmpty
+    }
+}
+
+public struct MobileLoginRequestResponse: Codable, Sendable, Hashable {
+    public var status: String
+    public var requestSecret: String
+    public var expiresAt: String
+    public var serverTime: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case requestSecret = "request_secret"
+        case expiresAt = "expires_at"
+        case serverTime = "server_time"
+    }
+}
+
+public struct MobileLoginStatusResponse: Codable, Sendable, Hashable {
+    public var status: String
+    public var userID: String
+    public var deviceName: String?
+    public var clientPlatform: String?
+    public var expiresAt: String
+    public var requestedAt: String?
+    public var approvedAt: String?
+    public var serverTime: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case userID = "user_id"
+        case deviceName = "device_name"
+        case clientPlatform = "client_platform"
+        case expiresAt = "expires_at"
+        case requestedAt = "requested_at"
+        case approvedAt = "approved_at"
+        case serverTime = "server_time"
+    }
+}
+
+public struct DeviceAuthStartResponse: Codable, Sendable, Hashable {
+    public var deviceCode: String
+    public var userCode: String
+    public var verificationURI: String
+    public var verificationURIComplete: String
+    public var accessLevel: String
+    public var expiresAt: String
+    public var expiresIn: Int
+    public var interval: Int
+
+    enum CodingKeys: String, CodingKey {
+        case deviceCode = "device_code"
+        case userCode = "user_code"
+        case verificationURI = "verification_uri"
+        case verificationURIComplete = "verification_uri_complete"
+        case accessLevel = "access_level"
+        case expiresAt = "expires_at"
+        case expiresIn = "expires_in"
+        case interval
+    }
+}
+
+public enum DeviceFlowPollOutcome: Sendable, Hashable {
+    case pending(interval: Int)
+    case approved(AuthTokenResponse)
+    case denied
+    case expired
+}
+
+// MARK: - Cloud Drive Quota & MCP Authorized Apps
+
+public struct DriveQuotaResponse: Codable, Sendable, Hashable {
+    public var enabled: Bool
+    public var usedBytes: Int64
+    public var quotaBytes: Int64
+    public var maxFileBytes: Int64
+    public var defaultTTLSeconds: Int
+    public var fileCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case usedBytes = "used_bytes"
+        case quotaBytes = "quota_bytes"
+        case maxFileBytes = "max_file_bytes"
+        case defaultTTLSeconds = "default_ttl_seconds"
+        case fileCount = "file_count"
+    }
+}
+
+public struct McpGrantItem: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var clientID: String
+    public var clientName: String
+    public var scopes: [String]
+    public var createdAt: String
+    public var lastUsedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case clientID = "client_id"
+        case clientName = "client_name"
+        case scopes
+        case createdAt = "created_at"
+        case lastUsedAt = "last_used_at"
+    }
+}
+
+public struct McpGrantListResponse: Codable, Sendable, Hashable {
+    public var grants: [McpGrantItem]
 }

@@ -44,7 +44,28 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .badge]
+        let userInfo = notification.request.content.userInfo
+        let rawEvent = (userInfo["event_type"] as? String)?.lowercased() ?? ""
+        return await MainActor.run { [weak self] in
+            guard let model = self?.appModel else {
+                return [.banner, .sound, .badge]
+            }
+            guard model.pushEnabledByUser else { return [] }
+            if model.notifyOnlyWhenBackground {
+                return [.badge]
+            }
+            switch rawEvent {
+            case "approval" where !model.notifyOnApproval:
+                return []
+            case "activity" where !model.notifyOnComplete:
+                return []
+            case "error" where !model.notifyOnError:
+                return []
+            default:
+                break
+            }
+            return model.notifySound ? [.banner, .sound, .badge] : [.banner, .badge]
+        }
     }
 
     nonisolated func userNotificationCenter(

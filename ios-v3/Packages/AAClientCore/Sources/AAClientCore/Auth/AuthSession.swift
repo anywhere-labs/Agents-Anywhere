@@ -72,6 +72,92 @@ public actor AuthSession {
         return response.user
     }
 
+    public func registerLocal(
+        serverURL: String,
+        email: String,
+        password: String,
+        displayName: String = "",
+        setupToken: String? = nil
+    ) async throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let cid = try identity.clientID()
+        let response = try await http.register(
+            email: email,
+            password: password,
+            displayName: displayName,
+            setupToken: setupToken,
+            clientID: cid
+        )
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func completeTokenLogin(serverURL: String, response: AuthTokenResponse) throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func refreshCurrentUser(force: Bool = true) async throws -> UserView {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        let fresh: UserView
+        do {
+            fresh = try await http.me(accessToken: token, force: force)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            fresh = try await http.me(accessToken: retryToken, force: force)
+        }
+        self.user = fresh
+        if let baseURL = serverURL, let persistedRefresh = refreshToken {
+            let persisted = PersistedAccountSession(
+                serverURL: baseURL.absoluteString,
+                user: fresh,
+                refreshToken: persistedRefresh
+            )
+            try? store.setValue(persisted, for: Self.persistedKey)
+        }
+        return fresh
+    }
+
+    public func fetchCurrentServerAuthConfig() async throws -> AuthConfigResponse {
+        let http = try httpClient()
+        return try await http.authConfig()
+    }
+
+    public func fetchDriveQuota() async throws -> DriveQuotaResponse {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            return try await http.driveQuota(accessToken: token)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            return try await http.driveQuota(accessToken: retryToken)
+        }
+    }
+
+    public func listMcpGrants() async throws -> [McpGrantItem] {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            return try await http.listMcpGrants(accessToken: token)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            return try await http.listMcpGrants(accessToken: retryToken)
+        }
+    }
+
+    public func revokeMcpGrant(id: String) async throws {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            try await http.revokeMcpGrant(accessToken: token, grantID: id)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            try await http.revokeMcpGrant(accessToken: retryToken, grantID: id)
+        }
+    }
+
     /// Returns a fresh access token, coalescing concurrent refresh attempts into one network round-trip.
     public func validAccessToken(forceRefresh: Bool = false) async throws -> String {
         if !forceRefresh,

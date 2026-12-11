@@ -247,13 +247,28 @@ final class ConversationModel {
                 parts.append(.text(trimmed))
             }
 
+            let effectiveDelivery: String
+            if delivery == "auto" && isStreaming {
+                switch appModel.sendWhileRunning {
+                case .steer where canSteer:
+                    effectiveDelivery = "steer"
+                case .queue where canQueue:
+                    effectiveDelivery = "queue"
+                default:
+                    effectiveDelivery = "auto"
+                }
+            } else {
+                effectiveDelivery = delivery
+            }
+
             let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
             _ = try await sessions.send(
                 sessionID: sessionID,
                 parts: parts,
-                delivery: delivery
+                delivery: effectiveDelivery
             )
             draft.clear()
+            appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
         } catch {
             errorBanner = error.localizedDescription
         }

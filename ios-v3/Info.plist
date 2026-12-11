@@ -4,6 +4,10 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描网页端登录二维码，或拍摄照片附加到对话中。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网内自托管的 Agents Anywhere 服务器。</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

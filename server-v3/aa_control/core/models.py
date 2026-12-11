@@ -564,6 +564,76 @@ class DeviceAuthPollRequest(BaseModel):
     device_code: str = Field(min_length=16, max_length=256)
 
 
+MobileLoginStatus = Literal[
+    "pending_scan",
+    "pending_web_confirm",
+    "approved",
+    "rejected",
+    "consumed",
+    "expired",
+]
+
+
+class MobileLoginQrCreateResponse(BaseModel):
+    user_id: str
+    user_email: str | None = None
+    display_name: str
+    login_token: str
+    expires_at: str
+    expires_in: int
+    server_time: str
+
+
+class MobileLoginRequestPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    device_name: str = Field(min_length=1, max_length=128)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_platform: ClientPlatform = "ios"
+
+
+class MobileLoginRequestResponse(BaseModel):
+    status: MobileLoginStatus
+    request_secret: str
+    expires_at: str
+    server_time: str
+
+
+class MobileLoginStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str | None = Field(default=None, min_length=20, max_length=256)
+
+
+class MobileLoginConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    approved: bool
+
+
+class MobileLoginStatusResponse(BaseModel):
+    status: MobileLoginStatus
+    user_id: str
+    device_name: str | None = None
+    client_platform: ClientPlatform | None = None
+    expires_at: str
+    requested_at: str | None = None
+    approved_at: str | None = None
+    server_time: str
+
+
+class MobileLoginExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str = Field(min_length=20, max_length=256)
+
+
 class ClientRouterTokenRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     platform: ClientPlatform = "web"

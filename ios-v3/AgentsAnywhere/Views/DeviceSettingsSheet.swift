@@ -89,8 +89,10 @@ struct DeviceSettingsSheet: View {
                     generalSection
                         .id(DeviceSettingsSection.general)
 
-                    permissionsSection
-                        .id(DeviceSettingsSection.permissions)
+                    if !isEncrypted {
+                        permissionsSection
+                            .id(DeviceSettingsSection.permissions)
+                    }
 
                     protectionSection
                         .id(DeviceSettingsSection.encryption)
@@ -211,7 +213,7 @@ struct DeviceSettingsSheet: View {
                         ProgressView().controlSize(.small)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
 
                 if let statusBanner {
                     Text(statusBanner)
@@ -224,6 +226,7 @@ struct DeviceSettingsSheet: View {
                         .foregroundStyle(.red)
                 }
             }
+            .listRowSeparator(.hidden)
         }
     }
 
@@ -350,9 +353,9 @@ struct DeviceSettingsSheet: View {
                 Label("允许外部工具控制", appSymbol: "terminal")
             }
         } header: {
-            Text("外部工具权限")
+            Text("权限")
         } footer: {
-            Text("开启后，可通过 Orches CLI 或其他兼容工具在这台电脑上派发任务和读写文件。为保障安全，此开关仅可在该电脑本机更改。")
+            Text("开启后，可通过 Orches CLI 或其他已授权工具在这台电脑上派发任务和读写文件。为保障安全，此开关仅可在该电脑本机更改。")
         }
     }
 
@@ -424,7 +427,7 @@ struct DeviceSettingsSheet: View {
                 }
             }
         } header: {
-            Text("数据保护")
+            Text("加密与信任")
         } footer: {
             if isEncrypted {
                 Text("端到端加密开启后，连服务器也无法读取你的对话标题、目录和文件；只有经你核对 8 位安全码批准的设备能访问。")

@@ -37,6 +37,40 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum ChatStepDetail: String, CaseIterable, Identifiable {
+    case minimal
+    case compact
+    case normal
+    case verbose
+
+    var id: String { rawValue }
+    static let storageKey = "aa.v3.chatDetail"
+
+    var title: String {
+        switch self {
+        case .minimal: "精简"
+        case .compact: "紧凑"
+        case .normal: "标准"
+        case .verbose: "详细"
+        }
+    }
+}
+
+enum SendWhileRunningMode: String, CaseIterable, Identifiable {
+    case queue
+    case steer
+
+    var id: String { rawValue }
+    static let storageKey = "aa.v3.sendWhileRunning"
+
+    var title: String {
+        switch self {
+        case .queue: "排队发送"
+        case .steer: "立即插话"
+        }
+    }
+}
+
 enum MainDestination: Hashable {
     case newSession(deviceID: String? = nil, agentID: String? = nil, cwd: String? = nil)
     case conversation(deviceID: String, sessionID: String)
@@ -98,7 +132,97 @@ final class AppModel {
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
     var deviceSettingsTarget: DeviceSettingsRequest?
     var pushState = PushSyncState()
-    var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true
+    var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true {
+        didSet { broadcastChromePrefs() }
+    }
+
+    var chatDetail: ChatStepDetail = ChatStepDetail(
+        rawValue: UserDefaults.standard.string(forKey: ChatStepDetail.storageKey) ?? "normal"
+    ) ?? .normal {
+        didSet {
+            UserDefaults.standard.set(chatDetail.rawValue, forKey: ChatStepDetail.storageKey)
+            broadcastChromePrefs()
+        }
+    }
+
+    var sendWhileRunning: SendWhileRunningMode = SendWhileRunningMode(
+        rawValue: UserDefaults.standard.string(forKey: SendWhileRunningMode.storageKey) ?? "queue"
+    ) ?? .queue {
+        didSet {
+            UserDefaults.standard.set(sendWhileRunning.rawValue, forKey: SendWhileRunningMode.storageKey)
+            broadcastChromePrefs()
+        }
+    }
+
+    var autoReorderSessionOnSend: Bool = UserDefaults.standard.object(forKey: "aa.v3.autoReorderSessionOnSend") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoReorderSessionOnSend, forKey: "aa.v3.autoReorderSessionOnSend")
+            broadcastChromePrefs()
+        }
+    }
+
+    var autoReorderProjectOnSend: Bool = UserDefaults.standard.object(forKey: "aa.v3.autoReorderProjectOnSend") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoReorderProjectOnSend, forKey: "aa.v3.autoReorderProjectOnSend")
+            broadcastChromePrefs()
+        }
+    }
+
+    var notifyOnlyWhenBackground: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnlyWhenBackground") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnlyWhenBackground, forKey: "aa.v3.notifyOnlyWhenBackground")
+            broadcastChromePrefs()
+        }
+    }
+
+    var notifySound: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifySound") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifySound, forKey: "aa.v3.notifySound")
+            broadcastChromePrefs()
+        }
+    }
+
+    var notifyOnApproval: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnApproval") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnApproval, forKey: "aa.v3.notifyOnApproval")
+            broadcastChromePrefs()
+        }
+    }
+
+    var notifyOnComplete: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnComplete") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnComplete, forKey: "aa.v3.notifyOnComplete")
+            broadcastChromePrefs()
+        }
+    }
+
+    var notifyOnError: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnError") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnError, forKey: "aa.v3.notifyOnError")
+            broadcastChromePrefs()
+        }
+    }
+
+    @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
+
+    func chromePrefsPayload() -> [String: JSONValue] {
+        [
+            "detail": .string(chatDetail.rawValue),
+            "send_while_running": .string(sendWhileRunning.rawValue),
+            "auto_reorder_session_on_send": .bool(autoReorderSessionOnSend),
+            "auto_reorder_project_on_send": .bool(autoReorderProjectOnSend),
+            "notifications_enabled": .bool(pushEnabledByUser),
+            "notify_only_when_background": .bool(notifyOnlyWhenBackground),
+            "notify_sound": .bool(notifySound),
+            "notify_on_approval": .bool(notifyOnApproval),
+            "notify_on_complete": .bool(notifyOnComplete),
+            "notify_on_error": .bool(notifyOnError),
+        ]
+    }
+
+    private func broadcastChromePrefs() {
+        onChromePrefsChanged?(chromePrefsPayload())
+    }
 
     init(secrets: any SecretStore = KeychainStore()) {
         self.secrets = secrets
@@ -143,24 +267,135 @@ final class AppModel {
         }
     }
 
-    func signInLocal(serverURL: String, email: String, password: String) async throws {
+    func signInLocal(
+        serverURL: String,
+        email: String,
+        password: String,
+        activateImmediately: Bool = true
+    ) async throws {
         let user = try await auth.signInLocal(serverURL: serverURL, email: email, password: password)
-        UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
-        self.serverURLText = serverURL
-        self.currentUser = user
-        self.isSignedIn = true
-        self.destination = .newSession()
-        await startConnectedSession()
+        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
     }
 
-    func completeOAuth(serverURL: String, code: String, redirectURI: String, state: String) async throws {
+    func registerLocal(
+        serverURL: String,
+        email: String,
+        password: String,
+        displayName: String = "",
+        setupToken: String? = nil,
+        activateImmediately: Bool = true
+    ) async throws {
+        let user = try await auth.registerLocal(
+            serverURL: serverURL,
+            email: email,
+            password: password,
+            displayName: displayName,
+            setupToken: setupToken
+        )
+        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+    }
+
+    func completeOAuth(
+        serverURL: String,
+        code: String,
+        redirectURI: String,
+        state: String,
+        activateImmediately: Bool = true
+    ) async throws {
         let user = try await auth.completeOAuth(serverURL: serverURL, code: code, redirectURI: redirectURI, state: state)
+        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+    }
+
+    func completeTokenLogin(
+        serverURL: String,
+        response: AuthTokenResponse,
+        activateImmediately: Bool = true
+    ) async throws {
+        let user = try await auth.completeTokenLogin(serverURL: serverURL, response: response)
+        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+    }
+
+    /// Transitions from the pre-sign-in `AuthResultView` ("登录成功") into the live signed-in workspace shell.
+    func enterSignedInWorkspace() async {
+        guard currentUser != nil else { return }
+        if !isSignedIn {
+            isSignedIn = true
+            destination = .newSession()
+            await startConnectedSession()
+        }
+    }
+
+    private func finalizeAuthenticatedLogin(
+        serverURL: String,
+        user: UserView,
+        activateImmediately: Bool
+    ) async throws {
         UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
         self.serverURLText = serverURL
         self.currentUser = user
-        self.isSignedIn = true
-        self.destination = .newSession()
-        await startConnectedSession()
+        if activateImmediately {
+            self.isSignedIn = true
+            self.destination = .newSession()
+            await startConnectedSession()
+        }
+    }
+
+    // MARK: - Mobile QR Login Flow
+
+    func requestMobileQRLogin(payload: MobileLoginPayload) async throws -> String {
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        let cid = try await auth.clientID()
+        let resp = try await client.requestMobileLogin(
+            userID: payload.userID,
+            loginToken: payload.loginToken,
+            deviceName: UIDevice.current.name,
+            clientID: cid,
+            platform: "ios"
+        )
+        return resp.requestSecret
+    }
+
+    func pollMobileQRLoginStatus(
+        payload: MobileLoginPayload,
+        requestSecret: String
+    ) async throws -> MobileLoginStatusResponse {
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        return try await client.mobileLoginStatus(loginToken: payload.loginToken, requestSecret: requestSecret)
+    }
+
+    func exchangeMobileQRLogin(
+        payload: MobileLoginPayload,
+        requestSecret: String,
+        activateImmediately: Bool = false
+    ) async throws {
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        let tokens = try await client.exchangeMobileLogin(
+            userID: payload.userID,
+            loginToken: payload.loginToken,
+            requestSecret: requestSecret
+        )
+        try await completeTokenLogin(
+            serverURL: client.baseURL.absoluteString,
+            response: tokens,
+            activateImmediately: activateImmediately
+        )
+    }
+
+    func resetLocalEncryptionVault() async {
+        try? trust.clearAll()
+        _ = try? identity.regenerateKeyPair()
+        await tunnels.closeAll()
+        merger.localE2EEDevices = trust.pinnedDeviceIDs()
+        mergedSessions = merger.mergedSessions(sortMode: sortMode)
+    }
+
+    func bumpSessionToFrontOnSend(deviceID: String, sessionID: String) {
+        guard autoReorderSessionOnSend else { return }
+        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }), idx > 0 {
+            var item = mergedSessions.remove(at: idx)
+            item.updatedAt = ISO8601DateFormatter().string(from: Date())
+            mergedSessions.insert(item, at: 0)
+        }
     }
 
     func signOut() async {

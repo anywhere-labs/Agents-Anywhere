@@ -109,6 +109,7 @@ public struct ControlHTTPClient: Sendable {
         email: String,
         password: String,
         displayName: String = "",
+        setupToken: String? = nil,
         clientID: String,
         platform: String = "ios"
     ) async throws -> AuthTokenResponse {
@@ -116,15 +117,160 @@ public struct ControlHTTPClient: Sendable {
             let email: String
             let password: String
             let display_name: String
+            let setup_token: String?
             let client_id: String
             let client_platform: String
         }
         return try await requestJSON(
             method: "POST",
             path: "/auth/register",
-            body: Body(email: email, password: password, display_name: displayName, client_id: clientID, client_platform: platform),
+            body: Body(
+                email: email,
+                password: password,
+                display_name: displayName,
+                setup_token: setupToken,
+                client_id: clientID,
+                client_platform: platform
+            ),
             as: AuthTokenResponse.self
         )
+    }
+
+    // MARK: - Mobile QR Code Login & RFC 8628 Device Flow
+
+    public func requestMobileLogin(
+        userID: String,
+        loginToken: String,
+        deviceName: String,
+        clientID: String,
+        platform: String = "ios"
+    ) async throws -> MobileLoginRequestResponse {
+        struct Body: Encodable {
+            let user_id: String
+            let login_token: String
+            let device_name: String
+            let client_id: String
+            let client_platform: String
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/auth/mobile-login/request",
+            body: Body(
+                user_id: userID,
+                login_token: loginToken,
+                device_name: deviceName,
+                client_id: clientID,
+                client_platform: platform
+            ),
+            as: MobileLoginRequestResponse.self
+        )
+    }
+
+    public func mobileLoginStatus(
+        loginToken: String,
+        requestSecret: String
+    ) async throws -> MobileLoginStatusResponse {
+        struct Body: Encodable {
+            let login_token: String
+            let request_secret: String
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/auth/mobile-login/status",
+            body: Body(login_token: loginToken, request_secret: requestSecret),
+            as: MobileLoginStatusResponse.self
+        )
+    }
+
+    public func exchangeMobileLogin(
+        userID: String,
+        loginToken: String,
+        requestSecret: String
+    ) async throws -> AuthTokenResponse {
+        struct Body: Encodable {
+            let user_id: String
+            let login_token: String
+            let request_secret: String
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/auth/mobile-login/exchange",
+            body: Body(user_id: userID, login_token: loginToken, request_secret: requestSecret),
+            as: AuthTokenResponse.self
+        )
+    }
+
+    public func startDeviceFlow(
+        accessLevel: String = "full",
+        clientName: String,
+        platform: String = "ios"
+    ) async throws -> DeviceAuthStartResponse {
+        struct Body: Encodable {
+            let access_level: String
+            let client_name: String
+            let platform: String
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/auth/device/start",
+            body: Body(access_level: accessLevel, client_name: clientName, platform: platform),
+            as: DeviceAuthStartResponse.self
+        )
+    }
+
+    public func pollDeviceFlow(deviceCode: String) async throws -> DeviceFlowPollOutcome {
+        struct Body: Encodable { let device_code: String }
+        struct PendingBody: Decodable {
+            let status: String?
+            let interval: Int?
+        }
+        let url = try endpointURL("/auth/device/poll")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONEncoder().encode(Body(device_code: deviceCode))
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw ControlHTTPError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw ControlHTTPError.network("Invalid HTTP response")
+        }
+        switch http.statusCode {
+        case 200:
+            let tokens = try JSONDecoder().decode(AuthTokenResponse.self, from: data)
+            return .approved(tokens)
+        case 202, 400:
+            let parsed = try? JSONDecoder().decode(PendingBody.self, from: data)
+            return .pending(interval: max(1, parsed?.interval ?? 2))
+        case 403:
+            return .denied
+        case 410:
+            return .expired
+        default:
+            throw parseHTTPError(status: http.statusCode, data: data)
+        }
+    }
+
+    // MARK: - Cloud Drive Quota & MCP Grants
+
+    public func driveQuota(accessToken: String) async throws -> DriveQuotaResponse {
+        try await requestJSON(method: "GET", path: "/drive/quota", accessToken: accessToken, as: DriveQuotaResponse.self)
+    }
+
+    public func listMcpGrants(accessToken: String) async throws -> [McpGrantItem] {
+        let resp = try await requestJSON(method: "GET", path: "/mcp/grants", accessToken: accessToken, as: McpGrantListResponse.self)
+        return resp.grants
+    }
+
+    public func revokeMcpGrant(accessToken: String, grantID: String) async throws {
+        struct Ack: Decodable { let ok: Bool? }
+        let escaped = grantID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? grantID
+        _ = try await requestJSON(method: "DELETE", path: "/mcp/grants/\(escaped)", accessToken: accessToken, as: Ack.self)
     }
 
     public func oauthStart(redirectURI: String) async throws -> OAuthStartResponse {

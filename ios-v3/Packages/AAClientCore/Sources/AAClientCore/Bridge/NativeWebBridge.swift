@@ -60,7 +60,7 @@ public struct BridgeTheme: Codable, Sendable, Hashable {
 }
 
 public struct BridgeRoute: Codable, Sendable, Hashable {
-    public var kind: String // "chat" | "device" | "drive" | "panel"
+    public var kind: String // "chat" | "device" | "drive" | "panel" | "providers"
     public var deviceID: String?
     public var sessionID: String?
     public var tab: String?
@@ -71,13 +71,16 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var encrypted: Bool?
     public var paired: Bool?
     public var me: String?
+    public var userID: String?
+    public var devices: JSONValue?
 
     enum CodingKeys: String, CodingKey {
-        case kind, tab, path, readonly, encrypted, paired, me
+        case kind, tab, path, readonly, encrypted, paired, me, devices
         case deviceID = "device_id"
         case sessionID = "session_id"
         case slotID = "slot_id"
         case terminalID = "terminal_id"
+        case userID = "user_id"
     }
 
     public init(
@@ -91,7 +94,9 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         readonly: Bool? = nil,
         encrypted: Bool? = nil,
         paired: Bool? = nil,
-        me: String? = nil
+        me: String? = nil,
+        userID: String? = nil,
+        devices: JSONValue? = nil
     ) {
         self.kind = kind
         self.deviceID = deviceID
@@ -104,6 +109,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.encrypted = encrypted
         self.paired = paired
         self.me = me
+        self.userID = userID
+        self.devices = devices
     }
 }
 
@@ -159,6 +166,7 @@ public struct NativeMenuOption: Codable, Sendable, Hashable, Identifiable {
 public enum NativeToWebMessage: Sendable, Hashable {
     case chromeTheme(BridgeTheme)
     case chromeLocale(String)
+    case chromePrefs([String: JSONValue])
     case chromeRoute(BridgeRoute)
     case chromeActionTrigger(actionID: String)
     case aapSnapshot(deviceID: String, sessionID: String, snapshot: JSONValue)
@@ -194,6 +202,11 @@ public enum NativeToWebMessage: Sendable, Hashable {
             obj["type"] = .string("chrome.locale")
             obj["locale"] = .string(locale)
 
+        case .chromePrefs(let prefs):
+            for (k, v) in prefs { obj[k] = v }
+            obj["v"] = .int(Int64(NativeBridgeProtocol.version))
+            obj["type"] = .string("chrome.prefs")
+
         case .chromeRoute(let route):
             obj["type"] = .string("chrome.route")
             obj["kind"] = .string(route.kind)
@@ -207,6 +220,8 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.encrypted { obj["encrypted"] = .bool(v) }
             if let v = route.paired { obj["paired"] = .bool(v) }
             if let v = route.me { obj["me"] = .string(v) }
+            if let v = route.userID { obj["user_id"] = .string(v) }
+            if let v = route.devices { obj["devices"] = v }
 
         case .chromeActionTrigger(let actionID):
             obj["type"] = .string("chrome.action_trigger")
