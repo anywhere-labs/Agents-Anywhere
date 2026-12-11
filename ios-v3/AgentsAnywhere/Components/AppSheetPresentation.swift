@@ -73,132 +73,73 @@ struct WebAlignedList<Content: View>: View {
     }
 }
 
-/// Web-v3-aligned pill-in-pill monochrome switch matching `web-v3/components/ui/switch.tsx`
-/// and iOS 26's elongated capsule switch geometry:
-/// - Active track: accent (`--primary`: `#FFFFFF` dark / `#000000` light)
-/// - Inactive track: muted neutral surface (`#3D3D3D` dark / `#D4D4D4` light)
-/// - Thumb: canvas background (`--background`: `#000000` dark / `#FFFFFF` light)
-/// Supports tap, horizontal drag, subtle iOS-style press stretch, and light haptic feedback.
+/// Native iOS 26 Liquid Glass `UISwitch` themed with Web v3's monochrome tokens:
+/// - Active track (`onTintColor`): accent (`--primary`: `#FFFFFF` dark / `#000000` light)
+/// - Thumb (`thumbTintColor`): canvas background (`--background`: `#000000` dark / `#FFFFFF` light)
+/// Preserves 100% genuine UIKit Liquid Glass refractive thumb physics, press morphing, drag, and haptics.
 struct AppMonochromeToggleStyle: ToggleStyle {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 12) {
             configuration.label
                 .frame(maxWidth: .infinity, alignment: .leading)
-            AppMonochromeSwitchControl(
+            NativeMonochromeSwitch(
                 isOn: configuration.$isOn,
                 colorScheme: colorScheme,
-                isEnabled: isEnabled,
-                reduceMotion: reduceMotion
+                isEnabled: isEnabled
             )
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityValue(configuration.isOn ? "已开启" : "已关闭")
-        .accessibilityAction {
-            guard isEnabled else { return }
-            configuration.isOn.toggle()
+            .fixedSize()
         }
     }
 }
 
-private struct AppMonochromeSwitchControl: View {
+private struct NativeMonochromeSwitch: UIViewRepresentable {
     @Binding var isOn: Bool
     let colorScheme: ColorScheme
     let isEnabled: Bool
-    let reduceMotion: Bool
 
-    @State private var isPressed = false
-    @State private var dragTargetOn: Bool?
-
-    private let trackWidth: CGFloat = 52
-    private let trackHeight: CGFloat = 28
-    private let trackPadding: CGFloat = 3
-    private let baseThumbWidth: CGFloat = 28
-    private let pressedThumbWidth: CGFloat = 32
-
-    private var effectiveOn: Bool {
-        dragTargetOn ?? isOn
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isOn: $isOn)
     }
 
-    private var trackColor: Color {
-        if effectiveOn {
-            return AppTheme.primaryControlBackground(colorScheme)
-        }
-        return colorScheme == .dark ? Color(white: 0.24) : Color(white: 0.83)
+    func makeUIView(context: Context) -> UISwitch {
+        let control = UISwitch()
+        control.isOn = isOn
+        control.isEnabled = isEnabled
+        applyPalette(to: control)
+        control.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        return control
     }
 
-    private var thumbColor: Color {
-        AppTheme.appBackground(colorScheme)
+    func updateUIView(_ control: UISwitch, context: Context) {
+        context.coordinator.isOn = $isOn
+        control.isEnabled = isEnabled
+        if control.isOn != isOn {
+            control.setOn(isOn, animated: true)
+        }
+        applyPalette(to: control)
     }
 
-    var body: some View {
-        let thumbHeight = trackHeight - trackPadding * 2
-        let thumbWidth = isPressed ? pressedThumbWidth : baseThumbWidth
+    private func applyPalette(to control: UISwitch) {
+        let isDark = colorScheme == .dark
+        // Track (ON): Web v3 `--primary` accent (`#FFFFFF` dark / `#000000` light).
+        control.onTintColor = isDark ? .white : .black
+        // Thumb: Web v3 `--background` (`#000000` dark / `#FFFFFF` light) so the knob cleanly
+        // contrasts against the accent track while keeping iOS 26's native Liquid Glass thumb.
+        control.thumbTintColor = isDark ? .black : .white
+    }
 
-        ZStack(alignment: effectiveOn ? .trailing : .leading) {
-            Capsule(style: .continuous)
-                .fill(trackColor)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            effectiveOn
-                                ? Color.clear
-                                : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)),
-                            lineWidth: 0.5
-                        )
-                )
+    final class Coordinator: NSObject {
+        var isOn: Binding<Bool>
 
-            Capsule(style: .continuous)
-                .fill(thumbColor)
-                .frame(width: thumbWidth, height: thumbHeight)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            colorScheme == .dark && !effectiveOn ? Color.white.opacity(0.10) : Color.clear,
-                            lineWidth: 0.5
-                        )
-                )
-                .shadow(
-                    color: colorScheme == .dark ? Color.black.opacity(0.35) : Color.black.opacity(0.16),
-                    radius: 2,
-                    x: 0,
-                    y: 1
-                )
-                .padding(trackPadding)
+        init(isOn: Binding<Bool>) {
+            self.isOn = isOn
         }
-        .frame(width: trackWidth, height: trackHeight)
-        .opacity(isEnabled ? 1 : 0.45)
-        .contentShape(Rectangle().inset(by: -8))
-        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.14), value: effectiveOn)
-        .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: isPressed)
-        .onTapGesture {
-            guard isEnabled else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            isOn.toggle()
+
+        @objc func valueChanged(_ sender: UISwitch) {
+            isOn.wrappedValue = sender.isOn
         }
-        .gesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { value in
-                    guard isEnabled else { return }
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    if !isPressed { isPressed = true }
-                    dragTargetOn = value.translation.width > 0
-                }
-                .onEnded { value in
-                    defer {
-                        isPressed = false
-                        dragTargetOn = nil
-                    }
-                    guard isEnabled, let dragged = dragTargetOn else { return }
-                    if dragged != isOn {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        isOn = dragged
-                    }
-                }
-        )
     }
 }
