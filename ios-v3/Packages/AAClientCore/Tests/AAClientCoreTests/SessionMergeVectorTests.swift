@@ -103,3 +103,94 @@ private func repoRootURL() -> URL {
     // In manual mode: both pinned and unpinned sorted by sort_key ASC.
     #expect(merger.mergedSessions(sortMode: .manual).map(\.id) == ["s-pin-1", "s-pin-2", "s-older-top", "s-newer-bottom"])
 }
+
+@Test func watchSessionsEventAppliesSnapshotUpsertDeletePrependAndTouch() {
+    var merger = SessionMerger()
+    let s1 = AAPSession(
+        id: "claude:1",
+        agent: AAPAgentRef(id: "claude"),
+        title: "First",
+        cwd: "/repo/a",
+        status: "idle",
+        createdAt: "2026-12-12T10:00:00Z",
+        updatedAt: "2026-12-12T10:00:00Z"
+    )
+    let s2 = AAPSession(
+        id: "codex:2",
+        agent: AAPAgentRef(id: "codex"),
+        title: "Running Task",
+        cwd: "/repo/b",
+        status: "running",
+        createdAt: "2026-12-12T11:00:00Z",
+        updatedAt: "2026-12-12T11:00:00Z",
+        ext: ["aa/unread": .bool(true), "aa/pinned": .bool(true)]
+    )
+
+    // 1. Initial snapshot populates slice and marks live tunnel device.
+    let snapChanged = merger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(type: "sessions_snapshot", sessions: [s1])
+    )
+    #expect(snapChanged)
+    #expect(merger.hasLiveTunnelSlice(for: "dev-1"))
+    #expect(merger.mergedSessions().map(\.id) == ["claude:1"])
+
+    // 2. Identical snapshot reports no change (avoids redundant UI redraws).
+    let dupSnapChanged = merger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(type: "sessions_snapshot", sessions: [s1])
+    )
+    #expect(!dupSnapChanged)
+
+    // 3. Upsert new session adds it immediately with status/unread/pinned preserved.
+    let upsertNew = merger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(type: "session_upsert", session: s2)
+    )
+    #expect(upsertNew)
+    let mergedAfterUpsert = merger.mergedSessions()
+    #expect(mergedAfterUpsert.map(\.id) == ["codex:2", "claude:1"])
+    #expect(mergedAfterUpsert.first?.state == "running")
+    #expect(mergedAfterUpsert.first?.unread == true)
+    #expect(mergedAfterUpsert.first?.pinned == true)
+
+    // 4. Upsert existing session updates title & status in place.
+    var s2Done = s2
+    s2Done.status = "idle"
+    s2Done.title = "Renamed Task"
+    let upsertUpdateChanged = merger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(type: "session_upsert", session: s2Done)
+    )
+    #expect(upsertUpdateChanged)
+    #expect(merger.mergedSessions().first?.title == "Renamed Task")
+    #expect(merger.mergedSessions().first?.state == "idle")
+
+    // 5. Delete removes session.
+    let deleteChanged = merger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(type: "session_deleted", sessionID: "claude:1")
+    )
+    #expect(deleteChanged)
+    #expect(merger.mergedSessions().map(\.id) == ["codex:2"])
+
+    // 6. prependSession & touchSession update merger state consistently.
+    let created = MergedSessionItem(
+        id: "antigravity:3",
+        title: "Brand New",
+        agent: "antigravity",
+        deviceID: "dev-1",
+        cwd: "/repo/c",
+        state: "running",
+        updatedAt: "2026-12-12T12:00:00Z"
+    )
+    merger.prependSession(created)
+    #expect(merger.mergedSessions().map(\.id) == ["codex:2", "antigravity:3"])
+    merger.touchSession(deviceID: "dev-1", sessionID: "antigravity:3", updatedAt: "2026-12-12T12:05:00Z")
+    #expect(merger.slices["dev-1"]?.sessions.first(where: { $0.id == "antigravity:3" })?.updatedAt == "2026-12-12T12:05:00Z")
+
+    // 7. removeDevice clears slice and live tunnel status.
+    merger.removeDevice("dev-1")
+    #expect(!merger.hasLiveTunnelSlice(for: "dev-1"))
+    #expect(merger.mergedSessions().isEmpty)
+}

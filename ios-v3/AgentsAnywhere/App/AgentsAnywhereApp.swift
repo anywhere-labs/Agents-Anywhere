@@ -41,6 +41,8 @@ struct AgentsAnywhereApp: App {
                     model.liveActivity.setAppForeground(newPhase == .active, destination: model.destination)
                     if newPhase == .active {
                         Task { await model.handleForegroundWake() }
+                    } else if newPhase == .background {
+                        model.handleDidEnterBackground()
                     }
                 }
         }

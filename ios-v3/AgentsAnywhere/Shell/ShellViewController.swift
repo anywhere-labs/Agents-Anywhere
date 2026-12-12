@@ -439,6 +439,11 @@ private struct CompactDrawerShellView: View {
                 .modifier(CompactDrawerObscureBridge(onChanged: onObscuresDetailChanged))
         }
         .ignoresSafeArea(.keyboard)
+        .onChange(of: drawerState.isOpen) { _, opened in
+            if opened {
+                model.refreshSidebarMetadataIfStale()
+            }
+        }
     }
 }
 

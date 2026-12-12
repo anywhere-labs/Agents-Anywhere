@@ -190,6 +190,10 @@ final class AppModel {
     private var merger = SessionMerger()
     private var devicesWatchTask: Task<Void, Never>?
     private var sessionsTask: Task<Void, Never>?
+    private var deviceSessionWatchTasks: [String: Task<Void, Never>] = [:]
+    private var sessionCacheSaveTasks: [String: Task<Void, Never>] = [:]
+    private var isAppInForeground = true
+    private var lastSidebarProjectsRefreshAt: Date = .distantPast
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
     private var lastNetworkSignature: String?
@@ -556,27 +560,47 @@ final class AppModel {
     }
 
     func resetLocalEncryptionVault() async {
+        stopAllDeviceSessionWatchers()
         try? trust.clearAll()
         _ = try? identity.regenerateKeyPair()
         await tunnels.closeAll()
         merger.localE2EEDevices = trust.pinnedDeviceIDs()
         mergedSessions = merger.mergedSessions(sortMode: sortMode)
+        syncDeviceSessionWatchers()
     }
 
     private static let isoFormatter = ISO8601DateFormatter()
 
+    func prependSession(_ session: AAPSession, deviceID: String) {
+        let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+        merger.prependSession(item)
+        let nextMerged = merger.mergedSessions(sortMode: sortMode)
+        if mergedSessions != nextMerged {
+            mergedSessions = nextMerged
+            syncLiveActivity()
+        }
+        scheduleSessionSliceCacheSave(deviceID: deviceID)
+        refreshDeviceProjectsIfUnknownCwd(deviceID: deviceID, cwd: item.cwd, agent: item.agent)
+    }
+
     func bumpSessionToFrontOnSend(deviceID: String, sessionID: String) {
         guard autoReorderSessionOnSend else { return }
-        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }), idx > 0 {
-            var item = mergedSessions.remove(at: idx)
-            item.updatedAt = Self.isoFormatter.string(from: Date())
-            mergedSessions.insert(item, at: 0)
+        let nowISO = Self.isoFormatter.string(from: Date())
+        merger.touchSession(deviceID: deviceID, sessionID: sessionID, updatedAt: nowISO)
+        let nextMerged = merger.mergedSessions(sortMode: sortMode)
+        if mergedSessions != nextMerged {
+            mergedSessions = nextMerged
         }
     }
 
     func signOut() async {
         devicesWatchTask?.cancel()
+        devicesWatchTask = nil
         sessionsTask?.cancel()
+        sessionsTask = nil
+        stopAllDeviceSessionWatchers()
+        for task in sessionCacheSaveTasks.values { task.cancel() }
+        sessionCacheSaveTasks.removeAll()
         if let cid = try? await auth.clientID() {
             await push.unregister(clientID: cid)
         }
@@ -596,18 +620,24 @@ final class AppModel {
         self.devicesError = nil
     }
 
+    func handleDidEnterBackground() {
+        isAppInForeground = false
+        stopAllDeviceSessionWatchers()
+    }
+
     func handleForegroundWake() async {
+        isAppInForeground = true
         guard isSignedIn else { return }
-        await recoverConnections()
+        await recoverConnections(forceWatcherRestart: true)
         await syncPushRegistration()
     }
 
     private func handleConnectivityRestored() async {
-        guard isSignedIn else { return }
-        await recoverConnections()
+        guard isSignedIn, isAppInForeground else { return }
+        await recoverConnections(forceWatcherRestart: true)
     }
 
-    private func recoverConnections() async {
+    private func recoverConnections(forceWatcherRestart: Bool = false) async {
         async let controlAliveTask = control.checkConnection(timeout: .seconds(4))
         async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(4))
         let controlAlive = await controlAliveTask
@@ -619,7 +649,25 @@ final class AppModel {
         if !controlAlive || !prunedDevices.isEmpty {
             refreshSessionLists()
         }
+        syncDeviceSessionWatchers(forceRestart: forceWatcherRestart || !prunedDevices.isEmpty)
+        refreshAllAccessibleDeviceProjects(force: forceWatcherRestart)
         connectivityEpoch &+= 1
+    }
+
+    /// Lightweight refresh triggered when the user opens the sidebar drawer on compact layouts.
+    func refreshSidebarMetadataIfStale() {
+        guard isSignedIn, isAppInForeground else { return }
+        syncDeviceSessionWatchers()
+        refreshAllAccessibleDeviceProjects(force: false)
+    }
+
+    private func refreshAllAccessibleDeviceProjects(force: Bool) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastSidebarProjectsRefreshAt) >= 15 else { return }
+        lastSidebarProjectsRefreshAt = now
+        for device in devices where isDeviceAccessible(device) {
+            Task { await self.refreshDeviceProjects(deviceID: device.id) }
+        }
     }
 
     func handleAPNsDeviceToken(_ tokenData: Data) async {
@@ -689,6 +737,7 @@ final class AppModel {
     }
 
     func removeDevicePairing(_ deviceID: String) async {
+        stopDeviceSessionWatcher(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
         merger.localE2EEDevices = trust.pinnedDeviceIDs()
@@ -1099,9 +1148,11 @@ final class AppModel {
 
     func deleteDevice(deviceID: String) async throws {
         try await control.deleteDevice(deviceID: deviceID)
+        stopDeviceSessionWatcher(deviceID: deviceID)
         devices.removeAll { $0.id == deviceID }
         deviceProjects.removeValue(forKey: deviceID)
-        mergedSessions.removeAll { $0.deviceID == deviceID }
+        merger.removeDevice(deviceID)
+        mergedSessions = merger.mergedSessions(sortMode: sortMode)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
         if case .device(let currentID) = destination, currentID == deviceID {
@@ -1158,6 +1209,8 @@ final class AppModel {
         devicesError = nil
         startWatchingDevices()
         refreshSessionLists()
+        syncDeviceSessionWatchers(forceRestart: true)
+        refreshAllAccessibleDeviceProjects(force: true)
     }
 
     // MARK: - Live Streams & Offline Hydration
@@ -1228,6 +1281,7 @@ final class AppModel {
                 await tunnels.updateModeHints(list)
                 await cache?.saveDevices(list)
                 refreshSessionLists()
+                syncDeviceSessionWatchers()
                 for device in list where isDeviceAccessible(device) {
                     Task { await self.refreshDeviceMetadata(deviceID: device.id) }
                 }
@@ -1257,14 +1311,18 @@ final class AppModel {
                 if needsMetadataRefresh && isDeviceAccessible(updated) {
                     Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
                 }
+                syncDeviceSessionWatchers()
                 if becameOnline {
                     connectivityEpoch &+= 1
                 }
             }
         case "remove":
             if let removedID = event.deviceID {
+                stopDeviceSessionWatcher(deviceID: removedID)
                 devices.removeAll { $0.id == removedID }
                 deviceProjects.removeValue(forKey: removedID)
+                merger.removeDevice(removedID)
+                mergedSessions = merger.mergedSessions(sortMode: sortMode)
                 await tunnels.invalidate(deviceID: removedID)
                 await cache?.saveDevices(devices)
             }
@@ -1281,6 +1339,14 @@ final class AppModel {
             do {
                 let stream = try await control.listSessions()
                 for try await result in stream {
+                    // Preserve richer live `watch_sessions` slices (with `sort_key` and real-time status)
+                    // once a device's direct session stream is already active.
+                    if result.status == "ok",
+                       deviceSessionWatchTasks[result.deviceID] != nil,
+                       merger.hasLiveTunnelSlice(for: result.deviceID)
+                    {
+                        continue
+                    }
                     let slice = result.value.map { payload in
                         DeviceSessionSlice(
                             projects: payload.projects ?? [],
@@ -1313,6 +1379,155 @@ final class AppModel {
             for device in devices where device.modeHint == "encrypted" && device.presence == "online" && isDevicePaired(device.id) {
                 await refreshEncryptedDeviceSessions(deviceID: device.id)
             }
+        }
+    }
+
+    // MARK: - Live Per-Device `watch_sessions` Subscriptions (1:1 with Web / Desktop v3)
+
+    /// Reconciles live `aap.v1.Sessions/watch_sessions` streams against the current set of online accessible devices.
+    /// Streams stay active only while signed in and in the foreground so sidebar state updates in real time
+    /// without background socket/battery drain.
+    func syncDeviceSessionWatchers(forceRestart: Bool = false) {
+        guard isSignedIn, isAppInForeground else {
+            stopAllDeviceSessionWatchers()
+            return
+        }
+        let targetIDs = Set(devices.filter { isDeviceAccessible($0) }.map(\.id))
+
+        if forceRestart {
+            stopAllDeviceSessionWatchers()
+        } else {
+            for existingID in Array(deviceSessionWatchTasks.keys) where !targetIDs.contains(existingID) {
+                stopDeviceSessionWatcher(deviceID: existingID)
+            }
+        }
+
+        for deviceID in targetIDs where deviceSessionWatchTasks[deviceID] == nil {
+            startDeviceSessionWatcher(deviceID: deviceID)
+        }
+    }
+
+    private func stopDeviceSessionWatcher(deviceID: String) {
+        deviceSessionWatchTasks.removeValue(forKey: deviceID)?.cancel()
+    }
+
+    private func stopAllDeviceSessionWatchers() {
+        for task in deviceSessionWatchTasks.values {
+            task.cancel()
+        }
+        deviceSessionWatchTasks.removeAll()
+    }
+
+    private func startDeviceSessionWatcher(deviceID: String) {
+        deviceSessionWatchTasks[deviceID]?.cancel()
+        deviceSessionWatchTasks[deviceID] = Task { [weak self] in
+            var backoffSeconds: Double = 1.0
+            while !Task.isCancelled {
+                guard let self, self.isSignedIn, self.isAppInForeground else { return }
+                guard let dev = self.devices.first(where: { $0.id == deviceID }),
+                      self.isDeviceAccessible(dev)
+                else {
+                    self.deviceSessionWatchTasks.removeValue(forKey: deviceID)
+                    return
+                }
+
+                let streamStartedAt = Date()
+                var activeTunnelID: UUID?
+                do {
+                    let pooled = try await self.tunnels.tunnel(for: deviceID)
+                    activeTunnelID = pooled.id
+                    let sessionsClient = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
+                    let stream = try await sessionsClient.watchSessions(summaryOnly: true)
+                    for try await event in stream {
+                        if Task.isCancelled { return }
+                        if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
+                            backoffSeconds = 1.0
+                        }
+                        self.applySessionWatchEvent(deviceID: deviceID, event: event)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    if Self.isTerminalSessionWatchError(error) {
+                        self.deviceSessionWatchTasks.removeValue(forKey: deviceID)
+                        return
+                    }
+                    if let failedTunnelID = activeTunnelID,
+                       let mc = error as? MeshCallError,
+                       mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
+                    {
+                        await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
+                    }
+                }
+
+                if Task.isCancelled { return }
+                if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
+                    backoffSeconds = 1.0
+                }
+                let jitter = Double.random(in: 0...0.35)
+                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+                backoffSeconds = min(30.0, backoffSeconds * 2.0)
+            }
+        }
+    }
+
+    private static func isTerminalSessionWatchError(_ error: Error) -> Bool {
+        if let mc = error as? MeshCallError, mc.code == .methodNotFound {
+            return true
+        }
+        if let pairing = error as? PairingError {
+            switch pairing.code {
+            case .e2eNotPaired, .e2eRequiredLocally, .devicePubMismatch, .pairingInvalidated:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private func applySessionWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) {
+        let changed = merger.applyWatchEvent(deviceID: deviceID, event: event)
+        if changed {
+            let nextMerged = merger.mergedSessions(sortMode: sortMode)
+            if mergedSessions != nextMerged {
+                mergedSessions = nextMerged
+                syncLiveActivity()
+            }
+            scheduleSessionSliceCacheSave(deviceID: deviceID)
+        }
+        if event.type == "session_upsert", let session = event.session {
+            refreshDeviceProjectsIfUnknownCwd(
+                deviceID: deviceID,
+                cwd: session.cwd ?? "",
+                agent: session.agent.id
+            )
+        }
+    }
+
+    private func scheduleSessionSliceCacheSave(deviceID: String) {
+        sessionCacheSaveTasks[deviceID]?.cancel()
+        sessionCacheSaveTasks[deviceID] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self, let slice = self.merger.slices[deviceID] else { return }
+            await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
+        }
+    }
+
+    private func refreshDeviceProjectsIfUnknownCwd(deviceID: String, cwd: String, agent: String) {
+        guard !cwd.isEmpty else { return }
+        let knownProjects = deviceProjects[deviceID] ?? []
+        let inputs = knownProjects.map(SidebarProjectInput.init(record:))
+        guard let resolvedCwd = SidebarTree.resolveProjectCwd(
+            cwd,
+            agent: agent,
+            deviceScratchRoot: deviceScratchRoots[deviceID],
+            explicitManualCwds: SidebarTree.explicitProjectCwdSet(inputs)
+        ) else { return }
+        let alreadyKnown = knownProjects.contains {
+            SidebarTree.projectCwdOf($0.cwd) == resolvedCwd
+        }
+        if !alreadyKnown {
+            Task { await self.refreshDeviceProjects(deviceID: deviceID) }
         }
     }
 
