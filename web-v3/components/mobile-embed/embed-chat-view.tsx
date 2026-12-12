@@ -143,7 +143,10 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         }),
       // Native iOS / Android hosts render the Liquid Glass ApprovalDock; the WebView thread only shows a compact waiting badge.
       approvals: "host",
-      reduceMotion: theme.reduce_motion,
+      // Match Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`) and `streamdown/styles.css`:
+      // Streamdown's opacity-only word fade (`sd-fadeIn`) stays active even under reduced motion,
+      // while scrolling and sweep/positional animations still honor `theme.reduce_motion`.
+      reduceMotion: false,
       imageSrc: (path, mime) => {
         if (bridge.transport === "ios" && deviceId && path) {
           const query = new URLSearchParams({ path })
@@ -228,7 +231,6 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaId,
       sessionMetaTitle,
       t,
-      theme.reduce_motion,
       tunnelDevice,
       tunnelManager,
     ]

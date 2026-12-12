@@ -1277,7 +1277,7 @@ html[data-mobile-embed="true"] select {
   }
 }
 
-html[data-mobile-embed="true"][data-reduce-motion="true"] *,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *:not([data-sd-animate]):not([data-sd-animate-marker]),
 html[data-mobile-embed="true"][data-reduce-motion="true"] *::before,
 html[data-mobile-embed="true"][data-reduce-motion="true"] *::after {
   animation-duration: 0.01ms !important;
@@ -1314,10 +1314,11 @@ html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewpo
   padding-bottom: 0.25rem !important;
 }
 
-/* Keep modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+/* Keep centered modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
    home-indicator safe areas so close buttons never extend under native floating chrome or
-   top-edge blur. */
-html[data-mobile-embed="true"] [data-slot="dialog-content"] {
+   top-edge blur. Exclude full-screen SplitDialogs (`data-phone-fullscreen="true"`, e.g. Agent
+   settings on iPhone / Duo / iPad split-view) which intentionally pin to `top: 0` with `translate-y-0`. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
   max-height: calc(
     100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
   ) !important;
@@ -1332,20 +1333,29 @@ html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot
   border-radius: 20px;
 }
 
-/* Compositor-only running indicator for mobile WebView embed:
+/* Compositor-only left-to-right metallic shimmer sweep for mobile WebView embed:
    `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
-   in WebKit and forces full-TileGrid CPU repaints, `Document::updateEventRegions()`, GPU glyph
-   re-rasterization, and per-frame IOSurface commits behind native Liquid Glass bars at 60-120Hz.
-   Replacing it with an isolated `opacity` animation keeps the entire motion on CoreAnimation's
-   Render Server with ~0% WebContent/GPU CPU while preserving a calm, responsive running cue. */
-@keyframes aa-embed-shimmer-pulse {
-  0%,
-  100% {
-    opacity: 1;
+   in WebKit and forces 60-120Hz full-TileGrid CPU repaints, `Document::updateEventRegions()`, GPU
+   glyph re-rasterization, and per-frame IOSurface commits behind native Liquid Glass bars.
+   Instead, render the running label in crisp `--foreground` and glide an isolated `::after` veil
+   tinted with `--aa-shimmer-surface` + a transparent 110deg highlight slot purely via CoreAnimation
+   GPU-composited `transform: translate3d(...)` (~0% WebContent CPU, visually matching desktop shimmer). */
+@keyframes aa-embed-shimmer-sweep {
+  from {
+    transform: translate3d(-66.6667%, 0, 0);
   }
-  50% {
-    opacity: 0.45;
+  to {
+    transform: translate3d(0%, 0, 0);
   }
+}
+
+html[data-mobile-embed="true"] {
+  --aa-shimmer-surface: var(--background);
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 42%, transparent);
+}
+
+html[data-mobile-embed="true"].dark {
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 46%, transparent);
 }
 
 html[data-mobile-embed="true"] .shimmer,
@@ -1364,8 +1374,41 @@ html[data-mobile-embed="true"] .group\/attachment[data-state="uploading"] .group
   html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"],
   html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
   html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
-    will-change: opacity;
-    animation: aa-embed-shimmer-pulse 2.2s ease-in-out infinite;
+    position: relative;
+    overflow: hidden;
+    color: var(--foreground);
+    isolation: isolate;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    --aa-shimmer-surface: var(--muted);
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 300%;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      var(--aa-shimmer-veil) 0%,
+      var(--aa-shimmer-veil) 41%,
+      transparent 50%,
+      var(--aa-shimmer-veil) 59%,
+      var(--aa-shimmer-veil) 100%
+    );
+    will-change: transform;
+    animation: aa-embed-shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer:where([dir="rtl"], [dir="rtl"] *)::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]:where([dir="rtl"], [dir="rtl"] *)::after {
+    animation-direction: reverse;
   }
 }
 

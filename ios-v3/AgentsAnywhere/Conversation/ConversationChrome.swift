@@ -18,6 +18,102 @@ final class ChromeLayerView: UIView {
     }
 }
 
+/// Top-anchored status banner overlay (error / reconnecting / offline capsule) kept separate from the
+/// bottom keyboard-following `ConversationChromeOverlay` so banners stay pinned beneath the navigation bar
+/// while the composer glides smoothly up and down with `view.keyboardLayoutGuide`.
+struct ConversationBannerOverlay: View {
+    @Bindable var conversation: ConversationModel
+    @Bindable var appModel: AppModel
+    let onRegionsChanged: ([CGRect]) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var deviceOnline: Bool {
+        guard let dev = appModel.devices.first(where: { $0.id == conversation.deviceID }) else {
+            return !appModel.devicesLoaded
+        }
+        return dev.presence == "online"
+    }
+
+    private var showsOfflineCachedNotice: Bool {
+        !deviceOnline || conversation.isStaleOffline
+    }
+
+    var body: some View {
+        ZStack {
+            if let banner = conversation.errorBanner {
+                HStack(spacing: 8) {
+                    AppSymbol("exclamationmark.triangle", size: 15)
+                        .foregroundStyle(.orange)
+                    Text(banner)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                    Button {
+                        conversation.errorBanner = nil
+                    } label: {
+                        AppSymbol("xmark", size: 14)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if deviceOnline && conversation.isReconnecting {
+                HStack(spacing: 8) {
+                    WebSpinner(size: 14)
+                    Text("连接已断开，正在自动重连…")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("重试") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        conversation.reconnectIfNeeded(force: true)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if showsOfflineCachedNotice {
+                HStack(spacing: 8) {
+                    AppSymbol("wifi.slash", size: 15)
+                        .foregroundStyle(.secondary)
+                    Text("设备离线，正在显示缓存的对话，只能查看。")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .coordinateSpace(.named(ChromeRegion.space))
+        .onPreferenceChange(ChromeRegion.Key.self) { map in
+            onRegionsChanged(Array(map.values))
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.isReconnecting)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
+    }
+}
+
 /// Expands inside `UINavigationBar` so the title & subtitle read from the leading edge
 /// rather than being centered like a generic iOS placeholder bar.
 final class LeadingTitleView: UIView {
@@ -249,13 +345,16 @@ struct ConversationChromeOverlay: View {
 
     var body: some View {
         let maxEditorHeight: CGFloat = verticalSizeClass == .compact ? 72 : 140
+        let isComposerExpanded = conversation.draft.isExpanded
+        let composerMorphAnimation: Animation? = reduceMotion
+            ? nil
+            : .spring(response: 0.30, dampingFraction: 1.0)
         VStack(spacing: 0) {
-            bannerView
-            Spacer(minLength: 0)
             endButton
             bottomBar(maximumEditorHeight: maxEditorHeight)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(composerMorphAnimation, value: isComposerExpanded)
         .coordinateSpace(.named(ChromeRegion.space))
         .onPreferenceChange(ChromeRegion.Key.self) { map in
             let barFrame = map[ChromeRegion.bottomBar]
@@ -463,76 +562,6 @@ struct ConversationChromeOverlay: View {
     }
 
     @ViewBuilder
-    private var bannerView: some View {
-        ZStack {
-            if let banner = conversation.errorBanner {
-                HStack(spacing: 8) {
-                    AppSymbol("exclamationmark.triangle", size: 15)
-                        .foregroundStyle(.orange)
-                    Text(banner)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(2)
-                    Button {
-                        conversation.errorBanner = nil
-                    } label: {
-                        AppSymbol("xmark", size: 14)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 18)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            } else if deviceOnline && conversation.isReconnecting {
-                HStack(spacing: 8) {
-                    WebSpinner(size: 14)
-                    Text("连接已断开，正在自动重连…")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Button("重试") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        conversation.reconnectIfNeeded(force: true)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 18)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            } else if showsOfflineCachedNotice {
-                HStack(spacing: 8) {
-                    AppSymbol("wifi.slash", size: 15)
-                        .foregroundStyle(.secondary)
-                    Text("设备离线，正在显示缓存的对话，只能查看。")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 18)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.isReconnecting)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
-    }
-
-    @ViewBuilder
     private var endButton: some View {
         #if DEBUG
         ConversationEndPillHost(
@@ -587,7 +616,7 @@ struct ConversationChromeOverlay: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            GlassEffectContainer(spacing: controls.splitGap) {
+            GlassEffectContainer {
                 if let blocking = blockingInteraction {
                     ApprovalDock(
                         interaction: blocking,

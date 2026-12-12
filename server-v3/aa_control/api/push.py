@@ -34,6 +34,7 @@ async def get_push_config(
         android_route=push.android_route,
         web_push_enabled=bool(push.vapid_public_key),
         vapid_public_key=push.vapid_public_key,
+        apns_live_activity_enabled=push.apns_live_activity_enabled,
     )
 
 

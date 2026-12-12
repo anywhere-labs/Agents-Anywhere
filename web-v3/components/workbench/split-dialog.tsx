@@ -172,7 +172,7 @@ export function SplitDialog<Id extends string>({
         className={cn(
           "flex gap-0 overflow-hidden p-0",
           phone
-            ? "top-0 left-0 h-[var(--aa-vvh,100dvh)] w-screen max-w-none translate-x-0 translate-y-0 rounded-none sm:max-w-none"
+            ? "top-0 left-0 h-[var(--aa-vvh,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none sm:max-w-none"
             : "h-[min(620px,calc(100dvh-7rem))] w-[calc(100%-3rem)] max-w-[56rem] sm:max-w-[56rem]"
         )}
       >
@@ -200,10 +200,10 @@ export function SplitDialog<Id extends string>({
               {close}
             </header>
             <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
-              {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,env(safe-area-inset-bottom))]">{children}</div>}
+              {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>}
             </div>
             {!showList && footer && (
-              <div className="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div>
+              <div className="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{footer}</div>
             )}
           </div>
         ) : (

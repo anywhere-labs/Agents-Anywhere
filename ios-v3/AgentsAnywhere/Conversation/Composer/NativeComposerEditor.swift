@@ -99,6 +99,98 @@ final class ComposerEditorController {
 final class ComposerTextView: UITextView {
     var commandSend: (() -> Void)?
 
+    private static var lastSingleLinePointSize: CGFloat = -1
+    private static var lastSingleLineCategory: UIContentSizeCategory?
+    private static var lastSingleLineInsetTop: CGFloat = -1
+    private static var lastSingleLineInsetBottom: CGFloat = -1
+    private static var lastSingleLinePadding: CGFloat = -1
+    private static var lastSingleLineHeight: CGFloat = 24
+    private static var cachedSingleLineHeightByFontKey: [String: CGFloat] = [:]
+
+    private var lastMeasuredText: String?
+    private var lastMeasuredWidth: CGFloat = -1
+    private var lastMeasuredHeight: CGFloat = -1
+    private var lastMeasuredPointSize: CGFloat = -1
+
+    /// Exact single-line height measured by TextKit 2 on a mixed Latin + CJK probe (`"Hg中"`)
+    /// at the active Dynamic Type `.body` size. Guarantees zero height jump in the expanded
+    /// composer between empty state (placeholder), 1 line of English, 1 line of Chinese, and IME input.
+    static func singleLineBaselineHeight(
+        for font: UIFont = .preferredFont(forTextStyle: .body),
+        contentSizeCategory: UIContentSizeCategory? = nil,
+        textContainerInset: UIEdgeInsets = .zero,
+        lineFragmentPadding: CGFloat = 0
+    ) -> CGFloat {
+        if lastSingleLinePointSize == font.pointSize,
+           lastSingleLineCategory == contentSizeCategory,
+           lastSingleLineInsetTop == textContainerInset.top,
+           lastSingleLineInsetBottom == textContainerInset.bottom,
+           lastSingleLinePadding == lineFragmentPadding {
+            return lastSingleLineHeight
+        }
+        let catKey = contentSizeCategory?.rawValue ?? "default"
+        let key = "\(font.fontName)|\(font.pointSize)|\(catKey)|\(textContainerInset.top)|\(textContainerInset.bottom)|\(lineFragmentPadding)"
+        if let cached = cachedSingleLineHeightByFontKey[key] {
+            lastSingleLinePointSize = font.pointSize
+            lastSingleLineCategory = contentSizeCategory
+            lastSingleLineInsetTop = textContainerInset.top
+            lastSingleLineInsetBottom = textContainerInset.bottom
+            lastSingleLinePadding = lineFragmentPadding
+            lastSingleLineHeight = cached
+            return cached
+        }
+        let probe = UITextView()
+        probe.font = font
+        probe.textContainerInset = textContainerInset
+        probe.textContainer.lineFragmentPadding = lineFragmentPadding
+        probe.contentInset = .zero
+        probe.isScrollEnabled = false
+        probe.text = "Hg中"
+        let measuredProbe = probe.sizeThatFits(CGSize(width: 1000, height: CGFloat.greatestFiniteMagnitude)).height
+        var fallback = font.lineHeight
+        if let cjk = UIFont(name: "PingFangSC-Regular", size: font.pointSize) {
+            fallback = max(fallback, cjk.lineHeight)
+        }
+        let result = ceil(max(measuredProbe, fallback))
+        cachedSingleLineHeightByFontKey[key] = result
+        lastSingleLinePointSize = font.pointSize
+        lastSingleLineCategory = contentSizeCategory
+        lastSingleLineInsetTop = textContainerInset.top
+        lastSingleLineInsetBottom = textContainerInset.bottom
+        lastSingleLinePadding = lineFragmentPadding
+        lastSingleLineHeight = result
+        return result
+    }
+
+    func cachedMeasuredHeight(forWidth width: CGFloat) -> CGFloat {
+        let currentText = text ?? ""
+        let pointSize = font?.pointSize ?? 17
+        if markedTextRange == nil,
+           lastMeasuredText == currentText,
+           lastMeasuredPointSize == pointSize,
+           abs(lastMeasuredWidth - width) < 0.5,
+           lastMeasuredHeight > 0 {
+            return lastMeasuredHeight
+        }
+        let measured = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        if markedTextRange == nil {
+            lastMeasuredText = currentText
+            lastMeasuredPointSize = pointSize
+            lastMeasuredWidth = width
+            lastMeasuredHeight = measured
+        }
+        return measured
+    }
+
+    var singleLineBaselineHeight: CGFloat {
+        Self.singleLineBaselineHeight(
+            for: font ?? .preferredFont(forTextStyle: .body),
+            contentSizeCategory: traitCollection.preferredContentSizeCategory,
+            textContainerInset: textContainerInset,
+            lineFragmentPadding: textContainer.lineFragmentPadding
+        )
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(
             title: "发送",
@@ -177,6 +269,7 @@ struct NativeComposerEditor: UIViewRepresentable {
             view.text = text
             let end = (text as NSString).length
             view.selectedRange = NSRange(location: min(selection.location, end), length: 0)
+            view.invalidateIntrinsicContentSize()
         }
         if isFocused, !view.isFirstResponder, view.window != nil {
             _ = view.becomeFirstResponder()
@@ -187,13 +280,13 @@ struct NativeComposerEditor: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let minimum = ceil(uiView.font?.lineHeight ?? 22)
+        let minimum = uiView.singleLineBaselineHeight
         // Fast path during collapsed ↔ expanded morph when empty: avoid TextKit 2 layout every frame.
         if (uiView.text ?? "").isEmpty && uiView.markedTextRange == nil {
             if uiView.isScrollEnabled { uiView.isScrollEnabled = false }
             return CGSize(width: width, height: minimum)
         }
-        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let measured = uiView.cachedMeasuredHeight(forWidth: width)
         let height = min(maximumHeight, max(minimum, ceil(measured)))
         let shouldScroll = measured > maximumHeight + 1
         if uiView.isScrollEnabled != shouldScroll { uiView.isScrollEnabled = shouldScroll }

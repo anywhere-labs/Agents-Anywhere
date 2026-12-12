@@ -455,6 +455,7 @@ class PushConfigResponse(BaseModel):
     android_route: AndroidPushRoute
     web_push_enabled: bool
     vapid_public_key: str | None = None
+    apns_live_activity_enabled: bool = False
 
 
 class EmptyRequest(BaseModel):

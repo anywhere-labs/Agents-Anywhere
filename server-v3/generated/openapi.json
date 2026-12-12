@@ -5047,6 +5047,11 @@
             "title": "Android Route",
             "type": "string"
           },
+          "apns_live_activity_enabled": {
+            "default": false,
+            "title": "Apns Live Activity Enabled",
+            "type": "boolean"
+          },
           "ios_route": {
             "enum": [
               "apns",

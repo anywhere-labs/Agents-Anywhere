@@ -182,7 +182,7 @@ private struct LockScreenActivityView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-            } else if let detail = state.detail, !detail.isEmpty {
+            } else if let detail = nonRedundantDetail(for: state) {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(
@@ -293,7 +293,7 @@ private struct ExpandedBottomContent: View {
                         .foregroundStyle(.white.opacity(0.78))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                } else if let detail = state.detail, !detail.isEmpty {
+                } else if let detail = nonRedundantDetail(for: state) {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(
@@ -303,11 +303,6 @@ private struct ExpandedBottomContent: View {
                         )
                         .lineLimit(1)
                         .truncationMode(.tail)
-                } else if state.phase == .running {
-                    Text("正在运行…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,26 +310,14 @@ private struct ExpandedBottomContent: View {
     }
 }
 
-private struct DynamicIslandWidthLimitReader<Content: View>: View {
-    @ViewBuilder let content: (_ isLimitedInWidth: Bool) -> Content
-
-    var body: some View {
-        if #available(iOS 27.0, *) {
-            DynamicIslandWidthLimitReader27(content: content)
-        } else {
-            content(false)
-        }
+private func nonRedundantDetail(for state: SessionActivityState) -> String? {
+    guard let raw = state.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
     }
-}
-
-@available(iOS 27.0, *)
-private struct DynamicIslandWidthLimitReader27<Content: View>: View {
-    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
-    @ViewBuilder let content: (_ isLimitedInWidth: Bool) -> Content
-
-    var body: some View {
-        content(isLimitedInWidth)
+    if state.phase == .running && (raw == "正在运行" || raw == "正在运行…" || raw == "正在运行...") {
+        return nil
     }
+    return raw
 }
 
 private struct CompactTrailingView: View {
@@ -343,97 +326,32 @@ private struct CompactTrailingView: View {
     let encrypted: Bool
 
     var body: some View {
-        DynamicIslandWidthLimitReader { isLimitedInWidth in
-            switch state.phase {
-            case .waitingApproval:
-                Group {
-                    if isLimitedInWidth {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                    } else {
-                        HStack(spacing: 3) {
-                            Image(systemName: "exclamationmark.shield.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("待确认")
-                                .font(.caption2.weight(.semibold))
-                        }
-                    }
-                }
+        switch state.phase {
+        case .waitingApproval:
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
 
-            case .completed:
-                Group {
-                    if isLimitedInWidth {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 13, weight: .bold))
-                    } else {
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("完成")
-                                .font(.caption2.weight(.semibold))
-                        }
-                    }
-                }
+        case .completed:
+            Image(systemName: "checkmark")
+                .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Color(red: 0.29, green: 0.87, blue: 0.50))
 
-            case .error:
-                Group {
-                    if isLimitedInWidth {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                    } else {
-                        HStack(spacing: 3) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("出错")
-                                .font(.caption2.weight(.semibold))
-                        }
-                    }
-                }
+        case .error:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color(red: 0.97, green: 0.44, blue: 0.44))
 
-            case .running:
-                if state.hasTodoProgress {
-                    // Compact Dynamic Island shows only the clean progress ring (no numbers);
-                    // ring + `done/total` numbers appear in the expanded top-right pill.
-                    MiniProgressRing(fraction: state.todoFraction)
-                        .frame(width: 18, height: 18)
-                        .padding(.trailing, isLimitedInWidth ? 0 : 2)
-                } else if startedAtEpoch > 0 && !encrypted {
-                    if isLimitedInWidth {
-                        // On width-limited Dynamic Islands (iPhone Duo vertical pill, landscape iPhone),
-                        // center the timer inside the narrow slot and allow scale-down instead of
-                        // forcing a wide trailing-aligned frame that clips digits off the right edge.
-                        Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
-                            .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.55)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.horizontal, 1)
-                    } else {
-                        let overOneHour = max(0, state.updatedAtEpoch - startedAtEpoch) >= 3600
-                        Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
-                            .font(.caption2.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .frame(width: overOneHour ? 52 : 38, alignment: .trailing)
-                    }
-                } else if isLimitedInWidth {
-                    Image(systemName: encrypted ? "lock.fill" : "ellipsis")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white.opacity(0.88))
-                } else {
-                    Text("运行中")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white.opacity(0.88))
-                }
+        case .running:
+            if state.hasTodoProgress {
+                // Compact Dynamic Island shows only the clean progress ring (no numbers);
+                // ring + `done/total` numbers appear in the expanded top-right pill.
+                MiniProgressRing(fraction: state.todoFraction)
+                    .frame(width: 18, height: 18)
+            } else {
+                // Screen-Recording-style minimal running state: no timer and no trailing label —
+                // the leading Agent icon alone signals an active session; expanding reveals "正在运行".
+                EmptyView()
             }
         }
     }
@@ -527,16 +445,6 @@ private struct ExpandedStatusPill: View {
                             .monospacedDigit()
                             .foregroundStyle(.white)
                     }
-                } else if startedAtEpoch > 0 && !encrypted {
-                    let overOneHour = Date().timeIntervalSince1970 - startedAtEpoch >= 3600
-                    Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(width: overOneHour ? 54 : 40, alignment: .center)
                 } else {
                     Text("正在运行")
                         .font(.caption2.weight(.semibold))

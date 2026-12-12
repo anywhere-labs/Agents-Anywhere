@@ -371,7 +371,7 @@ final class AppModel {
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
         let push = PushCoordinator(
             registrar: AuthSessionPushRegistrar(auth: auth),
-            fallbackRoute: .apns,
+            fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
         let liveActivity = LiveActivityCoordinator(auth: auth)

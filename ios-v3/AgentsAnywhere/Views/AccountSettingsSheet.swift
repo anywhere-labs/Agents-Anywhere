@@ -426,7 +426,7 @@ struct AccountSettingsSheet: View {
     private var pushShortSummary: String {
         guard model.pushEnabledByUser else { return "已关闭" }
         if model.pushState.lastError != nil { return "需检查" }
-        if model.pushState.activeRoute == .disabled { return "未开启" }
+        if model.pushState.activeRoute == .disabled { return "仅前台" }
         return "已开启"
     }
 
@@ -1407,7 +1407,11 @@ private struct NotificationsSettingsPage: View {
             } header: {
                 Text("提醒方式")
             } footer: {
-                Text("端到端加密设备仅推送不含对话标题与正文的通知提醒。")
+                if model.pushEnabledByUser && model.pushState.activeRoute == .disabled {
+                    Text("当前服务器未开启推送服务，切到后台后无法接收离线通知。端到端加密设备仅推送不含标题与正文的提醒。")
+                } else {
+                    Text("端到端加密设备仅推送不含对话标题与正文的通知提醒。")
+                }
             }
 
             Section {
@@ -1415,6 +1419,10 @@ private struct NotificationsSettingsPage: View {
                     SettingsRow(title: "灵动岛与实时活动", symbol: "bolt")
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+
+                if model.liveActivitiesEnabled && !model.pushState.liveActivityPushEnabled {
+                    SettingsRow(title: "后台实时更新", symbol: "cloud", value: "暂不可用")
+                }
 
                 if !model.liveActivity.isSupportedBySystem {
                     Button {
@@ -1428,7 +1436,11 @@ private struct NotificationsSettingsPage: View {
             } header: {
                 Text("灵动岛")
             } footer: {
-                Text("在灵动岛和锁屏上实时查看任务进度与待确认提醒。端到端加密设备仅显示通用状态，不显示对话标题。")
+                if !model.pushState.liveActivityPushEnabled {
+                    Text("当前服务器未开启苹果推送，灵动岛仅在应用打开时同步状态，切到后台后不会自动刷新。端到端加密设备不显示对话标题。")
+                } else {
+                    Text("在灵动岛和锁屏上实时查看任务状态与待确认提醒。端到端加密设备不显示对话标题。")
+                }
             }
 
             Section("通知事件") {
@@ -1499,7 +1511,7 @@ private struct NotificationsSettingsPage: View {
         if let err = model.pushState.lastError { return "注册失败（\(err)）" }
         switch model.pushState.activeRoute {
         case .disabled:
-            return "服务端未启用推送"
+            return "仅前台可用"
         case .jpush:
             return model.pushState.registeredToken != nil ? "极光推送 · 已就绪" : "极光推送 · 等待令牌"
         case .apns:

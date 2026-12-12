@@ -156,7 +156,26 @@ struct LiveActivityTests {
         #expect(allDone.hasTodoProgress == false)
         #expect(allDone.todoDone == 0)
         #expect(allDone.todoTotal == 0)
-        #expect(allDone.detail == "正在运行…")
+        #expect(allDone.detail == nil)
+
+        // Redundant generic running text is also stripped so the expanded pill isn't duplicated.
+        let (_, redundantRunning) = LiveActivityPrivacy.buildSanitized(
+            deviceID: "d1",
+            deviceName: "mac",
+            deviceColor: "crimson",
+            sessionID: "s1",
+            agentID: "antigravity",
+            agentName: "Antigravity",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "Build iOS app",
+            rawDetail: "正在运行…",
+            todoDone: 0,
+            todoTotal: 0,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1100
+        )
+        #expect(redundantRunning.detail == nil)
     }
 
     @Test("Visible content comparison ignores updatedAtEpoch to avoid 1.5s Activity.update storms")

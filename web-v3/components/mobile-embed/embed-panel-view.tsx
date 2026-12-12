@@ -668,7 +668,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     () => ({
       me: route.me ?? "",
       approvals: "host",
-      reduceMotion: theme.reduce_motion,
+      reduceMotion: false,
       imageSrc: () => "",
       answer: () => undefined,
       open: (target: OpenTarget) => {
@@ -698,7 +698,6 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       openSubagent,
       route.me,
       sessionId,
-      theme.reduce_motion,
       tunnelDevice,
       tunnelManager,
     ]

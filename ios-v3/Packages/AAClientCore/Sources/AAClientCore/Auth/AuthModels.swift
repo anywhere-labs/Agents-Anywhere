@@ -237,24 +237,42 @@ public struct PushConfigResponse: Codable, Sendable, Hashable {
     public var androidRoute: AndroidPushRoute
     public var webPushEnabled: Bool
     public var vapidPublicKey: String?
+    public var apnsLiveActivityEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case iosRoute = "ios_route"
         case androidRoute = "android_route"
         case webPushEnabled = "web_push_enabled"
         case vapidPublicKey = "vapid_public_key"
+        case apnsLiveActivityEnabled = "apns_live_activity_enabled"
     }
 
     public init(
         iosRoute: IosPushRoute,
         androidRoute: AndroidPushRoute = .disabled,
         webPushEnabled: Bool = false,
-        vapidPublicKey: String? = nil
+        vapidPublicKey: String? = nil,
+        apnsLiveActivityEnabled: Bool? = nil
     ) {
         self.iosRoute = iosRoute
         self.androidRoute = androidRoute
         self.webPushEnabled = webPushEnabled
         self.vapidPublicKey = vapidPublicKey
+        self.apnsLiveActivityEnabled = apnsLiveActivityEnabled ?? (iosRoute == .apns)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let iosRoute = try c.decode(IosPushRoute.self, forKey: .iosRoute)
+        let androidRoute = try c.decodeIfPresent(AndroidPushRoute.self, forKey: .androidRoute) ?? .disabled
+        let webPushEnabled = try c.decodeIfPresent(Bool.self, forKey: .webPushEnabled) ?? false
+        let vapidPublicKey = try c.decodeIfPresent(String.self, forKey: .vapidPublicKey)
+        let apnsLA = try c.decodeIfPresent(Bool.self, forKey: .apnsLiveActivityEnabled) ?? (iosRoute == .apns)
+        self.iosRoute = iosRoute
+        self.androidRoute = androidRoute
+        self.webPushEnabled = webPushEnabled
+        self.vapidPublicKey = vapidPublicKey
+        self.apnsLiveActivityEnabled = apnsLA
     }
 }
 
