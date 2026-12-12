@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct AAWordmark: View {
+    static let brandFontSize: CGFloat = 42
+
     let fontSize: CGFloat
 
     var body: some View {

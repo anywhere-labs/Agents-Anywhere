@@ -54,7 +54,9 @@ private struct RootContainerView: View {
 
     var body: some View {
         Group {
-            if model.isSignedIn {
+            if !model.hasResolvedAuth {
+                LaunchSplashView()
+            } else if model.isSignedIn {
                 ShellView(model: model)
                     .sheet(isPresented: $model.showingSettings) {
                         AccountSettingsSheet(model: model, onRequestPushPermission: {
@@ -79,5 +81,21 @@ private struct RootContainerView: View {
             }
         }
         .tint(.primary)
+    }
+}
+
+private struct LaunchSplashView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            AppTheme.appBackground(colorScheme)
+
+            AAWordmark(fontSize: AAWordmark.brandFontSize)
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
+        }
+        .ignoresSafeArea()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Agents Anywhere")
     }
 }

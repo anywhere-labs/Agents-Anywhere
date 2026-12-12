@@ -89,7 +89,7 @@ struct AuthBrandLockup: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            AAWordmark(fontSize: 42)
+            AAWordmark(fontSize: AAWordmark.brandFontSize)
                 .foregroundStyle(AppTheme.primaryText(colorScheme))
 
             Text("将这台设备连接到你的工作区。")

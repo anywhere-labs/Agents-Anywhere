@@ -123,6 +123,11 @@ enum NewSessionComposerPlacement: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     static let storageKey = "aa.v3.newSessionComposerPlacement"
 
+    @MainActor
+    static var defaultForCurrentDevice: NewSessionComposerPlacement {
+        UIDevice.current.userInterfaceIdiom == .pad ? .centered : .bottom
+    }
+
     var title: String {
         switch self {
         case .centered: "跟随内容居中"
@@ -177,6 +182,7 @@ final class AppModel {
     private var lastNetworkSignature: String?
     private var reconnectDebounceTask: Task<Void, Never>?
 
+    var hasResolvedAuth = false
     var isSignedIn = false
     var connectivityEpoch: Int = 0
     var currentUser: UserView?
@@ -257,9 +263,13 @@ final class AppModel {
         }
     }
 
-    var newSessionComposerPlacement: NewSessionComposerPlacement = NewSessionComposerPlacement(
-        rawValue: UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey) ?? "centered"
-    ) ?? .centered {
+    var newSessionComposerPlacement: NewSessionComposerPlacement = {
+        if let raw = UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey),
+           let parsed = NewSessionComposerPlacement(rawValue: raw) {
+            return parsed
+        }
+        return NewSessionComposerPlacement.defaultForCurrentDevice
+    }() {
         didSet {
             UserDefaults.standard.set(newSessionComposerPlacement.rawValue, forKey: NewSessionComposerPlacement.storageKey)
         }
@@ -391,17 +401,19 @@ final class AppModel {
     }
 
     func bootstrap() async {
+        defer { hasResolvedAuth = true }
         #if DEBUG
         if await DebugLaunch.apply(to: self) {
             return
         }
         #endif
         let signedIn = await auth.isSignedIn
-        self.isSignedIn = signedIn
         self.currentUser = await auth.user
         if let url = await auth.serverURL {
             self.serverURLText = url.absoluteString
         }
+        self.isSignedIn = signedIn
+        self.hasResolvedAuth = true
         if signedIn {
             await startConnectedSession()
             #if DEBUG

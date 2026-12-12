@@ -101,9 +101,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("panel.bottom", pointSize: 19),
             primaryAction: UIAction(title: "工作区面板") { [weak self] _ in
-                guard let self, !self.isCompactDrawerObscuringDetail,
-                      case .conversation(let deviceID, let sessionID) = self.currentDestination
-                else { return }
+                guard let self else { return }
+                if self.isCompactDrawerObscuringDetail {
+                    self.menuButtonPressed()
+                    return
+                }
+                guard case .conversation(let deviceID, let sessionID) = self.currentDestination else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.presentPanelSheet(PanelSheetRequest(
                     deviceID: deviceID,
@@ -120,20 +123,22 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         return item
     }()
 
+    private lazy var conversationContextMenu: UIMenu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self, !self.isCompactDrawerObscuringDetail,
+                  case .conversation(let deviceID, let sessionID) = self.currentDestination
+            else {
+                completion([])
+                return
+            }
+            completion(self.conversationMenuItems(deviceID: deviceID, sessionID: sessionID))
+        }
+    ])
+
     private lazy var conversationMenuBarItem: UIBarButtonItem = {
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("ellipsis", pointSize: 20),
-            menu: UIMenu(children: [
-                UIDeferredMenuElement.uncached { [weak self] completion in
-                    guard let self, !self.isCompactDrawerObscuringDetail,
-                          case .conversation(let deviceID, let sessionID) = self.currentDestination
-                    else {
-                        completion([])
-                        return
-                    }
-                    completion(self.conversationMenuItems(deviceID: deviceID, sessionID: sessionID))
-                }
-            ])
+            menu: conversationContextMenu
         )
         item.accessibilityLabel = "对话菜单"
         Self.preferVerticalBarIfSupported(item)
@@ -163,7 +168,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             avatarView.heightAnchor.constraint(equalToConstant: 32),
         ])
         button.addAction(UIAction { [weak self] _ in
-            guard let self, !self.isCompactDrawerObscuringDetail else { return }
+            guard let self else { return }
+            if self.isCompactDrawerObscuringDetail {
+                self.menuButtonPressed()
+                return
+            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self.model.showingSettings = true
         }, for: .touchUpInside)
@@ -177,9 +186,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("plus", pointSize: 20),
             primaryAction: UIAction(title: "新对话") { [weak self] _ in
-                guard let self, !self.isCompactDrawerObscuringDetail,
-                      case .device(let deviceID) = self.currentDestination
-                else { return }
+                guard let self else { return }
+                if self.isCompactDrawerObscuringDetail {
+                    self.menuButtonPressed()
+                    return
+                }
+                guard case .device(let deviceID) = self.currentDestination else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.model.destination = .newSession(deviceID: deviceID)
                 self.configure(for: self.model.destination)
@@ -194,9 +206,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("slider.horizontal.2", pointSize: 19),
             primaryAction: UIAction(title: "设备设置") { [weak self] _ in
-                guard let self, !self.isCompactDrawerObscuringDetail,
-                      case .device(let deviceID) = self.currentDestination
-                else { return }
+                guard let self else { return }
+                if self.isCompactDrawerObscuringDetail {
+                    self.menuButtonPressed()
+                    return
+                }
+                guard case .device(let deviceID) = self.currentDestination else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
             }
@@ -210,7 +225,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("folder.badge.plus", pointSize: 19),
             primaryAction: UIAction(title: "新建文件夹") { [weak self] _ in
-                guard let self, !self.isCompactDrawerObscuringDetail else { return }
+                guard let self else { return }
+                if self.isCompactDrawerObscuringDetail {
+                    self.menuButtonPressed()
+                    return
+                }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.webHost.send(.chromeActionTrigger(actionID: "drive.new_folder"))
             }
@@ -220,36 +239,38 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         return item
     }()
 
+    private lazy var driveUploadContextMenu: UIMenu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self, !self.isCompactDrawerObscuringDetail else {
+                completion([])
+                return
+            }
+            let fallbackPath: String = {
+                if case .drive(let path) = self.currentDestination { return path ?? "/" }
+                return "/"
+            }()
+            let folder = self.dynamicSubtitle ?? fallbackPath
+            completion([
+                UIAction(
+                    title: "选择文件",
+                    image: AppSymbolImage.named("folder", pointSize: 18)
+                ) { [weak self] _ in
+                    self?.presentDriveDocumentPicker(targetFolder: folder)
+                },
+                UIAction(
+                    title: "从相册选择",
+                    image: AppSymbolImage.named("photo.on.rectangle", pointSize: 18)
+                ) { [weak self] _ in
+                    self?.presentDrivePhotoPicker(targetFolder: folder)
+                },
+            ])
+        }
+    ])
+
     private lazy var driveUploadBarItem: UIBarButtonItem = {
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("arrow.up.to.line", pointSize: 19),
-            menu: UIMenu(children: [
-                UIDeferredMenuElement.uncached { [weak self] completion in
-                    guard let self, !self.isCompactDrawerObscuringDetail else {
-                        completion([])
-                        return
-                    }
-                    let fallbackPath: String = {
-                        if case .drive(let path) = self.currentDestination { return path ?? "/" }
-                        return "/"
-                    }()
-                    let folder = self.dynamicSubtitle ?? fallbackPath
-                    completion([
-                        UIAction(
-                            title: "选择文件",
-                            image: AppSymbolImage.named("folder", pointSize: 18)
-                        ) { [weak self] _ in
-                            self?.presentDriveDocumentPicker(targetFolder: folder)
-                        },
-                        UIAction(
-                            title: "从相册选择",
-                            image: AppSymbolImage.named("photo.on.rectangle", pointSize: 18)
-                        ) { [weak self] _ in
-                            self?.presentDrivePhotoPicker(targetFolder: folder)
-                        },
-                    ])
-                }
-            ])
+            menu: driveUploadContextMenu
         )
         item.accessibilityLabel = "上传"
         Self.preferVerticalBarIfSupported(item)
@@ -794,10 +815,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         if sidebarToggleBarItem.image !== toggleImage {
             sidebarToggleBarItem.image = toggleImage
         }
-        // When the compact slide-over drawer is open on a vertical-bar device (e.g. folded iPhone Duo),
-        // toggle `isHidden` on trailing bar items in place instead of replacing `rightBarButtonItems` so
-        // iOS 27's vertical bar never rebuilds its bar group or flashes a horizontal top bar on dismiss.
-        let hideTrailingForDrawer = isCompactDrawerObscuringDetail && hasVerticalBar
+        // Keep all vertical-bar buttons visible in place when the compact drawer is open,
+        // redirecting taps (including menu buttons) to dismiss the drawer instead of firing page actions.
+        let interceptForDrawer = isCompactDrawerObscuringDetail && hasVerticalBar
 
         switch currentDestination {
         case .newSession:
@@ -807,7 +827,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             // When the native sidebar is visibly tiled right beside New Session, avoid duplicating
             // the `Agents Anywhere` wordmark and account avatar that already sit in the sidebar.
             syncTitleView(isPrimaryTiled ? nil : wordmarkTitleView, on: navigationItem)
-            homeAccountBarItem.isHidden = hideTrailingForDrawer
             syncRightBarItems(isPrimaryTiled ? nil : [homeAccountBarItem], on: navigationItem)
 
         case .conversation(let deviceID, let sessionID):
@@ -844,8 +863,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if headerModel.status != nextStatus { headerModel.status = nextStatus }
 
-            conversationMenuBarItem.isHidden = hideTrailingForDrawer
-            conversationPanelBarItem.isHidden = hideTrailingForDrawer
+            syncMenuBarItem(
+                conversationMenuBarItem,
+                menu: conversationContextMenu,
+                image: AppSymbolImage.named("ellipsis", pointSize: 20),
+                interceptToDismissDrawer: interceptForDrawer
+            )
             syncRightBarItems([conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
 
         case .device(let deviceID):
@@ -856,9 +879,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
             let device = model.devices.first { $0.id == deviceID }
             let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
-            deviceNewSessionBarItem.isEnabled = canCreateSession
-            deviceSettingsBarItem.isHidden = hideTrailingForDrawer
-            deviceNewSessionBarItem.isHidden = hideTrailingForDrawer
+            deviceNewSessionBarItem.isEnabled = interceptForDrawer ? true : canCreateSession
 
             syncRightBarItems([deviceSettingsBarItem, deviceNewSessionBarItem], on: navigationItem)
 
@@ -870,12 +891,38 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }
             let uploadAction = dynamicActions.first { $0.id == "drive.upload" }
-            driveNewFolderBarItem.isEnabled = newFolderAction.map { !($0.disabled ?? false) } ?? false
-            driveUploadBarItem.isEnabled = uploadAction.map { !($0.disabled ?? false) } ?? false
-            driveUploadBarItem.isHidden = hideTrailingForDrawer
-            driveNewFolderBarItem.isHidden = hideTrailingForDrawer
+            driveNewFolderBarItem.isEnabled = interceptForDrawer ? true : (newFolderAction.map { !($0.disabled ?? false) } ?? false)
+            driveUploadBarItem.isEnabled = interceptForDrawer ? true : (uploadAction.map { !($0.disabled ?? false) } ?? false)
+            syncMenuBarItem(
+                driveUploadBarItem,
+                menu: driveUploadContextMenu,
+                image: AppSymbolImage.named("arrow.up.to.line", pointSize: 19),
+                interceptToDismissDrawer: interceptForDrawer
+            )
 
             syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
+        }
+    }
+
+    private func syncMenuBarItem(
+        _ item: UIBarButtonItem,
+        menu: UIMenu,
+        image: UIImage?,
+        interceptToDismissDrawer: Bool
+    ) {
+        if interceptToDismissDrawer {
+            if item.menu != nil || item.primaryAction == nil {
+                item.menu = nil
+                item.primaryAction = UIAction(title: "", image: image) { [weak self] _ in
+                    self?.menuButtonPressed()
+                }
+            }
+        } else {
+            if item.menu !== menu || item.primaryAction != nil {
+                item.primaryAction = nil
+                item.image = image
+                item.menu = menu
+            }
         }
     }
 
