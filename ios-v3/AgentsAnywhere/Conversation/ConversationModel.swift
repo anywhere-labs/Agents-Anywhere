@@ -438,14 +438,10 @@ final class ConversationModel {
         isLoadingTodo = false
     }
 
-    /// Re-sends the latest raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.
+    /// Re-sends the latest in-memory raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.
     func replaySnapshotToWebView() {
         guard let snap = lastRawSnapshot else { return }
-        if isStaleOffline {
-            webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
-        } else {
-            webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
-        }
+        webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
     }
 
     private func isRetryableTransportError(_ error: Error) -> Bool {
@@ -470,20 +466,6 @@ final class ConversationModel {
             let fresh = try await appModel.tunnels.aapSessions(for: deviceID)
             return try await operation(fresh)
         }
-    }
-
-    private func hydrateFromOfflineCacheIfAvailable(markStale: Bool) async -> Bool {
-        guard lastRawSnapshot == nil,
-              let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID)
-        else { return false }
-        if let meta = cached.metadata {
-            applyMetadata(meta)
-        }
-        if isStaleOffline != markStale { isStaleOffline = markStale }
-        lastRawSnapshot = cached.snapshot
-        toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: cached.snapshot)
-        webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
-        return true
     }
 
     private func fetchCommandsLazilyIfNeeded() {
@@ -517,14 +499,19 @@ final class ConversationModel {
     }
 
     private func runWatchLoop() async {
-        // Align 1:1 with Web v3 loading & cache policy:
-        // - When the device is OFFLINE, immediately hydrate from local disk cache (`aap.cached`).
-        // - When the device is ONLINE, stream the live AAP snapshot directly with `include_commands: false`
-        //   and `slot_kinds: ["timeline", "checklist"]` so there is ZERO stale-cache-to-live double flash,
-        //   falling back to local disk cache only if the initial live connection fails.
+        // Align 1:1 with Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`):
+        // - Never persist or hydrate conversation content from disk cache; every session opens fresh
+        //   directly from live `watchRaw` (and keeps in-memory turns visible if the tunnel blinks).
         let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
         if knownOffline {
-            _ = await hydrateFromOfflineCacheIfAvailable(markStale: true)
+            if !isStaleOffline { isStaleOffline = true }
+            if session == nil {
+                loadState = AAPLoadState(
+                    state: "failed",
+                    error: AAPDomainError(code: "device_offline", message: "设备当前离线", retryable: true)
+                )
+            }
+            return
         }
 
         // Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
@@ -557,17 +544,6 @@ final class ConversationModel {
                         lastRawSnapshot = snapshotJSON
                         toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
-                        // Save offline fallback snapshot off the watch hot path so disk I/O never stalls streaming.
-                        let modelRef = appModel
-                        let devID = deviceID
-                        let sessID = sessionID
-                        Task(priority: .utility) {
-                            await modelRef.saveCachedSnapshot(CachedAAPSnapshot(
-                                deviceID: devID,
-                                sessionID: sessID,
-                                snapshot: snapshotJSON
-                            ))
-                        }
                         fetchCommandsLazilyIfNeeded()
                     } else {
                         indexToolItemIfPresent(in: rawEvent)
@@ -588,9 +564,6 @@ final class ConversationModel {
                     await appModel.tunnels.invalidate(deviceID: deviceID)
                 }
                 let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
-                if lastRawSnapshot == nil {
-                    _ = await hydrateFromOfflineCacheIfAvailable(markStale: !deviceOnline)
-                }
                 if lastRawSnapshot != nil {
                     if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
                     if isReconnecting != deviceOnline { isReconnecting = deviceOnline }

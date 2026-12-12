@@ -575,8 +575,8 @@ final class AppModel {
     }
 
     private func recoverConnections() async {
-        async let controlAliveTask = control.checkConnection(timeout: .seconds(2))
-        async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(2))
+        async let controlAliveTask = control.checkConnection(timeout: .seconds(4))
+        async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(4))
         let controlAlive = await controlAliveTask
         let prunedDevices = await prunedDevicesTask
 
@@ -663,14 +663,6 @@ final class AppModel {
 
     func clearCache() async {
         await cache?.clear()
-    }
-
-    func loadCachedSnapshot(deviceID: String, sessionID: String) async -> CachedAAPSnapshot? {
-        await cache?.conversationSnapshot(deviceID: deviceID, sessionID: sessionID)
-    }
-
-    func saveCachedSnapshot(_ snapshot: CachedAAPSnapshot) async {
-        await cache?.saveConversationSnapshot(snapshot)
     }
 
     // MARK: - Project & Session Mutations (Optimistic + Real Device / AAP RPCs)
@@ -982,6 +974,9 @@ final class AppModel {
         if let uid = currentUser?.id {
             let localCache = LocalCache.forAccount(uid)
             self.cache = localCache
+            Task(priority: .utility) {
+                await localCache.clearConversationSnapshots()
+            }
             let cachedDevices = await localCache.devices()
             if !cachedDevices.isEmpty {
                 self.devices = cachedDevices

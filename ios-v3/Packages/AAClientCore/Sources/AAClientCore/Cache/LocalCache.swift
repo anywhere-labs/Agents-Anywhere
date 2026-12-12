@@ -128,6 +128,10 @@ public actor LocalCache {
         return read(CachedAAPSnapshot.self, from: "snapshots/\(Self.safeKey(composite)).json")
     }
 
+    public func clearConversationSnapshots() {
+        try? FileManager.default.removeItem(at: fileURL("snapshots"))
+    }
+
     public func clear() {
         try? FileManager.default.removeItem(at: directory)
     }
