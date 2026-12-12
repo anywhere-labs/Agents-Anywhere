@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -546,6 +546,17 @@ test("Bundled build/connector/desktop-entry.mjs strips ELECTRON_RUN_AS_NODE and 
 
   const desktopEntry = path.join(DESKTOP_ROOT, "build", "connector", "desktop-entry.mjs");
   assert.equal(existsSync(desktopEntry), true);
+
+  // Pure-JS `@anthropic-ai/claude-agent-sdk` stays staged, while ~400 MiB/arch platform binary
+  // packages (`@anthropic-ai/claude-agent-sdk-*`) are excluded so Desktop uses the user's own `claude` CLI.
+  const anthropicDir = path.join(DESKTOP_ROOT, "build", "connector", "node_modules", "@anthropic-ai");
+  assert.equal(existsSync(path.join(anthropicDir, "claude-agent-sdk", "package.json")), true);
+  const bundledAnthropicPkgs = readdirSync(anthropicDir).sort();
+  assert.deepEqual(
+    bundledAnthropicPkgs.filter((name) => name.startsWith("claude-agent-sdk-")),
+    [],
+    `unexpected bundled Claude SDK native binaries: ${bundledAnthropicPkgs.join(", ")}`,
+  );
 
   const dataDir = makeTempDir(t, "aa-dsk-bundled-");
   const supervisor = new ConnectorSupervisor({
