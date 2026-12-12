@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from fakeredis.aioredis import FakeRedis
+
+from aa_control.core.config import ApnsConfig
+from aa_control.core.models import PushNotificationRequest, PutLiveActivityTokenRequest
+from aa_control.infra.push import (
+    ApnsSender,
+    PlatformPushProvider,
+    PushDeliveryEnvelope,
+    PushRetryWorker,
+    PushTokenInvalidError,
+)
+from aa_control.infra.push.payload import (
+    LIVE_ACTIVITY_DISMISS_AFTER_SECONDS,
+    build_apns_live_activity_payload,
+)
+from aa_control.infra.redis_store import RedisControlStore
+from aa_control.services.push_service import PushService
+
+
+def _generate_p8_pem() -> str:
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
+
+@dataclass
+class _FakeDevice:
+    id: str
+    user_id: str
+    name: str
+    mode_hint: str = "normal"
+    color: str | None = "blue"
+
+
+class _FakeRepo:
+    def __init__(self, devices: dict[str, _FakeDevice]) -> None:
+        self._devices = devices
+
+    async def get_device(self, device_id: str) -> _FakeDevice | None:
+        return self._devices.get(device_id)
+
+    async def list_push_clients_for_user(self, user_id: str) -> list[Any]:
+        return []
+
+
+def test_build_apns_live_activity_payload_normal_states() -> None:
+    now = 1_797_030_000.0
+    env_approval = PushDeliveryEnvelope(
+        job_id="push_la_1",
+        client_id="ios-client-1",
+        platform="ios_live_activity",
+        push_token="deadbeef01",
+        device_id="dev_1",
+        event_type="approval",
+        encrypted_device=False,
+        title="Fallback Title",
+        body="请求执行终端命令",
+        session_id="sess_1",
+        attempt=1,
+        live_activity={
+            "user_id": "u1",
+            "activity_id": "act_1",
+            "device_name": "Mac Studio",
+            "encrypted": False,
+            "title": "修复生产数据库连接池泄漏",
+            "started_at_epoch": 1_797_029_800.0,
+            "todo_done": 2,
+            "todo_total": 5,
+            "apns_environment": "sandbox",
+        },
+    )
+    payload = build_apns_live_activity_payload(env_approval, now_unix=now)
+    aps = payload["aps"]
+    assert aps["event"] == "update"
+    assert aps["timestamp"] == int(now)
+    assert "dismissal-date" not in aps
+    cs = aps["content-state"]
+    assert cs["phase"] == "waiting_approval"
+    assert cs["title"] == "修复生产数据库连接池泄漏"
+    assert cs["detail"] == "请求执行终端命令"
+    assert cs["todo_done"] == 2
+    assert cs["todo_total"] == 5
+    assert cs["encrypted"] is False
+
+    env_done = PushDeliveryEnvelope(
+        job_id="push_la_2",
+        client_id="ios-client-1",
+        platform="ios_live_activity",
+        push_token="deadbeef01",
+        device_id="dev_1",
+        event_type="activity",
+        encrypted_device=False,
+        title="Fallback",
+        body=None,
+        session_id="sess_1",
+        attempt=1,
+        live_activity=env_approval.live_activity,
+    )
+    done_payload = build_apns_live_activity_payload(env_done, now_unix=now)
+    assert done_payload["aps"]["event"] == "end"
+    assert done_payload["aps"]["dismissal-date"] == int(now) + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
+    assert done_payload["aps"]["content-state"]["phase"] == "completed"
+    assert done_payload["aps"]["content-state"]["todo_done"] == 5
+    assert done_payload["aps"]["content-state"]["todo_total"] == 5
+
+
+def test_build_apns_live_activity_payload_enforces_e2ee_redline() -> None:
+    now = 1_797_030_000.0
+    leaked = PushDeliveryEnvelope(
+        job_id="push_la_e2ee",
+        client_id="ios-client-1",
+        platform="ios_live_activity",
+        push_token="deadbeef02",
+        device_id="dev_enc",
+        event_type="approval",
+        encrypted_device=True,
+        title="SECRET PROMPT TITLE",
+        body="SECRET COMMAND rm -rf",
+        session_id="secret_sess",
+        attempt=1,
+        live_activity={
+            "user_id": "u1",
+            "activity_id": "act_enc",
+            "device_name": "Mac Studio",
+            "encrypted": True,
+            "title": "SECRET STORED TITLE",
+            "started_at_epoch": 1_797_029_000.0,
+            "todo_done": 3,
+            "todo_total": 7,
+        },
+    )
+    payload = build_apns_live_activity_payload(leaked, now_unix=now)
+    cs = payload["aps"]["content-state"]
+    assert cs["encrypted"] is True
+    assert cs["phase"] == "waiting_approval"
+    assert cs["title"] == "加密设备 · Mac Studio"
+    assert "SECRET" not in cs["title"]
+    assert "SECRET" not in cs["detail"]
+    assert cs["todo_done"] == 0
+    assert cs["todo_total"] == 0
+
+
+def test_apns_sender_builds_liveactivity_headers_and_sandbox_host_override() -> None:
+    cfg = ApnsConfig(
+        key_id="KEY1234567",
+        team_id="UM3Z9G5DNH",
+        bundle_id="dev.agentsanywhere.v3",
+        private_key_pem=_generate_p8_pem(),
+        environment="production",
+    )
+    sender = ApnsSender(cfg, clock=lambda: 1_797_030_000.0)
+    env = PushDeliveryEnvelope(
+        job_id="job_la_99",
+        client_id="c1",
+        platform="ios_live_activity",
+        push_token="aabbccdd" * 8,
+        device_id="dev_1",
+        event_type="approval",
+        encrypted_device=False,
+        title="Approve",
+        body="Run tests",
+        session_id="s1",
+        attempt=1,
+        live_activity={
+            "device_name": "MacBook",
+            "title": "Build iOS v3",
+            "apns_environment": "sandbox",
+        },
+    )
+    url, headers, body = sender.build_request(env)
+    assert url.startswith("https://api.sandbox.push.apple.com/3/device/")
+    assert headers["apns-push-type"] == "liveactivity"
+    assert headers["apns-topic"] == "dev.agentsanywhere.v3.push-type.liveactivity"
+    assert headers["apns-priority"] == "10"
+    assert body["aps"]["event"] == "update"
+    assert body["aps"]["content-state"]["phase"] == "waiting_approval"
+
+
+@pytest.mark.asyncio
+async def test_platform_push_provider_routes_live_activity_directly_to_apns_even_when_jpush_selected() -> None:
+    captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append((str(request.url), dict(request.headers), request.read()))
+        return httpx.Response(200)
+
+    cfg = ApnsConfig(
+        key_id="KEY1234567",
+        team_id="UM3Z9G5DNH",
+        bundle_id="dev.agentsanywhere.v3",
+        private_key_pem=_generate_p8_pem(),
+        environment="sandbox",
+    )
+    apns = ApnsSender(cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)))
+    provider = PlatformPushProvider(apns=apns, ios_provider="jpush")
+
+    env = PushDeliveryEnvelope(
+        job_id="job_la_direct",
+        client_id="c1",
+        platform="ios_live_activity",
+        push_token="11223344",
+        device_id="dev_1",
+        event_type="activity",
+        encrypted_device=False,
+        title="Done",
+        body=None,
+        session_id="s1",
+        attempt=1,
+        live_activity={"device_name": "Mac", "title": "Task"},
+    )
+    await provider.send(env)
+    assert len(captured) == 1
+    assert captured[0][1]["apns-push-type"] == "liveactivity"
+    await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup() -> None:
+    fake_redis = FakeRedis()
+    redis_store = RedisControlStore(fake_redis)
+    repo = _FakeRepo(
+        {
+            "dev_norm": _FakeDevice(id="dev_norm", user_id="u1", name="Mac Studio", mode_hint="normal"),
+            "dev_enc": _FakeDevice(id="dev_enc", user_id="u1", name="Secret Mac", mode_hint="encrypted"),
+        }
+    )
+    service = PushService(repo=repo, redis_store=redis_store, dedup_window_seconds=0)  # type: ignore[arg-type]
+
+    # 1. Register normal device Live Activity
+    ttl = await service.register_live_activity_token(
+        user_id="u1",
+        req=PutLiveActivityTokenRequest(
+            client_id="ios-1",
+            activity_id="act-norm-1",
+            push_token="token_norm_1",
+            device_id="dev_norm",
+            session_id="sess-42",
+            encrypted=False,
+            device_name="Mac Studio",
+            title="修复连接池",
+            todo_done=3,
+            todo_total=5,
+            apns_environment="sandbox",
+        ),
+    )
+    assert ttl == 8 * 3600
+
+    # 2. Register encrypted device Live Activity (even if client mistakenly sent plaintext, server strips it)
+    await service.register_live_activity_token(
+        user_id="u1",
+        req=PutLiveActivityTokenRequest(
+            client_id="ios-1",
+            activity_id="act-enc-1",
+            push_token="token_enc_1",
+            device_id="dev_enc",
+            session_id="should-be-stripped",
+            encrypted=False,
+            device_name="Secret Mac",
+            title="SHOULD BE STRIPPED",
+            todo_done=2,
+            todo_total=4,
+            apns_environment="sandbox",
+        ),
+    )
+    stored_enc = await redis_store.list_live_activities(user_id="u1", device_id="dev_enc", session_id=None)
+    assert len(stored_enc) == 1
+    assert stored_enc[0]["encrypted"] is True
+    assert stored_enc[0]["session_id"] is None
+    assert stored_enc[0]["title"] is None
+    assert stored_enc[0]["todo_total"] == 0
+
+    # 3. Normal notify_from_device fans out to matching session Live Activity
+    ack = await service.notify_from_device(
+        authenticated_device_id="dev_norm",
+        req=PushNotificationRequest(
+            device_id="dev_norm",
+            event_type="approval",
+            session_id="sess-42",
+            title="审批请求",
+            body="执行 pytest",
+        ),
+    )
+    assert ack.queued == 1
+    job = await redis_store.pop_push_job()
+    assert job is not None
+    assert job["platform"] == "ios_live_activity"
+    assert job["live_activity"]["activity_id"] == "act-norm-1"
+    assert job["live_activity"]["todo_done"] == 3
+
+    # 4. Worker removes dead Live Activity token from Redis on APNs 410 Unregistered
+    class _RejectingProvider:
+        async def send(self, envelope: PushDeliveryEnvelope) -> None:
+            raise PushTokenInvalidError("apns 410 Unregistered")
+
+    await redis_store.enqueue_push_job(job)
+    worker = PushRetryWorker(redis_store, _RejectingProvider())
+    assert await worker.process_once(promote_due=False) is True
+    remaining = await redis_store.list_live_activities(user_id="u1", device_id="dev_norm", session_id="sess-42")
+    assert remaining == []
+
+    # 5. Encrypted notify fans out to wildcard encrypted Live Activity with stripped content
+    ack_enc = await service.notify_from_device(
+        authenticated_device_id="dev_enc",
+        req=PushNotificationRequest(
+            device_id="dev_enc",
+            event_type="approval",
+            session_id="ignored",
+            title="ignored",
+        ),
+    )
+    assert ack_enc.queued == 1
+    assert ack_enc.content_stripped is True
+    enc_job = await redis_store.pop_push_job()
+    assert enc_job is not None
+    assert enc_job["platform"] == "ios_live_activity"
+    assert enc_job["encrypted_device"] is True
+    assert enc_job["session_id"] is None
+
+    # 6. Explicit unregister works cleanly
+    assert await service.unregister_live_activity_token(user_id="u1", activity_id="act-enc-1") is True
+    assert await service.unregister_live_activity_token(user_id="u1", activity_id="act-enc-1") is False
+    await fake_redis.aclose()

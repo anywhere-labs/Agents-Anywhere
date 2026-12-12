@@ -13,14 +13,18 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from loguru import logger
 
-from aa_control.core.config import ApnsConfig
+from aa_control.core.config import APNS_HOSTS, ApnsConfig
 from aa_control.infra.push.base import (
     PushDeliveryEnvelope,
     PushPermanentError,
     PushRetryableError,
     PushTokenInvalidError,
 )
-from aa_control.infra.push.payload import build_apns_payload, build_notice
+from aa_control.infra.push.payload import (
+    build_apns_live_activity_payload,
+    build_apns_payload,
+    build_notice,
+)
 
 # Apple rejects provider tokens older than 60 minutes and throttles refreshes more
 # frequent than every 20 minutes; refresh well inside that window.
@@ -130,6 +134,22 @@ class ApnsSender:
             await self._http.aclose()
 
     def build_request(self, envelope: PushDeliveryEnvelope) -> tuple[str, dict[str, str], dict[str, Any]]:
+        if envelope.platform == "ios_live_activity":
+            now = self._clock()
+            la = envelope.live_activity or {}
+            env_override = la.get("apns_environment")
+            host = APNS_HOSTS.get(env_override, self._cfg.host) if isinstance(env_override, str) else self._cfg.host
+            headers = {
+                "authorization": f"bearer {self._provider_token.get()}",
+                "apns-topic": f"{self._cfg.bundle_id}.push-type.liveactivity",
+                "apns-push-type": "liveactivity",
+                "apns-priority": "10",
+                "apns-expiration": str(int(now) + 3600),
+                "apns-id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"aa-push-la:{envelope.job_id}")),
+            }
+            url = f"{host}/3/device/{envelope.push_token}"
+            return url, headers, build_apns_live_activity_payload(envelope, now_unix=now)
+
         notice = build_notice(envelope)
         headers = {
             "authorization": f"bearer {self._provider_token.get()}",

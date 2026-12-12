@@ -1,0 +1,897 @@
+// Real AAP v0.1 conversation controller driving both the native UI (Plan B Composer, ApprovalDock, Queue,
+// Model/Thinking Sheet, Slash Commands, Top Bar) and the embedded WebView (raw AAP snapshot / live watch events).
+
+import AAClientCore
+import Foundation
+import MeshCall
+import Observation
+
+struct DraftAttachment: Identifiable, Hashable {
+    enum Source: Hashable {
+        case localFile(data: Data)
+        case workspaceFile(path: String, sizeBytes: Int?)
+    }
+
+    let id = UUID()
+    let filename: String
+    let mimeType: String?
+    let source: Source
+    var thumbnailData: Data?
+
+    init(filename: String, mimeType: String?, data: Data, thumbnailData: Data? = nil) {
+        self.filename = filename
+        self.mimeType = mimeType
+        self.source = .localFile(data: data)
+        self.thumbnailData = thumbnailData
+    }
+
+    init(workspacePath: String, filename: String? = nil, sizeBytes: Int? = nil) {
+        let resolvedName = filename ?? (workspacePath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? workspacePath)
+        self.filename = resolvedName
+        self.mimeType = nil
+        self.source = .workspaceFile(path: workspacePath, sizeBytes: sizeBytes)
+        self.thumbnailData = nil
+    }
+
+    var isWorkspaceReference: Bool {
+        if case .workspaceFile = source { return true }
+        return false
+    }
+
+    var workspacePath: String? {
+        if case .workspaceFile(let path, _) = source { return path }
+        return nil
+    }
+
+    var localData: Data? {
+        if case .localFile(let data) = source { return data }
+        return nil
+    }
+
+    var sizeBytes: Int {
+        switch source {
+        case .localFile(let data): return data.count
+        case .workspaceFile(_, let bytes): return bytes ?? 0
+        }
+    }
+
+    /// Unified v3 contract: > 10 MiB local files transfer via Cloud Drive; ≤ 10 MiB go inline over the device tunnel.
+    var transfersViaCloudDrive: Bool {
+        if case .localFile(let data) = source {
+            return data.count > AttachmentTransferService.defaultInlineMaxBytes
+        }
+        return false
+    }
+
+    var isImage: Bool {
+        if thumbnailData != nil { return true }
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
+        let ext = filename.lowercased().split(separator: ".").last.map(String.init) ?? ""
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp"].contains(ext)
+    }
+
+    var textPreviewSnippet: String? {
+        guard !isImage, let data = localData, data.count <= 256 * 1024 else { return nil }
+        guard let decoded = String(data: data, encoding: .utf8), !decoded.contains("\0") else { return nil }
+        return decoded
+    }
+
+    var formattedSize: String {
+        switch source {
+        case .workspaceFile(_, let bytes):
+            if let bytes, bytes > 0 {
+                let sz = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                return "工作区 · \(sz)"
+            }
+            return "工作区引用"
+        case .localFile(let data):
+            let sz = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+            return transfersViaCloudDrive ? "\(sz) · 云盘" : sz
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class ComposerDraft {
+    var text: String = ""
+    var attachments: [DraftAttachment] = []
+    var isComposing: Bool = false
+    var isFocused: Bool = false
+    var isValid: Bool = true
+
+    var isExpandedForTextLayout: Bool {
+        text.contains("\n") || text.count > 26
+    }
+
+    var isExpanded: Bool {
+        isFocused || !text.isEmpty || !attachments.isEmpty
+    }
+
+    var canAttemptSend: Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !isComposing && (!trimmed.isEmpty || !attachments.isEmpty)
+    }
+
+    func clear() {
+        text = ""
+        attachments.removeAll()
+    }
+}
+
+@MainActor
+@Observable
+final class ConversationModel {
+    static let draftStore = ComposerDraftStore()
+
+    let deviceID: String
+    let sessionID: String
+    private let appModel: AppModel
+    private let webHost: NativeWebViewHost
+    private var watchTask: Task<Void, Never>?
+    private var todoWatchTask: Task<Void, Never>?
+    private var watchedTodoSlotID: String?
+    private var draftSaveTask: Task<Void, Never>?
+    private var lastRawSnapshot: JSONValue?
+
+    var session: AAPSession?
+    var loadState: AAPLoadState = AAPLoadState(state: "loading")
+    var epoch: String = ""
+    var hasMore = false
+    var interactions: [AAPInteraction] = []
+    var queued: [AAPQueuedMessage] = []
+    var slots: [AAPSlotSummary] = []
+    var todoEntries: [AAPChecklistEntry]? = nil
+    var isLoadingTodo = false
+    var todoError: String? = nil
+    /// Live index of AAP v0.1 `tool` items keyed by `item.id`, so `ApprovalDock` renders the
+    /// real `$ command`, `cwd`, and structured arguments for tool permission requests.
+    /// Marked `@ObservationIgnored` because `ApprovalDock` is already driven by `interactions`;
+    /// observing every streaming tool event would needlessly re-render `ChatComposer` 60+ times/sec.
+    @ObservationIgnored private(set) var toolItemsByID: [String: JSONValue] = [:]
+
+    var isStaleOffline = false
+    var isReconnecting = false
+    var isSending = false
+    private var isStreamLive = false
+    var isUploadingAttachment = false
+    var isReloading = false
+    var isCompacting = false
+    var errorBanner: String?
+    var isAtBottom = true
+    var onSessionTitleChanged: ((String?) -> Void)?
+    private var commandsFetchTask: Task<Void, Never>?
+    private var fetchedCommands: [AAPCommand]?
+    var onNotice: ((String, String) -> Void)?
+    var onLiveActivityRelevantChange: (() -> Void)?
+
+    let draft = ComposerDraft()
+
+    private var draftKey: String {
+        ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID)
+    }
+
+    var latestRawSnapshot: JSONValue? { lastRawSnapshot }
+
+    var isStreaming: Bool {
+        session?.status == "running"
+    }
+
+    var isWaitingInteraction: Bool {
+        !interactions.isEmpty || session?.status == "waiting_interaction"
+    }
+
+    var isSessionActive: Bool {
+        isStreaming || isWaitingInteraction
+    }
+
+    var primaryChecklistSlot: AAPSlotSummary? {
+        AAPChecklistLogic.selectPrimarySlot(from: slots)
+    }
+
+    var checklistProgress: AAPChecklistProgress? {
+        guard let slot = primaryChecklistSlot else { return nil }
+        return AAPChecklistLogic.readProgress(slot: slot, entries: todoEntries)
+    }
+
+    var showsTodoPill: Bool {
+        AAPChecklistLogic.shouldDisplayPill(
+            sessionRunning: isSessionActive,
+            slot: primaryChecklistSlot,
+            progress: checklistProgress,
+            entries: todoEntries
+        )
+    }
+
+    /// Blocking interaction (`blocking == true`) seamlessly replaces `ChatComposer`.
+    var primaryBlockingInteraction: AAPInteraction? {
+        interactions.first(where: \.blocking)
+    }
+
+    /// Non-blocking interaction (`blocking == false`) floats cleanly above `ChatComposer`.
+    var primaryNonBlockingInteraction: AAPInteraction? {
+        interactions.first(where: { !$0.blocking })
+    }
+
+    var activeInteraction: AAPInteraction? {
+        primaryBlockingInteraction ?? primaryNonBlockingInteraction
+    }
+
+    var hasBlockingInteraction: Bool {
+        primaryBlockingInteraction != nil
+    }
+
+    func toolContext(for interaction: AAPInteraction) -> InteractionToolContext {
+        let item = interaction.itemID.flatMap { toolItemsByID[$0] }
+        return InteractionToolContext.extract(toolItem: item, interactionTitle: interaction.title)
+    }
+
+    var canSteer: Bool {
+        session?.capabilityAvailable("steer") ?? false
+    }
+
+    var canQueue: Bool {
+        session?.capabilityAvailable("queue") ?? true
+    }
+
+    var canInterrupt: Bool {
+        session?.capabilityAvailable("interrupt") ?? true
+    }
+
+    /// Matches Web v3 `isSessionLockedByOtherWriter` (`lib/aap/session-lock.ts`).
+    var isLockedByOtherWriter: Bool {
+        guard let sendCap = session?.capabilities["send"] else { return false }
+        return sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer"
+    }
+
+    /// Running (`turn_running`) and pending approvals (`waiting_interaction`) are NOT read-only states.
+    /// A session is read-only only when `send` is unsupported or another client holds the writer lock.
+    var isSessionReadOnly: Bool {
+        guard let session else { return false }
+        if isLockedByOtherWriter { return true }
+        guard let sendCap = session.capabilities["send"] else { return false }
+        if !sendCap.supported { return true }
+        if sendCap.isAvailable { return false }
+        if sendCap.reason == "waiting_interaction" || isWaitingInteraction { return false }
+        if sendCap.reason == "turn_running" || (isStreaming && (canQueue || canSteer)) { return false }
+        return true
+    }
+
+    /// Answering an interaction uses `sessions.interact`, never `sessions.send` (which is unavailable
+    /// while a blocking interaction is pending).
+    var canInteract: Bool {
+        guard !isStaleOffline, !isLockedByOtherWriter else { return false }
+        if let interactCap = session?.capabilities["interact"] {
+            if !interactCap.supported { return false }
+            if !interactCap.available && interactCap.reason == "locked_by_other_writer" { return false }
+        }
+        return true
+    }
+
+    var canFork: Bool {
+        guard !isSessionReadOnly else { return false }
+        return session?.capabilityAvailable("fork") ?? false
+    }
+
+    var canRename: Bool {
+        guard !isSessionReadOnly else { return false }
+        if let cap = session?.capabilities["rename"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var canDelete: Bool {
+        guard !isSessionReadOnly, !isStreaming, !isWaitingInteraction else { return false }
+        if let cap = session?.capabilities["delete"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var canCompact: Bool {
+        guard !isSessionReadOnly, !isCompacting else { return false }
+        if let compactCmd = session?.commands.first(where: { $0.id == "compact" || $0.name == "compact" }) {
+            return compactCmd.disabled != true
+        }
+        return session?.capabilityAvailable("compact") ?? false
+    }
+
+    var canReload: Bool {
+        !isStaleOffline && !isReloading && !isStreaming && !isWaitingInteraction
+    }
+
+    var availableCommands: [AAPCommand] {
+        if let cmds = session?.commands, !cmds.isEmpty { return cmds }
+        return fetchedCommands ?? []
+    }
+
+    init(deviceID: String, sessionID: String, appModel: AppModel, webHost: NativeWebViewHost) {
+        self.deviceID = deviceID
+        self.sessionID = sessionID
+        self.appModel = appModel
+        self.webHost = webHost
+        let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
+        if !restored.isEmpty {
+            self.draft.text = restored
+        }
+    }
+
+    func scheduleDraftPersist() {
+        let key = draftKey
+        let text = draft.text
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, self != nil else { return }
+            Self.draftStore.save(text, for: key)
+        }
+    }
+
+    func flushDraftPersist() {
+        draftSaveTask?.cancel()
+        Self.draftStore.save(draft.text, for: draftKey)
+    }
+
+    func start() {
+        watchTask?.cancel()
+        isStreamLive = false
+        watchTask = Task { [weak self] in
+            await self?.runWatchLoop()
+        }
+    }
+
+    /// Immediately wakes and restarts the watch stream when connectivity recovers, app returns to foreground,
+    /// or the target device transitions back online.
+    func reconnectIfNeeded(force: Bool = false) {
+        if force || !isStreamLive {
+            start()
+        }
+    }
+
+    func stopWatching() {
+        flushDraftPersist()
+        watchTask?.cancel()
+        watchTask = nil
+        commandsFetchTask?.cancel()
+        commandsFetchTask = nil
+        stopWatchingTodo()
+        isStreamLive = false
+        isReconnecting = false
+    }
+
+    /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
+    /// (zero extra RPCs while collapsed, 1:1 with Web v3 `todo-pill.tsx`).
+    func startWatchingTodo(slotID: String, forceRestart: Bool = false) {
+        if !forceRestart, watchedTodoSlotID == slotID, todoWatchTask != nil {
+            return
+        }
+        todoWatchTask?.cancel()
+        watchedTodoSlotID = slotID
+        todoError = nil
+        if todoEntries == nil {
+            isLoadingTodo = true
+        }
+
+        todoWatchTask = Task { [weak self] in
+            guard let self else { return }
+            var backoffSeconds = 1.0
+            while !Task.isCancelled {
+                do {
+                    let sessions = try await self.appModel.tunnels.aapSessions(for: self.deviceID)
+                    let stream = try await sessions.watchSlotRaw(sessionID: self.sessionID, slotID: slotID)
+                    for try await event in stream {
+                        if Task.isCancelled { break }
+                        backoffSeconds = 1.0
+                        let eventType = event["type"]?.stringValue ?? ""
+                        if eventType == "slot_deleted" {
+                            self.todoEntries = nil
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                            return
+                        }
+                        if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: event) {
+                            self.todoEntries = parsed
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                        }
+                    }
+                    if Task.isCancelled { break }
+                    return
+                } catch {
+                    if Task.isCancelled { break }
+                    // Older Connector without `watch_slot`: fall back cleanly to one-shot `get_slot`.
+                    if let mc = error as? MeshCallError, mc.code == .methodNotFound {
+                        do {
+                            let snap = try await self.withFreshTunnelRetry { sessions in
+                                try await sessions.getSlotRaw(sessionID: self.sessionID, slotID: slotID)
+                            }
+                            if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: snap) {
+                                self.todoEntries = parsed
+                            }
+                            self.isLoadingTodo = false
+                            self.todoError = nil
+                        } catch {
+                            self.isLoadingTodo = false
+                            self.todoError = error.localizedDescription
+                        }
+                        return
+                    }
+                    if !self.isRetryableTransportError(error) || error is PairingError {
+                        self.isLoadingTodo = false
+                        self.todoError = error.localizedDescription
+                        return
+                    }
+                    await self.appModel.tunnels.invalidate(deviceID: self.deviceID)
+                    let jitter = Double.random(in: 0...0.3)
+                    try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+                    backoffSeconds = min(10.0, backoffSeconds * 2.0)
+                }
+            }
+        }
+    }
+
+    func stopWatchingTodo() {
+        todoWatchTask?.cancel()
+        todoWatchTask = nil
+        watchedTodoSlotID = nil
+        isLoadingTodo = false
+    }
+
+    /// Re-sends the latest in-memory raw AAP v0.1 snapshot after a WKWebView Jetsam termination recovery.
+    func replaySnapshotToWebView() {
+        guard let snap = lastRawSnapshot else { return }
+        webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snap))
+    }
+
+    private func isRetryableTransportError(_ error: Error) -> Bool {
+        if let mc = error as? MeshCallError {
+            switch mc.code {
+            case .unauthenticated, .unavailable, .deadlineExceeded:
+                return true
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private func withFreshTunnelRetry<T>(_ operation: (AAPSessionsClient) async throws -> T) async throws -> T {
+        let first = try await appModel.tunnels.aapSessions(for: deviceID)
+        do {
+            return try await operation(first)
+        } catch {
+            guard isRetryableTransportError(error) else { throw error }
+            await appModel.tunnels.invalidate(deviceID: deviceID)
+            let fresh = try await appModel.tunnels.aapSessions(for: deviceID)
+            return try await operation(fresh)
+        }
+    }
+
+    private func fetchCommandsLazilyIfNeeded() {
+        guard fetchedCommands == nil, commandsFetchTask == nil else { return }
+        if let cmds = session?.commands, !cmds.isEmpty {
+            fetchedCommands = cmds
+            return
+        }
+        commandsFetchTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.commandsFetchTask = nil }
+            do {
+                let raw = try await self.withFreshTunnelRetry { sessions in
+                    try await sessions.getSnapshotRaw(
+                        sessionID: self.sessionID,
+                        maxTurns: 0,
+                        includeCommands: true,
+                        slotKinds: []
+                    )
+                }
+                if Task.isCancelled { return }
+                if let data = try? raw.jsonData(),
+                   let meta = try? JSONDecoder().decode(AAPSnapshotMetadata.self, from: data),
+                   !meta.session.commands.isEmpty {
+                    self.fetchedCommands = meta.session.commands
+                }
+            } catch {
+                // Non-fatal: slash command catalog stays empty if unavailable.
+            }
+        }
+    }
+
+    private func runWatchLoop() async {
+        // Align 1:1 with Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`):
+        // - Never persist or hydrate conversation content from disk cache; every session opens fresh
+        //   directly from live `watchRaw` (and keeps in-memory turns visible if the tunnel blinks).
+        let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
+        if knownOffline {
+            if !isStaleOffline { isStaleOffline = true }
+            if session == nil {
+                loadState = AAPLoadState(
+                    state: "failed",
+                    error: AAPDomainError(code: "device_offline", message: "设备当前离线", retryable: true)
+                )
+            }
+            return
+        }
+
+        // Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
+        var backoffSeconds: Double = 1.0
+        var consecutiveFailures = 0
+
+        while !Task.isCancelled {
+            do {
+                let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+                let stream = try await sessions.watchRaw(
+                    sessionID: sessionID,
+                    maxTurns: 16,
+                    includeCommands: false,
+                    slotKinds: ["timeline", "checklist"]
+                )
+                isStreamLive = true
+                if isReconnecting { isReconnecting = false }
+                if errorBanner != nil { errorBanner = nil }
+
+                for try await rawEvent in stream {
+                    if Task.isCancelled { break }
+                    backoffSeconds = 1.0
+                    consecutiveFailures = 0
+                    if isStaleOffline { isStaleOffline = false }
+                    if isReconnecting { isReconnecting = false }
+                    let envelope = AAPRawWatchEnvelope(raw: rawEvent)
+                    applyEnvelope(envelope)
+
+                    if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
+                        lastRawSnapshot = snapshotJSON
+                        toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
+                        webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
+                        fetchCommandsLazilyIfNeeded()
+                    } else {
+                        indexToolItemIfPresent(in: rawEvent)
+                        webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
+                    }
+                    onLiveActivityRelevantChange?()
+                }
+                isStreamLive = false
+                if Task.isCancelled { break }
+                // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
+                isReconnecting = true
+                await appModel.tunnels.invalidate(deviceID: deviceID)
+            } catch {
+                isStreamLive = false
+                if Task.isCancelled { break }
+                consecutiveFailures += 1
+                if isRetryableTransportError(error) {
+                    await appModel.tunnels.invalidate(deviceID: deviceID)
+                }
+                let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                if lastRawSnapshot != nil {
+                    if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
+                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if errorBanner != nil { errorBanner = nil }
+                } else {
+                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if !deviceOnline || consecutiveFailures >= 2 {
+                        errorBanner = error.localizedDescription
+                        if session == nil {
+                            loadState = AAPLoadState(
+                                state: "failed",
+                                error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
+                            )
+                        }
+                    }
+                }
+                // Stop rapid spinning on non-retryable auth/pairing errors (e.g. E2EE not paired).
+                if error is PairingError {
+                    isReconnecting = false
+                    break
+                }
+            }
+
+            let jitter = Double.random(in: 0...0.35)
+            try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+            backoffSeconds = min(15.0, backoffSeconds * 2.0)
+        }
+        isStreamLive = false
+    }
+
+    private func indexToolItemIfPresent(in rawEvent: JSONValue) {
+        if let item = rawEvent["item"],
+           item["type"]?.stringValue == "tool",
+           let id = item["id"]?.stringValue, !id.isEmpty {
+            toolItemsByID[id] = item
+        }
+    }
+
+    private func applyMetadata(_ meta: AAPSnapshotMetadata) {
+        let titleChanged = session?.title != meta.session.title
+        if session != meta.session { session = meta.session }
+        if titleChanged { onSessionTitleChanged?(meta.session.title) }
+        if loadState != meta.load { loadState = meta.load }
+        if epoch != meta.epoch { epoch = meta.epoch }
+        if hasMore != meta.hasMore { hasMore = meta.hasMore }
+        if queued != meta.queued { queued = meta.queued }
+        if interactions != meta.interactions { interactions = meta.interactions }
+        if slots != meta.slots { slots = meta.slots }
+    }
+
+    private func applyEnvelope(_ env: AAPRawWatchEnvelope) {
+        if let meta = env.snapshotMetadata {
+            applyMetadata(meta)
+            return
+        }
+        if let s = env.session, session != s {
+            let titleChanged = session?.title != s.title
+            session = s
+            if titleChanged { onSessionTitleChanged?(s.title) }
+        }
+        if let l = env.load, loadState != l { loadState = l }
+        if let q = env.queued, queued != q { queued = q }
+        if let i = env.interactions, interactions != i { interactions = i }
+        if let slot = env.slotSummary {
+            if let idx = slots.firstIndex(where: { $0.id == slot.id }) {
+                if slots[idx] != slot { slots[idx] = slot }
+            } else {
+                slots.append(slot)
+            }
+        }
+        if let deletedID = env.deletedSlotID, slots.contains(where: { $0.id == deletedID }) {
+            slots.removeAll { $0.id == deletedID }
+        }
+    }
+
+    // MARK: - User Actions
+
+    func send(committedText: String, delivery: String = "auto") async {
+        let trimmed = committedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingAttachments = draft.attachments
+        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+
+        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command`.
+        if pendingAttachments.isEmpty,
+           let slash = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands),
+           slash.command.execution == "action" {
+            let ok = await executeActionCommand(slash.command, args: slash.args)
+            if ok {
+                draft.clear()
+                Self.draftStore.clear(for: draftKey)
+            }
+            return
+        }
+
+        let turnCommand: AAPCommandInvocation? = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands)
+            .flatMap { parsed in
+                parsed.command.execution == "turn"
+                    ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
+                    : nil
+            }
+
+        isSending = true
+        errorBanner = nil
+        defer {
+            isSending = false
+            isUploadingAttachment = false
+        }
+
+        do {
+            var parts: [AAPContentPart] = []
+            if !pendingAttachments.isEmpty {
+                let localFiles = pendingAttachments.filter { !$0.isWorkspaceReference }
+                if !localFiles.isEmpty {
+                    isUploadingAttachment = true
+                }
+                let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
+                for att in pendingAttachments {
+                    switch att.source {
+                    case .workspaceFile(let path, _):
+                        parts.append(.fileRef(path: path, label: att.filename))
+                    case .localFile(let data):
+                        let uploaded = try await uploader.upload(
+                            AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
+                            to: deviceID,
+                            sessionID: sessionID,
+                            cwd: session?.cwd
+                        )
+                        parts.append(uploaded.toAAPContentPart())
+                    }
+                }
+                isUploadingAttachment = false
+            }
+            if !trimmed.isEmpty {
+                parts.append(.text(trimmed))
+            }
+
+            let effectiveDelivery: String
+            if delivery == "auto" && isStreaming {
+                switch appModel.sendWhileRunning {
+                case .steer where canSteer:
+                    effectiveDelivery = "steer"
+                case .queue where canQueue:
+                    effectiveDelivery = "queue"
+                default:
+                    effectiveDelivery = "auto"
+                }
+            } else {
+                effectiveDelivery = delivery
+            }
+
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.send(
+                    sessionID: sessionID,
+                    parts: parts,
+                    command: turnCommand,
+                    delivery: effectiveDelivery
+                )
+            }
+            draft.clear()
+            Self.draftStore.clear(for: draftKey)
+            appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
+        } catch {
+            // Preserve draft text & attachments on failure so nothing is ever lost.
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func executeActionCommand(_ command: AAPCommand, args: String? = nil) async -> Bool {
+        isSending = true
+        errorBanner = nil
+        defer { isSending = false }
+        do {
+            let notice = try await withFreshTunnelRetry { sessions in
+                try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
+            }
+            onNotice?(notice ?? "已执行 /\(command.name)", "success")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func compactContext(instructions: String? = nil) async {
+        guard !isCompacting else { return }
+        isCompacting = true
+        errorBanner = nil
+        defer { isCompacting = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: "compact", args: instructions)
+            onNotice?(notice ?? "正在压缩上下文…", "info")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func reloadSession() async {
+        guard canReload else { return }
+        isReloading = true
+        errorBanner = nil
+        defer { isReloading = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let res = try await sessions.runAction(sessionID: sessionID, actionID: "reload")
+            let notice = res["notice"]?.stringValue
+            start()
+            appModel.refreshSessionLists()
+            onNotice?(notice ?? "已重新加载对话", "success")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func interrupt() async {
+        do {
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.interrupt(sessionID: sessionID)
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func cancelQueued(queueID: String) async {
+        do {
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.cancelQueued(sessionID: sessionID, queueID: queueID)
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func promoteQueued(queueID: String, mode: String) async {
+        do {
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
+        do {
+            _ = try await withFreshTunnelRetry { sessions in
+                try await sessions.interact(
+                    sessionID: sessionID,
+                    interactionID: interactionID,
+                    actionID: actionID,
+                    input: input
+                )
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func updateSelection(id: String, value: JSONValue) async {
+        do {
+            let updated = try await withFreshTunnelRetry { sessions in
+                try await sessions.setSelections(sessionID: sessionID, values: [id: value])
+            }
+            if var s = session {
+                s.selections = updated
+                session = s
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func loadOlder(beforeTurnSeq: Int?, requestedEpoch: String?) async {
+        do {
+            let slice = try await withFreshTunnelRetry { sessions in
+                try await sessions.getTimelineRaw(
+                    sessionID: sessionID,
+                    epoch: requestedEpoch ?? (epoch.isEmpty ? nil : epoch),
+                    beforeTurnSeq: beforeTurnSeq,
+                    maxTurns: 10
+                )
+            }
+            webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: slice))
+        } catch {
+            // Always release WebView's `loadingOlder` spinner on error / epoch_mismatch while keeping `has_more`.
+            let fallback: JSONValue = .object([
+                "epoch": .string(requestedEpoch ?? epoch),
+                "turns": .array([]),
+                "has_more": .bool(hasMore),
+            ])
+            webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: fallback))
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func rename(title: String) async {
+        do {
+            try await appModel.renameSession(deviceID: deviceID, sessionID: sessionID, title: title)
+            if var s = session {
+                s.title = title
+                session = s
+            }
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func deleteSession() async -> Bool {
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            try await sessions.delete(sessionID: sessionID)
+            Self.draftStore.clear(for: draftKey)
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func forkSession() async -> AAPSession? {
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            return try await sessions.fork(sessionID: sessionID)
+        } catch {
+            errorBanner = error.localizedDescription
+            return nil
+        }
+    }
+}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from loguru import logger
 
@@ -21,6 +21,7 @@ class PushDeliveryEnvelope:
     body: str | None
     session_id: str | None
     attempt: int
+    live_activity: dict[str, Any] | None = None
 
 
 class PushProvider(Protocol):

@@ -1,0 +1,1121 @@
+import AAClientCore
+import MeshCall
+import Observation
+import QuartzCore
+import SwiftUI
+import UIKit
+import WebKit
+
+/// Single long-lived `WKWebView` host for the main shell (`aa.native/3`), incorporating `v3poc/ios` scroll-edge
+/// polish, `CADisplayLink` frame-synced outbox backpressure, native KVO hysteresis for the `到底部` pill, and
+/// automatic Jetsam recovery — never recreated across route switches (`newSession` ↔ `chat` ↔ `device` ↔ `drive`).
+@MainActor
+@Observable
+final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
+    static let messageHandlerName = "aa"
+
+    private enum EndButton {
+        static let showDistance: CGFloat = 160
+        static let hideDistance: CGFloat = 24
+    }
+
+    @ObservationIgnored private let outboundQueue = BridgeOutboundQueue()
+    @ObservationIgnored private let schemeHandler: StaticBundleSchemeHandler
+    /// When `true` (used by `ConversationPanelSheet`), the WebView renders Web's native opaque `--background`
+    /// (`#FFFFFF` light / `#000000` dark) instead of forcing transparency over iOS sheet material.
+    let opaqueBackground: Bool
+    @ObservationIgnored private var displayLink: CADisplayLink?
+    @ObservationIgnored private var inFlight = false
+    @ObservationIgnored private var pageEpoch = 0
+    @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
+
+    @ObservationIgnored private(set) var webView: WKWebView?
+    private(set) var isReady = false
+    private(set) var webReportedAtBottom = true
+    private(set) var showsEndButton = false
+
+    /// Constant JS trampoline passed to `WKWebView.callAsyncJavaScript` so JavaScriptCore compiles it once
+    /// and parses the payload string via its native C++ `JSON.parse` fast path instead of lexing megabytes
+    /// of JS source literals on every dispatch.
+    private static let receiveJSONScript = "window.aa && window.aa.receive(JSON.parse(p));"
+
+    @ObservationIgnored private var lastTheme: BridgeTheme = BridgeTheme(scheme: "light")
+    @ObservationIgnored private var hasSentTheme = false
+    @ObservationIgnored private var lastLocale: String = "zh-CN"
+    @ObservationIgnored private var hasSentLocale = false
+    @ObservationIgnored private var lastPrefs: [String: JSONValue]?
+    @ObservationIgnored private var lastRoute: BridgeRoute?
+
+    @ObservationIgnored var onMessage: ((WebToNativeMessage) -> Void)?
+    @ObservationIgnored var onReady: (() -> Void)?
+    @ObservationIgnored var onProcessTerminated: (() -> Void)?
+
+    /// Optional binary device-file loader powering `aa-app://device-file/<deviceID>?path=...` bypass.
+    var deviceFileLoader: StaticBundleSchemeHandler.DeviceFileLoader? {
+        get { schemeHandler.deviceFileLoader }
+        set { schemeHandler.deviceFileLoader = newValue }
+    }
+
+    init(
+        bundleRoot: URL = StaticBundleSchemeHandler.defaultBundleRoot(),
+        opaqueBackground: Bool = false
+    ) {
+        self.schemeHandler = StaticBundleSchemeHandler(bundleRoot: bundleRoot)
+        self.opaqueBackground = opaqueBackground
+        super.init()
+    }
+
+    /// Computes the Web `rem` font scale anchored on iOS's native 17pt `.body` typography reference.
+    /// On iOS WebKit (`@supports (-webkit-touch-callout: none)` in `globals.css`), `--reading-size` is `1rem`
+    /// (`16px` at scale `1.0`), so `bodyPoints / 16.0` makes default chat body text render at exact `17.0pt`,
+    /// matching the native Composer `UIFont.preferredFont(forTextStyle: .body)` 1:1.
+    static func bodyAnchoredWebFontScale(
+        for traitCollection: UITraitCollection,
+        multiplier: Double = 1.0
+    ) -> Double {
+        let bodyPoints = UIFontMetrics(forTextStyle: .body).scaledValue(for: 17.0, compatibleWith: traitCollection)
+        let scaled = (bodyPoints / 16.0) * max(0.75, min(1.6, multiplier))
+        return Double((scaled * 1000).rounded() / 1000)
+    }
+
+    func updateSafeTopCSSVariable(_ safeTop: Double) {
+        guard let webView, isReady else { return }
+        let px = Int(max(0, safeTop.rounded()))
+        webView.evaluateJavaScript(
+            "document.documentElement.style.setProperty('--aa-safe-top', '\(px)px');",
+            completionHandler: nil
+        )
+    }
+
+    /// Creates the single WKWebView ONLY once the host view is in a window (prevents UIKit delayed-touch crashes).
+    func ensureWebView(initialScheme: String, initialInsets: BridgeInsets, initialFontScale: Double = 1.0625) -> WKWebView {
+        if let existing = webView { return existing }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.allowsInlineMediaPlayback = true
+        config.dataDetectorTypes = []
+        config.suppressesIncrementalRendering = false
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: StaticBundleSchemeHandler.scheme)
+
+        let bootstrapJS = Self.documentStartScript(
+            scheme: initialScheme,
+            insets: initialInsets,
+            fontScale: initialFontScale,
+            opaqueBackground: opaqueBackground
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: bootstrapJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.add(WeakScriptMessageProxy(target: self), name: Self.messageHandlerName)
+        #if DEBUG
+        config.userContentController.add(WeakScriptMessageProxy(target: self), name: "aaDebugLog")
+        #endif
+
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: config)
+        let webCanvasBg = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
+        wv.isOpaque = opaqueBackground
+        wv.backgroundColor = opaqueBackground ? webCanvasBg : .clear
+        wv.underPageBackgroundColor = opaqueBackground ? webCanvasBg : .systemBackground
+        wv.allowsLinkPreview = false
+        wv.allowsBackForwardNavigationGestures = false
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        #if DEBUG
+        wv.isInspectable = true
+        #endif
+
+        let scrollView = wv.scrollView
+        scrollView.backgroundColor = opaqueBackground ? webCanvasBg : .clear
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.scrollsToTop = true
+        scrollView.bouncesZoom = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.isDirectionalLockEnabled = true
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 1
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+        scrollView.delegate = self
+        scrollView.topEdgeEffect.style = .soft
+        // Product decision (matching V2 / v3poc): no double blur behind ChatComposer & ApprovalDock, only their own glass.
+        scrollView.bottomEdgeEffect.isHidden = true
+        scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
+            top: initialInsets.top,
+            left: 0,
+            bottom: initialInsets.bottom,
+            right: 0
+        )
+
+        self.webView = wv
+        scrollObservations = [
+            scrollView.observe(\.contentOffset) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateEndButton() }
+            },
+            scrollView.observe(\.contentSize) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateEndButton() }
+            },
+        ]
+
+        pageEpoch += 1
+        wv.load(URLRequest(url: StaticBundleSchemeHandler.entryURL))
+        return wv
+    }
+
+    /// Explicitly tears down an auxiliary sheet WebView (e.g. `ConversationPanelSheet` on dismiss) so its
+    /// WebContent process and `CADisplayLink` release immediately. Never called on the shell's persistent WebView.
+    func teardownAuxiliaryWebView() {
+        displayLink?.invalidate()
+        displayLink = nil
+        scrollObservations.removeAll()
+        if let wv = webView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+            #if DEBUG
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "aaDebugLog")
+            #endif
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+            wv.removeFromSuperview()
+        }
+        webView = nil
+        isReady = false
+        inFlight = false
+        hasSentTheme = false
+        hasSentLocale = false
+        lastPrefs = nil
+        outboundQueue.reset()
+    }
+
+    func send(_ message: NativeToWebMessage) {
+        switch message {
+        case .chromeTheme(let theme):
+            if hasSentTheme && lastTheme == theme {
+                return
+            }
+            hasSentTheme = true
+            lastTheme = theme
+            webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
+                top: theme.insets.top,
+                left: 0,
+                bottom: theme.insets.bottom,
+                right: 0
+            )
+        case .chromeLocale(let locale):
+            if hasSentLocale && lastLocale == locale {
+                return
+            }
+            hasSentLocale = true
+            lastLocale = locale
+        case .chromePrefs(let prefs):
+            if lastPrefs == prefs {
+                return
+            }
+            lastPrefs = prefs
+        case .chromeRoute(let route):
+            let isSameChatRoute = (lastRoute?.kind == "chat"
+                && route.kind == "chat"
+                && lastRoute?.deviceID == route.deviceID
+                && lastRoute?.sessionID == route.sessionID)
+            lastRoute = route
+            if isSameChatRoute {
+                // Returning to the exact same still-mounted chat (e.g. Chat -> NewSession -> Chat):
+                // re-evaluate immediately from the live UIScrollView offset instead of hiding the pill.
+                updateEndButton()
+            } else {
+                webReportedAtBottom = true
+                showsEndButton = false
+            }
+        default:
+            break
+        }
+        outboundQueue.enqueue(message)
+        schedulePump()
+    }
+
+    private func schedulePump() {
+        guard isReady else { return }
+        if displayLink == nil {
+            let link = CADisplayLink(
+                target: DisplayLinkProxy { [weak self] in self?.pump() },
+                selector: #selector(DisplayLinkProxy.tick)
+            )
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        displayLink?.isPaused = false
+    }
+
+    private func pump() {
+        guard isReady, !inFlight else { return }
+        guard let envelope = outboundQueue.flushIfReady() else {
+            displayLink?.isPaused = true
+            return
+        }
+        dispatch(envelope)
+    }
+
+    private func dispatch(_ envelope: JSONValue) {
+        guard let webView else { return }
+        inFlight = true
+        let epoch = pageEpoch
+
+        if BridgeOutboundQueue.isHeavyEnvelope(envelope) {
+            // Serialize heavy payloads (`aap.snapshot`, `http.response`, large `batch`, `rpc.unary.result`)
+            // completely off `@MainActor` to protect 120Hz ProMotion scrolling & Liquid Glass animations.
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let encoded = try? BridgeOutboundQueue.jsonString(for: envelope)
+                await MainActor.run { [weak self] in
+                    guard let self, self.pageEpoch == epoch else { return }
+                    guard let jsonString = encoded, let activeWebView = self.webView else {
+                        self.inFlight = false
+                        self.pump()
+                        return
+                    }
+                    self.deliverJSONString(jsonString, on: activeWebView, epoch: epoch)
+                }
+            }
+        } else {
+            guard let jsonString = try? BridgeOutboundQueue.jsonString(for: envelope) else {
+                inFlight = false
+                pump()
+                return
+            }
+            deliverJSONString(jsonString, on: webView, epoch: epoch)
+        }
+    }
+
+    private func deliverJSONString(_ jsonString: String, on webView: WKWebView, epoch: Int) {
+        webView.callAsyncJavaScript(
+            Self.receiveJSONScript,
+            arguments: ["p": jsonString],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            #if DEBUG
+            if case .failure(let error) = result {
+                NSLog("[WebViewBridge] callAsyncJavaScript error: %@", error.localizedDescription)
+            }
+            #endif
+            guard let self, self.pageEpoch == epoch else { return }
+            self.inFlight = false
+            self.pump()
+        }
+    }
+
+    // MARK: - Scroll-to-End Pill Hysteresis
+
+    private var distanceToEnd: CGFloat {
+        guard let scrollView = webView?.scrollView else { return 0 }
+        return scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
+            - scrollView.contentOffset.y - scrollView.bounds.height
+    }
+
+    private func updateEndButton() {
+        let distance = distanceToEnd
+        let next = showsEndButton
+            ? !(webReportedAtBottom || distance <= EndButton.hideDistance)
+            : (isReady && !webReportedAtBottom && distance > EndButton.showDistance)
+        if next != showsEndButton {
+            showsEndButton = next
+        }
+    }
+
+    // MARK: - WKScriptMessageHandler
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        #if DEBUG
+        if message.name == "aaDebugLog" {
+            NSLog("[WebViewJS] %@", String(describing: message.body))
+            return
+        }
+        #endif
+        guard message.name == Self.messageHandlerName,
+              let raw = BridgeFoundationCodec.toJSONValue(message.body),
+              let parsed = WebToNativeMessage.parse(raw)
+        else {
+            return
+        }
+
+        switch parsed {
+        case .ready:
+            #if DEBUG
+            NSLog("[WebViewBridge] Received READY!")
+            #endif
+            if !isReady { isReady = true }
+            inFlight = false
+            if let envelope = outboundQueue.markReady() {
+                dispatch(envelope)
+            }
+            onReady?()
+        case .scrollState(let atBottom, _):
+            if webReportedAtBottom != atBottom {
+                webReportedAtBottom = atBottom
+            }
+            updateEndButton()
+        default:
+            break
+        }
+        onMessage?(parsed)
+    }
+
+    // MARK: - UIScrollViewDelegate (Disable WebView Pinch-to-Zoom App-Wide)
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        nil
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.request.url?.scheme == StaticBundleSchemeHandler.scheme,
+           navigationAction.navigationType != .linkActivated {
+            decisionHandler(.allow)
+        } else if navigationAction.targetFrame?.isMainFrame == false {
+            decisionHandler(.allow)
+        } else {
+            if let url = navigationAction.request.url {
+                onMessage?(.navOpenLink(url: url.absoluteString))
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            onMessage?(.navOpenLink(url: url.absoluteString))
+        }
+        return nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isReady = false
+        inFlight = false
+        showsEndButton = false
+        hasSentTheme = false
+        hasSentLocale = false
+        let prevPrefs = lastPrefs
+        lastPrefs = nil
+        pageEpoch += 1
+        outboundQueue.reset()
+        outboundQueue.enqueue(.chromeTheme(lastTheme))
+        outboundQueue.enqueue(.chromeLocale(lastLocale))
+        if let prevPrefs {
+            outboundQueue.enqueue(.chromePrefs(prevPrefs))
+        }
+        if let lastRoute {
+            outboundQueue.enqueue(.chromeRoute(lastRoute))
+        }
+        webView.load(URLRequest(url: StaticBundleSchemeHandler.entryURL))
+        onProcessTerminated?()
+    }
+
+    // MARK: - WKUIDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(false)
+    }
+
+    private static func documentStartScript(
+        scheme: String,
+        insets: BridgeInsets,
+        fontScale: Double,
+        opaqueBackground: Bool
+    ) -> String {
+        let isDark = scheme == "dark" ? "true" : "false"
+        let bgRule = opaqueBackground
+            ? "background: var(--background, \(scheme == "dark" ? "#000000" : "#ffffff")) !important;"
+            : "background: transparent !important;"
+        return """
+        (function() {
+          const root = document.documentElement;
+          root.classList.toggle('dark', \(isDark));
+          root.style.colorScheme = \(isDark) ? 'dark' : 'light';
+          root.dataset.mobileEmbed = 'true';
+          window.aaNative = true;
+          root.style.setProperty('--aa-inset-top', '\(insets.top)px');
+          root.style.setProperty('--aa-inset-bottom', '\(insets.bottom)px');
+          root.style.setProperty('--aa-inset-left', '\(insets.left)px');
+          root.style.setProperty('--aa-inset-right', '\(insets.right)px');
+          root.style.setProperty('--aa-font-scale', '\(fontScale)');
+          function lockViewport() {
+            let meta = document.querySelector('meta[name="viewport"]');
+            if (!meta) {
+              meta = document.createElement('meta');
+              meta.name = 'viewport';
+              (document.head || root).appendChild(meta);
+            }
+            meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+          }
+          lockViewport();
+          document.addEventListener('DOMContentLoaded', lockViewport, { once: true });
+          document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, { passive: false });
+          document.addEventListener('gesturechange', function(e) { e.preventDefault(); }, { passive: false });
+          const style = document.createElement('style');
+          style.textContent = `
+            html, body {
+              \(bgRule)
+              touch-action: pan-x pan-y;
+              -webkit-tap-highlight-color: transparent !important;
+              -webkit-touch-callout: none !important;
+              font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif !important;
+            }
+            button, a, [role="button"], nav, header {
+              -webkit-user-select: none !important;
+              user-select: none !important;
+            }
+          `;
+          (document.head || root).appendChild(style);
+          \(Self.debugLogBootstrapJS)
+        })();
+        """
+    }
+
+    private static var debugLogBootstrapJS: String {
+        #if DEBUG
+        return """
+        window.addEventListener('error', function(e) {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('ERR: ' + (e.message || e) + ' @ ' + (e.filename || '') + ':' + (e.lineno || '')); } catch(_) {}
+        });
+        window.addEventListener('unhandledrejection', function(e) {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('REJ: ' + String(e.reason)); } catch(_) {}
+        });
+        const _ce = console.error;
+        console.error = function() {
+          try { window.webkit.messageHandlers.aaDebugLog.postMessage('CONSOLE.ERR: ' + Array.from(arguments).map(String).join(' ')); } catch(_) {}
+          return _ce.apply(console, arguments);
+        };
+        """
+        #else
+        return ""
+        #endif
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func tick() { action() }
+}
+
+private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
+    private weak var target: (any WKScriptMessageHandler)?
+    init(target: any WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+/// Sheet-scoped pre-warmed WebView host shared across a native `NavigationStack`'s root list and its pushed
+/// headerless Web section pages (`DeviceSettingsSheet` and `AccountSettingsSheet`).
+///
+/// Boots ONE opaque `WKWebView` the instant the sheet opens (parked behind the root list so WebKit hydrates
+/// at full priority without visual-idle throttling) and reparents it instantaneously into pushed Level-1 pages
+/// with zero cold-start spinner and zero interference with iOS's interactive edge swipe-back gesture.
+@MainActor
+@Observable
+final class PrewarmedSettingsWebHost {
+    @ObservationIgnored let model: AppModel
+    @ObservationIgnored private let auxHost = NativeWebViewHost(opaqueBackground: true)
+    @ObservationIgnored private var overlays: NativeOverlayCoordinator?
+    @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
+    @ObservationIgnored private weak var parkingContainer: UIView?
+    @ObservationIgnored private var activeStreams: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastRoute: BridgeRoute?
+    @ObservationIgnored private var onDismissSheet: (() -> Void)?
+    @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?
+    @ObservationIgnored private(set) var isMounted = false
+    @ObservationIgnored private var onMountCallbacks: [() -> Void] = []
+
+    /// Published native bar state pushed by the active Web settings route via `chrome.actions`.
+    private(set) var activeRoute: BridgeRoute?
+    private(set) var chromeTitle: String?
+    private(set) var chromeSubtitle: String?
+    private(set) var chromeActions: [NativeBarAction] = []
+
+    static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
+
+    init(model: AppModel) {
+        self.model = model
+        bindBridge()
+    }
+
+    var webView: WKWebView? { auxHost.webView }
+
+    func isOwned(by vc: PrewarmedSettingsSectionViewController) -> Bool {
+        presenterVC === vc
+    }
+
+    func configureDismiss(_ action: @escaping () -> Void) {
+        onDismissSheet = action
+    }
+
+    func configureNavigation(_ action: @escaping (_ tab: String, _ path: String?, _ slotID: String?) -> Void) {
+        onNavigateTab = action
+    }
+
+    func triggerAction(_ actionID: String) {
+        auxHost.send(.chromeActionTrigger(actionID: actionID))
+    }
+
+    func notifyWhenMounted(_ callback: @escaping () -> Void) {
+        if isMounted {
+            callback()
+        } else {
+            onMountCallbacks.append(callback)
+        }
+    }
+
+    /// Ensures the shared `WKWebView` is created and pre-warmed with an initial route while parked behind the root list.
+    func prewarm(in container: UIView, traitCollection: UITraitCollection, initialRoute: BridgeRoute) {
+        parkingContainer = container
+        lastRoute = initialRoute
+        let wv = ensureConfiguredWebView(traitCollection: traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+        if wv.superview == nil {
+            wv.frame = container.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(wv)
+        }
+        pushTheme(traitCollection: traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+        pushRoute(initialRoute)
+    }
+
+    /// Reparents the already-hot `WKWebView` into a pushed Level-1 / Level-2 ViewController and flips its active section.
+    /// Captures a crisp snapshot on the outgoing VC before detaching so multi-level `NavigationStack` push/pop
+    /// animations and interactive edge swipe-back never expose a blank frame.
+    func attach(
+        to vc: PrewarmedSettingsSectionViewController,
+        below overlayView: UIView,
+        route: BridgeRoute
+    ) {
+        let previous = presenterVC
+        let wv = ensureConfiguredWebView(
+            traitCollection: vc.traitCollection,
+            bottomInset: Double(vc.view.safeAreaInsets.bottom)
+        )
+        if let previous, previous !== vc, wv.superview === previous.view {
+            previous.captureSnapshot(of: wv)
+        }
+
+        let routeChanged = (lastRoute != route)
+        presenterVC = vc
+        overlays = NativeOverlayCoordinator(presenter: vc, model: model)
+        lastRoute = route
+
+        if wv.superview !== vc.view {
+            wv.removeFromSuperview()
+            wv.frame = vc.view.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            let insertionAnchor = vc.snapshotOverlay ?? overlayView
+            vc.view.insertSubview(wv, belowSubview: insertionAnchor)
+        }
+        let targetY = vc.restoredScrollOffsetY ?? -wv.scrollView.adjustedContentInset.top
+        wv.scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        vc.setContentScrollView(wv.scrollView, for: .top)
+        pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
+        pushRoute(route)
+        if vc.snapshotOverlay != nil {
+            vc.scheduleSnapshotClear(after: 0.09)
+        }
+        // Defer `@Observable` toolbar-state mutations out of UIKit's `viewWillAppear` layout pass
+        // to avoid synchronous re-entrant SwiftUI body invalidation.
+        Task { @MainActor [weak self] in
+            guard let self, self.presenterVC === vc else { return }
+            if self.activeRoute != route {
+                self.activeRoute = route
+            }
+            if routeChanged {
+                if self.chromeTitle != nil { self.chromeTitle = nil }
+                if self.chromeSubtitle != nil { self.chromeSubtitle = nil }
+                if !self.chromeActions.isEmpty { self.chromeActions = [] }
+            }
+        }
+    }
+
+    /// Moves the hot `WKWebView` back into the root parking container after a Level-1 page finishes popping,
+    /// keeping the WebContent process & React data cache warm for instant subsequent section taps.
+    func parkIfOwned(by vc: PrewarmedSettingsSectionViewController) {
+        guard presenterVC === vc else { return }
+        presenterVC = nil
+        overlays = nil
+        activeRoute = nil
+        chromeTitle = nil
+        chromeSubtitle = nil
+        chromeActions = []
+        guard let wv = auxHost.webView else { return }
+        if let parking = parkingContainer, wv.superview === vc.view {
+            wv.removeFromSuperview()
+            wv.frame = parking.bounds
+            wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            parking.addSubview(wv)
+        }
+    }
+
+    func updateTheme(traitCollection: UITraitCollection, bottomInset: Double) {
+        if let wv = auxHost.webView {
+            wv.backgroundColor = Self.webCanvasBackgroundColor
+            wv.scrollView.backgroundColor = Self.webCanvasBackgroundColor
+            wv.underPageBackgroundColor = Self.webCanvasBackgroundColor
+        }
+        pushTheme(traitCollection: traitCollection, bottomInset: bottomInset)
+    }
+
+    func syncRoute(_ route: BridgeRoute) {
+        guard lastRoute != route else { return }
+        lastRoute = route
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.activeRoute != route { self.activeRoute = route }
+            if self.chromeTitle != nil { self.chromeTitle = nil }
+            if self.chromeSubtitle != nil { self.chromeSubtitle = nil }
+            if !self.chromeActions.isEmpty { self.chromeActions = [] }
+        }
+        guard auxHost.isReady else { return }
+        pushRoute(route)
+    }
+
+    func teardown() {
+        for task in activeStreams.values { task.cancel() }
+        activeStreams.removeAll()
+        onMountCallbacks.removeAll()
+        presenterVC = nil
+        overlays = nil
+        parkingContainer = nil
+        onNavigateTab = nil
+        activeRoute = nil
+        chromeTitle = nil
+        chromeSubtitle = nil
+        chromeActions = []
+        auxHost.onMessage = nil
+        auxHost.onReady = nil
+        auxHost.teardownAuxiliaryWebView()
+        isMounted = false
+    }
+
+    private func ensureConfiguredWebView(traitCollection: UITraitCollection, bottomInset: Double) -> WKWebView {
+        if let existing = auxHost.webView {
+            return existing
+        }
+        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let insets = BridgeInsets(top: 0, bottom: bottomInset, left: 0, right: 0)
+        let wv = auxHost.ensureWebView(initialScheme: scheme, initialInsets: insets, initialFontScale: scale)
+        wv.scrollView.isScrollEnabled = true
+        wv.scrollView.bounces = true
+        wv.scrollView.alwaysBounceVertical = true
+        wv.scrollView.alwaysBounceHorizontal = false
+        wv.scrollView.showsHorizontalScrollIndicator = false
+        wv.scrollView.isDirectionalLockEnabled = true
+        wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.scrollView.backgroundColor = Self.webCanvasBackgroundColor
+        wv.underPageBackgroundColor = Self.webCanvasBackgroundColor
+        wv.alpha = 1
+        return wv
+    }
+
+    private func pushTheme(traitCollection: UITraitCollection, bottomInset: Double) {
+        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
+        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
+        let insets = BridgeInsets(top: 0, bottom: bottomInset, left: 0, right: 0)
+        auxHost.send(.chromeTheme(BridgeTheme(
+            scheme: scheme,
+            insets: insets,
+            fontScale: scale,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled,
+            highContrast: UIAccessibility.isDarkerSystemColorsEnabled
+        )))
+        let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
+        auxHost.send(.chromeLocale(lang))
+    }
+
+    private func pushRoute(_ route: BridgeRoute) {
+        auxHost.send(.chromeRoute(route))
+    }
+
+    private func markMounted() {
+        guard !isMounted else { return }
+        isMounted = true
+        let callbacks = onMountCallbacks
+        onMountCallbacks.removeAll()
+        for cb in callbacks { cb() }
+    }
+
+    private func bindBridge() {
+        auxHost.onReady = { [weak self] in
+            guard let self else { return }
+            if let vc = self.presenterVC {
+                self.pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
+            } else if let container = self.parkingContainer {
+                self.pushTheme(traitCollection: container.traitCollection, bottomInset: Double(container.safeAreaInsets.bottom))
+            }
+            if let route = self.lastRoute {
+                self.pushRoute(route)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.markMounted()
+            }
+        }
+
+        auxHost.onMessage = { [weak self] msg in
+            guard let self else { return }
+            switch msg {
+            case .chromeActions(let title, let subtitle, let actions):
+                self.markMounted()
+                if self.chromeTitle != title { self.chromeTitle = title }
+                if self.chromeSubtitle != subtitle { self.chromeSubtitle = subtitle }
+                if self.chromeActions != actions { self.chromeActions = actions }
+                if let vc = self.presenterVC, vc.snapshotOverlay != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak vc] in
+                        vc?.clearSnapshotImmediately()
+                    }
+                }
+
+            case .haptic(let kind):
+                self.overlays?.triggerHaptic(kind)
+
+            case .copy(let text):
+                UIPasteboard.general.string = text
+                self.overlays?.triggerHaptic("success")
+
+            case .navOpenPanel(let tab, let path, let slotID, _):
+                if tab == "close" {
+                    self.onDismissSheet?()
+                } else {
+                    self.onNavigateTab?(tab, path, slotID)
+                }
+
+            case .navOpenLink(let url), .navOpenPreview(let url):
+                self.overlays?.presentSafari(urlString: url)
+
+            case .navPairDevice(let deviceID):
+                if let dev = self.model.devices.first(where: { $0.id == deviceID }) {
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        self.model.pairingDeviceTarget = dev
+                    }
+                }
+
+            case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):
+                self.overlays?.presentConfirm(
+                    reqID: reqID,
+                    title: title,
+                    message: message,
+                    confirmLabel: confirmLabel,
+                    cancelLabel: cancelLabel,
+                    destructive: destructive,
+                    anchor: anchor,
+                    host: self.auxHost
+                )
+
+            case .uiMenu(let reqID, let title, let options, let anchor):
+                self.overlays?.presentMenu(reqID: reqID, title: title, options: options, anchor: anchor, host: self.auxHost)
+
+            case .uiPrompt(let reqID, let title, let message, let placeholder, let initialValue, let confirmLabel):
+                self.overlays?.presentPrompt(
+                    reqID: reqID,
+                    title: title,
+                    message: message,
+                    placeholder: placeholder,
+                    initialValue: initialValue,
+                    confirmLabel: confirmLabel,
+                    host: self.auxHost
+                )
+
+            case .uiToast(let message, let tone):
+                self.overlays?.presentToast(message: message, tone: tone)
+
+            case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
+                Task {
+                    do {
+                        let res = try await self.model.tunnels.invokeWhitelistedUnary(
+                            deviceID: deviceID, service: service, method: method, payload: payload
+                        )
+                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
+                    } catch {
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
+                    }
+                }
+
+            case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
+                self.activeStreams.removeValue(forKey: streamID)?.cancel()
+                self.activeStreams[streamID] = Task {
+                    do {
+                        let stream = try await self.model.tunnels.openWhitelistedServerStream(
+                            deviceID: deviceID, service: service, method: method, payload: payload
+                        )
+                        for try await item in stream {
+                            if Task.isCancelled { break }
+                            self.auxHost.send(.rpcStreamFrame(streamID: streamID, item: item))
+                        }
+                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
+                    } catch {
+                        let mapped = BridgeErrorMapper.wireError(for: error)
+                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
+                    }
+                    self.activeStreams.removeValue(forKey: streamID)
+                }
+
+            case .rpcStreamCancel(let streamID):
+                self.activeStreams.removeValue(forKey: streamID)?.cancel()
+
+            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
+                if let overlays = self.overlays {
+                    overlays.forwardHTTPRequest(
+                        reqID: reqID,
+                        method: method,
+                        path: path,
+                        headers: headers,
+                        bodyBase64: bodyBase64,
+                        host: self.auxHost
+                    )
+                } else {
+                    // Prewarm phase before any Level-1 VC is pushed: forward HTTP directly through AuthSession.
+                    Task {
+                        do {
+                            let bodyData = bodyBase64.flatMap { Data(base64Encoded: $0) }
+                            let res = try await self.model.auth.authenticatedProxyRequest(
+                                method: method,
+                                relativePath: path,
+                                headers: headers,
+                                body: bodyData
+                            )
+                            self.auxHost.send(.httpResponse(
+                                reqID: reqID,
+                                status: res.status,
+                                headers: res.headers,
+                                bodyBase64: res.body.base64EncodedString(),
+                                error: nil
+                            ))
+                        } catch {
+                            let mapped = BridgeErrorMapper.wireError(for: error)
+                            self.auxHost.send(.httpResponse(
+                                reqID: reqID,
+                                status: 0,
+                                headers: [:],
+                                bodyBase64: "",
+                                error: mapped.message
+                            ))
+                        }
+                    }
+                }
+
+            default:
+                break
+            }
+        }
+    }
+}
+
+/// Invisible full-bounds parking host placed behind a sheet's root list so its `PrewarmedSettingsWebHost`
+/// finishes loading & hydrating Web data while the user looks at Level 0, yielding instant 0ms Level-1 pushes.
+struct SettingsWebPrewarmAnchor: UIViewRepresentable {
+    let host: PrewarmedSettingsWebHost
+    let initialRoute: BridgeRoute
+
+    func makeUIView(context: Context) -> ParkingContainerView {
+        ParkingContainerView(host: host, initialRoute: initialRoute)
+    }
+
+    func updateUIView(_ uiView: ParkingContainerView, context: Context) {
+        uiView.prewarmIfPossible()
+    }
+
+    final class ParkingContainerView: UIView {
+        private let host: PrewarmedSettingsWebHost
+        private let initialRoute: BridgeRoute
+        private var didPrewarm = false
+
+        init(host: PrewarmedSettingsWebHost, initialRoute: BridgeRoute) {
+            self.host = host
+            self.initialRoute = initialRoute
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            prewarmIfPossible()
+        }
+
+        func prewarmIfPossible() {
+            guard !didPrewarm, bounds.width > 0, bounds.height > 0 else { return }
+            didPrewarm = true
+            host.prewarm(in: self, traitCollection: traitCollection, initialRoute: initialRoute)
+        }
+    }
+}
+
+/// Reusable pushed Level-1 ViewController hosting a `PrewarmedSettingsWebHost` for any headerless Web settings section.
+struct PrewarmedSettingsSectionWebContainer: UIViewControllerRepresentable {
+    let host: PrewarmedSettingsWebHost
+    let route: BridgeRoute
+
+    func makeUIViewController(context: Context) -> PrewarmedSettingsSectionViewController {
+        PrewarmedSettingsSectionViewController(host: host, route: route)
+    }
+
+    func updateUIViewController(_ uiViewController: PrewarmedSettingsSectionViewController, context: Context) {
+        uiViewController.updateRoute(route)
+    }
+}
+
+final class PrewarmedSettingsSectionViewController: UIViewController {
+    private let host: PrewarmedSettingsWebHost
+    private var route: BridgeRoute
+    private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
+    private(set) var snapshotOverlay: UIView?
+    private(set) var restoredScrollOffsetY: CGFloat?
+    private var pendingSnapshotClearWorkItem: DispatchWorkItem?
+
+    init(host: PrewarmedSettingsWebHost, route: BridgeRoute) {
+        self.host = host
+        self.route = route
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = PrewarmedSettingsWebHost.webCanvasBackgroundColor
+
+        loadingSpinner.hidesWhenStopped = true
+        loadingSpinner.color = .secondaryLabel
+        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingSpinner)
+        NSLayoutConstraint.activate([
+            loadingSpinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            loadingSpinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        if !host.isMounted {
+            loadingSpinner.startAnimating()
+        }
+        host.notifyWhenMounted { [weak self] in
+            self?.loadingSpinner.stopAnimating()
+        }
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            self.view.backgroundColor = PrewarmedSettingsWebHost.webCanvasBackgroundColor
+            if self.host.isOwned(by: self) {
+                self.host.updateTheme(traitCollection: self.traitCollection, bottomInset: Double(self.view.safeAreaInsets.bottom))
+            }
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if let tc = transitionCoordinator, tc.isInteractive {
+            // Keep our crisp snapshot visible during interactive edge swipe-back so the top VC keeps
+            // the live WKWebView undisturbed while dragging — only claim it once the pop commits.
+            tc.animate(alongsideTransition: nil) { [weak self] context in
+                guard let self, !context.isCancelled else { return }
+                self.attachLiveWebView()
+            }
+            return
+        }
+        attachLiveWebView()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !host.isOwned(by: self) {
+            attachLiveWebView()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if host.isOwned(by: self) {
+            host.updateTheme(traitCollection: traitCollection, bottomInset: Double(view.safeAreaInsets.bottom))
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isMovingFromParent {
+            clearSnapshotImmediately()
+            host.parkIfOwned(by: self)
+        }
+    }
+
+    func updateRoute(_ next: BridgeRoute) {
+        route = next
+        if host.isOwned(by: self) {
+            host.syncRoute(next)
+        }
+    }
+
+    func captureSnapshot(of webView: WKWebView) {
+        restoredScrollOffsetY = webView.scrollView.contentOffset.y
+        clearSnapshotImmediately()
+        guard let snap = webView.snapshotView(afterScreenUpdates: false) else { return }
+        snap.frame = view.bounds
+        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        snap.isUserInteractionEnabled = false
+        view.insertSubview(snap, belowSubview: loadingSpinner)
+        snapshotOverlay = snap
+    }
+
+    func scheduleSnapshotClear(after delay: TimeInterval) {
+        pendingSnapshotClearWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.clearSnapshotImmediately()
+        }
+        pendingSnapshotClearWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func clearSnapshotImmediately() {
+        pendingSnapshotClearWorkItem?.cancel()
+        pendingSnapshotClearWorkItem = nil
+        snapshotOverlay?.removeFromSuperview()
+        snapshotOverlay = nil
+    }
+
+    private func attachLiveWebView() {
+        host.attach(to: self, below: loadingSpinner, route: route)
+        if host.isMounted {
+            loadingSpinner.stopAnimating()
+        }
+    }
+}

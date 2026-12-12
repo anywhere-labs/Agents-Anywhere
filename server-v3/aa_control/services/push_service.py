@@ -5,9 +5,12 @@ import secrets
 
 from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
+    AndroidPushRoute,
+    IosPushRoute,
     MobilePushPlatform,
     PushNotificationAck,
     PushNotificationRequest,
+    PutLiveActivityTokenRequest,
     PutMobilePushTokenRequest,
     PutWebPushSubscriptionRequest,
 )
@@ -36,16 +39,28 @@ class PushService:
         repo: ControlRepository,
         redis_store: RedisControlStore,
         vapid_public_key: str | None = None,
+        ios_route: IosPushRoute = "disabled",
+        android_route: AndroidPushRoute = "disabled",
         dedup_window_seconds: int = 5,
     ) -> None:
         self._repo = repo
         self._redis = redis_store
         self._vapid_public_key = vapid_public_key
+        self._ios_route: IosPushRoute = ios_route
+        self._android_route: AndroidPushRoute = android_route
         self._dedup_window_seconds = max(0, dedup_window_seconds)
 
     @property
     def vapid_public_key(self) -> str | None:
         return self._vapid_public_key
+
+    @property
+    def ios_route(self) -> IosPushRoute:
+        return self._ios_route
+
+    @property
+    def android_route(self) -> AndroidPushRoute:
+        return self._android_route
 
     async def register_web_push_subscription(
         self,
@@ -141,6 +156,67 @@ class PushService:
             client_id=cleaned_client_id,
         )
 
+    async def register_live_activity_token(
+        self,
+        *,
+        user_id: str,
+        req: PutLiveActivityTokenRequest,
+    ) -> int:
+        cleaned_activity_id = req.activity_id.strip()
+        cleaned_client_id = req.client_id.strip()
+        cleaned_device_id = req.device_id.strip()
+        if not cleaned_activity_id or not cleaned_client_id or not cleaned_device_id:
+            raise ValidationError("activity_id, client_id, and device_id must be non-empty")
+        try:
+            cleaned_token = validate_mobile_push_token(req.push_token)
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="invalid_push_token") from None
+
+        device = await self._repo.get_device(cleaned_device_id)
+        if device is None or device.user_id != user_id:
+            raise NotFoundError(f"device {cleaned_device_id} not found")
+
+        presence = await self._redis.get_presence(device.id)
+        effective_mode = presence.mode_hint if presence is not None else device.mode_hint
+        is_encrypted = bool(req.encrypted) or (effective_mode == "encrypted")
+
+        # Strict E2EE redline: encrypted devices never persist session_id, title, agent, or todo metadata in Redis.
+        record = {
+            "user_id": user_id,
+            "client_id": cleaned_client_id,
+            "activity_id": cleaned_activity_id,
+            "push_token": cleaned_token,
+            "device_id": device.id,
+            "session_id": None if is_encrypted else ((req.session_id or "").strip() or None),
+            "encrypted": is_encrypted,
+            "device_name": (req.device_name or "").strip() or device.name,
+            "device_color": (req.device_color or "").strip() or device.color,
+            "title": None if is_encrypted else ((req.title or "").strip() or None),
+            "agent_id": None if is_encrypted else ((req.agent_id or "").strip() or None),
+            "agent_name": None if is_encrypted else ((req.agent_name or "").strip() or None),
+            "started_at_epoch": float(req.started_at_epoch or 0.0),
+            "todo_done": 0 if is_encrypted else int(req.todo_done or 0),
+            "todo_total": 0 if is_encrypted else int(req.todo_total or 0),
+            "apns_environment": req.apns_environment,
+            "updated_at": utc_now_iso(),
+        }
+        return await self._redis.upsert_live_activity(
+            user_id=user_id,
+            activity_id=cleaned_activity_id,
+            record=record,
+        )
+
+    async def unregister_live_activity_token(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+    ) -> bool:
+        cleaned = activity_id.strip()
+        if not cleaned:
+            raise ValidationError("activity_id must be non-empty")
+        return await self._redis.delete_live_activity(user_id=user_id, activity_id=cleaned)
+
     async def notify_from_device(
         self,
         *,
@@ -203,6 +279,44 @@ class PushService:
                 "created_at": utc_now_iso(),
             }
             await self._redis.enqueue_push_job(job)
+            queued += 1
+
+        live_activities = await self._redis.list_live_activities(
+            user_id=device.user_id,
+            device_id=device.id,
+            session_id=None if is_encrypted else session_id,
+        )
+        for la in live_activities:
+            la_token = str(la.get("push_token") or "").strip()
+            if not la_token:
+                continue
+            la_encrypted = is_encrypted or bool(la.get("encrypted"))
+            la_job = {
+                "job_id": f"push_la_{secrets.token_hex(10)}",
+                "client_id": str(la.get("client_id") or ""),
+                "platform": "ios_live_activity",
+                "push_token": la_token,
+                "device_id": device.id,
+                "event_type": req.event_type,
+                "encrypted_device": la_encrypted,
+                "title": ENCRYPTED_PUSH_TITLE if la_encrypted else title,
+                "body": GENERIC_ENCRYPTED_ALERTS[req.event_type] if la_encrypted else body,
+                "session_id": None if la_encrypted else session_id,
+                "live_activity": {
+                    "user_id": device.user_id,
+                    "activity_id": str(la.get("activity_id") or ""),
+                    "device_name": str(la.get("device_name") or device.name or ""),
+                    "encrypted": la_encrypted,
+                    "title": None if la_encrypted else la.get("title"),
+                    "started_at_epoch": float(la.get("started_at_epoch") or 0.0),
+                    "todo_done": 0 if la_encrypted else int(la.get("todo_done") or 0),
+                    "todo_total": 0 if la_encrypted else int(la.get("todo_total") or 0),
+                    "apns_environment": str(la.get("apns_environment") or "production"),
+                },
+                "attempt": 0,
+                "created_at": utc_now_iso(),
+            }
+            await self._redis.enqueue_push_job(la_job)
             queued += 1
 
         return PushNotificationAck(queued=queued, content_stripped=content_stripped)

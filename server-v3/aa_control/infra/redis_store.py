@@ -16,6 +16,7 @@ from redis.asyncio import Redis
 from aa_control.core.auth import AccessLevel
 from aa_control.core.models import (
     AssistantStreamEvent,
+    ClientPlatform,
     NormalDeviceSummary,
     SessionListPayload,
     WatchDevicesEvent,
@@ -31,6 +32,7 @@ RATE_LIMIT_PREFIX = "aa:v3:rl:"
 LOCK_PREFIX = "aa:v3:lock:"
 DEVICE_FLOW_DEV_PREFIX = "aa:v3:df:dev:"
 DEVICE_FLOW_USR_PREFIX = "aa:v3:df:usr:"
+MOBILE_LOGIN_PREFIX = "aa:v3:mlogin:"
 OAUTH_STATE_PREFIX = "aa:v3:oauth:state:"
 OIDC_PROFILE_SYNC_PREFIX = "aa:v3:oidc:synced:"
 PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
@@ -38,6 +40,9 @@ PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
 PUSH_DEDUP_PREFIX = "aa:v3:push:dedup:"
+LIVE_ACTIVITY_ITEM_PREFIX = "aa:v3:push:la:item:"
+LIVE_ACTIVITY_INDEX_PREFIX = "aa:v3:push:la:idx:"
+LIVE_ACTIVITY_DEFAULT_TTL_SECONDS = 8 * 3600
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
@@ -166,6 +171,101 @@ if raw then
     redis.call("del", KEYS[1])
 end
 return raw
+"""
+
+# Atomically bind the first mobile scanner to a pending QR login token and store its claimant secret digest.
+_REQUEST_MOBILE_LOGIN_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return {"not_found", ""}
+end
+local data = cjson.decode(raw)
+local now_unix = math.floor(tonumber(ARGV[1]))
+local expires_at = tonumber(data["expires_at_unix"] or 0)
+if expires_at <= now_unix then
+    redis.call("del", KEYS[1])
+    return {"expired", ""}
+end
+if data["user_id"] ~= ARGV[2] then
+    return {"user_mismatch", ""}
+end
+if data["status"] ~= "pending_scan" then
+    return {"invalid_status", tostring(data["status"] or "")}
+end
+data["status"] = "pending_web_confirm"
+data["device_name"] = ARGV[3]
+if ARGV[4] ~= "" then
+    data["client_id"] = ARGV[4]
+else
+    data["client_id"] = cjson.null
+end
+data["client_platform"] = ARGV[5]
+data["request_secret_hash"] = ARGV[6]
+data["requested_at_iso"] = ARGV[7]
+local rem = math.floor(math.max(1, expires_at - now_unix))
+local encoded = cjson.encode(data)
+redis.call("set", KEYS[1], encoded, "EX", rem)
+return {"ok", encoded}
+"""
+
+# Atomically approve or reject a pending_web_confirm QR login request from the authenticated Web owner.
+_CONFIRM_MOBILE_LOGIN_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return {"not_found", ""}
+end
+local data = cjson.decode(raw)
+local now_unix = math.floor(tonumber(ARGV[1]))
+local expires_at = tonumber(data["expires_at_unix"] or 0)
+if expires_at <= now_unix then
+    redis.call("del", KEYS[1])
+    return {"expired", ""}
+end
+if data["user_id"] ~= ARGV[2] then
+    return {"user_mismatch", ""}
+end
+if data["status"] ~= "pending_web_confirm" then
+    return {"invalid_status", tostring(data["status"] or "")}
+end
+if ARGV[3] == "1" then
+    data["status"] = "approved"
+    data["approved_at_iso"] = ARGV[4]
+else
+    data["status"] = "rejected"
+end
+local rem = math.floor(math.max(1, expires_at - now_unix))
+local encoded = cjson.encode(data)
+redis.call("set", KEYS[1], encoded, "EX", rem)
+return {"ok", encoded}
+"""
+
+# Atomically verify claimant secret digest and transition an approved QR login to consumed (single-use CAS).
+_CONSUME_MOBILE_LOGIN_LUA = """
+local raw = redis.call("get", KEYS[1])
+if not raw then
+    return {"not_found", ""}
+end
+local data = cjson.decode(raw)
+local now_unix = math.floor(tonumber(ARGV[1]))
+local expires_at = tonumber(data["expires_at_unix"] or 0)
+if expires_at <= now_unix then
+    redis.call("del", KEYS[1])
+    return {"expired", ""}
+end
+if data["user_id"] ~= ARGV[2] then
+    return {"user_mismatch", ""}
+end
+if not data["request_secret_hash"] or data["request_secret_hash"] ~= ARGV[3] then
+    return {"invalid_secret", ""}
+end
+if data["status"] ~= "approved" then
+    return {"invalid_status", tostring(data["status"] or "")}
+end
+data["status"] = "consumed"
+local rem = math.floor(math.max(1, expires_at - now_unix))
+local encoded = cjson.encode(data)
+redis.call("set", KEYS[1], encoded, "EX", rem)
+return {"ok", encoded}
 """
 
 
@@ -555,6 +655,23 @@ class PreviewAuthCodeRecord:
     expires_at_unix: int
 
 
+@dataclass(frozen=True)
+class MobileLoginRecord:
+    token_hash: str
+    user_id: str
+    user_email: str | None
+    display_name: str
+    status: str  # "pending_scan" | "pending_web_confirm" | "approved" | "rejected" | "consumed"
+    expires_at_unix: int
+    expires_at_iso: str
+    device_name: str | None = None
+    client_id: str | None = None
+    client_platform: ClientPlatform | None = None
+    request_secret_hash: str | None = None
+    requested_at_iso: str | None = None
+    approved_at_iso: str | None = None
+
+
 class RedisControlStore:
     """Single Redis backing store for presence TTL, normal-device digest cache, device flow, Pub/Sub, rate limiting, and push retries."""
 
@@ -902,6 +1019,94 @@ class RedisControlStore:
         return record, record.status == "claimed"
 
     # ------------------------------------------------------------------
+    # Mobile QR Code Login state (hashed single-use token + claimant binding)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _mobile_login_key(token_hash: str) -> str:
+        return f"{MOBILE_LOGIN_PREFIX}{token_hash}"
+
+    async def create_mobile_login(self, record: MobileLoginRecord, *, ttl_seconds: int = 300) -> None:
+        await self._redis.set(
+            self._mobile_login_key(record.token_hash),
+            json.dumps(_encode_mobile_login(record), ensure_ascii=False),
+            ex=max(30, int(ttl_seconds)),
+        )
+
+    async def get_mobile_login(self, token_hash: str) -> MobileLoginRecord | None:
+        raw = await self._redis.get(self._mobile_login_key(token_hash))
+        if raw is None:
+            return None
+        return _decode_mobile_login(raw)
+
+    async def claim_mobile_login_request(
+        self,
+        *,
+        token_hash: str,
+        user_id: str,
+        device_name: str,
+        client_id: str | None,
+        client_platform: ClientPlatform,
+        request_secret_hash: str,
+        requested_at_iso: str,
+        now_unix: int | None = None,
+    ) -> tuple[str, MobileLoginRecord | None, str]:
+        now_int = int(now_unix if now_unix is not None else time.time())
+        res = await self._redis.eval(
+            _REQUEST_MOBILE_LOGIN_LUA,
+            1,
+            self._mobile_login_key(token_hash),
+            str(now_int),
+            user_id,
+            device_name,
+            client_id or "",
+            client_platform,
+            request_secret_hash,
+            requested_at_iso,
+        )
+        return _parse_mobile_login_lua_result(res)
+
+    async def confirm_mobile_login_cas(
+        self,
+        *,
+        token_hash: str,
+        user_id: str,
+        approved: bool,
+        approved_at_iso: str,
+        now_unix: int | None = None,
+    ) -> tuple[str, MobileLoginRecord | None, str]:
+        now_int = int(now_unix if now_unix is not None else time.time())
+        res = await self._redis.eval(
+            _CONFIRM_MOBILE_LOGIN_LUA,
+            1,
+            self._mobile_login_key(token_hash),
+            str(now_int),
+            user_id,
+            "1" if approved else "0",
+            approved_at_iso,
+        )
+        return _parse_mobile_login_lua_result(res)
+
+    async def consume_approved_mobile_login(
+        self,
+        *,
+        token_hash: str,
+        user_id: str,
+        request_secret_hash: str,
+        now_unix: int | None = None,
+    ) -> tuple[str, MobileLoginRecord | None, str]:
+        now_int = int(now_unix if now_unix is not None else time.time())
+        res = await self._redis.eval(
+            _CONSUME_MOBILE_LOGIN_LUA,
+            1,
+            self._mobile_login_key(token_hash),
+            str(now_int),
+            user_id,
+            request_secret_hash,
+        )
+        return _parse_mobile_login_lua_result(res)
+
+    # ------------------------------------------------------------------
     # OAuth CSRF state tokens & cross-worker OIDC profile-sync markers
     # ------------------------------------------------------------------
 
@@ -1113,6 +1318,111 @@ class RedisControlStore:
         return bool(claimed)
 
     # ------------------------------------------------------------------
+    # Ephemeral iOS Live Activity APNs update tokens (Redis 8h TTL, zero DB schema)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _live_activity_item_key(user_id: str, activity_id: str) -> str:
+        return f"{LIVE_ACTIVITY_ITEM_PREFIX}{user_id}:{activity_id}"
+
+    @staticmethod
+    def _live_activity_index_key(user_id: str, device_id: str, session_key: str) -> str:
+        return f"{LIVE_ACTIVITY_INDEX_PREFIX}{user_id}:{device_id}:{session_key}"
+
+    async def upsert_live_activity(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        record: dict[str, Any],
+        ttl_seconds: int = LIVE_ACTIVITY_DEFAULT_TTL_SECONDS,
+    ) -> int:
+        ttl = max(60, min(ttl_seconds, 12 * 3600))
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        existing_raw = await self._redis.get(item_key)
+        if existing_raw is not None:
+            if isinstance(existing_raw, bytes):
+                existing_raw = existing_raw.decode("utf-8")
+            try:
+                prev = json.loads(existing_raw)
+                prev_dev = str(prev.get("device_id") or "")
+                prev_sess_key = "*" if (prev.get("encrypted") or not prev.get("session_id")) else str(prev["session_id"])
+                new_dev = str(record.get("device_id") or "")
+                new_sess_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
+                if prev_dev and (prev_dev != new_dev or prev_sess_key != new_sess_key):
+                    await self._redis.srem(self._live_activity_index_key(user_id, prev_dev, prev_sess_key), activity_id)
+            except (ValueError, TypeError):
+                pass
+
+        device_id = str(record["device_id"])
+        session_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
+        idx_key = self._live_activity_index_key(user_id, device_id, session_key)
+
+        pipe = self._redis.pipeline()
+        pipe.set(item_key, json.dumps(record), ex=ttl)
+        pipe.sadd(idx_key, activity_id)
+        pipe.expire(idx_key, ttl)
+        await pipe.execute()
+        return ttl
+
+    async def delete_live_activity(self, *, user_id: str, activity_id: str) -> bool:
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        raw = await self._redis.get(item_key)
+        if raw is None:
+            return False
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        try:
+            rec = json.loads(raw)
+            device_id = str(rec.get("device_id") or "")
+            session_key = "*" if (rec.get("encrypted") or not rec.get("session_id")) else str(rec["session_id"])
+            if device_id:
+                await self._redis.srem(self._live_activity_index_key(user_id, device_id, session_key), activity_id)
+        except (ValueError, TypeError):
+            pass
+        deleted = await self._redis.delete(item_key)
+        return bool(deleted)
+
+    async def list_live_activities(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        session_id: str | None,
+    ) -> list[dict[str, Any]]:
+        index_keys = [self._live_activity_index_key(user_id, device_id, "*")]
+        if session_id:
+            index_keys.append(self._live_activity_index_key(user_id, device_id, session_id))
+
+        seen_ids: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for idx_key in index_keys:
+            members = await self._redis.smembers(idx_key)
+            if not members:
+                continue
+            stale_ids: list[str] = []
+            for raw_member in members:
+                aid = raw_member.decode("utf-8") if isinstance(raw_member, bytes) else str(raw_member)
+                if aid in seen_ids:
+                    continue
+                seen_ids.add(aid)
+                raw_item = await self._redis.get(self._live_activity_item_key(user_id, aid))
+                if raw_item is None:
+                    stale_ids.append(aid)
+                    continue
+                if isinstance(raw_item, bytes):
+                    raw_item = raw_item.decode("utf-8")
+                try:
+                    parsed = json.loads(raw_item)
+                    if isinstance(parsed, dict):
+                        results.append(parsed)
+                except ValueError:
+                    stale_ids.append(aid)
+            if stale_ids:
+                await self._redis.srem(idx_key, *stale_ids)
+        return results
+
+    # ------------------------------------------------------------------
     # Multi-instance assistant cross-device Pub/Sub & distributed locks
     # ------------------------------------------------------------------
 
@@ -1315,3 +1625,62 @@ def _decode_device_flow(raw: Any) -> DeviceFlowRecord | None:
         )
     except (ValueError, TypeError, KeyError):
         return None
+
+
+def _encode_mobile_login(record: MobileLoginRecord) -> dict[str, Any]:
+    return {
+        "token_hash": record.token_hash,
+        "user_id": record.user_id,
+        "user_email": record.user_email,
+        "display_name": record.display_name,
+        "status": record.status,
+        "expires_at_unix": record.expires_at_unix,
+        "expires_at_iso": record.expires_at_iso,
+        "device_name": record.device_name,
+        "client_id": record.client_id,
+        "client_platform": record.client_platform,
+        "request_secret_hash": record.request_secret_hash,
+        "requested_at_iso": record.requested_at_iso,
+        "approved_at_iso": record.approved_at_iso,
+    }
+
+
+def _decode_mobile_login(raw: Any) -> MobileLoginRecord | None:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        data = json.loads(text)
+        raw_plat = data.get("client_platform")
+        platform: ClientPlatform | None = (
+            raw_plat if raw_plat in ("ios", "android", "desktop", "web") else None
+        )
+        return MobileLoginRecord(
+            token_hash=str(data["token_hash"]),
+            user_id=str(data["user_id"]),
+            user_email=str(data["user_email"]) if data.get("user_email") else None,
+            display_name=str(data.get("display_name") or ""),
+            status=str(data.get("status") or "pending_scan"),
+            expires_at_unix=int(data["expires_at_unix"]),
+            expires_at_iso=str(data["expires_at_iso"]),
+            device_name=str(data["device_name"]) if data.get("device_name") else None,
+            client_id=str(data["client_id"]) if data.get("client_id") else None,
+            client_platform=platform,
+            request_secret_hash=(
+                str(data["request_secret_hash"]) if data.get("request_secret_hash") else None
+            ),
+            requested_at_iso=str(data["requested_at_iso"]) if data.get("requested_at_iso") else None,
+            approved_at_iso=str(data["approved_at_iso"]) if data.get("approved_at_iso") else None,
+        )
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _parse_mobile_login_lua_result(res: Any) -> tuple[str, MobileLoginRecord | None, str]:
+    if not isinstance(res, (list, tuple)) or len(res) < 2:
+        return "not_found", None, ""
+    raw_code, raw_payload = res[0], res[1]
+    code = raw_code.decode("utf-8") if isinstance(raw_code, bytes) else str(raw_code)
+    payload_str = raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else str(raw_payload)
+    if code == "ok":
+        decoded = _decode_mobile_login(payload_str)
+        return ("ok", decoded, "") if decoded is not None else ("not_found", None, "")
+    return code, None, payload_str

@@ -12,6 +12,8 @@ DeviceMode = Literal["normal", "encrypted"]
 DevicePlatform = Literal["macos", "linux", "windows"]
 ClientPlatform = Literal["ios", "android", "desktop", "web"]
 MobilePushPlatform = Literal["ios", "android"]
+IosPushRoute = Literal["apns", "jpush", "disabled"]
+AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
@@ -415,6 +417,46 @@ class DeleteMobilePushTokenResponse(BaseModel):
     removed: bool
 
 
+LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+
+
+class PutLiveActivityTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    activity_id: str = Field(min_length=1, max_length=128)
+    push_token: str = Field(min_length=1, max_length=512)
+    device_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=256)
+    encrypted: bool = False
+    device_name: str = Field(default="", max_length=128)
+    device_color: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=160)
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    started_at_epoch: float = 0.0
+    todo_done: int = Field(default=0, ge=0, le=10000)
+    todo_total: int = Field(default=0, ge=0, le=10000)
+    apns_environment: LiveActivityApnsEnvironment = "production"
+
+
+class PutLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    ttl_seconds: int
+
+
+class DeleteLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    removed: bool
+
+
+class PushConfigResponse(BaseModel):
+    ios_route: IosPushRoute
+    android_route: AndroidPushRoute
+    web_push_enabled: bool
+    vapid_public_key: str | None = None
+
+
 class EmptyRequest(BaseModel):
     pass
 
@@ -553,6 +595,76 @@ class DeviceAuthPollRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     device_code: str = Field(min_length=16, max_length=256)
+
+
+MobileLoginStatus = Literal[
+    "pending_scan",
+    "pending_web_confirm",
+    "approved",
+    "rejected",
+    "consumed",
+    "expired",
+]
+
+
+class MobileLoginQrCreateResponse(BaseModel):
+    user_id: str
+    user_email: str | None = None
+    display_name: str
+    login_token: str
+    expires_at: str
+    expires_in: int
+    server_time: str
+
+
+class MobileLoginRequestPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    device_name: str = Field(min_length=1, max_length=128)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_platform: ClientPlatform = "ios"
+
+
+class MobileLoginRequestResponse(BaseModel):
+    status: MobileLoginStatus
+    request_secret: str
+    expires_at: str
+    server_time: str
+
+
+class MobileLoginStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str | None = Field(default=None, min_length=20, max_length=256)
+
+
+class MobileLoginConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    approved: bool
+
+
+class MobileLoginStatusResponse(BaseModel):
+    status: MobileLoginStatus
+    user_id: str
+    device_name: str | None = None
+    client_platform: ClientPlatform | None = None
+    expires_at: str
+    requested_at: str | None = None
+    approved_at: str | None = None
+    server_time: str
+
+
+class MobileLoginExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str = Field(min_length=20, max_length=256)
 
 
 class ClientRouterTokenRequest(BaseModel):

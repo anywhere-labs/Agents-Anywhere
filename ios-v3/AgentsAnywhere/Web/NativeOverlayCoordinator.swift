@@ -1,0 +1,376 @@
+// Shared native overlay, QuickLook, Safari, HTTP proxy, and RPC forwarding coordinator
+// for any view controller hosting a `NativeWebViewHost` (`EmbeddedWebPageViewController`
+// and `ConversationPanelViewController`). Eliminates duplicate overlay code and guarantees
+// consistent native behavior + exact `mobile-bridge-v3.md` error code mapping everywhere.
+
+import AAClientCore
+import MeshCall
+import QuickLook
+import SafariServices
+import UIKit
+
+@MainActor
+final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
+    private weak var presenter: UIViewController?
+    private let model: AppModel
+    private var quickLookFileURL: URL?
+
+    init(presenter: UIViewController, model: AppModel) {
+        self.presenter = presenter
+        self.model = model
+        super.init()
+    }
+
+    // MARK: - Native Document QuickLook
+
+    static func shouldUseQuickLook(path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return [
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "pages", "numbers", "key", "odt", "ods", "odp", "rtf",
+        ].contains(ext)
+    }
+
+    func downloadAndPresentQuickLook(deviceID: String, path: String) {
+        presentToast(message: "正在准备文档预览…", tone: "info")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                var assembled = Data()
+                var offset = 0
+                for _ in 0..<128 {
+                    let chunk = try await device.fsRead(filePath: path, maxBytes: 512 * 1024, offsetBytes: offset)
+                    let bytes: Data
+                    if chunk.encoding == "base64", let decoded = Data(base64Encoded: chunk.content) {
+                        bytes = decoded
+                    } else {
+                        bytes = Data(chunk.content.utf8)
+                    }
+                    assembled.append(bytes)
+                    offset += chunk.bytesRead
+                    if chunk.eof || chunk.bytesRead == 0 { break }
+                }
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("aa-ql-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                let target = tmp.appendingPathComponent(name)
+                try assembled.write(to: target, options: .atomic)
+                self.quickLookFileURL = target
+                let ql = QLPreviewController()
+                ql.dataSource = self
+                self.presenter?.present(ql, animated: true)
+            } catch {
+                self.presentToast(message: "文档加载失败：\(error.localizedDescription)", tone: "error")
+            }
+        }
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
+        quickLookFileURL == nil ? 0 : 1
+    }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+        (quickLookFileURL ?? FileManager.default.temporaryDirectory) as NSURL
+    }
+
+    // MARK: - Safari / Image Viewer
+
+    func presentSafari(urlString: String) {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else { return }
+        let safari = SFSafariViewController(url: url)
+        safari.modalPresentationStyle = .pageSheet
+        presenter?.present(safari, animated: true)
+    }
+
+    func presentImageViewer(title: String?, dataBase64: String?, deviceID: String?, path: String?) {
+        let viewer = ImageViewerViewController(
+            title: title,
+            dataBase64: dataBase64,
+            deviceID: deviceID,
+            path: path,
+            tunnels: model.tunnels
+        )
+        presenter?.present(viewer, animated: true)
+    }
+
+    // MARK: - Native Overlays (`ui.confirm`, `ui.menu`, `ui.prompt`, `ui.toast`)
+
+    func presentConfirm(
+        reqID: String,
+        title: String,
+        message: String?,
+        confirmLabel: String,
+        cancelLabel: String?,
+        destructive: Bool,
+        anchor: BridgeAnchorRect? = nil,
+        host: NativeWebViewHost
+    ) {
+        let style: UIAlertController.Style = destructive ? .actionSheet : .alert
+        let alert = UIAlertController(title: title, message: message, preferredStyle: style)
+        alert.addAction(UIAlertAction(title: confirmLabel, style: destructive ? .destructive : .default) { _ in
+            host.send(.uiResult(reqID: reqID, result: .object(["confirmed": .bool(true)])))
+        })
+        alert.addAction(UIAlertAction(title: cancelLabel ?? "取消", style: .cancel) { _ in
+            host.send(.uiResult(reqID: reqID, result: .object(["confirmed": .bool(false)])))
+        })
+        configurePopover(for: alert, anchor: anchor, host: host)
+        presenter?.present(alert, animated: true)
+    }
+
+    func presentMenu(
+        reqID: String,
+        title: String?,
+        options: [NativeMenuOption],
+        anchor: BridgeAnchorRect? = nil,
+        host: NativeWebViewHost
+    ) {
+        let sheet = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+        for option in options {
+            let action = UIAlertAction(
+                title: option.label,
+                style: (option.destructive == true) ? .destructive : .default
+            ) { _ in
+                host.send(.uiResult(reqID: reqID, result: .object(["selected_id": .string(option.id)])))
+            }
+            action.isEnabled = !(option.disabled ?? false)
+            if let symbol = option.symbol, let image = AppSymbolImage.named(symbol, pointSize: 18) {
+                action.setValue(image, forKey: "image")
+            }
+            sheet.addAction(action)
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            host.send(.uiResult(reqID: reqID, result: .object(["selected_id": .null])))
+        })
+        configurePopover(for: sheet, anchor: anchor, host: host)
+        presenter?.present(sheet, animated: true)
+    }
+
+    func presentPrompt(
+        reqID: String,
+        title: String,
+        message: String?,
+        placeholder: String?,
+        initialValue: String?,
+        confirmLabel: String?,
+        host: NativeWebViewHost
+    ) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = placeholder
+            field.text = initialValue
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
+            host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(true)])))
+        })
+        alert.addAction(UIAlertAction(title: confirmLabel ?? "确定", style: .default) { _ in
+            let value = alert.textFields?.first?.text ?? ""
+            host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(false), "value": .string(value)])))
+        })
+        presenter?.present(alert, animated: true)
+    }
+
+    func presentToast(message: String, tone: String = "default") {
+        guard let hostView = presenter?.view else { return }
+
+        switch tone {
+        case "success":
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "warning":
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case "error":
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        default:
+            break
+        }
+
+        let pill = UILabel()
+        pill.text = message
+        pill.font = .preferredFont(forTextStyle: .footnote)
+        pill.textColor = .label
+        pill.numberOfLines = 2
+        pill.textAlignment = .center
+
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        blur.layer.cornerRadius = 18
+        blur.clipsToBounds = true
+        blur.layer.borderWidth = 0.5
+        blur.layer.borderColor = toastBorderColor(for: tone).cgColor
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        blur.contentView.addSubview(pill)
+
+        NSLayoutConstraint.activate([
+            pill.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
+            pill.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
+            pill.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
+            pill.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+        ])
+
+        blur.alpha = 0
+        blur.transform = CGAffineTransform(translationX: 0, y: -12)
+        hostView.addSubview(blur)
+        NSLayoutConstraint.activate([
+            blur.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
+            blur.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 10),
+            blur.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -36),
+        ])
+
+        UIView.animate(withDuration: 0.22) {
+            blur.alpha = 1
+            blur.transform = .identity
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            UIView.animate(withDuration: 0.22, animations: {
+                blur.alpha = 0
+                blur.transform = CGAffineTransform(translationX: 0, y: -8)
+            }, completion: { _ in
+                blur.removeFromSuperview()
+            })
+        }
+    }
+
+    func triggerHaptic(_ kind: String) {
+        switch kind {
+        case "medium":
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case "selection":
+            UISelectionFeedbackGenerator().selectionChanged()
+        case "success":
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "warning":
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case "error":
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        default:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    // MARK: - Device Binary File Loader (for `aa-app://device-file/...` WKURLSchemeHandler bypass)
+
+    static func makeDeviceFileLoader(tunnels: DeviceTunnelPool) -> StaticBundleSchemeHandler.DeviceFileLoader {
+        { deviceID, path, maxBytes in
+            let device = try await tunnels.deviceClient(for: deviceID)
+            var assembled = Data()
+            var offset = 0
+            let chunkCap = min(maxBytes, 1024 * 1024)
+            for _ in 0..<32 {
+                if Task.isCancelled { throw CancellationError() }
+                let remaining = maxBytes - assembled.count
+                if remaining <= 0 { break }
+                let chunk = try await device.fsRead(
+                    filePath: path,
+                    maxBytes: min(chunkCap, remaining),
+                    offsetBytes: offset
+                )
+                let bytes: Data
+                if chunk.encoding == "base64", let decoded = Data(base64Encoded: chunk.content) {
+                    bytes = decoded
+                } else {
+                    bytes = Data(chunk.content.utf8)
+                }
+                assembled.append(bytes)
+                offset += chunk.bytesRead
+                if chunk.eof || chunk.bytesRead == 0 { break }
+            }
+            return (data: assembled, mimeType: nil)
+        }
+    }
+
+    // MARK: - HTTP Proxy (`http.request` -> `http.response`, with `aa-app://blob/` bypass >= 64 KiB)
+
+    private static let httpBlobBypassThresholdBytes = 64 * 1024
+
+    func forwardHTTPRequest(
+        reqID: String,
+        method: String,
+        path: String,
+        headers: [String: String],
+        bodyBase64: String?,
+        host: NativeWebViewHost
+    ) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let body = bodyBase64.flatMap { Data(base64Encoded: $0) }
+                let resp = try await self.model.auth.authenticatedProxyRequest(
+                    method: method,
+                    relativePath: path,
+                    headers: headers,
+                    body: body
+                )
+                if resp.body.count >= Self.httpBlobBypassThresholdBytes {
+                    let contentType = resp.headers.first { $0.key.lowercased() == "content-type" }?.value
+                        ?? "application/octet-stream"
+                    let blobURL = NativeBlobStore.shared.store(data: resp.body, mimeType: contentType)
+                    host.send(.httpResponse(
+                        reqID: reqID,
+                        status: resp.status,
+                        headers: resp.headers,
+                        bodyBase64: "",
+                        bodyBlobURL: blobURL,
+                        error: nil
+                    ))
+                } else {
+                    host.send(.httpResponse(
+                        reqID: reqID,
+                        status: resp.status,
+                        headers: resp.headers,
+                        bodyBase64: resp.body.base64EncodedString(),
+                        bodyBlobURL: nil,
+                        error: nil
+                    ))
+                }
+            } catch {
+                host.send(.httpResponse(
+                    reqID: reqID,
+                    status: 0,
+                    headers: [:],
+                    bodyBase64: "",
+                    bodyBlobURL: nil,
+                    error: error.localizedDescription
+                ))
+            }
+        }
+    }
+
+    private func toastBorderColor(for tone: String) -> UIColor {
+        switch tone {
+        case "error": return .systemRed.withAlphaComponent(0.5)
+        case "warning": return .systemOrange.withAlphaComponent(0.5)
+        case "success": return .systemGreen.withAlphaComponent(0.5)
+        default: return .separator
+        }
+    }
+
+    private func configurePopover(
+        for alert: UIAlertController,
+        anchor: BridgeAnchorRect? = nil,
+        host: NativeWebViewHost? = nil
+    ) {
+        guard let pop = alert.popoverPresentationController else { return }
+        if let anchor,
+           let wv = host?.webView,
+           wv.window != nil,
+           anchor.width > 0,
+           anchor.height > 0 {
+            pop.sourceView = wv
+            let bounds = wv.bounds
+            let clampedX = min(max(0, CGFloat(anchor.x)), max(0, bounds.width - 1))
+            let clampedY = min(max(0, CGFloat(anchor.y)), max(0, bounds.height - 1))
+            let w = min(max(1, CGFloat(anchor.width)), max(1, bounds.width - clampedX))
+            let h = min(max(1, CGFloat(anchor.height)), max(1, bounds.height - clampedY))
+            pop.sourceRect = CGRect(x: clampedX, y: clampedY, width: w, height: h)
+            return
+        }
+        if let view = presenter?.view {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+    }
+}

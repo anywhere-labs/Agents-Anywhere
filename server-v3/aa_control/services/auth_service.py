@@ -53,6 +53,14 @@ from aa_control.core.models import (
     DeviceAuthStartResponse,
     DeviceRouterTokenResponse,
     LoginRequest,
+    MobileLoginConfirmRequest,
+    MobileLoginExchangeRequest,
+    MobileLoginQrCreateResponse,
+    MobileLoginRequestPayload,
+    MobileLoginRequestResponse,
+    MobileLoginStatus,
+    MobileLoginStatusRequest,
+    MobileLoginStatusResponse,
     RegisterRequest,
     UserView,
 )
@@ -60,7 +68,7 @@ from aa_control.core.oidc import VerifiedOidcIdentity, sanitize_avatar_url
 from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
 from aa_control.infra.db.repositories import ControlRepository, DeviceRow, UserRow
 from aa_control.infra.oidc import OidcVerifierPort
-from aa_control.infra.redis_store import DeviceFlowRecord, RedisControlStore
+from aa_control.infra.redis_store import DeviceFlowRecord, MobileLoginRecord, RedisControlStore
 from aa_control.infra.router_pool import RouterPoolPort
 
 
@@ -542,6 +550,308 @@ class AuthService:
             return DeviceFlowPollResult(status="approved", tokens=tokens)
 
         return DeviceFlowPollResult(status="expired")
+
+    # ------------------------------------------------------------------
+    # Mobile QR Code Login (OWASP ASVS hardened: hashed single-use token + claimant secret)
+    # ------------------------------------------------------------------
+
+    MOBILE_LOGIN_TTL_SECONDS = 300
+
+    async def create_mobile_login_qr(
+        self,
+        *,
+        session: AuthenticatedUserSession,
+    ) -> MobileLoginQrCreateResponse:
+        user = session.user
+        await self.enforce_rate_limit(
+            bucket=f"mobile-login-qr:{user.id}",
+            limit=20,
+            window_seconds=60,
+            message="mobile login QR generation rate limit exceeded",
+        )
+        fresh = await self._repo.get_user_by_id(user.id)
+        if fresh is None or fresh.disabled:
+            raise UnauthenticatedError("account is unavailable")
+
+        now_unix = int(time.time())
+        ttl = self.MOBILE_LOGIN_TTL_SECONDS
+        expires_at_unix = now_unix + ttl
+        expires_at_iso = unix_ms_to_iso(expires_at_unix * 1000)
+        now_iso = utc_now_iso()
+        login_token = generate_opaque_token("aaml_", 32)
+        token_hash = hash_secret_digest(login_token)
+
+        record = MobileLoginRecord(
+            token_hash=token_hash,
+            user_id=fresh.id,
+            user_email=fresh.email,
+            display_name=fresh.display_name,
+            status="pending_scan",
+            expires_at_unix=expires_at_unix,
+            expires_at_iso=expires_at_iso,
+        )
+        await self._redis.create_mobile_login(record, ttl_seconds=ttl)
+        await self._repo.record_audit(
+            user_id=fresh.id,
+            actor=f"user:{fresh.id}",
+            action="auth.mobile_login.qr",
+            metadata={
+                "token_fingerprint": token_hash[:12],
+                "expires_in": ttl,
+            },
+        )
+        return MobileLoginQrCreateResponse(
+            user_id=fresh.id,
+            user_email=fresh.email,
+            display_name=fresh.display_name,
+            login_token=login_token,
+            expires_at=expires_at_iso,
+            expires_in=ttl,
+            server_time=now_iso,
+        )
+
+    async def request_mobile_login(
+        self,
+        *,
+        req: MobileLoginRequestPayload,
+        rate_key: str,
+    ) -> MobileLoginRequestResponse:
+        await self.enforce_rate_limit(
+            bucket=f"mobile-login-request:{rate_key}",
+            limit=30,
+            window_seconds=60,
+            message="mobile login request rate limit exceeded",
+        )
+        device_name = req.device_name.strip()
+        if not device_name:
+            raise ValidationError("device_name is required", code="invalid_device_name")
+
+        token_hash = hash_secret_digest(req.login_token.strip())
+        request_secret = generate_opaque_token("aamr_", 32)
+        request_secret_hash = hash_secret_digest(request_secret)
+        now_iso = utc_now_iso()
+        cleaned_cid = req.client_id.strip() if req.client_id and req.client_id.strip() else None
+
+        code, record, _detail = await self._redis.claim_mobile_login_request(
+            token_hash=token_hash,
+            user_id=req.user_id.strip(),
+            device_name=device_name,
+            client_id=cleaned_cid,
+            client_platform=req.client_platform,
+            request_secret_hash=request_secret_hash,
+            requested_at_iso=now_iso,
+        )
+        if code in ("not_found", "user_mismatch"):
+            raise UnauthenticatedError("invalid or expired mobile login QR token")
+        if code == "expired":
+            raise ControlError("mobile login QR code has expired", code="expired_token", http_status=410)
+        if code == "invalid_status" or record is None:
+            raise ConflictError(
+                "mobile login QR code has already been scanned",
+                code="mobile_login_already_requested",
+            )
+
+        return MobileLoginRequestResponse(
+            status="pending_web_confirm",
+            request_secret=request_secret,
+            expires_at=record.expires_at_iso,
+            server_time=now_iso,
+        )
+
+    async def get_mobile_login_status(
+        self,
+        *,
+        req: MobileLoginStatusRequest,
+        session: AuthenticatedUserSession | None,
+        rate_key: str,
+    ) -> MobileLoginStatusResponse:
+        rl_subject = session.user.id if session is not None else rate_key
+        await self.enforce_rate_limit(
+            bucket=f"mobile-login-status:{rl_subject}",
+            limit=120,
+            window_seconds=60,
+            message="mobile login status poll rate limit exceeded",
+        )
+        raw_secret = req.request_secret.strip() if req.request_secret else ""
+        if session is None and not raw_secret:
+            raise UnauthenticatedError("authentication or request_secret is required")
+
+        token_hash = hash_secret_digest(req.login_token.strip())
+        record = await self._redis.get_mobile_login(token_hash)
+        if record is None:
+            raise UnauthenticatedError("invalid or expired mobile login QR token")
+
+        owner_ok = session is not None and hmac.compare_digest(session.user.id, record.user_id)
+        claimant_ok = bool(
+            raw_secret
+            and record.request_secret_hash
+            and verify_secret_digest(raw_secret, record.request_secret_hash)
+        )
+        if not (owner_ok or claimant_ok):
+            raise UnauthenticatedError("invalid or expired mobile login QR token")
+
+        now_unix = int(time.time())
+        raw_status = "expired" if record.expires_at_unix <= now_unix else record.status
+        effective_status: MobileLoginStatus = (
+            raw_status  # type: ignore[assignment]
+            if raw_status in (
+                "pending_scan",
+                "pending_web_confirm",
+                "approved",
+                "rejected",
+                "consumed",
+                "expired",
+            )
+            else "expired"
+        )
+        return MobileLoginStatusResponse(
+            status=effective_status,
+            user_id=record.user_id,
+            device_name=record.device_name,
+            client_platform=record.client_platform,
+            expires_at=record.expires_at_iso,
+            requested_at=record.requested_at_iso,
+            approved_at=record.approved_at_iso,
+            server_time=utc_now_iso(),
+        )
+
+    async def confirm_mobile_login(
+        self,
+        *,
+        session: AuthenticatedUserSession,
+        req: MobileLoginConfirmRequest,
+    ) -> MobileLoginStatusResponse:
+        user = session.user
+        await self.enforce_rate_limit(
+            bucket=f"mobile-login-confirm:{user.id}",
+            limit=30,
+            window_seconds=60,
+            message="mobile login confirmation rate limit exceeded",
+        )
+        if (
+            req.approved
+            and self._settings.auth_mode == "oidc"
+            and self._oidc is not None
+            and self._settings.oidc_auth is not None
+        ):
+            try:
+                await self._run_oidc_profile_refresh(
+                    user_id=user.id,
+                    oidc_token=session.raw_oidc_token,
+                    force=True,
+                )
+            except UnauthenticatedError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OIDC entitlement refresh during mobile login confirm failed for user={}: {}", user.id, exc)
+
+        fresh_row = await self._repo.get_user_by_id(user.id)
+        if fresh_row is None or fresh_row.disabled:
+            raise UnauthenticatedError("account is unavailable")
+
+        token_hash = hash_secret_digest(req.login_token.strip())
+        now_iso = utc_now_iso()
+        code, record, detail = await self._redis.confirm_mobile_login_cas(
+            token_hash=token_hash,
+            user_id=fresh_row.id,
+            approved=req.approved,
+            approved_at_iso=now_iso,
+        )
+        if code in ("not_found", "user_mismatch"):
+            raise UnauthenticatedError("invalid or expired mobile login QR token")
+        if code == "expired":
+            raise ControlError("mobile login QR code has expired", code="expired_token", http_status=410)
+        if code == "invalid_status" or record is None:
+            raise ConflictError(
+                f"mobile login cannot be confirmed in state '{detail or 'unknown'}'",
+                code="invalid_mobile_login_state",
+            )
+
+        await self._repo.record_audit(
+            user_id=fresh_row.id,
+            actor=f"user:{fresh_row.id}",
+            action="auth.mobile_login.approve" if req.approved else "auth.mobile_login.reject",
+            metadata={
+                "token_fingerprint": token_hash[:12],
+                "device_name": record.device_name,
+                "client_platform": record.client_platform,
+            },
+        )
+        return MobileLoginStatusResponse(
+            status="approved" if req.approved else "rejected",
+            user_id=record.user_id,
+            device_name=record.device_name,
+            client_platform=record.client_platform,
+            expires_at=record.expires_at_iso,
+            requested_at=record.requested_at_iso,
+            approved_at=record.approved_at_iso,
+            server_time=now_iso,
+        )
+
+    async def exchange_mobile_login(
+        self,
+        *,
+        req: MobileLoginExchangeRequest,
+        rate_key: str,
+    ) -> AuthTokenResponse:
+        await self.enforce_rate_limit(
+            bucket=f"mobile-login-exchange:{rate_key}",
+            limit=20,
+            window_seconds=60,
+            message="mobile login exchange rate limit exceeded",
+        )
+        token_hash = hash_secret_digest(req.login_token.strip())
+        secret_hash = hash_secret_digest(req.request_secret.strip())
+        code, record, detail = await self._redis.consume_approved_mobile_login(
+            token_hash=token_hash,
+            user_id=req.user_id.strip(),
+            request_secret_hash=secret_hash,
+        )
+        if code in ("not_found", "user_mismatch", "invalid_secret"):
+            raise UnauthenticatedError("invalid mobile login credentials")
+        if code == "expired":
+            raise ControlError("mobile login QR code has expired", code="expired_token", http_status=410)
+        if code == "invalid_status" or record is None:
+            if detail == "consumed":
+                raise UnauthenticatedError("mobile login token has already been used")
+            if detail == "rejected":
+                raise ForbiddenError("mobile login request was rejected", code="mobile_login_rejected")
+            raise ConflictError(
+                "mobile login request has not been approved yet",
+                code="mobile_login_not_approved",
+            )
+
+        if self._settings.auth_mode == "oidc":
+            await self.sync_oidc_user_status(record.user_id)
+
+        user = await self._repo.get_user_by_id(record.user_id)
+        if user is None:
+            raise UnauthenticatedError("account is unavailable")
+        if user.disabled:
+            raise ForbiddenError("account is disabled", code="account_disabled")
+
+        platform: ClientPlatform = record.client_platform or "ios"
+        tokens = await self._issue_account_session(
+            user=user,
+            client_id=record.client_id,
+            client_platform=platform,
+            client_label=record.device_name or "",
+            access_level="full",
+            entitlements_override=self._effective_entitlements_for_user(user),
+            plan_override=user.plan,
+        )
+        await self._repo.record_audit(
+            user_id=user.id,
+            actor=f"user:{user.id}",
+            action="auth.mobile_login.exchange",
+            metadata={
+                "token_fingerprint": token_hash[:12],
+                "client_id": tokens.client_id,
+                "client_platform": platform,
+                "device_name": record.device_name,
+            },
+        )
+        return tokens
 
     # ------------------------------------------------------------------
     # Access token authentication (local JWT, self-signed Device Flow JWT, & OIDC JWKS)
@@ -1203,6 +1513,7 @@ class AuthService:
         user: UserRow,
         client_id: str | None,
         client_platform: ClientPlatform,
+        client_label: str = "",
         access_level: AccessLevel = "full",
         entitlements_override: Mapping[str, Any] | None = None,
         plan_override: str | None = None,
@@ -1214,6 +1525,7 @@ class AuthService:
                 client_id=resolved_client_id,
                 user_id=user.id,
                 platform=client_platform,
+                label=client_label,
                 update_push_token=False,
             )
         raw_refresh = generate_opaque_token("aart_")

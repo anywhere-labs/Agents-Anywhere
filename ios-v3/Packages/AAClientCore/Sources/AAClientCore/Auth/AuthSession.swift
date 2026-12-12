@@ -1,0 +1,261 @@
+import Foundation
+
+public struct PersistedAccountSession: Codable, Sendable, Hashable {
+    public var serverURL: String
+    public var user: UserView
+    public var refreshToken: String
+
+    public init(serverURL: String, user: UserView, refreshToken: String) {
+        self.serverURL = serverURL
+        self.user = user
+        self.refreshToken = refreshToken
+    }
+}
+
+/// Manages the authenticated user session with Keychain persistence and single-flight access-token refresh.
+/// Connectivity errors never sign the user out; only a definitive 401 from `/auth/refresh` clears credentials.
+public actor AuthSession {
+    private static let persistedKey = "active_account_session_v1"
+
+    private let store: any SecretStore
+    private let identity: ClientIdentityStore
+    private let urlSession: URLSession
+
+    public private(set) var serverURL: URL?
+    public private(set) var user: UserView?
+    private var accessToken: String?
+    private var accessTokenExpiresAt: Date?
+    private var refreshToken: String?
+    private var refreshInFlight: Task<String, Error>?
+
+    public init(store: any SecretStore, identity: ClientIdentityStore, urlSession: URLSession = .shared) {
+        self.store = store
+        self.identity = identity
+        self.urlSession = urlSession
+        if let saved = try? store.value(PersistedAccountSession.self, for: Self.persistedKey),
+           let url = URL(string: saved.serverURL)
+        {
+            self.serverURL = url
+            self.user = saved.user
+            self.refreshToken = saved.refreshToken
+        }
+    }
+
+    public var isSignedIn: Bool {
+        serverURL != nil && refreshToken != nil && user != nil
+    }
+
+    public func clientID() throws -> String {
+        try identity.clientID()
+    }
+
+    public func httpClient() throws -> ControlHTTPClient {
+        guard let serverURL else {
+            throw ControlHTTPError.unauthorized("尚未登录服务器")
+        }
+        return try ControlHTTPClient(baseURL: serverURL, session: urlSession)
+    }
+
+    public func signInLocal(serverURL: String, email: String, password: String) async throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let cid = try identity.clientID()
+        let response = try await http.login(email: email, password: password, clientID: cid)
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func completeOAuth(serverURL: String, code: String, redirectURI: String, state: String) async throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let cid = try identity.clientID()
+        let response = try await http.oauthCallback(code: code, redirectURI: redirectURI, state: state, clientID: cid)
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func registerLocal(
+        serverURL: String,
+        email: String,
+        password: String,
+        displayName: String = "",
+        setupToken: String? = nil
+    ) async throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let cid = try identity.clientID()
+        let response = try await http.register(
+            email: email,
+            password: password,
+            displayName: displayName,
+            setupToken: setupToken,
+            clientID: cid
+        )
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func completeTokenLogin(serverURL: String, response: AuthTokenResponse) throws -> UserView {
+        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        try applyTokenResponse(response, serverURL: http.baseURL)
+        return response.user
+    }
+
+    public func refreshCurrentUser(force: Bool = true) async throws -> UserView {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        let fresh: UserView
+        do {
+            fresh = try await http.me(accessToken: token, force: force)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            fresh = try await http.me(accessToken: retryToken, force: force)
+        }
+        self.user = fresh
+        if let baseURL = serverURL, let persistedRefresh = refreshToken {
+            let persisted = PersistedAccountSession(
+                serverURL: baseURL.absoluteString,
+                user: fresh,
+                refreshToken: persistedRefresh
+            )
+            try? store.setValue(persisted, for: Self.persistedKey)
+        }
+        return fresh
+    }
+
+    public func fetchCurrentServerAuthConfig() async throws -> AuthConfigResponse {
+        let http = try httpClient()
+        return try await http.authConfig()
+    }
+
+    public func fetchDriveQuota() async throws -> DriveQuotaResponse {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            return try await http.driveQuota(accessToken: token)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            return try await http.driveQuota(accessToken: retryToken)
+        }
+    }
+
+    public func listMcpGrants() async throws -> [McpGrantItem] {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            return try await http.listMcpGrants(accessToken: token)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            return try await http.listMcpGrants(accessToken: retryToken)
+        }
+    }
+
+    public func revokeMcpGrant(id: String) async throws {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        do {
+            try await http.revokeMcpGrant(accessToken: token, grantID: id)
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let retryToken = try await validAccessToken(forceRefresh: true)
+            try await http.revokeMcpGrant(accessToken: retryToken, grantID: id)
+        }
+    }
+
+    /// Returns a fresh access token, coalescing concurrent refresh attempts into one network round-trip.
+    public func validAccessToken(forceRefresh: Bool = false) async throws -> String {
+        if !forceRefresh,
+           let token = accessToken,
+           let exp = accessTokenExpiresAt,
+           exp.timeIntervalSinceNow > 45
+        {
+            return token
+        }
+        if let task = refreshInFlight {
+            return try await task.value
+        }
+        guard let rt = refreshToken, let baseURL = serverURL else {
+            throw ControlHTTPError.unauthorized("尚未登录")
+        }
+        let http = try ControlHTTPClient(baseURL: baseURL, session: urlSession)
+        let task = Task<String, Error> {
+            let response = try await http.refresh(refreshToken: rt)
+            return try self.finishRefresh(response, serverURL: baseURL)
+        }
+        refreshInFlight = task
+        defer { refreshInFlight = nil }
+        do {
+            return try await task.value
+        } catch let error as ControlHTTPError where error.isAuthFailure {
+            clearLocalState()
+            throw error
+        }
+    }
+
+    /// Authenticated relative-path proxy with one automatic 401 refresh retry.
+    public func authenticatedProxyRequest(
+        method: String,
+        relativePath: String,
+        headers: [String: String] = [:],
+        body: Data? = nil
+    ) async throws -> ProxiedHTTPResponse {
+        let http = try httpClient()
+        let token = try await validAccessToken()
+        let first = try await http.proxyRequest(
+            method: method,
+            relativePath: relativePath,
+            headers: headers,
+            body: body,
+            accessToken: token
+        )
+        if first.status == 401 {
+            let refreshed = try await validAccessToken(forceRefresh: true)
+            return try await http.proxyRequest(
+                method: method,
+                relativePath: relativePath,
+                headers: headers,
+                body: body,
+                accessToken: refreshed
+            )
+        }
+        return first
+    }
+
+    public func signOut() async {
+        let rt = refreshToken
+        let baseURL = serverURL
+        clearLocalState()
+        if let rt, let baseURL, let http = try? ControlHTTPClient(baseURL: baseURL, session: urlSession) {
+            try? await http.logout(refreshToken: rt)
+        }
+    }
+
+    private func finishRefresh(_ response: AuthTokenResponse, serverURL: URL) throws -> String {
+        try applyTokenResponse(response, serverURL: serverURL)
+        return response.accessToken
+    }
+
+    private func applyTokenResponse(_ response: AuthTokenResponse, serverURL: URL) throws {
+        self.serverURL = serverURL
+        self.user = response.user
+        self.accessToken = response.accessToken
+        let ttl = TimeInterval(max(60, response.expiresIn ?? 900))
+        self.accessTokenExpiresAt = Date().addingTimeInterval(ttl)
+        if let newRefresh = response.refreshToken, !newRefresh.isEmpty {
+            self.refreshToken = newRefresh
+        }
+        if let persistedRefresh = self.refreshToken {
+            let persisted = PersistedAccountSession(
+                serverURL: serverURL.absoluteString,
+                user: response.user,
+                refreshToken: persistedRefresh
+            )
+            try store.setValue(persisted, for: Self.persistedKey)
+        }
+    }
+
+    private func clearLocalState() {
+        serverURL = nil
+        user = nil
+        accessToken = nil
+        accessTokenExpiresAt = nil
+        refreshToken = nil
+        try? store.remove(Self.persistedKey)
+    }
+}

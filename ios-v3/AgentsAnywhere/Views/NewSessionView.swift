@@ -1,0 +1,1462 @@
+// Web-v3-aligned × iOS-26-Liquid-Glass native `NewSessionView` (`web-v3/components/workbench/new-conversation.tsx`):
+// - Top bar (`EmbeddedWebPageViewController.floatingNavBar`) displays `[☰]` Liquid Glass trigger + `Agents Anywhere` Caveat wordmark.
+// - Centered `新对话` title + subtitle + 1–2 row Web-v3 outlined wireframe capsules (`设备` · `Agent` · `工作目录`,
+//   `border-border-strong bg-transparent`) using Web v3's strict monochrome color system, 8-color semantic
+//   `DeviceStatusIconView`, and `SessionAgentIcon`.
+// - Reuses the signature animated morphing Liquid Glass `ChatComposer` (collapsed Liquid Glass pill -> focused/active
+//   2-row Liquid Glass card with inline quick-selection pills) in BOTH placements (`AppModel.newSessionComposerPlacement`):
+//     1. `.centered` ("跟随内容居中" — Liquid Glass composer poised right beneath the capsules, morphing into the
+//        2-row Liquid Glass card and shifting smoothly above the keyboard on focus)
+//     2. `.bottom`   ("固定在底部" — capsules centered in the upper canvas, Liquid Glass composer docked in the
+//        bottom thumb zone matching active `Conversation` coordinates).
+
+import AAClientCore
+import MeshCall
+import Observation
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+enum NewSessionSheetKind: Identifiable {
+    case device
+    case agent
+    case directory
+    case directoryBrowser
+    case model
+    case deviceFilePicker
+    case previewAttachment(DraftAttachment)
+
+    var id: String {
+        switch self {
+        case .device: "device"
+        case .agent: "agent"
+        case .directory: "directory"
+        case .directoryBrowser: "directoryBrowser"
+        case .model: "model"
+        case .deviceFilePicker: "deviceFilePicker"
+        case .previewAttachment(let att): "preview:\(att.id)"
+        }
+    }
+}
+
+enum NewSessionDirectoryChoice: Equatable {
+    case noProject
+    case home
+    case path(String)
+
+    private static let noProjectSentinel = "__no_project__"
+
+    var rpcCwd: String? {
+        switch self {
+        case .noProject:
+            return nil
+        case .home:
+            return "~"
+        case .path(let raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    var browseSeedPath: String {
+        switch self {
+        case .noProject:
+            return "."
+        case .home:
+            return "~"
+        case .path(let raw):
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "." : trimmed
+        }
+    }
+
+    var serializedValue: String {
+        switch self {
+        case .noProject:
+            return Self.noProjectSentinel
+        case .home:
+            return "~"
+        case .path(let raw):
+            return raw
+        }
+    }
+
+    static func deserialize(_ raw: String?) -> NewSessionDirectoryChoice {
+        guard let raw else { return .noProject }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == noProjectSentinel {
+            return .noProject
+        }
+        if trimmed == "~" {
+            return .home
+        }
+        return .path(trimmed)
+    }
+
+    static func fromPresetCwd(_ cwd: String) -> NewSessionDirectoryChoice {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .noProject
+        }
+        if trimmed == "~" {
+            return .home
+        }
+        return .path(trimmed)
+    }
+}
+
+private struct NewSessionLastStartRecord: Codable {
+    var deviceID: String?
+    var agentByDevice: [String: String] = [:]
+    var directoryByDevice: [String: String] = [:]
+    var configByDeviceAgent: [String: [String: JSONValue]] = [:]
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceID, agentByDevice, directoryByDevice, configByDeviceAgent
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try c.decodeIfPresent(String.self, forKey: .deviceID)
+        agentByDevice = try c.decodeIfPresent([String: String].self, forKey: .agentByDevice) ?? [:]
+        directoryByDevice = try c.decodeIfPresent([String: String].self, forKey: .directoryByDevice) ?? [:]
+        configByDeviceAgent = try c.decodeIfPresent([String: [String: JSONValue]].self, forKey: .configByDeviceAgent) ?? [:]
+    }
+}
+
+private enum NewSessionLastStartStore {
+    private static let defaultsKey = "aa.v3.newSession.lastStart"
+
+    static func load() -> NewSessionLastStartRecord {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(NewSessionLastStartRecord.self, from: data)
+        else {
+            return NewSessionLastStartRecord()
+        }
+        return decoded
+    }
+
+    static func save(_ record: NewSessionLastStartRecord) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        UserDefaults.standard.set(data, forKey: defaultsKey)
+    }
+}
+
+@MainActor
+@Observable
+final class NewSessionController {
+    let appModel: AppModel
+
+    var selectedDeviceID: String = ""
+    var selectedAgentID: String = ""
+    var directoryChoice: NewSessionDirectoryChoice = .noProject
+
+    var inventories: [String: [AAPAgentDescriptor]] = [:]
+    var loadingDevices: Set<String> = []
+    var inventoryErrors: [String: String] = [:]
+
+    var contextSelections: [AAPSelection] = []
+    var baselineSelections: [AAPSelection] = []
+    var contextCommands: [AAPCommand] = []
+    var draftSelectionValues: [String: JSONValue] = [:]
+    var isInspecting = false
+    var isCreating = false
+    var errorMessage: String?
+
+    let draft = ComposerDraft()
+    let editor = ComposerEditorController()
+
+    var activeSheet: NewSessionSheetKind?
+
+    private var lastStart = NewSessionLastStartStore.load()
+    private var draftSaveTask: Task<Void, Never>?
+    private var baselineKey: String = ""
+
+    init(appModel: AppModel) {
+        self.appModel = appModel
+        let savedDraft = ConversationModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
+        if !savedDraft.isEmpty {
+            self.draft.text = savedDraft
+        }
+    }
+
+    func scheduleDraftPersist() {
+        let text = draft.text
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, self != nil else { return }
+            ConversationModel.draftStore.save(text, for: ComposerDraftStore.newSessionKey)
+        }
+    }
+
+    var workspaceCwd: String {
+        directoryChoice.rpcCwd ?? ""
+    }
+
+    var selectedDevice: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first { $0.id == selectedDeviceID }
+    }
+
+    var selectedAgent: AAPAgentDescriptor? {
+        inventories[selectedDeviceID]?.first { $0.id == selectedAgentID }
+    }
+
+    var selectedAgentDisplayName: String? {
+        if let agent = selectedAgent {
+            return SessionAgentIcon.displayName(for: agent.id, fallback: agent.title)
+        }
+        if !selectedAgentID.isEmpty {
+            return SessionAgentIcon.displayName(for: selectedAgentID)
+        }
+        return nil
+    }
+
+    var availableProjects: [ProjectsListResponseProjectRecord] {
+        (appModel.deviceProjects[selectedDeviceID] ?? []).filter { !$0.archived }
+    }
+
+    var canCreate: Bool {
+        guard let device = selectedDevice,
+              appModel.isDeviceAccessible(device),
+              !selectedAgentID.isEmpty,
+              !isCreating
+        else { return false }
+        return true
+    }
+
+    private var activeDeviceAgentKey: String? {
+        guard !selectedDeviceID.isEmpty, !selectedAgentID.isEmpty else { return nil }
+        return "\(selectedDeviceID):\(selectedAgentID)"
+    }
+
+    private func loadPersistedSelectionOverrides() {
+        if let key = activeDeviceAgentKey {
+            draftSelectionValues = lastStart.configByDeviceAgent[key] ?? [:]
+        } else {
+            draftSelectionValues = [:]
+        }
+    }
+
+    var resolvedSelections: [AAPSelection] {
+        ComposerSelectionDiff.withPicks(contextSelections, picks: draftSelectionValues)
+    }
+
+    func applyPreset(deviceID: String?, agentID: String?, cwd: String?) async {
+        let devices = appModel.devices
+        if let deviceID, !deviceID.isEmpty, devices.contains(where: { $0.id == deviceID }) {
+            selectedDeviceID = deviceID
+        } else if selectedDeviceID.isEmpty || !devices.contains(where: { $0.id == selectedDeviceID }) {
+            let rememberedOnline = lastStart.deviceID.flatMap { remID in
+                devices.first(where: { $0.id == remID && $0.presence == "online" })?.id
+            }
+            let firstAccessibleOnline = devices.first(where: { appModel.isDeviceAccessible($0) })?.id
+            let firstOnline = devices.first(where: { $0.presence == "online" })?.id
+            let rememberedAny = lastStart.deviceID.flatMap { remID in
+                devices.first(where: { $0.id == remID })?.id
+            }
+            selectedDeviceID = rememberedOnline
+                ?? firstAccessibleOnline
+                ?? firstOnline
+                ?? rememberedAny
+                ?? devices.first?.id
+                ?? ""
+        }
+
+        if let cwd {
+            directoryChoice = .fromPresetCwd(cwd)
+        } else if !selectedDeviceID.isEmpty {
+            directoryChoice = .deserialize(lastStart.directoryByDevice[selectedDeviceID])
+        }
+
+        if let agentID, !agentID.isEmpty {
+            selectedAgentID = agentID
+        } else if !selectedDeviceID.isEmpty, let rememberedAgent = lastStart.agentByDevice[selectedDeviceID] {
+            selectedAgentID = rememberedAgent
+        }
+
+        if !selectedDeviceID.isEmpty {
+            await loadInventory(deviceID: selectedDeviceID)
+        }
+    }
+
+    func loadInventory(deviceID: String) async {
+        guard !deviceID.isEmpty, !loadingDevices.contains(deviceID) else { return }
+        guard let device = appModel.devices.first(where: { $0.id == deviceID }),
+              appModel.isDeviceAccessible(device)
+        else { return }
+
+        loadingDevices.insert(deviceID)
+        inventoryErrors.removeValue(forKey: deviceID)
+        defer { loadingDevices.remove(deviceID) }
+
+        do {
+            async let agentsCall = appModel.tunnels.aapAgents(for: deviceID).getAgents()
+            async let projectsRefresh: Void = appModel.refreshDeviceProjects(deviceID: deviceID)
+            let (agents, _) = try await (agentsCall, projectsRefresh)
+            inventories[deviceID] = agents
+
+            if deviceID == selectedDeviceID {
+                let remembered = lastStart.agentByDevice[deviceID]
+                if selectedAgentID.isEmpty || !agents.contains(where: { $0.id == selectedAgentID }) {
+                    if let remembered, agents.contains(where: { $0.id == remembered }) {
+                        selectedAgentID = remembered
+                    } else {
+                        selectedAgentID = agents.first(where: { $0.status == "ready" })?.id
+                            ?? agents.first?.id
+                            ?? ""
+                    }
+                }
+                loadPersistedSelectionOverrides()
+                await refreshInspectContext()
+            }
+        } catch {
+            inventoryErrors[deviceID] = error.localizedDescription
+        }
+    }
+
+    func selectDevice(_ deviceID: String) async {
+        guard selectedDeviceID != deviceID else { return }
+        selectedDeviceID = deviceID
+        errorMessage = nil
+        contextSelections = []
+        baselineSelections = []
+        baselineKey = ""
+        directoryChoice = .deserialize(lastStart.directoryByDevice[deviceID])
+        selectedAgentID = lastStart.agentByDevice[deviceID] ?? ""
+        rememberCurrentSelection()
+
+        if let cachedAgents = inventories[deviceID], !cachedAgents.isEmpty {
+            if selectedAgentID.isEmpty || !cachedAgents.contains(where: { $0.id == selectedAgentID }) {
+                selectedAgentID = cachedAgents.first(where: { $0.status == "ready" })?.id
+                    ?? cachedAgents.first?.id
+                    ?? ""
+            }
+            loadPersistedSelectionOverrides()
+            await refreshInspectContext()
+        } else {
+            loadPersistedSelectionOverrides()
+            await loadInventory(deviceID: deviceID)
+        }
+    }
+
+    func selectAgent(_ agentID: String) async {
+        guard selectedAgentID != agentID else { return }
+        selectedAgentID = agentID
+        errorMessage = nil
+        baselineSelections = []
+        baselineKey = ""
+        rememberCurrentSelection()
+        loadPersistedSelectionOverrides()
+        await refreshInspectContext()
+    }
+
+    func selectDirectory(_ choice: NewSessionDirectoryChoice) async {
+        directoryChoice = choice
+        errorMessage = nil
+        rememberCurrentSelection()
+        await refreshInspectContext()
+    }
+
+    func setDraftSelection(id: String, value: JSONValue) {
+        draftSelectionValues[id] = value
+        if let key = activeDeviceAgentKey {
+            var map = lastStart.configByDeviceAgent[key] ?? [:]
+            map[id] = value
+            lastStart.configByDeviceAgent[key] = map
+            NewSessionLastStartStore.save(lastStart)
+        }
+        Task { await refreshInspectContext() }
+    }
+
+    private func rememberCurrentSelection() {
+        guard !selectedDeviceID.isEmpty else { return }
+        lastStart.deviceID = selectedDeviceID
+        if !selectedAgentID.isEmpty {
+            lastStart.agentByDevice[selectedDeviceID] = selectedAgentID
+        }
+        lastStart.directoryByDevice[selectedDeviceID] = directoryChoice.serializedValue
+        NewSessionLastStartStore.save(lastStart)
+    }
+
+    func refreshInspectContext() async {
+        guard !selectedDeviceID.isEmpty,
+              !selectedAgentID.isEmpty,
+              let device = selectedDevice,
+              appModel.isDeviceAccessible(device)
+        else {
+            contextSelections = []
+            contextCommands = []
+            return
+        }
+        isInspecting = true
+        defer { isInspecting = false }
+        do {
+            let client = try await appModel.tunnels.aapAgents(for: selectedDeviceID)
+            let inspectKey = "\(selectedDeviceID):\(selectedAgentID):\(directoryChoice.rpcCwd ?? "")"
+            if baselineKey != inspectKey {
+                // Capture clean baseline (without draft overrides) first when device/agent/cwd changes, 1:1 with Web v3.
+                if let baseResp = try? await client.inspectContext(
+                    agent: selectedAgentID,
+                    cwd: directoryChoice.rpcCwd,
+                    draftSelections: nil
+                ) {
+                    baselineSelections = baseResp.selections
+                    baselineKey = inspectKey
+                    if draftSelectionValues.isEmpty {
+                        contextSelections = baseResp.selections
+                        contextCommands = baseResp.commands
+                        return
+                    }
+                }
+            }
+            let resp = try await client.inspectContext(
+                agent: selectedAgentID,
+                cwd: directoryChoice.rpcCwd,
+                draftSelections: draftSelectionValues.isEmpty ? nil : draftSelectionValues
+            )
+            contextSelections = resp.selections
+            contextCommands = resp.commands
+            // Drop any stale persisted override whose value is no longer offered after a model/agent switch.
+            var pruned = false
+            for sel in resp.selections {
+                guard let chosen = draftSelectionValues[sel.id]?.stringValue,
+                      let opts = sel.options, !opts.isEmpty
+                else { continue }
+                if !opts.contains(where: { $0.value == chosen }) {
+                    draftSelectionValues.removeValue(forKey: sel.id)
+                    pruned = true
+                }
+            }
+            if pruned, let key = activeDeviceAgentKey {
+                lastStart.configByDeviceAgent[key] = draftSelectionValues
+                NewSessionLastStartStore.save(lastStart)
+            }
+        } catch {
+            // Optional context prefill failure never blocks session creation.
+        }
+    }
+
+    func submitCreate() async {
+        guard canCreate else { return }
+        guard let committed = await editor.committedTextForSend() else { return }
+        let trimmed = committed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingAttachments = draft.attachments
+        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+
+        isCreating = true
+        errorMessage = nil
+        defer { isCreating = false }
+
+        do {
+            let targetCwd = directoryChoice.rpcCwd
+            var parts: [AAPContentPart] = []
+
+            if !pendingAttachments.isEmpty {
+                let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
+                for att in pendingAttachments {
+                    switch att.source {
+                    case .workspaceFile(let path, _):
+                        parts.append(.fileRef(path: path, label: att.filename))
+                    case .localFile(let data):
+                        let uploaded = try await uploader.upload(
+                            AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
+                            to: selectedDeviceID,
+                            sessionID: nil,
+                            cwd: targetCwd
+                        )
+                        parts.append(uploaded.toAAPContentPart())
+                    }
+                }
+            }
+            if !trimmed.isEmpty {
+                parts.append(.text(trimmed))
+            }
+
+            let sessions = try await appModel.tunnels.aapSessions(for: selectedDeviceID)
+            let effectiveConfig = ComposerSelectionDiff.changedPicks(
+                baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
+                shown: resolvedSelections,
+                explicitPicks: draftSelectionValues
+            )
+            let created = try await sessions.create(
+                agent: selectedAgentID,
+                cwd: targetCwd,
+                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
+                initialSendParts: parts.isEmpty ? nil : parts
+            )
+            rememberCurrentSelection()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            draft.clear()
+            draftSaveTask?.cancel()
+            ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+            appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
+            appModel.refreshSessionLists()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct NewSessionView: View {
+    @Bindable var controller: NewSessionController
+    let onOpenSidebar: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var pickerKind: PickerKind?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var showsCustomPathAlert = false
+    @State private var customPathText = ""
+    @State private var stableViewportHeight: CGFloat = 0
+    @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
+
+    private enum PickerKind { case camera, photos, files }
+    private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var placement: NewSessionComposerPlacement {
+        controller.appModel.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
+    }
+
+    var body: some View {
+        mainCanvas
+            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
+            .onAppear {
+                #if DEBUG
+                let env = ProcessInfo.processInfo.environment
+                let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
+                if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
+                    controller.draft.text = ""
+                    ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+                }
+                if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
+                    controller.draft.text = sample
+                }
+                if debugRoute == "new", env["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                        controller.editor.focus()
+                    }
+                }
+                if debugRoute == "new",
+                   let rawPicker = env["AA_DEBUG_OPEN_NEW_PICKER"] {
+                    let target: NewSessionSheetKind? = {
+                        switch rawPicker {
+                        case "device": return .device
+                        case "agent": return .agent
+                        case "directory": return .directory
+                        default: return nil
+                        }
+                    }()
+                    if let target {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                            controller.activeSheet = target
+                        }
+                    }
+                }
+                if debugRoute == "new", env["AA_DEBUG_OPEN_MODEL_SHEET"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        controller.activeSheet = .model
+                    }
+                }
+                #endif
+            }
+            .task(id: controller.appModel.devices.map(\.id)) {
+                await bootstrapSelectionIfNeeded()
+            }
+            .sheet(item: $controller.activeSheet) { sheet in
+                activeSheetContent(for: sheet)
+            }
+            .fullScreenCover(
+                isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
+            ) {
+                CameraPickerView { data, filename in
+                    controller.draft.attachments.append(
+                        DraftAttachment(filename: filename, mimeType: "image/jpeg", data: data, thumbnailData: data)
+                    )
+                }
+                .ignoresSafeArea()
+            }
+            .alert("输入路径", isPresented: $showsCustomPathAlert) {
+                TextField("~/code/project", text: $customPathText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("取消", role: .cancel) {}
+                Button("确定") {
+                    let trimmed = customPathText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        await controller.selectDirectory(.fromPresetCwd(trimmed))
+                    }
+                }
+            } message: {
+                Text("输入工作设备上的目录路径（支持 ~ 主目录缩写）。")
+            }
+            .photosPicker(
+                isPresented: Binding(get: { pickerKind == .photos }, set: { if !$0 { pickerKind = nil } }),
+                selection: $pickedPhotos,
+                maxSelectionCount: 6,
+                matching: .images
+            )
+            .fileImporter(
+                isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } }),
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true,
+                onCompletion: handleImportedFiles
+            )
+            .onChange(of: pickedPhotos) { _, items in
+                handlePickedPhotos(items)
+            }
+    }
+
+    private var mainCanvas: some View {
+        let isCompactHeight = verticalSizeClass == .compact
+        return ScrollViewReader { scrollProxy in
+            ScrollView {
+                let topInset: CGFloat = isCompactHeight ? 8 : 14
+                let baseHeight = stableViewportHeight > 0 ? stableViewportHeight : 660
+                let availableHeight = max(180, baseHeight - topInset - (placement == .bottom ? 12 : 20))
+
+                NewSessionVerticalCenterLayout(
+                    viewportHeight: availableHeight,
+                    verticalBias: isCompactHeight ? 0.36 : (placement == .centered ? 0.42 : 0.45)
+                ) {
+                    centeredLauncherStack
+                }
+                .padding(.top, topInset)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await controller.appModel.refreshDevicesOnce()
+                if !controller.selectedDeviceID.isEmpty {
+                    await controller.loadInventory(deviceID: controller.selectedDeviceID)
+                }
+            }
+            .onChange(of: controller.draft.isFocused) { _, focused in
+                guard focused, placement == .centered else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                        scrollProxy.scrollTo("newSessionCenteredComposer", anchor: .bottom)
+                    }
+                }
+            }
+            .background {
+                // Capture screen height ignoring keyboard so keyboard rise/fall never invalidates hero layout.
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { stableViewportHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, newHeight in
+                            if abs(newHeight - stableViewportHeight) > 20 {
+                                stableViewportHeight = newHeight
+                            }
+                        }
+                }
+                .ignoresSafeArea(.keyboard)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomComposerInset
+            }
+        }
+    }
+
+    private var centeredLauncherStack: some View {
+        let isCompactHeight = verticalSizeClass == .compact
+        return VStack(spacing: isCompactHeight ? 14 : 20) {
+            headerSection
+
+            capsuleBar
+
+            statusNoticeSection
+
+            if placement == .centered {
+                newSessionComposer(
+                    maximumEditorHeight: isCompactHeight ? 72 : 132,
+                    collapsedHorizontalInset: 0,
+                    expandedHorizontalInset: 0,
+                    topPadding: 4,
+                    bottomPadding: 6
+                )
+                .id("newSessionCenteredComposer")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var bottomComposerInset: some View {
+        if placement == .bottom {
+            newSessionComposer(
+                maximumEditorHeight: verticalSizeClass == .compact ? 72 : 140,
+                collapsedHorizontalInset: ChatControlMetrics.collapsedHorizontalInset,
+                expandedHorizontalInset: ChatControlMetrics.expandedHorizontalInset,
+                topPadding: 8,
+                bottomPadding: 10
+            )
+            .frame(maxWidth: ChatControlMetrics.maximumContentWidth)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func newSessionComposer(
+        maximumEditorHeight: CGFloat,
+        collapsedHorizontalInset: CGFloat,
+        expandedHorizontalInset: CGFloat,
+        topPadding: CGFloat,
+        bottomPadding: CGFloat
+    ) -> some View {
+        let canPickDeviceFile = controller.selectedDevice.map {
+            $0.presence == "online" && controller.appModel.isDeviceAccessible($0)
+        } ?? false
+        return ChatComposer(
+            draft: controller.draft,
+            editor: controller.editor,
+            isStreaming: false,
+            isSending: controller.isCreating,
+            isUploading: false,
+            canSend: controller.canCreate,
+            canQueue: false,
+            canSteer: false,
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent",
+            placeholder: composerPlaceholder,
+            maximumEditorHeight: maximumEditorHeight,
+            controls: controls,
+            collapsedHorizontalInset: collapsedHorizontalInset,
+            expandedHorizontalInset: expandedHorizontalInset,
+            topPadding: topPadding,
+            bottomPadding: bottomPadding,
+            selections: controller.resolvedSelections,
+            commands: controller.contextCommands,
+            usage: nil,
+            isLoadingSelections: controller.isInspecting,
+            canReferenceDeviceFile: canPickDeviceFile,
+            canCompact: false,
+            onSend: { _ in Task { await controller.submitCreate() } },
+            onStop: {},
+            onTakePhoto: { pickerKind = .camera },
+            onPickPhotos: { pickerKind = .photos },
+            onPickFiles: { pickerKind = .files },
+            onPickDeviceFile: {
+                controller.editor.finishEditing()
+                controller.activeSheet = .deviceFilePicker
+            },
+            onOpenModelSheet: {
+                controller.editor.finishEditing()
+                controller.activeSheet = .model
+            },
+            onExecuteSlashCommand: { cmd in
+                controller.editor.setText("/\(cmd.name) ", focus: true)
+                controller.scheduleDraftPersist()
+            },
+            onPreviewAttachment: { att in
+                controller.editor.finishEditing()
+                controller.activeSheet = .previewAttachment(att)
+            },
+            onDraftTextChanged: { _ in
+                controller.scheduleDraftPersist()
+            }
+        )
+    }
+
+    private func bootstrapSelectionIfNeeded() async {
+        if controller.selectedDeviceID.isEmpty || !controller.appModel.devices.contains(where: { $0.id == controller.selectedDeviceID }) {
+            if !controller.appModel.devices.isEmpty {
+                await controller.applyPreset(deviceID: nil, agentID: nil, cwd: nil)
+            }
+        } else if controller.inventories[controller.selectedDeviceID] == nil {
+            await controller.loadInventory(deviceID: controller.selectedDeviceID)
+        }
+    }
+
+    @ViewBuilder
+    private var directoryBrowserSheet: some View {
+        if let device = controller.selectedDevice {
+            DeviceDirectoryBrowserSheet(
+                model: controller.appModel,
+                device: device,
+                initialPath: controller.directoryChoice.browseSeedPath
+            ) { chosenPath in
+                Task { await controller.selectDirectory(.fromPresetCwd(chosenPath)) }
+            }
+        }
+    }
+
+    private var modelSheet: some View {
+        ModelAndThinkingSheet(
+            selections: controller.resolvedSelections,
+            usage: nil,
+            deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
+            agentID: controller.selectedAgentID.isEmpty ? nil : controller.selectedAgentID,
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent",
+            appModel: controller.appModel,
+            canCompact: false,
+            onSelectOption: { id, val in
+                controller.setDraftSelection(id: id, value: val)
+            }
+        )
+    }
+
+    private func handleImportedFiles(_ result: Result<[URL], any Error>) {
+        if case .success(let urls) = result {
+            for url in urls {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url) {
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                    let isImage = mime?.hasPrefix("image/") == true
+                    controller.draft.attachments.append(
+                        DraftAttachment(
+                            filename: url.lastPathComponent,
+                            mimeType: mime,
+                            data: data,
+                            thumbnailData: isImage ? data : nil
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        let captured = items
+        pickedPhotos = []
+        Task {
+            for (index, item) in captured.enumerated() {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    controller.draft.attachments.append(
+                        DraftAttachment(
+                            filename: "photo-\(Int(Date().timeIntervalSince1970))-\(index + 1).jpg",
+                            mimeType: "image/jpeg",
+                            data: data,
+                            thumbnailData: data
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Web-v3 Header & Three Capsule Chips
+
+    private var headerSection: some View {
+        VStack(spacing: 8) {
+            Text("新对话")
+                .font(.system(size: 28, weight: .semibold))
+                .tracking(-0.4)
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
+
+            Text("选好设备、Agent 和工作目录，然后写下第一条消息。")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var sortedDevices: [ListDevicesResponseDeviceRecord] {
+        controller.appModel.devices.sorted { lhs, rhs in
+            let lo = lhs.presence == "online" ? 0 : 1
+            let ro = rhs.presence == "online" ? 0 : 1
+            if lo != ro { return lo < ro }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private var isDevicesBootstrapping: Bool {
+        !controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty && controller.appModel.devicesError == nil
+    }
+
+    private var isLoadingAgents: Bool {
+        guard let dev = controller.selectedDevice else { return false }
+        return controller.loadingDevices.contains(dev.id) && controller.inventories[dev.id] == nil
+    }
+
+    private var capsuleBar: some View {
+        CenteredFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            deviceCapsule
+            agentCapsule
+            directoryCapsule
+        }
+    }
+
+    private var deviceCapsule: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            controller.activeSheet = .device
+        } label: {
+            WebCapsuleChip(disabled: sortedDevices.isEmpty) {
+                if isDevicesBootstrapping {
+                    WebSpinner(size: 14)
+                } else if let device = controller.selectedDevice {
+                    DeviceStatusIconView(
+                        device: device,
+                        isPaired: controller.appModel.isDevicePaired(device.id),
+                        isDowngradeProblem: controller.appModel.isDeviceDowngraded(device)
+                    )
+                } else {
+                    AppSymbol("laptopcomputer", size: 15)
+                        .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                }
+            } title: {
+                Text(controller.selectedDevice?.name ?? "选择设备")
+            }
+        }
+        .buttonStyle(.plain)
+        .tint(AppTheme.primaryText(colorScheme))
+        .disabled(sortedDevices.isEmpty)
+        .accessibilityLabel("设备")
+    }
+
+    private var agentCapsule: some View {
+        let agents = controller.inventories[controller.selectedDeviceID] ?? []
+        let disabled = sortedDevices.isEmpty || (agents.isEmpty && !isLoadingAgents)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            controller.activeSheet = .agent
+        } label: {
+            WebCapsuleChip(disabled: disabled) {
+                if isLoadingAgents {
+                    WebSpinner(size: 14)
+                } else if !controller.selectedAgentID.isEmpty {
+                    SessionAgentIcon(
+                        agent: controller.selectedAgentID,
+                        name: controller.selectedAgent?.title,
+                        size: 15
+                    )
+                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                } else {
+                    AppSymbol("person.2", size: 15)
+                        .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                }
+            } title: {
+                Text(controller.selectedAgentDisplayName ?? "选择 Agent")
+            }
+        }
+        .buttonStyle(.plain)
+        .tint(AppTheme.primaryText(colorScheme))
+        .disabled(disabled)
+        .accessibilityLabel("Agent")
+    }
+
+    private var directoryCapsule: some View {
+        let noDevices = controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty
+        let deviceOnline = controller.selectedDevice?.presence == "online"
+        let disabled = noDevices || !deviceOnline
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.editor.finishEditing()
+            controller.activeSheet = .directory
+        } label: {
+            WebCapsuleChip(disabled: disabled) {
+                if noDevices {
+                    AppSymbol("folder", size: 14)
+                        .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                } else {
+                    switch controller.directoryChoice {
+                    case .noProject:
+                        AppSymbol("bubble.left", size: 14)
+                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    case .home:
+                        AppSymbol("house", size: 14)
+                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    case .path:
+                        AppSymbol("folder", size: 14)
+                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    }
+                }
+            } title: {
+                Text(noDevices ? "选择目录" : directoryDisplayName)
+            }
+        }
+        .buttonStyle(.plain)
+        .tint(AppTheme.primaryText(colorScheme))
+        .disabled(disabled)
+        .accessibilityLabel("工作目录")
+    }
+
+    @ViewBuilder
+    private func activeSheetContent(for kind: NewSessionSheetKind) -> some View {
+        switch kind {
+        case .device:
+            NewSessionDeviceSheet(
+                devices: sortedDevices,
+                selectedDeviceID: controller.selectedDeviceID,
+                appModel: controller.appModel
+            ) { deviceID in
+                Task { await controller.selectDevice(deviceID) }
+            }
+        case .agent:
+            NewSessionAgentSheet(
+                agents: controller.inventories[controller.selectedDeviceID] ?? [],
+                selectedAgentID: controller.selectedAgentID,
+                deviceName: controller.selectedDevice?.name
+            ) { agentID in
+                Task { await controller.selectAgent(agentID) }
+            }
+        case .directory:
+            let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
+            NewSessionDirectorySheet(
+                currentChoice: controller.directoryChoice,
+                recentProjects: controller.availableProjects,
+                canBrowse: accessible,
+                onSelect: { choice in
+                    Task { await controller.selectDirectory(choice) }
+                },
+                onBrowse: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        controller.activeSheet = .directoryBrowser
+                    }
+                },
+                onCustomPath: {
+                    customPathText = controller.directoryChoice.rpcCwd ?? ""
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        showsCustomPathAlert = true
+                    }
+                }
+            )
+        case .directoryBrowser:
+            directoryBrowserSheet
+        case .model:
+            modelSheet
+        case .deviceFilePicker:
+            if !controller.selectedDeviceID.isEmpty {
+                DeviceFilePickerSheet(
+                    model: controller.appModel,
+                    deviceID: controller.selectedDeviceID,
+                    initialPath: controller.directoryChoice.browseSeedPath
+                ) { path, filename, sizeBytes in
+                    controller.draft.attachments.append(
+                        DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
+                    )
+                }
+            }
+        case .previewAttachment(let att):
+            DraftAttachmentPreviewSheet(attachment: att) {
+                controller.draft.attachments.removeAll { $0.id == att.id }
+            }
+        }
+    }
+
+    private var directoryDisplayName: String {
+        switch controller.directoryChoice {
+        case .noProject:
+            return "不选择项目"
+        case .home:
+            return "主目录"
+        case .path(let cwd):
+            if let matched = controller.availableProjects.first(where: { $0.cwd == cwd }) {
+                return matched.name
+            }
+            return cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? cwd
+        }
+    }
+
+    // MARK: - Placeholder & Centered Status Notices (1:1 with Web `new-conversation.tsx`)
+
+    private var composerPlaceholder: String {
+        if controller.isCreating {
+            return "正在开始对话…"
+        }
+        guard let device = controller.selectedDevice else {
+            return "Agent…"
+        }
+        if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+            return "配对加密设备后即可开始…"
+        }
+        if device.presence != "online" {
+            return "设备离线"
+        }
+        let agentLabel = controller.selectedAgentDisplayName ?? "Agent"
+        return "\(agentLabel)…"
+    }
+
+    @ViewBuilder
+    private var statusNoticeSection: some View {
+        let noDevices = controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty
+        if noDevices {
+            VStack(spacing: 6) {
+                Text("没有已连接的设备")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
+                Text(controller.appModel.devicesError ?? "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 14) {
+                    Button("刷新设备") {
+                        Task { await controller.appModel.refreshDevicesOnce() }
+                    }
+                    Button("打开侧边栏", action: onOpenSidebar)
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 12)
+        } else if let device = controller.selectedDevice {
+            if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+                VStack(spacing: 10) {
+                    Text("这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        controller.appModel.pairingDeviceTarget = device
+                    } label: {
+                        HStack(spacing: 6) {
+                            AppSymbol("checkmark.shield", size: 14)
+                            Text("配对 \(device.name)")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if device.presence != "online" {
+                Text("这台设备离线，需要在线才能开始对话。")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .multilineTextAlignment(.center)
+            } else if let invError = controller.inventoryErrors[device.id] {
+                VStack(spacing: 6) {
+                    Text(invError)
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        Task { await controller.loadInventory(deviceID: device.id) }
+                    }
+                    .font(.footnote.weight(.medium))
+                }
+            } else if !controller.loadingDevices.contains(device.id),
+                      let agents = controller.inventories[device.id],
+                      agents.isEmpty
+            {
+                VStack(spacing: 10) {
+                    Text("这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        controller.appModel.destination = .device(deviceID: device.id)
+                    } label: {
+                        Text("前往 \(device.name) 管理 Agent")
+                            .font(.footnote.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .overlay(
+                                Capsule().strokeBorder(AppTheme.secondaryControlStroke(colorScheme), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+
+        if let err = controller.errorMessage {
+            Text(err)
+                .font(.footnote)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.center)
+        }
+    }
+}
+
+// MARK: - Web-v3 Outlined Wireframe Capsule Chip (`CHIP` in `new-conversation.tsx`: `h-9 rounded-full border-border-strong bg-transparent px-3.5 text-sm font-normal`)
+
+private struct WebCapsuleChip<Icon: View, Title: View>: View {
+    let disabled: Bool
+    @ViewBuilder let icon: Icon
+    @ViewBuilder let title: Title
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 7) {
+            icon
+            title
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            AppSymbol("chevron.down", size: 12)
+                .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.60))
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .overlay(
+            Capsule()
+                .strokeBorder(AppTheme.borderStrong(colorScheme), lineWidth: 1)
+        )
+        .opacity(disabled ? 0.45 : 1)
+        .contentShape(Capsule())
+    }
+}
+
+// MARK: - Centered Flow Wrap Layout (`flex flex-wrap items-center justify-center gap-2`)
+
+private nonisolated struct CenteredFlowLayout: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    private struct Row {
+        var indices: [Int] = []
+        var sizes: [CGSize] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        guard !subviews.isEmpty else { return [] }
+        let safeMax = max(1, maxWidth)
+
+        // Specialize 3-capsule launcher bar (`设备` · `Agent` · `工作目录`):
+        // - If all 3 intrinsic capsules fit on 1 row, keep 1 centered row.
+        // - Otherwise arrange strictly into 2 centered rows (`[Device, Agent]` on row 1, `[Directory]` on row 2),
+        //   clamping widths proportionally only when an extra-long device name would exceed `safeMax`, so they
+        //   NEVER spill into 3 stacked rows.
+        if subviews.count == 3 {
+            let s0 = subviews[0].sizeThatFits(.unspecified)
+            let s1 = subviews[1].sizeThatFits(.unspecified)
+            let s2 = subviews[2].sizeThatFits(.unspecified)
+
+            let singleRowWidth = s0.width + horizontalSpacing + s1.width + horizontalSpacing + s2.width
+            if singleRowWidth <= safeMax {
+                let h = max(s0.height, max(s1.height, s2.height))
+                return [Row(indices: [0, 1, 2], sizes: [s0, s1, s2], width: singleRowWidth, height: h)]
+            }
+
+            let pairBudget = max(1, safeMax - horizontalSpacing)
+            let finalS0: CGSize
+            let finalS1: CGSize
+            if s0.width + s1.width <= pairBudget {
+                finalS0 = s0
+                finalS1 = s1
+            } else {
+                let w1 = min(s1.width, floor(pairBudget * 0.45))
+                let w0 = max(1, min(s0.width, pairBudget - w1))
+                finalS0 = subviews[0].sizeThatFits(ProposedViewSize(width: w0, height: nil))
+                finalS1 = subviews[1].sizeThatFits(ProposedViewSize(width: w1, height: nil))
+            }
+            let row1 = Row(
+                indices: [0, 1],
+                sizes: [finalS0, finalS1],
+                width: finalS0.width + horizontalSpacing + finalS1.width,
+                height: max(finalS0.height, finalS1.height)
+            )
+
+            let finalS2 = s2.width <= safeMax
+                ? s2
+                : subviews[2].sizeThatFits(ProposedViewSize(width: safeMax, height: nil))
+            let row2 = Row(indices: [2], sizes: [finalS2], width: finalS2.width, height: finalS2.height)
+            return [row1, row2]
+        }
+
+        var rows: [Row] = []
+        var current = Row()
+
+        for (index, subview) in subviews.enumerated() {
+            let natural = subview.sizeThatFits(.unspecified)
+            let size = natural.width <= safeMax
+                ? natural
+                : subview.sizeThatFits(ProposedViewSize(width: safeMax, height: nil))
+            let addedWidth = current.indices.isEmpty ? size.width : (horizontalSpacing + size.width)
+            if !current.indices.isEmpty && (current.width + addedWidth > safeMax) {
+                rows.append(current)
+                current = Row(indices: [index], sizes: [size], width: size.width, height: size.height)
+            } else {
+                current.indices.append(index)
+                current.sizes.append(size)
+                current.width += addedWidth
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.indices.isEmpty {
+            rows.append(current)
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.replacingUnspecifiedDimensions().width
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let totalHeight = rows.enumerated().reduce(CGFloat(0)) { acc, item in
+            acc + item.element.height + (item.offset > 0 ? verticalSpacing : 0)
+        }
+        return CGSize(width: maxWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX + max(0, (bounds.width - row.width) / 2)
+            for (idx, subIdx) in row.indices.enumerated() {
+                let size = row.sizes[idx]
+                let itemY = y + (row.height - size.height) / 2
+                subviews[subIdx].place(
+                    at: CGPoint(x: x, y: itemY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: size.width, height: size.height)
+                )
+                x += size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+}
+
+private nonisolated struct NewSessionVerticalCenterLayout: Layout {
+    let viewportHeight: CGFloat
+    let verticalBias: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        guard let first = subviews.first else { return CGSize(width: width, height: viewportHeight) }
+        let contentSize = first.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        let top = max(12, (viewportHeight - contentSize.height) * verticalBias)
+        return CGSize(width: width, height: max(viewportHeight, top + contentSize.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let contentSize = first.sizeThatFits(childProposal)
+        let top = max(12, (viewportHeight - contentSize.height) * verticalBias)
+        first.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + top),
+            anchor: .topLeading,
+            proposal: childProposal
+        )
+    }
+}
+
+// MARK: - Native Device Directory Browser (`aa.v3.Device/fs_list`)
+
+struct DeviceDirectoryBrowserSheet: View {
+    let model: AppModel
+    let device: ListDevicesResponseDeviceRecord
+    let initialPath: String
+    let onSelectDirectory: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentPath: String = "."
+    @State private var parentPath: String?
+    @State private var entries: [FsEntry] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            WebAlignedList {
+                Section {
+                    HStack(spacing: 8) {
+                        AppSymbol("folder.fill", size: 16)
+                            .foregroundStyle(.secondary)
+                        Text(currentPath)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    if let parentPath {
+                        Button("返回上级目录", appSymbol: "arrow.uturn.backward") {
+                            Task { await load(path: parentPath) }
+                        }
+                    }
+                }
+
+                Section("子目录") {
+                    if isLoading {
+                        HStack(spacing: 8) {
+                            WebSpinner(size: 15)
+                            Text("正在读取目录…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let errorMessage {
+                        Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                        Button("重试") { Task { await load(path: currentPath) } }
+                    } else {
+                        let dirs = entries.filter { $0.kind == "dir" || $0.kind == "directory" }
+                        if dirs.isEmpty {
+                            Text("当前目录下没有子文件夹")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(dirs, id: \.name) { dir in
+                            Button {
+                                let next = joinPath(base: currentPath, child: dir.name)
+                                Task { await load(path: next) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    AppSymbol("folder", size: 18)
+                                    Text(dir.name)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    AppSymbol("chevron.right", size: 14)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .webAlignedListStyle()
+            .navigationTitle(device.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                SheetEditorToolbar(
+                    saveTitle: "选择此目录",
+                    isWorking: isLoading,
+                    saveDisabled: isLoading || currentPath.isEmpty,
+                    onCancel: { dismiss() },
+                    onSave: {
+                        onSelectDirectory(currentPath)
+                        dismiss()
+                    }
+                )
+            }
+            .task {
+                let seed = initialPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                await load(path: seed.isEmpty ? "." : seed)
+            }
+        }
+        .appSheetPresentation(.expanded)
+    }
+
+    private func joinPath(base: String, child: String) -> String {
+        if base == "/" { return "/\(child)" }
+        if base.hasSuffix("/") { return "\(base)\(child)" }
+        return "\(base)/\(child)"
+    }
+
+    private func load(path: String) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let client = try await model.tunnels.deviceClient(for: device.id)
+            let res = try await client.fsList(dirPath: path, showHidden: false)
+            currentPath = res.path
+            parentPath = res.parent
+            entries = res.entries
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

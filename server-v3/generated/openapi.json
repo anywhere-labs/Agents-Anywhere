@@ -2835,6 +2835,25 @@
         "title": "DeleteAssistantTokensResponse",
         "type": "object"
       },
+      "DeleteLiveActivityTokenResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "DeleteLiveActivityTokenResponse",
+        "type": "object"
+      },
       "DeleteMobilePushTokenResponse": {
         "properties": {
           "ok": {
@@ -4095,6 +4114,311 @@
         "title": "McpDynamicClientRegisterRequest",
         "type": "object"
       },
+      "MobileLoginConfirmRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "approved": {
+            "title": "Approved",
+            "type": "boolean"
+          },
+          "login_token": {
+            "maxLength": 256,
+            "minLength": 20,
+            "title": "Login Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "login_token",
+          "approved"
+        ],
+        "title": "MobileLoginConfirmRequest",
+        "type": "object"
+      },
+      "MobileLoginExchangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "login_token": {
+            "maxLength": 256,
+            "minLength": 20,
+            "title": "Login Token",
+            "type": "string"
+          },
+          "request_secret": {
+            "maxLength": 256,
+            "minLength": 20,
+            "title": "Request Secret",
+            "type": "string"
+          },
+          "user_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "login_token",
+          "request_secret"
+        ],
+        "title": "MobileLoginExchangeRequest",
+        "type": "object"
+      },
+      "MobileLoginQrCreateResponse": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "login_token": {
+            "title": "Login Token",
+            "type": "string"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "user_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Email"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "login_token",
+          "expires_at",
+          "expires_in",
+          "server_time"
+        ],
+        "title": "MobileLoginQrCreateResponse",
+        "type": "object"
+      },
+      "MobileLoginRequestPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_platform": {
+            "default": "ios",
+            "enum": [
+              "ios",
+              "android",
+              "desktop",
+              "web"
+            ],
+            "title": "Client Platform",
+            "type": "string"
+          },
+          "device_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "login_token": {
+            "maxLength": 256,
+            "minLength": 20,
+            "title": "Login Token",
+            "type": "string"
+          },
+          "user_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "login_token",
+          "device_name"
+        ],
+        "title": "MobileLoginRequestPayload",
+        "type": "object"
+      },
+      "MobileLoginRequestResponse": {
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "request_secret": {
+            "title": "Request Secret",
+            "type": "string"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending_scan",
+              "pending_web_confirm",
+              "approved",
+              "rejected",
+              "consumed",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "request_secret",
+          "expires_at",
+          "server_time"
+        ],
+        "title": "MobileLoginRequestResponse",
+        "type": "object"
+      },
+      "MobileLoginStatusRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "login_token": {
+            "maxLength": 256,
+            "minLength": 20,
+            "title": "Login Token",
+            "type": "string"
+          },
+          "request_secret": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Secret"
+          }
+        },
+        "required": [
+          "login_token"
+        ],
+        "title": "MobileLoginStatusRequest",
+        "type": "object"
+      },
+      "MobileLoginStatusResponse": {
+        "properties": {
+          "approved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "client_platform": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ios",
+                  "android",
+                  "desktop",
+                  "web"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Platform"
+          },
+          "device_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending_scan",
+              "pending_web_confirm",
+              "approved",
+              "rejected",
+              "consumed",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "user_id",
+          "expires_at",
+          "server_time"
+        ],
+        "title": "MobileLoginStatusResponse",
+        "type": "object"
+      },
       "MoveDriveEntryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4713,6 +5037,49 @@
         "title": "PublicAnnouncementView",
         "type": "object"
       },
+      "PushConfigResponse": {
+        "properties": {
+          "android_route": {
+            "enum": [
+              "jpush",
+              "disabled"
+            ],
+            "title": "Android Route",
+            "type": "string"
+          },
+          "ios_route": {
+            "enum": [
+              "apns",
+              "jpush",
+              "disabled"
+            ],
+            "title": "Ios Route",
+            "type": "string"
+          },
+          "vapid_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vapid Public Key"
+          },
+          "web_push_enabled": {
+            "title": "Web Push Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ios_route",
+          "android_route",
+          "web_push_enabled"
+        ],
+        "title": "PushConfigResponse",
+        "type": "object"
+      },
       "PutAssistantConversationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4974,6 +5341,161 @@
           "key"
         ],
         "title": "PutAssistantTokensRequest",
+        "type": "object"
+      },
+      "PutLiveActivityTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "apns_environment": {
+            "default": "production",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "title": "Apns Environment",
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "device_color": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Color"
+          },
+          "device_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "encrypted": {
+            "default": false,
+            "title": "Encrypted",
+            "type": "boolean"
+          },
+          "push_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Push Token",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at_epoch": {
+            "default": 0.0,
+            "title": "Started At Epoch",
+            "type": "number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "todo_done": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Done",
+            "type": "integer"
+          },
+          "todo_total": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "client_id",
+          "activity_id",
+          "push_token",
+          "device_id"
+        ],
+        "title": "PutLiveActivityTokenRequest",
+        "type": "object"
+      },
+      "PutLiveActivityTokenResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ttl_seconds"
+        ],
+        "title": "PutLiveActivityTokenResponse",
         "type": "object"
       },
       "PutMobilePushTokenRequest": {
@@ -9541,6 +10063,255 @@
         ]
       }
     },
+    "/auth/mobile-login/confirm": {
+      "post": {
+        "operationId": "mobile_login_confirm_auth_mobile_login_confirm_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileLoginConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileLoginStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mobile Login Confirm",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/mobile-login/exchange": {
+      "post": {
+        "operationId": "mobile_login_exchange_auth_mobile_login_exchange_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileLoginExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mobile Login Exchange",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/mobile-login/qr": {
+      "post": {
+        "operationId": "mobile_login_create_qr_auth_mobile_login_qr_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileLoginQrCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mobile Login Create Qr",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/mobile-login/request": {
+      "post": {
+        "operationId": "mobile_login_request_auth_mobile_login_request_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileLoginRequestPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileLoginRequestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mobile Login Request",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/mobile-login/status": {
+      "post": {
+        "operationId": "mobile_login_status_auth_mobile_login_status_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileLoginStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileLoginStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mobile Login Status",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/auth/oauth/callback": {
       "post": {
         "operationId": "oauth_callback_auth_oauth_callback_post",
@@ -12457,6 +13228,147 @@
         "summary": "Put User Provider",
         "tags": [
           "providers"
+        ]
+      }
+    },
+    "/push/config": {
+      "get": {
+        "description": "Return active push delivery routes (iOS APNs/JPush, Android JPush, Web Push) so clients register the matching token.",
+        "operationId": "get_push_config_push_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushConfigResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Push Config",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/live-activity": {
+      "delete": {
+        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends.",
+        "operationId": "delete_live_activity_token_push_live_activity_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "activity_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Activity Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Live Activity Token",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or refresh an ephemeral iOS Live Activity APNs update token (Redis 8h TTL, zero DB migration).",
+        "operationId": "put_live_activity_token_push_live_activity_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLiveActivityTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Live Activity Token",
+        "tags": [
+          "push"
         ]
       }
     },

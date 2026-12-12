@@ -1,0 +1,566 @@
+// 1:1 Swift port of `web-v3/lib/workbench/tree.ts` sidebar project naming, classification,
+// worktree folding, scratch/throwaway filtering, and `recent` vs `manual` (`sort_key`) ordering.
+// Keeps iOS sidebar project names, grouping, and order strictly identical to Web & Desktop v3.
+
+import Foundation
+
+public struct SidebarProjectInput: Sendable, Hashable {
+    public var id: String
+    public var cwd: String
+    public var name: String
+    public var pinned: Bool
+    public var manual: Bool
+    public var sortKey: String
+    public var archived: Bool
+    public var updatedAt: String
+
+    public init(
+        id: String,
+        cwd: String,
+        name: String,
+        pinned: Bool,
+        manual: Bool = true,
+        sortKey: String = "",
+        archived: Bool = false,
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.cwd = cwd
+        self.name = name
+        self.pinned = pinned
+        self.manual = manual
+        self.sortKey = sortKey
+        self.archived = archived
+        self.updatedAt = updatedAt
+    }
+
+    public init(record: ProjectsListResponseProjectRecord) {
+        self.init(
+            id: record.id,
+            cwd: record.cwd,
+            name: record.name,
+            pinned: record.pinned,
+            manual: record.manual,
+            sortKey: record.sortKey,
+            archived: record.archived,
+            updatedAt: record.updatedAt
+        )
+    }
+}
+
+public struct ResolvedSidebarProject: Identifiable, Sendable, Hashable {
+    /// Stable identity `"\(deviceID)::\(cwd)"`
+    public let id: String
+    public let projectID: String?
+    public let deviceID: String
+    public let name: String
+    public let cwd: String
+    public let pinned: Bool
+    public let manuallyCreated: Bool
+    public let sortKey: String
+    public let hasRunning: Bool
+    public let updatedAt: String
+    public let sessions: [MergedSessionItem]
+
+    public init(
+        id: String,
+        projectID: String?,
+        deviceID: String,
+        name: String,
+        cwd: String,
+        pinned: Bool,
+        manuallyCreated: Bool,
+        sortKey: String,
+        hasRunning: Bool,
+        updatedAt: String,
+        sessions: [MergedSessionItem]
+    ) {
+        self.id = id
+        self.projectID = projectID
+        self.deviceID = deviceID
+        self.name = name
+        self.cwd = cwd
+        self.pinned = pinned
+        self.manuallyCreated = manuallyCreated
+        self.sortKey = sortKey
+        self.hasRunning = hasRunning
+        self.updatedAt = updatedAt
+        self.sessions = sessions
+    }
+}
+
+public enum SidebarTree {
+    /// Offline fallback temporary conversation subdirectories matching `web-v3/lib/workbench/tree.ts`.
+    public static let defaultAgentScratchDirs: [String: [String]] = [
+        "claude": ["~/Documents/Claude", "~/.claude"],
+        "claude-code": ["~/Documents/Claude", "~/.claude"],
+        "codex": ["~/Documents/Codex", "~/.codex"],
+        "antigravity": ["~/Documents/antigravity", "~/.gemini/antigravity"],
+        "pi": ["~/.pi"],
+        "amp": ["~/.amp"],
+        "auggie": ["~/.augment"],
+        "copilot": ["~/.copilot"],
+        "cursor": ["~/.cursor"],
+        "opencode": ["~/.opencode"],
+        "qwen": ["~/.qwen"],
+        "kimi": ["~/.kimi-code"],
+        "minimax": ["~/.minimax"],
+        "goose": ["~/.config/goose"],
+        "kilo": ["~/.kilocode"],
+    ]
+
+    private static let posixHomeRegex = try! NSRegularExpression(pattern: #"^(/Users|/home)/[^/]+$"#)
+    private static let windowsHomeRegex = try! NSRegularExpression(pattern: #"^[A-Za-z]:[\\/]Users[\\/][^\\/]+$"#, options: .caseInsensitive)
+    private static let posixHomePrefixRegex = try! NSRegularExpression(pattern: #"^(/Users|/home)/[^/]+(?=/|$)"#)
+    private static let windowsHomePrefixRegex = try! NSRegularExpression(pattern: #"^[a-z]:/users/[^/]+(?=/|$)"#, options: .caseInsensitive)
+    private static let macPrivatePrefixRegex = try! NSRegularExpression(pattern: #"^/private/(tmp|var)(?=/|$)"#)
+    private static let worktreeRegex = try! NSRegularExpression(pattern: #"^(.*)/\.[a-z0-9-]+/worktrees/[^/]+(?:/.*)?$"#, options: .caseInsensitive)
+    private static let windowsDrivePrefixRegex = try! NSRegularExpression(pattern: #"^([a-z]):(?:[\\/]|$)"#, options: .caseInsensitive)
+    private static let throwawayPatterns: [NSRegularExpression] = [
+        try! NSRegularExpression(pattern: #"^(?:/private)?/tmp(?:/|$)"#),
+        try! NSRegularExpression(pattern: #"^(?:/private)?/var/tmp(?:/|$)"#),
+        try! NSRegularExpression(pattern: #"^(?:/private)?/var/folders(?:/|$)"#),
+        try! NSRegularExpression(pattern: #"/appdata/local/temp(?:/|$)"#, options: .caseInsensitive),
+    ]
+
+    public static func isHomeDirectory(_ cwd: String?) -> Bool {
+        guard let cwd else { return false }
+        let trimmed = trimTrailingSlashes(cwd.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return false }
+        if trimmed == "~" { return true }
+        return matches(posixHomeRegex, trimmed) || matches(windowsHomeRegex, trimmed)
+    }
+
+    public static func projectName(_ cwd: String) -> String {
+        let trimmed = trimTrailingSlashes(cwd.trimmingCharacters(in: .whitespacesAndNewlines))
+        if trimmed.isEmpty || isHomeDirectory(trimmed) { return "~" }
+        let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" })
+        return parts.last.map(String.init) ?? trimmed
+    }
+
+    /// 1:1 port of `formatProjectDisplayName(cwd, customName, homeLabel)` in `web-v3/lib/workbench/tree.ts`.
+    public static func formatProjectDisplayName(
+        cwd: String,
+        customName: String? = nil,
+        homeLabel: String = "主目录"
+    ) -> String {
+        let name = customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty && !(isHomeDirectory(cwd) && name == "~") {
+            return name
+        }
+        if isHomeDirectory(cwd) {
+            return homeLabel
+        }
+        return projectName(cwd)
+    }
+
+    /// Folds agent worktrees (`<repo>/.claude/worktrees/<name>`) back to `<repo>` and strips trailing slashes.
+    public static func projectCwdOf(_ cwd: String) -> String {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let slashPreservingCase = replace(
+            macPrivatePrefixRegex,
+            in: trimTrailingSlashes(trimmed.replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)),
+            with: "/$1"
+        )
+        let wtMatch = firstGroup(worktreeRegex, in: slashPreservingCase)
+        if let drive = firstGroup(windowsDrivePrefixRegex, in: trimmed) {
+            let parent = wtMatch ?? slashPreservingCase
+            let tail = String(parent.dropFirst(2)).replacingOccurrences(of: "/", with: "\\")
+            return drive.uppercased() + ":" + (tail.isEmpty ? "\\" : tail)
+        }
+        if let wtMatch, !wtMatch.isEmpty {
+            return wtMatch
+        }
+        if trimmed == "/" { return trimmed }
+        return trimTrailingSlashes(trimmed)
+    }
+
+    public static func isWorktreePath(_ cwd: String) -> Bool {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return firstGroup(worktreeRegex, in: normalizeSlashPath(trimmed)) != nil
+    }
+
+    public static func isThrowawayPath(_ cwd: String) -> Bool {
+        let slash = normalizeSlashPath(cwd.trimmingCharacters(in: .whitespacesAndNewlines))
+        if slash.isEmpty || slash == "/" { return true }
+        return throwawayPatterns.contains { matches($0, slash) }
+    }
+
+    public static func isPathWithin(_ target: String, parent: String) -> Bool {
+        let rawTarget = normalizeSlashPath(target)
+        let rawParent = normalizeSlashPath(parent)
+        guard !rawTarget.isEmpty, !rawParent.isEmpty, rawParent != "/" else { return false }
+
+        let tildeParent = normalizeTildeSlashPath(rawParent)
+        if tildeParent == "~" { return false }
+
+        if rawParent.hasPrefix("~/") {
+            let tildeTarget = normalizeTildeSlashPath(rawTarget)
+            return tildeTarget == tildeParent || tildeTarget.hasPrefix(tildeParent + "/")
+        }
+        if rawTarget == rawParent || rawTarget.hasPrefix(rawParent + "/") {
+            return true
+        }
+        let tildeTarget = normalizeTildeSlashPath(rawTarget)
+        if tildeTarget.hasPrefix("~/") && tildeParent.hasPrefix("~/") {
+            return tildeTarget == tildeParent || tildeTarget.hasPrefix(tildeParent + "/")
+        }
+        return false
+    }
+
+    public static func isScratchPath(
+        cwd: String,
+        agent: String? = nil,
+        deviceScratchRoot: String? = nil
+    ) -> Bool {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if let root = deviceScratchRoot, !root.isEmpty, isPathWithin(trimmed, parent: root) {
+            return true
+        }
+        if isPathWithin(trimmed, parent: "~/.agents-anywhere/workspaces") { return true }
+        let slash = normalizeSlashPath(trimmed)
+        if slash.range(of: #"/connector-v3/workspaces(?:/|$)"#, options: .regularExpression) != nil {
+            return true
+        }
+        if let agent, !agent.isEmpty {
+            let dirs = defaultAgentScratchDirs[agent.lowercased()] ?? []
+            return dirs.contains { isPathWithin(trimmed, parent: $0) }
+        }
+        for dirs in defaultAgentScratchDirs.values {
+            if dirs.contains(where: { isPathWithin(trimmed, parent: $0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func explicitProjectCwdSet(_ records: [SidebarProjectInput]) -> Set<String> {
+        var out = Set<String>()
+        for rec in records where !rec.archived && !rec.cwd.isEmpty {
+            if rec.pinned || rec.manual {
+                let trimmed = rec.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    out.insert(trimmed)
+                    let canonical = projectCwdOf(trimmed)
+                    if !canonical.isEmpty { out.insert(canonical) }
+                }
+            }
+        }
+        return out
+    }
+
+    public static func resolveProjectCwd(
+        _ rawCwd: String?,
+        agent: String? = nil,
+        deviceScratchRoot: String? = nil,
+        explicitManualCwds: Set<String> = []
+    ) -> String? {
+        let trimmed = rawCwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return nil }
+        let project = projectCwdOf(trimmed)
+        guard !project.isEmpty else { return nil }
+        if explicitManualCwds.contains(trimmed) || explicitManualCwds.contains(project) {
+            return project
+        }
+        if isThrowawayPath(trimmed) || isThrowawayPath(project) { return nil }
+        if isScratchPath(cwd: trimmed, agent: agent, deviceScratchRoot: deviceScratchRoot)
+            || isScratchPath(cwd: project, agent: agent, deviceScratchRoot: deviceScratchRoot) {
+            return nil
+        }
+        return project
+    }
+
+    public static func isActiveWork(_ session: MergedSessionItem) -> Bool {
+        session.state == "running" || session.state == "waiting" || session.state == "waiting_interaction"
+    }
+
+    public static func sortSessions(
+        _ sessions: [MergedSessionItem],
+        sortMode: SessionSortMode
+    ) -> [MergedSessionItem] {
+        sessions.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned && !b.pinned }
+            if sortMode == .manual {
+                let sa = a.sortKey ?? ""
+                let sb = b.sortKey ?? ""
+                if !sa.isEmpty && !sb.isEmpty && sa != sb { return sa < sb }
+                if !sa.isEmpty && sb.isEmpty { return true }
+                if sa.isEmpty && !sb.isEmpty { return false }
+            }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id < b.id
+        }
+    }
+
+    /// Builds exact Web-aligned `pinnedProjects`, `regularProjects`, and `recentUnassignedSessions`
+    /// matching `buildSidebarSections` in `web-v3/lib/workbench/tree.ts`.
+    public static func buildProjects(
+        deviceIDs: [String],
+        sessions: [MergedSessionItem],
+        projectsByDevice: [String: [SidebarProjectInput]],
+        sortModeByDevice: [String: SessionSortMode],
+        scratchRootByDevice: [String: String] = [:],
+        globalSortOverride: SessionSortMode? = nil,
+        filterDeviceID: String = "all",
+        filterAgentID: String = "all",
+        homeLabel: String = "主目录"
+    ) -> (pinned: [ResolvedSidebarProject], regular: [ResolvedSidebarProject], recentTemporary: [MergedSessionItem]) {
+        struct Draft {
+            let deviceID: String
+            var id: String?
+            let key: String
+            let cwd: String
+            var name: String
+            var pinned: Bool
+            var manuallyCreated: Bool
+            var sortKey: String
+            var updatedAt: String
+            var fallbackUpdatedAt: String
+            var exactMatch: Bool
+            var allSessions: [MergedSessionItem]
+        }
+
+        let allowedDevices = Set(deviceIDs)
+        var explicitManualByDevice: [String: Set<String>] = [:]
+        var archivedKeys = Set<String>()
+        var byKey: [String: Draft] = [:]
+
+        for devID in deviceIDs {
+            let records = projectsByDevice[devID] ?? []
+            let explicit = explicitProjectCwdSet(records)
+            explicitManualByDevice[devID] = explicit
+
+            for rec in records {
+                guard !rec.cwd.isEmpty else { continue }
+                let worktree = isWorktreePath(rec.cwd)
+                guard let cwd = resolveProjectCwd(
+                    rec.cwd,
+                    deviceScratchRoot: scratchRootByDevice[devID],
+                    explicitManualCwds: explicit
+                ) else { continue }
+                let key = "\(devID)::\(cwd)"
+                if rec.archived {
+                    if !worktree { archivedKeys.insert(key) }
+                    continue
+                }
+                if !rec.pinned && !rec.manual && worktree { continue }
+
+                let exact = normalizeSlashPath(rec.cwd) == normalizeSlashPath(cwd)
+                let resolvedName = exact
+                    ? formatProjectDisplayName(cwd: cwd, customName: rec.name, homeLabel: homeLabel)
+                    : formatProjectDisplayName(cwd: cwd, customName: nil, homeLabel: homeLabel)
+
+                let candidate = Draft(
+                    deviceID: devID,
+                    id: rec.id,
+                    key: key,
+                    cwd: cwd,
+                    name: resolvedName,
+                    pinned: rec.pinned,
+                    manuallyCreated: rec.manual,
+                    sortKey: rec.sortKey,
+                    updatedAt: rec.manual ? rec.updatedAt : "",
+                    fallbackUpdatedAt: rec.updatedAt,
+                    exactMatch: exact,
+                    allSessions: []
+                )
+                if let prev = byKey[key] {
+                    let wins = (candidate.exactMatch && !prev.exactMatch)
+                        || (candidate.exactMatch == prev.exactMatch && candidate.pinned && !prev.pinned)
+                        || (candidate.exactMatch == prev.exactMatch && candidate.pinned == prev.pinned && candidate.manuallyCreated && !prev.manuallyCreated)
+                        || (candidate.exactMatch == prev.exactMatch && candidate.pinned == prev.pinned && candidate.manuallyCreated == prev.manuallyCreated && candidate.fallbackUpdatedAt > prev.fallbackUpdatedAt)
+                    if wins {
+                        var merged = candidate
+                        merged.pinned = candidate.pinned || prev.pinned
+                        merged.manuallyCreated = candidate.manuallyCreated || prev.manuallyCreated
+                        byKey[key] = merged
+                    } else {
+                        var merged = prev
+                        merged.pinned = prev.pinned || candidate.pinned
+                        merged.manuallyCreated = prev.manuallyCreated || candidate.manuallyCreated
+                        byKey[key] = merged
+                    }
+                } else {
+                    byKey[key] = candidate
+                }
+            }
+        }
+
+        for session in sessions where allowedDevices.contains(session.deviceID) {
+            let explicit = explicitManualByDevice[session.deviceID] ?? []
+            guard let projectCwd = resolveProjectCwd(
+                session.cwd,
+                agent: session.agent,
+                deviceScratchRoot: scratchRootByDevice[session.deviceID],
+                explicitManualCwds: explicit
+            ) else {
+                continue
+            }
+            let key = "\(session.deviceID)::\(projectCwd)"
+            if byKey[key] == nil {
+                if archivedKeys.contains(key) && !isActiveWork(session) { continue }
+                byKey[key] = Draft(
+                    deviceID: session.deviceID,
+                    id: nil,
+                    key: key,
+                    cwd: projectCwd,
+                    name: formatProjectDisplayName(cwd: projectCwd, customName: nil, homeLabel: homeLabel),
+                    pinned: false,
+                    manuallyCreated: false,
+                    sortKey: "",
+                    updatedAt: session.updatedAt,
+                    fallbackUpdatedAt: "",
+                    exactMatch: true,
+                    allSessions: []
+                )
+            }
+            byKey[key]?.allSessions.append(session)
+            if let existing = byKey[key], session.updatedAt > existing.updatedAt {
+                byKey[key]?.updatedAt = session.updatedAt
+            }
+        }
+
+        var visible: [ResolvedSidebarProject] = []
+        for draft in byKey.values {
+            if filterDeviceID != "all" && draft.deviceID != filterDeviceID { continue }
+            let matchingAll = filterAgentID == "all"
+                ? draft.allSessions
+                : draft.allSessions.filter { $0.agent == filterAgentID }
+            if filterAgentID != "all" && matchingAll.isEmpty { continue }
+
+            let isVisible = (draft.pinned || draft.manuallyCreated)
+                ? (filterAgentID == "all" || !matchingAll.isEmpty)
+                : !matchingAll.isEmpty
+            if !isVisible { continue }
+
+            let devSort = globalSortOverride ?? sortModeByDevice[draft.deviceID] ?? .recent
+            let unpinned = sortSessions(matchingAll.filter { !$0.pinned }, sortMode: devSort)
+            let latestMatching = matchingAll.reduce(draft.manuallyCreated ? draft.updatedAt : "") { acc, s in
+                s.updatedAt > acc ? s.updatedAt : acc
+            }
+            let effectiveUpdated = latestMatching.isEmpty ? (draft.updatedAt.isEmpty ? draft.fallbackUpdatedAt : draft.updatedAt) : latestMatching
+
+            visible.append(ResolvedSidebarProject(
+                id: draft.key,
+                projectID: draft.id,
+                deviceID: draft.deviceID,
+                name: draft.name,
+                cwd: draft.cwd,
+                pinned: draft.pinned,
+                manuallyCreated: draft.manuallyCreated,
+                sortKey: draft.sortKey,
+                hasRunning: matchingAll.contains(where: isActiveWork),
+                updatedAt: effectiveUpdated,
+                sessions: unpinned
+            ))
+        }
+
+        let visibleDeviceIDs = Set(visible.map(\.deviceID))
+        let singleVisibleDevice: String? = filterDeviceID != "all"
+            ? filterDeviceID
+            : (visibleDeviceIDs.count == 1 ? visibleDeviceIDs.first : nil)
+        let effectiveProjectSortMode: SessionSortMode = {
+            if let globalSortOverride { return globalSortOverride }
+            if let dev = singleVisibleDevice, (sortModeByDevice[dev] ?? .recent) == .manual {
+                return .manual
+            }
+            return .recent
+        }()
+
+        func compare(_ a: ResolvedSidebarProject, _ b: ResolvedSidebarProject) -> Bool {
+            if a.pinned != b.pinned { return a.pinned && !b.pinned }
+            if effectiveProjectSortMode == .manual {
+                if !a.sortKey.isEmpty && !b.sortKey.isEmpty && a.sortKey != b.sortKey {
+                    return a.sortKey < b.sortKey
+                }
+                if !a.sortKey.isEmpty && b.sortKey.isEmpty { return true }
+                if a.sortKey.isEmpty && !b.sortKey.isEmpty { return false }
+            }
+            if a.hasRunning != b.hasRunning { return a.hasRunning && !b.hasRunning }
+            if a.hasRunning { return a.id < b.id }
+            let aEmptyManual = a.manuallyCreated && a.sessions.isEmpty
+            let bEmptyManual = b.manuallyCreated && b.sessions.isEmpty
+            if aEmptyManual != bEmptyManual { return aEmptyManual && !bEmptyManual }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            let cmp = a.name.localizedCaseInsensitiveCompare(b.name)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.id < b.id
+        }
+
+        let pinned = visible.filter(\.pinned).sorted(by: compare)
+        let regular = visible.filter { !$0.pinned }.sorted(by: compare)
+
+        let recentTemporary = sessions.filter { s in
+            guard allowedDevices.contains(s.deviceID) else { return false }
+            guard !s.pinned else { return false }
+            if filterDeviceID != "all" && s.deviceID != filterDeviceID { return false }
+            if filterAgentID != "all" && s.agent != filterAgentID { return false }
+            let explicit = explicitManualByDevice[s.deviceID] ?? []
+            return resolveProjectCwd(
+                s.cwd,
+                agent: s.agent,
+                deviceScratchRoot: scratchRootByDevice[s.deviceID],
+                explicitManualCwds: explicit
+            ) == nil
+        }.sorted { a, b in
+            let actA = isActiveWork(a)
+            let actB = isActiveWork(b)
+            if actA != actB { return actA && !actB }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id < b.id
+        }
+
+        return (pinned, regular, recentTemporary)
+    }
+
+    // MARK: - Path Normalization Helpers
+
+    private static func trimTrailingSlashes(_ raw: String) -> String {
+        var s = raw
+        while s.count > 1 && (s.hasSuffix("/") || s.hasSuffix("\\")) {
+            s.removeLast()
+        }
+        return s
+    }
+
+    private static func normalizeSlashPath(_ raw: String) -> String {
+        let slash = trimTrailingSlashes(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)
+        )
+        let macNorm = replace(macPrivatePrefixRegex, in: slash, with: "/$1")
+        if firstGroup(windowsDrivePrefixRegex, in: macNorm) != nil {
+            return macNorm.lowercased()
+        }
+        return macNorm
+    }
+
+    private static func normalizeTildeSlashPath(_ raw: String) -> String {
+        let slash = normalizeSlashPath(raw)
+        let step1 = replace(posixHomePrefixRegex, in: slash, with: "~")
+        return replace(windowsHomePrefixRegex, in: step1, with: "~")
+    }
+
+    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func firstGroup(_ regex: NSRegularExpression, in text: String) -> String? {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let m = regex.firstMatch(in: text, range: range), m.numberOfRanges > 1,
+              let r = Range(m.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[r])
+    }
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+    }
+}

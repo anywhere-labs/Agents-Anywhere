@@ -1,0 +1,82 @@
+# Agents Anywhere v3 — iOS / iPadOS Client (`ios-v3/`)
+
+原生 Swift 6 / SwiftUI + UIKit 客户端（iOS 18+，iOS 26 原生 Liquid Glass 优先并向后兼容 `.ultraThinMaterial`），完整接入 Agents Anywhere v3 架构（`server-v3` + `connector-v3` + AAP v0.1 + Commit-Reveal 8 位 SAS + 纯 `Noise_IK` E2EE + APNs/JPush 双通道推送 + 与 Android 共享的 `web-v3` 纯 Next.js 静态嵌入包）。
+
+架构设计详见 [docs/v3/ios-v3-architecture.md](../docs/v3/ios-v3-architecture.md)，跨端桥接契约见 `docs/v3/mobile-bridge-v3.md`。
+
+## 目录结构
+
+- `Packages/AAClientCore/` — 纯 Swift 6 核心包（可独立 `swift test`）：
+  - `Generated/`：由 `scripts/sync-contracts.sh` 从 `server-v3` / `connector-v3` 契约生成的 6 个强类型 MeshCall Swift 客户端（严禁手改）。
+  - `Security/`：Keychain 存储（`AfterFirstUnlockThisDeviceOnly`，绝不进 iCloud）、客户端 X25519 身份密钥、`TrustStore`（`verified_app` 绿锁 + 公钥防篡改）、Commit-Reveal 8 位 Crockford Base32 SAS 配对状态机。
+  - `Auth/`：Local 账号密码 + OIDC 授权码交换 + `/push/config` + `/push/token` + 严格相对路径 HTTP 代理（401 单飞刷新）。
+  - `AAP/`：AAP v0.1 轻量原生元数据解码 + 原始 JSON 帧透传（`AAPRawWatchEnvelope`）。
+  - `Mesh/`：Control Plane 自动换票、`DeviceTunnelPool`（每设备单隧道覆盖 7 个业务服务、纯 `Noise_IK` 防降级）、`SessionMerger`（`recent` / `manual`）、`AttachmentTransfer`（≤8 MiB 内联 + >8 MiB 云盘直传 + 一次性 AES-256-GCM 密封）。
+  - `Push/`：`PushCoordinator`（按服务端 `/push/config` 动态在直连 APNs 与 JPush 间切换；加密设备推送强制剥离 `session_id`）。
+  - `Bridge/`：`aa.native/3` 双向桥接协议、16ms 合批队列与精确错误码映射（`BridgeErrorMapper`）。
+- `AgentsAnywhere/` — iOS / iPadOS 原生壳层：
+  - `Shell/`：标志性卡片式侧滑抽屉（`ShellViewController`，iPad 自动切换分栏；手势隔离绝不抢占 WebView 横滚）、原生液态玻璃侧边栏（`SidebarView`）、通用嵌入页容器（`EmbeddedWebPageViewController`）。
+  - `Conversation/`：原生 `ApprovalDock`、IME 安全的 `NativeComposerEditor`（`UITextView`）+ `ChatComposer`、`ChromeLayerView`（仅拦截控件区域触摸）、`ConversationPanelSheet`（懒加载辅助 `WKWebView` + 终端扩展键栏 + QuickLook）。
+  - `Terminal/`：`TerminalStreamBridge`（真 `aa.v3.Terminals/attach` 全双工流）与 `TerminalExtraKeysBar`。
+  - `Views/`：原生登录（Local + OIDC `ASWebAuthenticationSession`）、SAS 8 位安全码配对、设置、新建对话 Sheet、全屏手势图片查看器（`ImageViewerViewController`）。
+  - `Web/`：防套壳 `NativeWebViewHost`（首帧注入主题/安全区/零闪白 + Jetsam 自动恢复）、`StaticBundleSchemeHandler`（`aa-app://app/` + 严格 `connect-src 'none'` CSP）、`NativeOverlayCoordinator`（原生接管 confirm/menu/prompt/toast/QuickLook/Safari）。
+
+## 环境准备与运行
+
+1. **链接本地 `meshcall-swift` 依赖**（只需执行一次）：
+
+```bash
+cd ios-v3
+./scripts/bootstrap.sh
+```
+
+2. **同步 MeshCall Swift 契约客户端**（修改 `server-v3` 或 `connector-v3` 服务签名后）：
+
+```bash
+./scripts/sync-contracts.sh          # 重新生成
+./scripts/sync-contracts.sh --check  # 仅校验无漂移
+```
+
+3. **打包 `web-v3` 移动端纯 Next.js 静态嵌入包**（可选；若未构建则自动回退到内建 `Resources/WebFallback/`）：
+
+```bash
+cd ../web-v3
+AA_MOBILE_EMBED=1 corepack yarn mobile:build
+# 构建时可通过 AA_WEB_BUNDLE_DIR=/path/to/web-v3/out-mobile 覆盖默认查找路径
+```
+
+4. **运行核心包单元测试**（Swift 6 / macOS + iOS 通用）：
+
+```bash
+cd Packages/AAClientCore
+swift test
+```
+
+5. **构建并运行到 iOS 模拟器**：
+
+```bash
+xcodebuild -project AgentsAnywhere.xcodeproj \
+  -scheme AgentsAnywhere \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+  build
+```
+
+## 推送配置（APNs 直连 / JPush 双通道）
+
+- 默认构建即支持直连 APNs；客户端登录后自动调用 `GET /push/config`，按服务端 `ios_route` 决定上报 `apns` 还是 `jpush` 令牌。
+- 若需构建带极光推送（JPush）的国内渠道包，将 JPush iOS SDK 链接至主目标并在 `Info.plist` 中配置 `AAJPushAppKey`（及可选 `AAJPushChannel`），`JPushAdapter.swift` 会自动启用并转发设备令牌与 `registrationID`。
+
+## Debug 启动自动化（仅 `DEBUG` 构建生效）
+
+在模拟器调试或自动化回归时，可通过 `xcrun simctl launch` 配合 `SIMCTL_CHILD_*` 传入：
+- `AA_DEBUG_SERVER_URL` / `AA_DEBUG_EMAIL` / `AA_DEBUG_PASSWORD`：启动时自动执行真实登录；
+- `AA_DEBUG_ROUTE`：自动跳转初始路由（`drive`、`device:<deviceID>`、`chat:<deviceID>:<sessionID>`）；
+- `AA_DEBUG_OPEN_SIDEBAR=1`：启动后展开侧滑抽屉；
+- `AA_DEBUG_OPEN_SETTINGS=1`：启动后打开设置页。
+
+## 安全不变量
+
+- 私钥（X25519）、账号 Refresh Token 与 `TrustStore` 仅存于 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`），**绝不同步 iCloud、绝不进入 `WKWebView` / JS**。
+- 加密设备强制纯 `Noise_IK` 双向认证，严禁静默降级为明文隧道。
+- WebView 静态资源严格运行在 `connect-src 'none'` CSP 下；所有设备 RPC 仅放行 7 个业务服务白名单，HTTP 代理仅放行控制面相对路径。
