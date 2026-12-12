@@ -680,7 +680,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 Task { await conv.interrupt() }
             },
             onScrollToBottom: { [weak self] in
-                self?.webHost.send(.scroll(to: "bottom"))
+                guard let self else { return }
+                // Halt any residual upward fling deceleration so WebKit's smooth scroll-to-bottom
+                // starts cleanly from rest and never gets cancelled by active UIScrollView momentum.
+                if let sv = self.webView?.scrollView, sv.isDecelerating || sv.isDragging {
+                    sv.setContentOffset(sv.contentOffset, animated: false)
+                }
+                self.webHost.send(.scroll(to: "bottom"))
             },
             onOpenURL: { [weak self] url in
                 self?.overlays.presentSafari(urlString: url.absoluteString)
