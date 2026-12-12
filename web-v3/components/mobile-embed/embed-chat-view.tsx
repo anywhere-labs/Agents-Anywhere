@@ -247,7 +247,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     firstMessageSeq: state.messages[0]?.seq,
     messagesRef: state.messages,
     outgoingRef: state.outgoing,
-    queuedCount: state.control?.queued.length ?? 0,
+    queuedCount: 0,
     loadingOlder: state.loadingOlder,
     loaded: meta.loaded,
     hasMore: state.has_more,
@@ -300,7 +300,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
                 {t("conv.emptyTitle")}
               </p>
             ) : (
-              <Thread state={state} Item={DocumentItem} showQueued detail={localPrefs.detail} />
+              <Thread state={state} Item={DocumentItem} showQueued={false} detail={localPrefs.detail} />
             )}
           </div>
         </main>

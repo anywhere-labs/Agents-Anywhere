@@ -303,6 +303,20 @@ public struct AAPQueuedMessage: Codable, Sendable, Hashable, Identifiable {
     public var command: AAPCommandInvocation?
     public var createdAt: String
 
+    public init(
+        id: String,
+        clientMsgID: String? = nil,
+        parts: [AAPContentPart],
+        command: AAPCommandInvocation? = nil,
+        createdAt: String
+    ) {
+        self.id = id
+        self.clientMsgID = clientMsgID
+        self.parts = parts
+        self.command = command
+        self.createdAt = createdAt
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, parts, command
         case clientMsgID = "client_msg_id"

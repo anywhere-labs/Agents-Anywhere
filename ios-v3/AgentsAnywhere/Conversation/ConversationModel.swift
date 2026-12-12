@@ -10,6 +10,7 @@ struct DraftAttachment: Identifiable, Hashable {
     enum Source: Hashable {
         case localFile(data: Data)
         case workspaceFile(path: String, sizeBytes: Int?)
+        case uploadedAttachment(path: String, mediaType: String?, sizeBytes: Int?)
     }
 
     let id = UUID()
@@ -33,6 +34,14 @@ struct DraftAttachment: Identifiable, Hashable {
         self.thumbnailData = nil
     }
 
+    init(uploadedPath: String, filename: String? = nil, mediaType: String? = nil, sizeBytes: Int? = nil) {
+        let resolvedName = filename ?? (uploadedPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? uploadedPath)
+        self.filename = resolvedName
+        self.mimeType = mediaType
+        self.source = .uploadedAttachment(path: uploadedPath, mediaType: mediaType, sizeBytes: sizeBytes)
+        self.thumbnailData = nil
+    }
+
     var isWorkspaceReference: Bool {
         if case .workspaceFile = source { return true }
         return false
@@ -52,6 +61,7 @@ struct DraftAttachment: Identifiable, Hashable {
         switch source {
         case .localFile(let data): return data.count
         case .workspaceFile(_, let bytes): return bytes ?? 0
+        case .uploadedAttachment(_, _, let bytes): return bytes ?? 0
         }
     }
 
@@ -87,6 +97,11 @@ struct DraftAttachment: Identifiable, Hashable {
         case .localFile(let data):
             let sz = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
             return transfersViaCloudDrive ? "\(sz) · 云盘" : sz
+        case .uploadedAttachment(_, _, let bytes):
+            if let bytes, bytes > 0 {
+                return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            }
+            return "已上传附件"
         }
     }
 }
@@ -692,7 +707,7 @@ final class ConversationModel {
         do {
             var parts: [AAPContentPart] = []
             if !pendingAttachments.isEmpty {
-                let localFiles = pendingAttachments.filter { !$0.isWorkspaceReference }
+                let localFiles = pendingAttachments.filter { $0.localData != nil }
                 if !localFiles.isEmpty {
                     isUploadingAttachment = true
                 }
@@ -701,6 +716,8 @@ final class ConversationModel {
                     switch att.source {
                     case .workspaceFile(let path, _):
                         parts.append(.fileRef(path: path, label: att.filename))
+                    case .uploadedAttachment(let path, let mediaType, let sizeBytes):
+                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
@@ -806,24 +823,74 @@ final class ConversationModel {
         }
     }
 
-    func cancelQueued(queueID: String) async {
+    @discardableResult
+    func cancelQueued(queueID: String) async -> Bool {
         do {
             try await withFreshTunnelRetry { sessions in
                 try await sessions.cancelQueued(sessionID: sessionID, queueID: queueID)
             }
+            return true
         } catch {
             errorBanner = error.localizedDescription
+            return false
         }
     }
 
-    func promoteQueued(queueID: String, mode: String) async {
+    @discardableResult
+    func promoteQueued(queueID: String, mode: String) async -> Bool {
         do {
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
             }
+            return true
         } catch {
             errorBanner = error.localizedDescription
+            return false
         }
+    }
+
+    /// Cancels a queued item on the device and pulls its text & attachments back into the composer draft.
+    @discardableResult
+    func editQueued(_ item: AAPQueuedMessage) async -> Bool {
+        guard await cancelQueued(queueID: item.id) else { return false }
+        restoreQueuedItemIntoDraft(item)
+        return true
+    }
+
+    func restoreQueuedItemIntoDraft(_ item: AAPQueuedMessage) {
+        var textChunks: [String] = []
+        var restoredAttachments: [DraftAttachment] = []
+        for part in item.parts {
+            switch part {
+            case .text(let text) where !text.isEmpty:
+                textChunks.append(text)
+            case .fileRef(let path, let label, _, _):
+                restoredAttachments.append(DraftAttachment(workspacePath: path, filename: label))
+            case .attachment(let path, let mediaType, let name, let sizeBytes):
+                restoredAttachments.append(DraftAttachment(
+                    uploadedPath: path,
+                    filename: name,
+                    mediaType: mediaType,
+                    sizeBytes: sizeBytes
+                ))
+            case .snippet(let text, _, _) where !text.isEmpty:
+                textChunks.append(text)
+            default:
+                break
+            }
+        }
+        let restoredText = textChunks.joined(separator: "\n")
+        if !restoredText.isEmpty {
+            if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.text = restoredText
+            } else {
+                draft.text = restoredText + "\n" + draft.text
+            }
+        }
+        if !restoredAttachments.isEmpty {
+            draft.attachments.append(contentsOf: restoredAttachments)
+        }
+        scheduleDraftPersist()
     }
 
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {

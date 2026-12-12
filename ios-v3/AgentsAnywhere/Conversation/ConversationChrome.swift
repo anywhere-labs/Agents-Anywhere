@@ -291,12 +291,14 @@ struct ConversationChromeOverlay: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var activeSheet: ConversationOverlaySheet?
     @State private var isTodoExpanded = false
+    @State private var busyQueueActionKey: String?
     #if DEBUG
     @State private var debugPreviewInteraction: AAPInteraction?
     @State private var debugPreviewToolContext: InteractionToolContext = .empty
     @State private var debugPreviewTotalCount: Int = 1
     @State private var debugPreviewTodoEntries: [AAPChecklistEntry]?
     @State private var debugForceEndButton = false
+    @State private var debugPreviewQueued: [AAPQueuedMessage]?
     #endif
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
@@ -515,6 +517,9 @@ struct ConversationChromeOverlay: View {
             if let todoMode = env["AA_DEBUG_PREVIEW_TODO"], !todoMode.isEmpty {
                 loadDebugPreviewTodo(mode: todoMode)
             }
+            if let queuedMode = env["AA_DEBUG_PREVIEW_QUEUED"], !queuedMode.isEmpty {
+                loadDebugPreviewQueued(mode: queuedMode)
+            }
         }
         #endif
     }
@@ -557,6 +562,24 @@ struct ConversationChromeOverlay: View {
         return conversation.toolContext(for: interaction)
     }
 
+    private var effectiveQueued: [AAPQueuedMessage] {
+        #if DEBUG
+        if let preview = debugPreviewQueued {
+            return preview
+        }
+        #endif
+        return conversation.queued
+    }
+
+    private var effectiveCanSteer: Bool {
+        #if DEBUG
+        if debugPreviewQueued != nil {
+            return true
+        }
+        #endif
+        return conversation.canSteer
+    }
+
     private var showsOfflineCachedNotice: Bool {
         !deviceOnline || conversation.isStaleOffline
     }
@@ -594,10 +617,14 @@ struct ConversationChromeOverlay: View {
             return canInteract
         }()
 
-        return VStack(spacing: 10) {
-            if !conversation.queued.isEmpty {
-                queuedStrip
+        let queuedItems = effectiveQueued
+        let hasUpperDock = !queuedItems.isEmpty || nonBlockingInteraction != nil
+
+        return VStack(spacing: 8) {
+            if !queuedItems.isEmpty {
+                queuedTray(items: queuedItems)
                     .chromeRegion("queued")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if let nonBlocking = nonBlockingInteraction {
@@ -649,6 +676,7 @@ struct ConversationChromeOverlay: View {
                         placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
                         maximumEditorHeight: maximumEditorHeight,
                         controls: controls,
+                        topPadding: hasUpperDock ? 0 : 8,
                         selections: conversation.session?.selections ?? [],
                         commands: conversation.availableCommands,
                         usage: conversation.session?.usage,
@@ -693,7 +721,7 @@ struct ConversationChromeOverlay: View {
             }
             .chromeRegion("dock_primary")
         }
-        .padding(.top, (blockingInteraction == nil && nonBlockingInteraction == nil) ? 0 : 8)
+        .padding(.top, (blockingInteraction == nil && !hasUpperDock) ? 0 : 4)
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth)
         .chromeRegion(ChromeRegion.bottomBar)
         .frame(maxWidth: .infinity)
@@ -704,6 +732,10 @@ struct ConversationChromeOverlay: View {
         .animation(
             reduceMotion ? nil : .smooth(duration: 0.24),
             value: nonBlockingInteraction?.id
+        )
+        .animation(
+            reduceMotion ? nil : .smooth(duration: 0.24),
+            value: queuedItems.map(\.id)
         )
     }
 
@@ -717,43 +749,283 @@ struct ConversationChromeOverlay: View {
         Task { await conversation.interact(interactionID: id, actionID: actionID, input: input) }
     }
 
-    private var queuedStrip: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(conversation.queued) { item in
-                HStack(spacing: 8) {
-                    AppSymbol("clock", size: 14)
-                        .foregroundStyle(.secondary)
-                    Text(queuePreviewText(item))
-                        .font(.caption)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if conversation.canSteer {
-                        Button("插话") {
-                            Task { await conversation.promoteQueued(queueID: item.id, mode: "steer") }
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                    Button {
-                        Task { await conversation.cancelQueued(queueID: item.id) }
-                    } label: {
-                        AppSymbol("xmark.circle", size: 15)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
+    private var queueTrailingInset: CGFloat {
+        max(6, (controls.diameter - controls.actionCircleDiameter) / 2)
+    }
+
+    private var queuePrimaryCircleFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+
+    private var queueSecondaryCircleFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.045)
+    }
+
+    /// Unified Liquid Glass queue tray matching `ChatComposer`'s exact outer width (`14pt` horizontal inset,
+    /// spanning `[+] + [composer]`), single-row thickness (`controls.diameter` = 48pt), corner geometry
+    /// (`controls.collapsedCornerRadius` = 24pt), and 34pt circular action icons aligned with the Send/Stop circle below.
+    private func queuedTray(items: [AAPQueuedMessage]) -> some View {
+        let content = VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(AppTheme.border(colorScheme))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, controls.textInset)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .glassEffect(.regular, in: .capsule)
+                queuedRow(item)
             }
         }
-        .padding(.horizontal, 24)
+
+        return Group {
+            if items.count > 3 {
+                ScrollView(.vertical, showsIndicators: false) {
+                    content
+                }
+                .frame(maxHeight: controls.diameter * 3 + 12)
+            } else {
+                content
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .glassEffect(.regular, in: .rect(cornerRadius: controls.collapsedCornerRadius))
+        .padding(.horizontal, ChatControlMetrics.collapsedHorizontalInset)
+    }
+
+    @ViewBuilder
+    private func queuedRow(_ item: AAPQueuedMessage) -> some View {
+        let preview = queuePreviewText(item)
+        let attachmentCount = queueAttachmentCount(item)
+        let steerKey = "steer:\(item.id)"
+        let editKey = "edit:\(item.id)"
+        let cancelKey = "cancel:\(item.id)"
+        let rowBusy = busyQueueActionKey == steerKey || busyQueueActionKey == editKey || busyQueueActionKey == cancelKey
+
+        HStack(spacing: 10) {
+            AppSymbol("clock", size: 17)
+                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                .frame(width: 20, height: 20)
+
+            HStack(spacing: 6) {
+                Text(preview)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if attachmentCount > 0 {
+                    HStack(spacing: 3) {
+                        AppSymbol("doc", size: 12)
+                        Text("\(attachmentCount)")
+                            .font(.caption2.weight(.medium))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(queueSecondaryCircleFill, in: Capsule())
+                    .fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if effectiveCanSteer {
+                    queuedActionCircleButton(
+                        symbol: "bolt",
+                        iconSize: 16,
+                        isPrimary: true,
+                        isLoading: busyQueueActionKey == steerKey,
+                        disabled: rowBusy,
+                        accessibilityLabel: "立即插话"
+                    ) {
+                        performSteerQueued(item)
+                    }
+                }
+
+                queuedActionCircleButton(
+                    symbol: "pencil",
+                    iconSize: 15.5,
+                    isPrimary: false,
+                    isLoading: busyQueueActionKey == editKey,
+                    disabled: rowBusy,
+                    accessibilityLabel: "编辑排队消息"
+                ) {
+                    performEditQueued(item)
+                }
+
+                queuedActionCircleButton(
+                    symbol: "xmark",
+                    iconSize: 16,
+                    isPrimary: false,
+                    isLoading: busyQueueActionKey == cancelKey,
+                    disabled: rowBusy,
+                    accessibilityLabel: "取消排队"
+                ) {
+                    performCancelQueued(item)
+                }
+            }
+        }
+        .padding(.leading, controls.textInset)
+        .padding(.trailing, queueTrailingInset)
+        .frame(maxWidth: .infinity, minHeight: controls.diameter, alignment: .leading)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if effectiveCanSteer {
+                Button {
+                    performSteerQueued(item)
+                } label: {
+                    MenuSymbolLabel("立即插话", appSymbol: "bolt")
+                }
+                .disabled(rowBusy)
+            }
+            Button {
+                performEditQueued(item)
+            } label: {
+                MenuSymbolLabel("编辑并撤回输入框", appSymbol: "pencil")
+            }
+            .disabled(rowBusy)
+            if let copyText = queueCopyableText(item), !copyText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = copyText
+                } label: {
+                    MenuSymbolLabel("复制内容", appSymbol: "doc.on.doc")
+                }
+            }
+            Divider()
+            Button(role: .destructive) {
+                performCancelQueued(item)
+            } label: {
+                MenuSymbolLabel("移出队列", appSymbol: "trash")
+            }
+            .disabled(rowBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func queuedActionCircleButton(
+        symbol: String,
+        iconSize: CGFloat,
+        isPrimary: Bool,
+        isLoading: Bool,
+        disabled: Bool,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isPrimary ? queuePrimaryCircleFill : queueSecondaryCircleFill)
+                if isLoading {
+                    WebSpinner(size: 15, color: isPrimary ? .primary : AppTheme.secondaryText(colorScheme))
+                } else {
+                    AppSymbol(symbol, size: iconSize)
+                        .foregroundStyle(isPrimary ? AnyShapeStyle(.primary) : AnyShapeStyle(AppTheme.secondaryText(colorScheme)))
+                }
+            }
+            .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled && !isLoading ? 0.5 : 1)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func performSteerQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            return
+        }
+        #endif
+        let key = "steer:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            _ = await conversation.promoteQueued(queueID: item.id, mode: "steer")
+        }
+    }
+
+    private func performEditQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            conversation.restoreQueuedItemIntoDraft(item)
+            editor.focus()
+            return
+        }
+        #endif
+        let key = "edit:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            if await conversation.editQueued(item) {
+                editor.focus()
+            }
+        }
+    }
+
+    private func performCancelQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            return
+        }
+        #endif
+        let key = "cancel:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            _ = await conversation.cancelQueued(queueID: item.id)
+        }
     }
 
     private func queuePreviewText(_ item: AAPQueuedMessage) -> String {
         for part in item.parts {
-            if case .text(let t) = part, !t.isEmpty { return t }
+            if case .text(let t) = part {
+                let singleLine = t
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !singleLine.isEmpty { return singleLine }
+            }
+        }
+        for part in item.parts {
+            switch part {
+            case .attachment(_, _, let name, _) where name != nil && !(name ?? "").isEmpty:
+                return name ?? "待发送附件"
+            case .fileRef(let path, let label, _, _):
+                return label ?? (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path)
+            default:
+                break
+            }
         }
         return "待发送附件"
+    }
+
+    private func queueAttachmentCount(_ item: AAPQueuedMessage) -> Int {
+        item.parts.reduce(into: 0) { count, part in
+            switch part {
+            case .attachment, .fileRef:
+                count += 1
+            default:
+                break
+            }
+        }
+    }
+
+    private func queueCopyableText(_ item: AAPQueuedMessage) -> String? {
+        let chunks = item.parts.compactMap { part -> String? in
+            if case .text(let t) = part, !t.isEmpty { return t }
+            return nil
+        }
+        return chunks.isEmpty ? nil : chunks.joined(separator: "\n")
     }
 
     #if DEBUG
@@ -904,6 +1176,27 @@ struct ConversationChromeOverlay: View {
         ]
         debugForceEndButton = true
         isTodoExpanded = (mode == "expanded")
+    }
+
+    private func loadDebugPreviewQueued(mode: String) {
+        let single = AAPQueuedMessage(
+            id: "debug_q_1",
+            clientMsgID: "debug_q_1",
+            parts: [.text("这是一条排队消息，完成后请继续验证真机效果")],
+            command: nil,
+            createdAt: "2026-12-12T13:00:00Z"
+        )
+        let second = AAPQueuedMessage(
+            id: "debug_q_2",
+            clientMsgID: "debug_q_2",
+            parts: [
+                .text("顺便帮我看一下第二个附件的构建日志"),
+                .fileRef(path: "/repo/build.log", label: "build.log", startLine: nil, endLine: nil),
+            ],
+            command: nil,
+            createdAt: "2026-12-12T13:01:00Z"
+        )
+        debugPreviewQueued = (mode == "2" || mode == "multi") ? [single, second] : [single]
     }
     #endif
 }
