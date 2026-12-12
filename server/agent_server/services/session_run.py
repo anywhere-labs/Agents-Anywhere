@@ -737,6 +737,11 @@ class SessionRunService:
             await self._store.clear_active_run(session_id)
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
         if isinstance(result, dict) and result.get("ok") is False:
+            pending = _pending_message_result(result, payload)
+            if pending is not None:
+                # The turn is already dispatched; the timeline resolves the
+                # acceptance, so keep the active run instead of clearing it.
+                return pending
             await self._store.clear_active_run(session_id)
             await self._persist_operation_source_state(session, result)
             code = result.get("code")
@@ -1358,6 +1363,38 @@ class SessionRunService:
             raise SessionRunUpstreamError(exc.message or exc.code) from exc
         await self._store.clear_active_run(session_id)
         return RpcResponsePayload(ok=True, result=result)
+
+
+#: ACP agents dispatch the prompt in the background and may not report
+#: acceptance before the connector's acceptance window closes.
+PENDING_MESSAGE_CODES = frozenset({"operation_pending", "operation_outcome_unknown"})
+
+
+def _pending_message_result(
+    result: dict[str, Any], payload: MessageCreateRequest
+) -> RpcResponsePayload | None:
+    """Keep a dispatched-but-unconfirmed message as pending, not as a failure.
+
+    The turn already runs on the device when that window closes, so rejecting
+    the message showed an error while the agent kept working.
+    """
+    if result.get("messageAccepted") is not None:
+        return None
+    if (
+        result.get("code") not in PENDING_MESSAGE_CODES
+        and result.get("phase") != "dispatching"
+    ):
+        return None
+    return RpcResponsePayload(
+        ok=True,
+        result={
+            "delivery": "dispatching",
+            "phase": result.get("phase") or "dispatching",
+            "messageAccepted": None,
+            "resultUnknown": True,
+            "clientMessageId": result.get("clientMessageId") or payload.clientMessageId,
+        },
+    )
 
 
 def _queue_failure(detail: Any) -> tuple[str, str]:

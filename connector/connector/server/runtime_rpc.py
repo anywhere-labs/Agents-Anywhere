@@ -93,6 +93,8 @@ class RuntimeRpcHandler:
         "runtime.commands",
         "runtime.modelCatalog",
         "runtime.permissionCatalog",
+        "runtime.authenticate",
+        "runtime.authenticateStatus",
         "session.discover",
         "session.create",
         "session.sync",
@@ -318,6 +320,17 @@ class RuntimeRpcHandler:
             return self._runtime_result(
                 runtime,
                 {"capabilitySet": capability_set_payload(capabilities)},
+            )
+        if method in {"runtime.authenticate", "runtime.authenticateStatus"}:
+            runtime = self._resolve_agent_runtime(params)
+            if method == "runtime.authenticateStatus":
+                return self._runtime_result(
+                    runtime,
+                    {"authentication": runtime.authentication_state()},
+                )
+            return self._runtime_result(
+                runtime,
+                {"authentication": await runtime.authenticate()},
             )
         if method == "runtime.commands":
             runtime = self._resolve_agent_runtime(params)

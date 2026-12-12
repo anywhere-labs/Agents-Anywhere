@@ -835,6 +835,12 @@ function SessionDetailVisit({
       })
       return true
     } catch (err) {
+      // A turn the runtime dispatched but could not confirm is not a failure:
+      // the agent is already working, and the timeline will resolve it.
+      if (err instanceof Error && err.message.includes("operation_outcome_unknown")) {
+        toast.info(tSession("sendPendingConfirmation"))
+        return true
+      }
       const nextSourceErrorCode = sessionSourceErrorCode(err)
       const message = nextSourceErrorCode
         ? sourceErrorMessage(nextSourceErrorCode, tSession, runtimeLabel(sessionRuntimeType(session)))

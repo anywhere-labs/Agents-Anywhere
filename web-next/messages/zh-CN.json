@@ -685,6 +685,10 @@
         "agentCliPath": {
           "label": "Agent 可执行文件路径（可选）"
         },
+        "cursorPermissionMode": {
+          "label": "运行权限",
+          "description": "「自动执行命令」会跳过 Agent 的命令审批，由 Cursor 自己的拒绝列表兜底；修改后需要重启 Runtime。"
+        },
         "claudeExecutablePath": {
           "label": "Claude 可执行文件路径（可选）",
           "description": "可选。只有 Claude Code 不在默认 PATH 时才需要填写。"

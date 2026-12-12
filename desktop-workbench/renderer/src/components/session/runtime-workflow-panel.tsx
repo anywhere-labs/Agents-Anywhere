@@ -13,6 +13,27 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert"
 import type { RuntimeDialogValue, WorkflowInteraction, WorkflowView } from "@/features/dashboard/runtime-workflows"
 
+/** Failure codes an Agent reports when its CLI needs a sign-in on the device. */
+export const runtimeSignInCodes = new Set(["agent_authentication_required", "cursor_authentication_required"])
+
+export type RuntimeSignIn = {
+  state: "waiting" | "done" | "failed" | null
+  pending: boolean
+  error?: RuntimeFailure
+  label: string
+  onStart: () => void
+}
+
+/** Offers to run the Agent's own sign-in command after a failure said it is needed. */
+export function RuntimeSignInAction({ authentication }: { authentication: RuntimeSignIn }) {
+  const t = useTranslations("runtimeAuth")
+  if (authentication.state === "waiting") return <p className="text-sm text-muted-foreground">{t("waiting")}</p>
+  return <div className="flex flex-wrap items-center gap-2">
+    <Button size="sm" disabled={authentication.pending} onClick={authentication.onStart}>{authentication.label}</Button>
+    {authentication.error?.message ? <p role="alert" className="text-sm">{t("failed", { message: authentication.error.message })}</p> : null}
+  </div>
+}
+
 export function RuntimeInteractionForm({ request, pending, onRespond }: {
   request: WorkflowInteraction; pending: boolean;
   onRespond: (actionId: string, input?: RuntimeDialogValue) => void;
@@ -42,20 +63,23 @@ export function RuntimeInteractionForm({ request, pending, onRespond }: {
   </FieldGroup>
 }
 
-export function RuntimeWorkflowPanel({ operation, pending, error, onRespond, onCancel, onRefresh, onDismiss }: {
+export function RuntimeWorkflowPanel({ operation, pending, error, onRespond, onCancel, onRefresh, onDismiss, authentication }: {
   operation: WorkflowView; pending: boolean; error?: RuntimeFailure;
   onRespond: (request: WorkflowInteraction, actionId: string, input?: RuntimeDialogValue) => void;
   onCancel: () => void; onRefresh?: () => void; onDismiss?: () => void;
+  authentication?: RuntimeSignIn;
 }) {
   const tCommon = useTranslations("common")
   const errorText = useRuntimeErrorText()
   const requests = operation.state.interactions.filter(request => request.status === "open")
   const failure = errorText(error ?? operation.state.failure)
+  const failureCode = (error ?? operation.state.failure)?.code
   const stopped = ["failed", "cancelled", "rejected", "expired", "outcome_unknown"].includes(operation.state.phase)
   if (!requests.length && !failure && !stopped) return null
   return <Alert><AlertTitle>{requests[0]?.title ?? tCommon(operation.kind === "preparation" ? "loadFailed" : "createFailed")}</AlertTitle><AlertDescription className="flex flex-col gap-3">
     {requests.map(request => <RuntimeInteractionForm key={request.interactionId + request.ownerGeneration} request={request} pending={pending} onRespond={(action, input) => onRespond(request, action, input)} />)}
     {failure ? <p role="alert">{failure}</p> : null}
+    {authentication && failureCode && runtimeSignInCodes.has(failureCode) ? <RuntimeSignInAction authentication={authentication} /> : null}
     {onRefresh ? <Button variant="outline" size="sm" disabled={pending} onClick={onRefresh}>{tCommon("refresh")}</Button> : null}
     {onDismiss && ["failed", "cancelled", "rejected", "outcome_unknown"].includes(operation.state.phase) ? <Button variant="outline" size="sm" onClick={onDismiss}>{tCommon("close")}</Button> : null}
     {operation.state.canCancel || operation.state.canCancelInitialization ? <Button variant="outline" size="sm" disabled={pending} onClick={onCancel}>{tCommon("cancel")}</Button> : null}

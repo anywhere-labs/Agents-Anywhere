@@ -57,6 +57,7 @@ The connector channel endpoints are intentionally stable. Runtime protocol refac
 /connectors/{connectorId}/runtimes/{runtimeId}/active
 /connectors/{connectorId}/runtimes/{runtimeId}/catalogs/model
 /connectors/{connectorId}/runtimes/{runtimeId}/catalogs/permission
+/connectors/{connectorId}/runtimes/{runtimeId}/authenticate
 ```
 
 Runtime-scoped capability and catalog reads live under runtime resources. If a

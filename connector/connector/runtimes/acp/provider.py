@@ -88,6 +88,9 @@ class AcpAgentProvider(RuntimeProvider):
                 "workspacePreparation": True,
                 "asyncCreation": True,
                 "attachments": "runtime.attachment" in self.definition.runtime_capabilities,
+                # The Agent's CLI can sign this device in, so the client may offer
+                # to launch it instead of only reporting the failure.
+                "authenticate": self.definition.login_arguments is not None,
             },
             metadata=dict(self.definition.metadata),
         )
@@ -147,6 +150,7 @@ def validated_runtime(context: AgentContext, client_factory) -> AcpRuntime:
             definition.runtime_type,
         ),
         client_factory=client_factory,
+        definition=definition,
     )
     prepare = (
         definition.prepare_launch(context)

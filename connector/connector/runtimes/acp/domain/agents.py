@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .definitions import AgentProfile, LaunchDefinition
@@ -82,6 +82,15 @@ class AcpAgentDefinition:
     dialect: Callable[[AgentContext], AcpDialect] = lambda _context: AcpDialect()
     prepare_launch: Callable[[AgentContext], Callable[[], Awaitable[LaunchDefinition]]] | None = None
     runtime: Callable[[AgentContext, Callable], Any] | None = None
+    #: Arguments that sign the user in on this device, when the Agent's CLI has
+    #: a login command; AA may then offer to run it instead of only failing.
+    login_arguments: tuple[str, ...] | None = None
+
+    def login_definition(self) -> AcpAgentDefinition | None:
+        """The same launch with the sign-in arguments, or ``None`` without a login."""
+        if self.login_arguments is None:
+            return None
+        return replace(self, arguments=self.login_arguments, check=None, version=None)
 
     @property
     def profile(self) -> AgentProfile:

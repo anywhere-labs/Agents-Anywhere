@@ -3,6 +3,8 @@
 import { runtimeFailureOf, useRuntimeErrorText, type RuntimeFailure } from "@/lib/runtime-error-text"
 import { RuntimeWorkflowPanel } from "@/components/session/runtime-workflow-panel"
 import { useWorkspacePreparation } from "@/components/session/use-workspace-preparation"
+import { useRuntimeAuthentication } from "@/components/session/use-runtime-authentication"
+import { RuntimeSignInAction, runtimeSignInCodes, type RuntimeSignIn } from "@/components/session/runtime-workflow-panel"
 import { RuntimeCreationStatus } from "@/components/session/runtime-creation-status"
 import { creationConfigurationDefaults } from "@/features/dashboard/runtime-forms"
 
@@ -156,6 +158,7 @@ export function TaskComposer() {
   const [goalCreation,setGoalCreation]=React.useState(Boolean(creationEditorDraft?.request.goalIntent))
   const errorText = useRuntimeErrorText()
   const tCommon = useTranslations("common")
+const tRuntimeAuth = useTranslations("runtimeAuth")
   const tWorkspace = useTranslations("dashboard.workspacePicker")
   const typewriterTitles = React.useMemo(
     () => {
@@ -290,6 +293,26 @@ export function TaskComposer() {
   const preparedConfiguration = preparation.operation?.state.configuration
     ? creationConfigurationDefaults(preparation.operation.state.configuration) as Record<string, string | boolean>
     : {}
+  // An Agent that reports "sign in first" and can run its own login command gets
+  // a button here; the command opens the browser on the device and we retry after.
+  const preparationFailureCode = preparation.error?.code ?? preparation.operation?.state.failure?.code
+  const runtimeAuthentication = useRuntimeAuthentication(
+    authSession?.accessToken,
+    selectedConnector?.id,
+    selectedRuntime?.runtimeId,
+    () => preparation.retry(),
+  )
+  const signIn: RuntimeSignIn | undefined =
+    preparationFailureCode && runtimeSignInCodes.has(preparationFailureCode)
+      && selectedRuntime?.capabilities?.authenticate && selectedConnector
+      ? {
+          state: runtimeAuthentication.authentication?.state ?? null,
+          pending: runtimeAuthentication.pending,
+          error: runtimeAuthentication.error,
+          label: tRuntimeAuth("signIn", { agent: selectedRuntime.displayName || selectedRuntime.typeDisplayName || selectedRuntime.runtimeType }),
+          onStart: () => { void runtimeAuthentication.start() },
+        }
+      : undefined
   React.useEffect(() => {
     if (needsPreparation) setModelCatalog(preparation.operation?.state.phase === "ready" ? preparation.operation.state.catalog ?? null : null)
   }, [needsPreparation, preparation.operation])
@@ -1044,8 +1067,11 @@ export function TaskComposer() {
         <RuntimeCreationStatus />
         {needsPreparation && preparationNeedsAttention ? (
           <div className="mb-4">
-            {preparation.operation ? <RuntimeWorkflowPanel operation={preparation.operation} pending={preparation.pending} error={preparation.error} onRespond={preparation.respond} onCancel={preparation.cancel} />
-              : <div role="alert" className="flex items-center gap-2 text-sm"><span>{errorText(preparation.error, tCommon("loadFailed"))}</span><Button variant="outline" size="sm" disabled={preparation.pending} onClick={preparation.retry}>{tCommon("retry")}</Button></div>}
+            {preparation.operation ? <RuntimeWorkflowPanel operation={preparation.operation} pending={preparation.pending} error={preparation.error} onRespond={preparation.respond} onCancel={preparation.cancel} authentication={signIn} />
+              : <div role="alert" className="flex flex-col gap-2 text-sm">
+                  <div className="flex items-center gap-2"><span>{errorText(preparation.error, tCommon("loadFailed"))}</span><Button variant="outline" size="sm" disabled={preparation.pending} onClick={preparation.retry}>{tCommon("retry")}</Button></div>
+                  {signIn ? <RuntimeSignInAction authentication={signIn} /> : null}
+                </div>}
             {preparation.operation && (preparation.error || preparationStopped) ? <Button variant="outline" size="sm" disabled={preparation.pending} onClick={preparation.retry}>{tCommon("retry")}</Button> : null}
           </div>
         ) : null}

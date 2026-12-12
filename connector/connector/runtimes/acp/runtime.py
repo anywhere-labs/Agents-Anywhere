@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 from connector.runtime_protocol import AgentRuntime
 from connector.runtime_protocol.errors import (
     RuntimeInvalidRequestError,
@@ -25,18 +28,35 @@ from connector.runtime_protocol.models import (
 from connector.runtime_protocol.workflows import RuntimeWorkflowResult
 
 from .application.agent_capabilities import AgentCapabilities
+from .application.authentication import AgentAuthentication
 from .composition import build_services
 from .domain.definitions import AcpError, PromptRejectedBeforeDispatch
+from .infrastructure.launch import local_launch
+
+
+def _authentication_for(definition, config) -> AgentAuthentication | None:
+    """The Agent's own sign-in command, when its CLI has one."""
+    login = definition.login_definition() if definition is not None else None
+    if login is None:
+        return None
+    prepare = (
+        login.prepare_launch(SimpleNamespace(config=config, definition=login))
+        if login.prepare_launch is not None
+        else lambda: asyncio.to_thread(local_launch, login, dict(config.values))
+    )
+    return AgentAuthentication(prepare)
 
 
 class AcpRuntime(AgentRuntime):
-    def __init__(self, config, host, profile, launch, *, preparation_driver=None, client_factory=None):
+    def __init__(self, config, host, profile, launch, *, preparation_driver=None, client_factory=None, definition=None):
         self.config, self.host, self.profile, self.launch = (
             config,
             host,
             profile,
             launch,
         )
+        self.definition = definition
+        self.authentication = _authentication_for(definition, config)
         self.app, self.sync = build_services(
             config, host, profile, launch, preparation_driver=preparation_driver,
             **({"client_factory": client_factory} if client_factory else {}),
@@ -76,9 +96,24 @@ class AcpRuntime(AgentRuntime):
         self.sync.start()
 
     async def stop(self):
+        if self.authentication is not None:
+            self.authentication.cancel()
         await self.app.stop()
         await self.sync.close()
         self.app.store.close()
+
+    def authentication_state(self) -> dict | None:
+        return self.authentication.state() if self.authentication is not None else None
+
+    async def authenticate(self) -> dict:
+        """Run the Agent CLI's own sign-in command on this device.
+
+        The CLI opens the browser itself and waits for the authorization; this
+        only reports progress so the client can show a waiting state.
+        """
+        if self.authentication is None:
+            raise RuntimeUnsupportedError("authenticate")
+        return await self.authentication.start()
 
     async def get_config(self):
         return self.config

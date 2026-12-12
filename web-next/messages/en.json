@@ -685,6 +685,10 @@
         "agentCliPath": {
           "label": "Agent executable path (optional)"
         },
+        "cursorPermissionMode": {
+          "label": "Command permissions",
+          "description": "\"Run commands automatically\" skips the agent's command approvals and falls back to Cursor's own deny list; restart the runtime after changing it."
+        },
         "claudeExecutablePath": {
           "label": "Claude executable path (optional)",
           "description": "Optional. Fill this only when Claude Code is not available on the default PATH."

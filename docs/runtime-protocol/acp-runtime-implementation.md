@@ -17,7 +17,7 @@ Web / Desktop / Android / iOS
   → Pi SDK
 ```
 
-默认 Provider 包括 Codex、Claude、DSH，以及 Pi、Hermes、Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code 和 MiMo Code。各 ACP Agent 保留自己的 Runtime 身份，使用 `implementationType=acp-stdio`，由 `AcpRuntime` 复用协调逻辑。
+默认 Provider 包括 Codex、Claude、DSH，以及 Pi、Hermes、Command Code、OpenCode、Google Antigravity、MiniMax Code、CodeBuddy Code、MiMo Code 和 Cursor。各 ACP Agent 保留自己的 Runtime 身份，使用 `implementationType=acp-stdio`，由 `AcpRuntime` 复用协调逻辑。
 
 Pi 的 `PiProvider` 直接实现 `RuntimeProvider` 的配置、发现和启动流程，优先复用本机 npm 安装的 Pi SDK，第三方 `@openma/pi-acp` 提供 ACP 入口并在自己的进程内调用该 SDK。
 
@@ -88,9 +88,15 @@ Pi 的 npm 依赖列表在 `profiles/pi/dependencies.json`，Desktop 打包时�
 
 客户端选定 Agent 和工作区后自动准备。默认会话式准备启动独立 ACP 进程并打开 Agent 会话，返回实际配置与模型目录；正式创建预留并接管同一准备上下文。准备过期、取消和关闭负责释放进程。
 
+Agent 的 CLI 自带登录命令时（`AcpAgentDefinition.login_arguments`，例如 Cursor 的 `agent login`），发现结果会带 `authenticate` 能力。准备或创建因凭据缺失失败（`agent_authentication_required` / `cursor_authentication_required`）时，客户端可以 `POST /connectors/{connectorId}/runtimes/{runtimeId}/authenticate` 让设备执行该命令并在那台设备打开浏览器，再用同路径的 `GET` 轮询 `waiting` / `done` / `failed`，成功后重试原来的准备或创建。命令在设备上运行，Server 只转发状态，不接触凭据。
+
 准备响应和会话模型目录查询共用 Runtime 模型类型与协议转换，模型及推理强度名称统一输出 `displayName`。工作流契约复用正式模型目录结构，Server 接收时校验，缺少必填字段的目录返回明确错误；Web 与 Desktop 的协议生成检查同时覆盖工作流契约。
 
+Agent 也可以向客户端发私有请求（例如 Cursor 的 `cursor/create_plan`）。这类请求没有标准 ACP 语义，交给方言的 `extension_request` 处理；未处理的方法保持「不支持」，Agent 可自行回退。Cursor 写完计划后会结束本轮并停在计划模式，方言接受计划并记录正文，本轮结束后 Connector 自动切回普通模式并发出一条续跑消息，与 Cursor IDE 的行为一致。
+
 Web、Desktop、Android、iOS 复用既有新建、模型、权限、发送和停止入口，保留必要的授权问答与错误恢复。独立 Agent 配置页面和原生执行位置面板已移除；Server 和 Connector 的配置 API 仍保留。
+
+回合没有强制时长上限：Agent 等待命令、审批或定时唤醒时，Connector 会一直等待 Agent 的 prompt 返回；`maxRunMs`（默认 10 分钟）只是告警阈值，超过后记一条日志，不中断回合、不关闭上下文。
 
 创建工作流分别记录平台会话、原生会话和首条消息接纳事实。消息使用稳定 `clientMessageId` 和输入摘要，同一 ID 的不同输入被拒绝。状态区分未发送、发送中、已接纳、确定拒绝和结果未知。
 
