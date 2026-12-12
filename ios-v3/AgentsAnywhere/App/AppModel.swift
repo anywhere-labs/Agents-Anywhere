@@ -760,6 +760,22 @@ final class AppModel {
         )
     }
 
+    func visibleSessions(forDeviceIDs deviceIDs: [String]) -> [MergedSessionItem] {
+        let idSet = Set(deviceIDs)
+        var mappedProjects: [String: [SidebarProjectInput]] = [:]
+        mappedProjects.reserveCapacity(idSet.count)
+        for id in idSet {
+            if let records = deviceProjects[id], !records.isEmpty {
+                mappedProjects[id] = records.map(SidebarProjectInput.init(record:))
+            }
+        }
+        return SidebarTree.filterVisibleSessions(
+            mergedSessions.filter { idSet.contains($0.deviceID) },
+            projectsByDevice: mappedProjects,
+            scratchRootByDevice: deviceScratchRoots
+        )
+    }
+
     func hiddenItems(for deviceID: String) -> (hiddenProjects: [HiddenProjectEntry], hiddenSessions: [HiddenSessionEntry]) {
         let records = (deviceProjects[deviceID] ?? []).map(SidebarProjectInput.init(record:))
         return SidebarTree.collectHiddenItemsForDevice(
@@ -776,12 +792,17 @@ final class AppModel {
         filterAgentID: String = "all",
         globalSortOverride: SessionSortMode? = nil
     ) -> (pinned: [ResolvedSidebarProject], regular: [ResolvedSidebarProject], recentTemporary: [MergedSessionItem]) {
-        let mappedProjects = deviceProjects.mapValues { records in
-            records.map(SidebarProjectInput.init(record:))
+        let idSet = Set(deviceIDs)
+        var mappedProjects: [String: [SidebarProjectInput]] = [:]
+        mappedProjects.reserveCapacity(idSet.count)
+        for id in idSet {
+            if let records = deviceProjects[id], !records.isEmpty {
+                mappedProjects[id] = records.map(SidebarProjectInput.init(record:))
+            }
         }
         return SidebarTree.buildProjects(
             deviceIDs: deviceIDs,
-            sessions: mergedSessions,
+            sessions: mergedSessions.filter { idSet.contains($0.deviceID) },
             projectsByDevice: mappedProjects,
             sortModeByDevice: deviceSortModes,
             scratchRootByDevice: deviceScratchRoots,
