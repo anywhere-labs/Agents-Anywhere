@@ -509,8 +509,10 @@ function useDocumentChatScroller({
     [cancelAnchorCapture, cancelPrependGuard]
   )
 
+  const maxScrollTop = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight)
+
   const writeScrollTop = useCallback((el: HTMLElement, nextTop: number) => {
-    const clamped = Math.max(0, nextTop)
+    const clamped = Math.max(0, Math.min(nextTop, maxScrollTop(el)))
     window.scrollTo(0, clamped)
     const actual = el.scrollTop
     lastScrollTopRef.current = actual
@@ -596,11 +598,28 @@ function useDocumentChatScroller({
       cancelSmoothTracking()
       setStick(true)
 
-      const useSmooth = smooth && !latestPropsRef.current.reduceMotion
       const initialDist = distanceFromBottom()
+      const useSmooth =
+        smooth &&
+        !latestPropsRef.current.reduceMotion &&
+        !shouldLeapBeforeSmoothScrollToEnd(initialDist, el.clientHeight)
       if (!useSmooth || initialDist <= 2) {
-        writeScrollTop(el, el.scrollHeight)
+        writeScrollTop(el, maxScrollTop(el))
         report()
+        if (typeof requestAnimationFrame === "function") {
+          if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(postSnapRafRef.current)
+          }
+          postSnapRafRef.current = requestAnimationFrame(() => {
+            postSnapRafRef.current = null
+            if (!stickRef.current || smoothScrollingToEndRef.current) return
+            const lateEl = scroller()
+            if (distanceFromBottom() > 1) {
+              writeScrollTop(lateEl, maxScrollTop(lateEl))
+            }
+            report()
+          })
+        }
         return
       }
 
@@ -645,7 +664,7 @@ function useDocumentChatScroller({
         if (!stickRef.current) return
         const currentEl = scroller()
         if (distanceFromBottom() > 1) {
-          writeScrollTop(currentEl, currentEl.scrollHeight)
+          writeScrollTop(currentEl, maxScrollTop(currentEl))
         }
         report()
         // One post-landing verification frame in case newly hydrated bottom turns expanded height.
@@ -658,7 +677,7 @@ function useDocumentChatScroller({
             if (!stickRef.current || smoothScrollingToEndRef.current) return
             const lateEl = scroller()
             if (distanceFromBottom() > 1) {
-              writeScrollTop(lateEl, lateEl.scrollHeight)
+              writeScrollTop(lateEl, maxScrollTop(lateEl))
             }
             report()
           })
@@ -672,27 +691,12 @@ function useDocumentChatScroller({
         const targetEl = scroller()
         window.addEventListener("scrollend", finish, { once: true })
         window.addEventListener("scroll", onScrollIdle, { passive: true })
-        window.scrollTo({ top: targetEl.scrollHeight, behavior: "smooth" })
+        window.scrollTo({ top: maxScrollTop(targetEl), behavior: "smooth" })
         idleTimer = setTimeout(finish, 160)
         safetyTimer = setTimeout(finish, 1800)
       }
 
-      if (
-        shouldLeapBeforeSmoothScrollToEnd(initialDist, el.clientHeight) &&
-        typeof requestAnimationFrame === "function"
-      ) {
-        // When scrolled many screens above the bottom, skip hydrating dozens of intermediate turns
-        // by leaping into the bottom hydration band (~2.2 viewports above bottom), letting bottom
-        // LazyTurns measure on the next frame, and then smoothly gliding to the true bottom.
-        const leapTop = Math.max(0, el.scrollHeight - el.clientHeight * 2.2)
-        writeScrollTop(el, leapTop)
-        leapRafId = requestAnimationFrame(() => {
-          leapRafId = null
-          launchSmoothGlide()
-        })
-      } else {
-        launchSmoothGlide()
-      }
+      launchSmoothGlide()
     },
     [cancelAnchorCapture, cancelPrependGuard, cancelSmoothTracking, report, setStick, writeScrollTop]
   )
@@ -719,6 +723,7 @@ function useDocumentChatScroller({
 
       // Respect compositor/inertial upward scroll that happened before JS `onScroll` fired.
       if (
+        props.loaded &&
         stickRef.current &&
         !smoothScrollingToEndRef.current &&
         dist > 2 &&
@@ -741,7 +746,7 @@ function useDocumentChatScroller({
           return
         }
         if (dist > 1) {
-          writeScrollTop(el, el.scrollHeight)
+          writeScrollTop(el, maxScrollTop(el))
         } else {
           lastScrollTopRef.current = el.scrollTop
         }
@@ -853,19 +858,33 @@ function useDocumentChatScroller({
     writeScrollTop,
   ])
 
-  useLayoutEffect(() => {
-    settle()
-  }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
-
   // Only reset scroll position & remembered turn heights when switching to a different conversation —
   // never on in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
   useLayoutEffect(() => {
     threadMemory.reset()
     cancelSmoothTracking()
+    lastScrollTopRef.current = 0
+    programmaticTargetRef.current = null
     setStick(true)
     const el = scroller()
-    writeScrollTop(el, el.scrollHeight)
+    writeScrollTop(el, maxScrollTop(el))
   }, [cancelSmoothTracking, sessionKey, setStick, writeScrollTop])
+
+  // 当新对话数据刚加载完成（loaded 变为 true）时，强制贴底一次，避免加载态高度变化导致停在顶部。
+  const prevLoadedSessionRef = useRef<string>("")
+  useLayoutEffect(() => {
+    if (!loaded) return
+    if (prevLoadedSessionRef.current === sessionKey) return
+    prevLoadedSessionRef.current = sessionKey
+    cancelSmoothTracking()
+    setStick(true)
+    const el = scroller()
+    writeScrollTop(el, maxScrollTop(el))
+  }, [cancelSmoothTracking, loaded, sessionKey, setStick, writeScrollTop])
+
+  useLayoutEffect(() => {
+    settle()
+  }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
 
   // Run `settle()` SYNCHRONOUSLY inside `ResizeObserver` (1:1 with Web v3 `MessageScroller`):
   // ResizeObserver fires after layout and BEFORE browser paint, so anchor scroll compensation
@@ -927,8 +946,6 @@ function useDocumentChatScroller({
           setStick(false)
         } else if (scrolledDown && dist <= STICK_REENGAGE_PX) {
           setStick(true)
-        } else if (dist > AT_BOTTOM_PX) {
-          setStick(false)
         }
       }
 

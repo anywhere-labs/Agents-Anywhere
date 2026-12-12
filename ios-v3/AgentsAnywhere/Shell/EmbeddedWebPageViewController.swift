@@ -1699,8 +1699,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 terminalID: nil
             ))
 
-        case .navOpenFile(let deviceID, let path, _):
-            if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
+        case .navOpenFile(let deviceID, let path, let line):
+            if line == -1 {
+                overlays.downloadAndShareFile(deviceID: deviceID, path: path)
+            } else if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
                 overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
             } else {
                 presentPanelSheet(PanelSheetRequest(

@@ -695,6 +695,10 @@ export function FilePreview({
       )
       return
     }
+    if (isNativeMobileBridgeActive()) {
+      nativeOpenFile(device.id, path, -1)
+      return
+    }
 
     const parts: Uint8Array[] = []
     let offset = 0
@@ -1425,6 +1429,10 @@ export function FileBrowser({
         toast.error(
           t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
         )
+        return
+      }
+      if (isNativeMobileBridgeActive()) {
+        nativeOpenFile(device.id, entry.path, -1)
         return
       }
       setDownloadingPath(entry.path)

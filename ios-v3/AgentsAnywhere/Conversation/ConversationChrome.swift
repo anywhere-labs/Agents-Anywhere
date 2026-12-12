@@ -477,11 +477,9 @@ struct ConversationChromeOverlay: View {
                 for (index, item) in captured.enumerated() {
                     if let data = try? await item.loadTransferable(type: Data.self) {
                         conversation.draft.attachments.append(
-                            DraftAttachment(
-                                filename: "photo-\(Int(Date().timeIntervalSince1970))-\(index + 1).jpg",
-                                mimeType: "image/jpeg",
+                            DraftAttachment.pickedPhoto(
                                 data: data,
-                                thumbnailData: data
+                                baseName: "photo-\(Int(Date().timeIntervalSince1970))-\(index + 1)"
                             )
                         )
                     }

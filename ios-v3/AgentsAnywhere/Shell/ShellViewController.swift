@@ -458,9 +458,68 @@ private struct CompactDrawerObscureBridge: ViewModifier {
 private struct PersistentNavigationContainer: UIViewControllerRepresentable {
     let navigationController: UINavigationController
 
-    func makeUIViewController(context: Context) -> UINavigationController {
-        navigationController
+    func makeUIViewController(context: Context) -> ContainerViewController {
+        ContainerViewController(embedded: navigationController)
     }
 
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+    func updateUIViewController(_ uiViewController: ContainerViewController, context: Context) {
+        uiViewController.ensureEmbeddedAttached()
+    }
+
+    final class ContainerViewController: UIViewController {
+        let embedded: UINavigationController
+
+        init(embedded: UINavigationController) {
+            self.embedded = embedded
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            ensureEmbeddedAttached()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            ensureEmbeddedAttached()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            ensureEmbeddedAttached()
+        }
+
+        func ensureEmbeddedAttached() {
+            if embedded.parent !== self {
+                if embedded.parent != nil {
+                    embedded.willMove(toParent: nil)
+                    embedded.view.removeFromSuperview()
+                    embedded.removeFromParent()
+                }
+                addChild(embedded)
+                embedded.view.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(embedded.view)
+                NSLayoutConstraint.activate([
+                    embedded.view.topAnchor.constraint(equalTo: view.topAnchor),
+                    embedded.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                    embedded.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    embedded.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                ])
+                embedded.didMove(toParent: self)
+            } else if embedded.view.superview !== view {
+                embedded.view.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(embedded.view)
+                NSLayoutConstraint.activate([
+                    embedded.view.topAnchor.constraint(equalTo: view.topAnchor),
+                    embedded.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                    embedded.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    embedded.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                ])
+            }
+        }
+    }
 }

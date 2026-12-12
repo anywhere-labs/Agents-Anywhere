@@ -67,6 +67,46 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
+    /// 通过设备隧道下载文件并弹出系统分享/保存面板，替代 WKWebView 中无效的 blob <a download>。
+    func downloadAndShareFile(deviceID: String, path: String) {
+        presentToast(message: "正在下载文件…", tone: "info")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                var assembled = Data()
+                var offset = 0
+                for _ in 0..<256 {
+                    let chunk = try await device.fsRead(filePath: path, maxBytes: 512 * 1024, offsetBytes: offset)
+                    let bytes: Data
+                    if chunk.encoding == "base64", let decoded = Data(base64Encoded: chunk.content) {
+                        bytes = decoded
+                    } else {
+                        bytes = Data(chunk.content.utf8)
+                    }
+                    assembled.append(bytes)
+                    offset += chunk.bytesRead
+                    if chunk.eof || chunk.bytesRead == 0 { break }
+                }
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("aa-dl-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                let target = tmp.appendingPathComponent(name.isEmpty ? "file" : name)
+                try assembled.write(to: target, options: .atomic)
+                let activity = UIActivityViewController(activityItems: [target], applicationActivities: nil)
+                if let popover = activity.popoverPresentationController, let presenterView = self.presenter?.view {
+                    popover.sourceView = presenterView
+                    popover.sourceRect = CGRect(x: presenterView.bounds.midX, y: presenterView.bounds.midY, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+                self.presenter?.present(activity, animated: true)
+            } catch {
+                self.presentToast(message: "文件下载失败：\(error.localizedDescription)", tone: "error")
+            }
+        }
+    }
+
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
         quickLookFileURL == nil ? 0 : 1
     }
