@@ -100,6 +100,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
 
     private let presentation: SidebarDrawerPresentation
     private let configuration: SidebarDrawerConfiguration
+    private let overlayMode: Bool
     private let sidebarHeader: (EdgeInsets) -> SidebarHeader
     private let sidebarContent: (EdgeInsets) -> SidebarContent
     private let mainContent: (EdgeInsets) -> MainContent
@@ -108,6 +109,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
         isOpen: Binding<Bool>,
         presentation: SidebarDrawerPresentation,
         configuration: SidebarDrawerConfiguration,
+        overlayMode: Bool = false,
         @ViewBuilder sidebarHeader: @escaping (EdgeInsets) -> SidebarHeader,
         @ViewBuilder sidebar: @escaping (EdgeInsets) -> SidebarContent,
         @ViewBuilder content: @escaping (EdgeInsets) -> MainContent
@@ -115,6 +117,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
         _isOpen = isOpen
         self.presentation = presentation
         self.configuration = configuration
+        self.overlayMode = overlayMode
         self.sidebarHeader = sidebarHeader
         self.sidebarContent = sidebar
         self.mainContent = content
@@ -156,6 +159,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
                 SidebarDrawerPages(
                     isOpen: $isOpen,
                     configuration: configuration,
+                    overlayMode: overlayMode,
                     safeAreaInsets: geometry.safeAreaInsets,
                     sidebarSafeAreaInsets: sidebarSafeArea,
                     sidebarHeader: sidebarHeader,
@@ -172,6 +176,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
 private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, MainContent: View>: View {
     @Binding var isOpen: Bool
     let configuration: SidebarDrawerConfiguration
+    let overlayMode: Bool
     let safeAreaInsets: EdgeInsets
     let sidebarSafeAreaInsets: EdgeInsets
     let sidebarHeader: (EdgeInsets) -> SidebarHeader
@@ -182,6 +187,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
         SidebarDrawerInteractive(
             isOpen: $isOpen,
             configuration: configuration,
+            overlayMode: overlayMode,
             safeAreaInsets: safeAreaInsets,
             sidebarSafeAreaInsets: sidebarSafeAreaInsets,
             sidebarHeader: sidebarHeader(sidebarSafeAreaInsets),
@@ -199,6 +205,7 @@ private struct SidebarDrawerInteractive<
     @Binding private var isOpen: Bool
 
     private let configuration: SidebarDrawerConfiguration
+    private let overlayMode: Bool
     private let safeAreaInsets: EdgeInsets
     private let sidebarSafeAreaInsets: EdgeInsets
     private let sidebarHeader: SidebarHeader
@@ -217,6 +224,7 @@ private struct SidebarDrawerInteractive<
     init(
         isOpen: Binding<Bool>,
         configuration: SidebarDrawerConfiguration,
+        overlayMode: Bool,
         safeAreaInsets: EdgeInsets,
         sidebarSafeAreaInsets: EdgeInsets,
         sidebarHeader: SidebarHeader,
@@ -226,6 +234,7 @@ private struct SidebarDrawerInteractive<
         _isOpen = isOpen
         _motion = State(initialValue: SidebarDrawerMotion(progress: isOpen.wrappedValue ? 1 : 0))
         self.configuration = configuration
+        self.overlayMode = overlayMode
         self.safeAreaInsets = safeAreaInsets
         self.sidebarSafeAreaInsets = sidebarSafeAreaInsets
         self.sidebarHeader = sidebarHeader
@@ -247,45 +256,77 @@ private struct SidebarDrawerInteractive<
                 isAnimating: isAnimating, isDragging: dragStartProgress != nil)
 
             ZStack(alignment: .leading) {
-                drawerSystemBackground
+                if overlayMode {
+                    // On vertical-bar foldables (e.g. folded iPhone Duo), keep `mainContent`
+                    // (`UINavigationController`) completely stationary, untransformed, and unclipped
+                    // while the sidebar slides in above a dimmed scrim. Translating or re-clipping
+                    // a `UINavigationController` causes iOS 27's vertical bar to momentarily fall
+                    // back to a horizontal top bar on dismiss and collides content with the right bar.
+                    mainContent
+                        .ignoresSafeArea()
+                        .frame(width: screenSize.width, height: screenSize.height)
 
-                SidebarDrawerSidebar(
-                    width: revealWidth,
-                    safeAreaInsets: sidebarSafeAreaInsets,
-                    edgeEffectStyle: configuration.sidebarHeaderEdgeEffectStyle,
-                    header: sidebarHeader,
-                    content: sidebarContent
-                )
-                .modifier(SidebarDrawerSidebarMotion(
-                    motion: motion,
-                    closedScale: configuration.sidebarClosedScale.clamped(to: 0 ... 1),
-                    overlayOpacity: configuration.sidebarOverlayOpacity.clamped(to: 0 ... 1)
-                ))
-                .allowsHitTesting(interaction.acceptsSidebarTouches)
-                .accessibilityHidden(!interaction.acceptsSidebarTouches)
+                    SidebarDrawerOverlayScrim(motion: motion)
+                        .onTapGesture(perform: closeFromOverlay)
+                        .allowsHitTesting(!interaction.acceptsContentTouches)
+                        .accessibilityHidden(interaction.acceptsContentTouches)
+                        .accessibilityLabel(String(localized: "关闭侧栏"))
+                        .accessibilityAddTraits(.isButton)
 
-                SidebarDrawerMainCard(
-                    size: screenSize,
-                    isFullyClosed: interaction.acceptsContentTouches,
-                    content: mainContent
-                )
-                .modifier(SidebarDrawerCardMotion(
-                    motion: motion,
-                    isFullyClosed: interaction.acceptsContentTouches,
-                    revealWidth: revealWidth,
-                    overlayOpacity: configuration.contentOverlayOpacity.clamped(to: 0 ... 1)
-                ))
-                .allowsHitTesting(interaction.acceptsContentTouches)
-                .accessibilityHidden(!interaction.acceptsContentTouches)
-
-                // Only the screen-space strip occupied by the visible card
-                // closes the drawer. Its untranslated hit targets are disabled.
-                SidebarDrawerCloseArea(motion: motion, revealWidth: revealWidth)
-                    .onTapGesture(perform: closeFromOverlay)
+                    SidebarDrawerSidebar(
+                        width: revealWidth,
+                        safeAreaInsets: sidebarSafeAreaInsets,
+                        edgeEffectStyle: configuration.sidebarHeaderEdgeEffectStyle,
+                        header: sidebarHeader,
+                        content: sidebarContent
+                    )
+                    .modifier(SidebarDrawerOverlaySidebarMotion(
+                        motion: motion,
+                        revealWidth: revealWidth
+                    ))
                     .allowsHitTesting(interaction.acceptsSidebarTouches)
                     .accessibilityHidden(!interaction.acceptsSidebarTouches)
-                    .accessibilityLabel(String(localized: "关闭侧栏"))
-                    .accessibilityAddTraits(.isButton)
+                } else {
+                    drawerSystemBackground
+
+                    SidebarDrawerSidebar(
+                        width: revealWidth,
+                        safeAreaInsets: sidebarSafeAreaInsets,
+                        edgeEffectStyle: configuration.sidebarHeaderEdgeEffectStyle,
+                        header: sidebarHeader,
+                        content: sidebarContent
+                    )
+                    .modifier(SidebarDrawerSidebarMotion(
+                        motion: motion,
+                        closedScale: configuration.sidebarClosedScale.clamped(to: 0 ... 1),
+                        overlayOpacity: configuration.sidebarOverlayOpacity.clamped(to: 0 ... 1)
+                    ))
+                    .allowsHitTesting(interaction.acceptsSidebarTouches)
+                    .accessibilityHidden(!interaction.acceptsSidebarTouches)
+
+                    SidebarDrawerMainCard(
+                        size: screenSize,
+                        isFullyClosed: interaction.acceptsContentTouches,
+                        content: mainContent
+                    )
+                    .modifier(SidebarDrawerCardMotion(
+                        motion: motion,
+                        isFullyClosed: interaction.acceptsContentTouches,
+                        revealWidth: revealWidth,
+                        overlayOpacity: configuration.contentOverlayOpacity.clamped(to: 0 ... 1)
+                    ))
+                    .allowsHitTesting(interaction.acceptsContentTouches)
+                    .accessibilityHidden(!interaction.acceptsContentTouches)
+
+                    // Only the screen-space strip occupied by the visible card
+                    // closes the drawer. Its untranslated hit targets are disabled.
+                    SidebarDrawerCloseArea(motion: motion, revealWidth: revealWidth)
+                        .onTapGesture(perform: closeFromOverlay)
+                        .allowsHitTesting(interaction.acceptsSidebarTouches)
+                        .accessibilityHidden(!interaction.acceptsSidebarTouches)
+                        .accessibilityLabel(String(localized: "关闭侧栏"))
+                        .accessibilityAddTraits(.isButton)
+                }
 
 #if !canImport(UIKit)
                 if usesOpeningEdgeGestureRegion {
@@ -798,6 +839,48 @@ private struct SidebarDrawerCardMotion: ViewModifier {
             // change paragraph wrapping. Keep the whole translation out of
             // layout, including every interpolated frame of the spring.
             .modifier(SidebarDrawerTranslation(x: revealWidth * progress).ignoredByLayout())
+    }
+}
+
+private struct SidebarDrawerOverlayScrim: View {
+    let motion: SidebarDrawerMotion
+
+    var body: some View {
+        Color.black
+            .opacity(0.36 * motion.progress)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+    }
+}
+
+private struct SidebarDrawerOverlaySidebarMotion: ViewModifier {
+    let motion: SidebarDrawerMotion
+    let revealWidth: CGFloat
+
+    private var drawerShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 26,
+            topTrailingRadius: 26,
+            style: .continuous
+        )
+    }
+
+    func body(content: Content) -> some View {
+        let progress = motion.progress
+        let tx = -revealWidth * (1 - progress)
+        content
+            .clipShape(drawerShape)
+            .overlay {
+                drawerShape
+                    .stroke(Color.primary.opacity(0.14), lineWidth: 0.75)
+                    .opacity(progress)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.28 * progress), radius: 22, x: 4, y: 0)
+            .opacity(progress > 0.001 ? 1 : 0)
+            .modifier(SidebarDrawerTranslation(x: tx).ignoredByLayout())
     }
 }
 

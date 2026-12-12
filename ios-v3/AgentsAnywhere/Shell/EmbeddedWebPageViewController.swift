@@ -428,17 +428,22 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         updateNavigationBar()
     }
 
+    private func syncNavigationBarHidden(_ hidden: Bool) {
+        guard let nav = navigationController, nav.isNavigationBarHidden != hidden else { return }
+        nav.setNavigationBarHidden(hidden, animated: false)
+    }
+
     private func updateTopScrollEdgeMode() {
         switch currentDestination {
         case .conversation:
-            navigationController?.setNavigationBarHidden(false, animated: false)
+            syncNavigationBarHidden(false)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
                 sv.topEdgeEffect.isHidden = false
                 setContentScrollView(sv, for: .top)
             }
         case .device, .drive:
-            navigationController?.setNavigationBarHidden(isChromeModalOpen, animated: false)
+            syncNavigationBarHidden(isChromeModalOpen)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
                 sv.topEdgeEffect.isHidden = isChromeModalOpen
@@ -448,7 +453,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
         case .newSession:
             setContentScrollView(nil, for: .top)
-            navigationController?.setNavigationBarHidden(false, animated: false)
+            syncNavigationBarHidden(false)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.isHidden = true
             }
@@ -790,9 +795,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             sidebarToggleBarItem.image = toggleImage
         }
         // When the compact slide-over drawer is open on a vertical-bar device (e.g. folded iPhone Duo),
-        // system vertical bar items remain floating at window level above the dimmed main card. Hide
-        // page-level trailing actions while the drawer obscures the page so they never collide with
-        // the shifted card or fire against an obscured page; keep `[☰]` to toggle the drawer closed.
+        // toggle `isHidden` on trailing bar items in place instead of replacing `rightBarButtonItems` so
+        // iOS 27's vertical bar never rebuilds its bar group or flashes a horizontal top bar on dismiss.
         let hideTrailingForDrawer = isCompactDrawerObscuringDetail && hasVerticalBar
 
         switch currentDestination {
@@ -803,7 +807,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             // When the native sidebar is visibly tiled right beside New Session, avoid duplicating
             // the `Agents Anywhere` wordmark and account avatar that already sit in the sidebar.
             syncTitleView(isPrimaryTiled ? nil : wordmarkTitleView, on: navigationItem)
-            syncRightBarItems((isPrimaryTiled || hideTrailingForDrawer) ? nil : [homeAccountBarItem], on: navigationItem)
+            homeAccountBarItem.isHidden = hideTrailingForDrawer
+            syncRightBarItems(isPrimaryTiled ? nil : [homeAccountBarItem], on: navigationItem)
 
         case .conversation(let deviceID, let sessionID):
             syncTitleView(leadingTitleView, on: navigationItem)
@@ -839,7 +844,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if headerModel.status != nextStatus { headerModel.status = nextStatus }
 
-            syncRightBarItems(hideTrailingForDrawer ? nil : [conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
+            conversationMenuBarItem.isHidden = hideTrailingForDrawer
+            conversationPanelBarItem.isHidden = hideTrailingForDrawer
+            syncRightBarItems([conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
 
         case .device(let deviceID):
             headerModel.title = ""
@@ -850,8 +857,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let device = model.devices.first { $0.id == deviceID }
             let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
             deviceNewSessionBarItem.isEnabled = canCreateSession
+            deviceSettingsBarItem.isHidden = hideTrailingForDrawer
+            deviceNewSessionBarItem.isHidden = hideTrailingForDrawer
 
-            syncRightBarItems(hideTrailingForDrawer ? nil : [deviceSettingsBarItem, deviceNewSessionBarItem], on: navigationItem)
+            syncRightBarItems([deviceSettingsBarItem, deviceNewSessionBarItem], on: navigationItem)
 
         case .drive:
             headerModel.title = ""
@@ -863,8 +872,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let uploadAction = dynamicActions.first { $0.id == "drive.upload" }
             driveNewFolderBarItem.isEnabled = newFolderAction.map { !($0.disabled ?? false) } ?? false
             driveUploadBarItem.isEnabled = uploadAction.map { !($0.disabled ?? false) } ?? false
+            driveUploadBarItem.isHidden = hideTrailingForDrawer
+            driveNewFolderBarItem.isHidden = hideTrailingForDrawer
 
-            syncRightBarItems(hideTrailingForDrawer ? nil : [driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
+            syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
         }
     }
 

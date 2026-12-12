@@ -22,19 +22,6 @@ struct SessionLiveActivityWidget: Widget {
             let phase = context.state.phase
 
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    LiveActivityBadgeView(
-                        agentID: isEncrypted ? nil : context.attributes.agentID,
-                        deviceID: context.attributes.deviceID,
-                        deviceColor: context.attributes.deviceColor,
-                        encrypted: isEncrypted,
-                        size: 28,
-                        showTileBackground: false,
-                        dotCutoutColor: .black
-                    )
-                    .padding(.leading, 8)
-                }
-
                 DynamicIslandExpandedRegion(.trailing) {
                     ExpandedStatusPill(
                         state: context.state,
@@ -50,7 +37,7 @@ struct SessionLiveActivityWidget: Widget {
                         state: context.state,
                         encrypted: isEncrypted
                     )
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
                 }
@@ -245,71 +232,84 @@ private struct ExpandedBottomContent: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(encrypted ? "加密设备 · \(attributes.deviceName)" : (state.title.isEmpty ? "正在处理对话" : state.title))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        HStack(alignment: .center, spacing: 14) {
+            LiveActivityBadgeView(
+                agentID: encrypted ? nil : attributes.agentID,
+                deviceID: attributes.deviceID,
+                deviceColor: attributes.deviceColor,
+                encrypted: encrypted,
+                size: 34,
+                showTileBackground: false,
+                dotCutoutColor: .black
+            )
 
-                if !subtitleText.isEmpty {
-                    HStack(spacing: 4) {
-                        if encrypted {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10, weight: .semibold))
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(encrypted ? "加密设备 · \(attributes.deviceName)" : (state.title.isEmpty ? "正在处理对话" : state.title))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if !subtitleText.isEmpty {
+                        HStack(spacing: 4) {
+                            if encrypted {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(subtitleText)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Text(subtitleText)
+                        .foregroundStyle(.white.opacity(0.58))
+                    }
+                }
+
+                if state.phase == .waitingApproval {
+                    HStack(spacing: 6) {
+                        Text(state.detail ?? (encrypted ? "有待处理的确认请求，轻点打开查看" : "请求确认 · 轻点前往审批"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(encrypted ? Color.white.opacity(0.88) : Color(red: 0.99, green: 0.83, blue: 0.30))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(encrypted ? Color.white.opacity(0.58) : Color(red: 0.99, green: 0.83, blue: 0.30))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        (encrypted ? Color.white.opacity(0.09) : Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.18)),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                } else if state.hasTodoProgress {
+                    HStack(spacing: 6) {
+                        Text(state.detail ?? "正在执行任务…")
                             .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    .foregroundStyle(.white.opacity(0.58))
-                }
-            }
-
-            if state.phase == .waitingApproval {
-                HStack(spacing: 6) {
-                    Text(state.detail ?? (encrypted ? "有待处理的确认请求，轻点打开查看" : "请求确认 · 轻点前往审批"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(encrypted ? Color.white.opacity(0.88) : Color(red: 0.99, green: 0.83, blue: 0.30))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(encrypted ? Color.white.opacity(0.58) : Color(red: 0.99, green: 0.83, blue: 0.30))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    (encrypted ? Color.white.opacity(0.09) : Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.18)),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-            } else if state.hasTodoProgress {
-                HStack(spacing: 6) {
-                    Text(state.detail ?? "正在执行任务…")
+                } else if let detail = state.detail, !detail.isEmpty {
+                    Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(
+                            state.phase == .error
+                                ? Color(red: 0.99, green: 0.65, blue: 0.65)
+                                : .white.opacity(0.72)
+                        )
                         .lineLimit(1)
                         .truncationMode(.tail)
+                } else if state.phase == .running {
+                    Text("正在运行…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
                 }
-            } else if let detail = state.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(
-                        state.phase == .error
-                            ? Color(red: 0.99, green: 0.65, blue: 0.65)
-                            : .white.opacity(0.72)
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } else if state.phase == .running {
-                Text("正在运行…")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

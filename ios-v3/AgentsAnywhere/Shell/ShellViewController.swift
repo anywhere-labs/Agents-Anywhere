@@ -44,6 +44,7 @@ private struct ShellSplitHost: UIViewControllerRepresentable {
 @Observable
 private final class CompactDrawerState {
     var isOpen = false
+    var hasVerticalBar = false
 }
 
 @MainActor
@@ -186,6 +187,9 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         var hasVerticalBar = false
         if #available(iOS 27.1, *) {
             hasVerticalBar = traitCollection.verticalBarEdge != .unspecified
+        }
+        if drawerState.hasVerticalBar != hasVerticalBar {
+            drawerState.hasVerticalBar = hasVerticalBar
         }
         var cornerGuideDelta: CGFloat = 0
         if let primaryView = primaryHostingView {
@@ -419,7 +423,8 @@ private struct CompactDrawerShellView: View {
         SidebarDrawer(
             isOpen: $drawerState.isOpen,
             presentation: .drawer,
-            configuration: .chat
+            configuration: .chat,
+            overlayMode: drawerState.hasVerticalBar
         ) { _ in
             ChatSidebarHeaderView()
         } sidebar: { safeAreaInsets in
