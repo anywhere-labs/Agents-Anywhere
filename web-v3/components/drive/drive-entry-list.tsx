@@ -34,6 +34,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { driveExpiry, driveRowActions, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
+import { isNativeMobileBridgeActive, nativeMenu } from "@/lib/mobile-embed/native-ui"
+import type { NativeMenuOption } from "@/lib/mobile-embed/protocol"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { formatSize } from "@/lib/workbench/time"
 import { cn } from "@/lib/utils"
@@ -78,6 +80,66 @@ export function RowIcon({ row }: { row: DriveRow }) {
 export function RowMenu({ row, label, handlers }: { row: DriveRow; label: string; handlers: DriveRowHandlers }) {
   const { t } = useI18n()
   const actions = driveRowActions(row)
+  if (isNativeMobileBridgeActive()) {
+    const openNativeRowMenu = () => {
+      const options: NativeMenuOption[] = []
+      if (actions.open) {
+        options.push({ id: "open", label: t("drive.open"), symbol: "folder" })
+      }
+      if (row.kind === "file") {
+        options.push({
+          id: "download",
+          label: t("drive.download"),
+          symbol: "arrow.down.circle",
+          disabled: !actions.download,
+        })
+      }
+      options.push({
+        id: "rename",
+        label: t("drive.rename"),
+        symbol: "pencil",
+        disabled: !actions.rename,
+      })
+      options.push({
+        id: "move",
+        label: t("drive.move"),
+        symbol: "folder",
+        disabled: !actions.move,
+      })
+      options.push({
+        id: "copy-ref",
+        label: t("drive.copyRef"),
+        symbol: "link",
+      })
+      options.push({
+        id: "delete",
+        label: t("common.delete"),
+        symbol: "trash",
+        destructive: true,
+      })
+      void nativeMenu({ title: label, options })
+        .then((selected) => {
+          if (selected === "open") handlers.onOpen(row)
+          else if (selected === "download") handlers.onDownload(row)
+          else if (selected === "rename") handlers.onRename(row)
+          else if (selected === "move") handlers.onMove(row)
+          else if (selected === "copy-ref") handlers.onCopyRef(row)
+          else if (selected === "delete") handlers.onDelete(row)
+        })
+        .catch(() => undefined)
+    }
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={t("drive.moreActions", { name: label })}
+        onClick={openNativeRowMenu}
+      >
+        <EllipsisIcon className="size-4" />
+      </Button>
+    )
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger

@@ -34,6 +34,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
+import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
 import { MobileSingleHistoryGuard, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { NotificationMonitor } from "@/components/workbench/notification-monitor"
@@ -140,6 +141,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [signInOpen, setSignInOpen] = useState(false)
   const [signInAddAccount, setSignInAddAccount] = useState(false)
   const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
+  const [mobileLoginQrOpen, setMobileLoginQrOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
   const [manualFallbackDeviceId, setManualFallbackDeviceId] = useState<string | null>(null)
@@ -375,6 +377,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSignInAddAccount(Boolean(opts?.addAccount))
         setSignInNextPath(null)
         setSignInOpen(true)
+      },
+      openMobileLoginQr: () => {
+        setMobileLoginQrOpen(true)
       },
       openOnboarding: () => {
         setOnboardingOpen(true)
@@ -615,6 +620,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
+        <MobileLoginQrDialog open={mobileLoginQrOpen} onOpenChange={setMobileLoginQrOpen} />
         <AnnouncementGate
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}
           getAccessToken={activeAccount ? getFreshAccessToken : undefined}

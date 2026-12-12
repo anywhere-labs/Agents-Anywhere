@@ -42,6 +42,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  QrCodeIcon,
   RadioIcon,
   ScrollTextIcon,
   SearchIcon,
@@ -262,6 +263,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
   const {
+    openMobileLoginQr,
     openPalette,
     openRegisterDevice,
     openSettings,
@@ -2902,6 +2904,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <SettingsIcon />
                 <span className="flex-1">{t("shell.navSettings")}</span>
                 <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  closeOnMobile()
+                  openMobileLoginQr()
+                }}
+              >
+                <QrCodeIcon />
+                <span>{t("settings.mobileLoginTitle")}</span>
               </DropdownMenuItem>
               {(() => {
                 const desktopBridge = getDesktopBridge()

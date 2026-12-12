@@ -34,6 +34,8 @@ import type {
   McpConsentPreview,
   McpGrantView,
   McpScope,
+  MobileLoginQrCreateResponse,
+  MobileLoginStatusResponse,
   PresignedHttpTarget,
   RegisterDeviceResponse,
   TokensModelOverrides,
@@ -89,6 +91,35 @@ export function normalizeCustomServerUrl(raw: string): string {
   return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin
 }
 
+export interface ControlHttpResponse {
+  ok: boolean
+  status: number
+  statusText: string
+  headers: Headers
+  text: () => Promise<string>
+}
+
+export type ControlHttpTransport = (
+  serverUrl: string,
+  relativePath: string,
+  init: RequestInit
+) => Promise<ControlHttpResponse>
+
+let customControlHttpTransport: ControlHttpTransport | null = null
+
+/**
+ * Override the HTTP transport for `control-http.ts` (used by `MobileControlHttpAdapter`
+ * to route relative paths through `aa.native/3` `http.request` without exposing tokens to WebView).
+ */
+export function setControlHttpTransport(transport: ControlHttpTransport | null): () => void {
+  customControlHttpTransport = transport
+  return () => {
+    if (customControlHttpTransport === transport) {
+      customControlHttpTransport = null
+    }
+  }
+}
+
 async function requestJson<T>(
   serverUrl: string,
   path: string,
@@ -102,12 +133,20 @@ async function requestJson<T>(
   }
   if (token) merged.set("Authorization", `Bearer ${token}`)
 
-  const rawTarget = `${normalizeServerUrl(serverUrl)}${path}`
-  await ensureDesktopAllowedOrigin(rawTarget)
-  const res = await fetch(controlFetchUrl(rawTarget), {
-    ...rest,
-    headers: merged,
-  })
+  let res: ControlHttpResponse
+  if (customControlHttpTransport) {
+    res = await customControlHttpTransport(serverUrl, path, {
+      ...rest,
+      headers: merged,
+    })
+  } else {
+    const rawTarget = `${normalizeServerUrl(serverUrl)}${path}`
+    await ensureDesktopAllowedOrigin(rawTarget)
+    res = await fetch(controlFetchUrl(rawTarget), {
+      ...rest,
+      headers: merged,
+    })
+  }
   const text = await res.text()
   let parsed: unknown = null
   if (text) {
@@ -249,6 +288,66 @@ export function claimDeviceAuthorization(
     method: "POST",
     token,
     body: JSON.stringify({ user_code: userCode }),
+  })
+}
+
+/**
+ * Resolves a control-plane `serverUrl` (which may be a relative path like `"/api/control"` in browser deployments)
+ * into an absolute `http(s)://...` URL suitable for a mobile app scanning a QR code on a separate device.
+ */
+export function resolveQrServerUrl(serverUrl: string, browserOrigin?: string): string {
+  const normalized = normalizeServerUrl(serverUrl)
+  if (normalized.startsWith("/")) {
+    const origin = (
+      browserOrigin ?? (typeof window !== "undefined" ? window.location.origin : "")
+    )
+      .trim()
+      .replace(/\/+$/, "")
+    if (!origin) throw new Error("missing_browser_origin")
+    return `${origin}${normalized}`
+  }
+  return normalizeCustomServerUrl(normalized)
+}
+
+export function createMobileLoginQr(
+  serverUrl: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<MobileLoginQrCreateResponse> {
+  return requestJson<MobileLoginQrCreateResponse>(serverUrl, "/auth/mobile-login/qr", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+  })
+}
+
+export function fetchMobileLoginStatus(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  signal?: AbortSignal
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/status", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+    body: JSON.stringify({ login_token: loginToken }),
+  })
+}
+
+export function confirmMobileLogin(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  approved: boolean
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/confirm", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    body: JSON.stringify({ login_token: loginToken, approved }),
   })
 }
 

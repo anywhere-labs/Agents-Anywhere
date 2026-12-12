@@ -1,7 +1,9 @@
 node_modules/
 .next/
 .next-desktop/
+.next-mobile/
 out/
+out-mobile/
 build/
 dist/
 .turbo/

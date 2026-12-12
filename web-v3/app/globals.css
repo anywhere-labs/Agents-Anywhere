@@ -1195,3 +1195,227 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
     animation: none;
   }
 }
+
+/* ── Mobile Native WebView Embed (`AA_MOBILE_EMBED=1` / `/embed` / `aa.native/3`) ───────────────────────────────
+   Eliminates all web-wrapper tells:
+   - Single document-level scroller (never lock html/body with overflow-hidden or h-dvh).
+   - Transparent canvas so native `systemBackground` + Liquid Glass bars blend with zero seam.
+   - Native OS font stack (iOS SF Pro / PingFang SC, Android Roboto / Noto Sans CJK SC).
+   - Safe-area scroll padding (`--aa-inset-top/bottom/left/right`) so focused elements clear native chrome.
+   - No tap highlights, no long-press callouts, no accidental chrome text selection, no sticky touch hover. */
+html[data-mobile-embed="true"] {
+  --aa-inset-top: 0px;
+  --aa-inset-bottom: 0px;
+  --aa-inset-left: 0px;
+  --aa-inset-right: 0px;
+  --aa-font-scale: 1;
+  font-size: calc(16px * var(--aa-font-scale, 1));
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  --font-display:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overflow-anchor: none;
+  scroll-padding-top: calc(var(--aa-inset-top, 0px) + 1rem);
+  scroll-padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
+  background: transparent;
+}
+
+html[data-mobile-embed="true"] body {
+  min-height: 100%;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overscroll-behavior-x: none;
+  overflow-wrap: break-word;
+}
+
+html[data-mobile-embed="true"] button,
+html[data-mobile-embed="true"] a,
+html[data-mobile-embed="true"] [role="button"],
+html[data-mobile-embed="true"] [role="tab"],
+html[data-mobile-embed="true"] nav,
+html[data-mobile-embed="true"] header,
+html[data-mobile-embed="true"] label {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-mobile-embed="true"] .aa-md,
+html[data-mobile-embed="true"] pre,
+html[data-mobile-embed="true"] code,
+html[data-mobile-embed="true"] [data-mobile-selectable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+html[data-mobile-embed="true"] input,
+html[data-mobile-embed="true"] textarea,
+html[data-mobile-embed="true"] select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Suppress sticky :hover backgrounds on touch screens while preserving responsive :active press feedback. */
+@media (hover: none) {
+  html[data-mobile-embed="true"] button:hover:not(:active),
+  html[data-mobile-embed="true"] a:hover:not(:active),
+  html[data-mobile-embed="true"] [role="button"]:hover:not(:active) {
+    filter: none;
+  }
+
+  html[data-mobile-embed="true"] button:active:not(:disabled),
+  html[data-mobile-embed="true"] [role="button"]:active:not([aria-disabled="true"]) {
+    opacity: 0.78;
+    transition: opacity 80ms ease-out;
+  }
+}
+
+html[data-mobile-embed="true"][data-reduce-motion="true"] *,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::before,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-mobile-embed="true"][data-high-contrast="true"] {
+  --muted-foreground: var(--foreground);
+  --border: var(--border-strong);
+}
+
+/* Mobile embed safe-area containers live inside `@layer components` so Tailwind v4
+   `@layer utilities` (like `sm:*`, `px-*`, `py-*`) are never overridden by unlayered CSS.
+   - `.aa-mobile-embed-page` (chat, device, drive): 20px (1.25rem) horizontal gutters on phones
+     aligning with native Liquid Glass bar margins (24px / 1.5rem on tablets), plus generous
+     top (+0.75rem) and bottom (+1rem) breathing room past native floating chrome.
+   - `.aa-mobile-embed-sheet` (panel): flush to native Sheet insets (grabber only, no custom
+     native bar buttons) so SidePanel manages its own internal chrome cleanly. */
+html[data-mobile-embed="true"],
+html[data-mobile-embed="true"] body {
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+/* Native-feeling horizontal tab strips on mobile embed: hide desktop ScrollArea track under pill tabs. */
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-scrollbar"] {
+  display: none !important;
+}
+
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewport"] {
+  padding-bottom: 0.25rem !important;
+}
+
+/* Keep modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+   home-indicator safe areas so close buttons never extend under native floating chrome or
+   top-edge blur. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"] {
+  max-height: calc(
+    100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
+  ) !important;
+  top: calc(
+    var(--aa-safe-top, env(safe-area-inset-top, 59px)) +
+      (100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px)) / 2
+  ) !important;
+}
+
+/* Softer iOS-native corner radius on user message bubbles matching the 24pt Liquid Glass composer. */
+html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot="bubble-content"] {
+  border-radius: 20px;
+}
+
+@layer components {
+  .aa-mobile-embed-page {
+    min-height: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-anchor: none;
+    padding-top: calc(var(--aa-inset-top, 0px) + 12px);
+    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
+    padding-left: calc(var(--aa-inset-left, 0px) + 20px);
+    padding-right: calc(var(--aa-inset-right, 0px) + 20px);
+  }
+
+  @media (min-width: 640px) {
+    .aa-mobile-embed-page {
+      padding-left: calc(var(--aa-inset-left, 0px) + 24px);
+      padding-right: calc(var(--aa-inset-right, 0px) + 24px);
+    }
+  }
+
+  .aa-mobile-embed-settings {
+    min-height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  .aa-mobile-embed-sheet {
+    height: 100dvh;
+    max-height: 100dvh;
+    max-width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--background);
+    color: var(--foreground);
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: 0;
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-active-tab="terminal"] {
+    padding-bottom: var(--aa-inset-bottom, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+    [data-slot="panel-body"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 18px;
+    z-index: 15;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      var(--background) 0%,
+      color-mix(in srgb, var(--background) 70%, transparent) 42%,
+      transparent 100%
+    );
+  }
+
+  .aa-mobile-embed-sheet [data-slot="panel-tabbar"] {
+    touch-action: pan-x;
+  }
+
+  .aa-mobile-embed-sheet * {
+    overscroll-behavior-y: contain;
+  }
+
+  .aa-mobile-embed-root {
+    min-height: 100%;
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: var(--aa-inset-bottom, 0px);
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+}
+
+/* Ensure inner panel scrollers clear the iOS home indicator while bleeding visually to the bottom edge. */
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-y-auto,
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-auto {
+  padding-top: 0.75rem;
+  padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1.5rem);
+}

@@ -13,7 +13,7 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, UnavailableError, type RpcDuplex } from "meshcall/web"
+import { Mesh, Router, UnavailableError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
 import { randomUuid } from "@/lib/crypto/webcrypto"
@@ -162,6 +162,15 @@ export interface LocalTunnelProvider {
   refreshConnection: () => Promise<DesktopLocalConnection | null>
 }
 
+export interface BridgeTunnelTransport {
+  createRpc: (device: TunnelDeviceTarget) => MeshCallRpc
+  attachTerminal: (
+    device: TunnelDeviceTarget,
+    request: TerminalAttachRequest,
+    signal?: AbortSignal
+  ) => Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>>
+}
+
 export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
   e2e_public_key_hint?: string | null
 }
@@ -197,10 +206,10 @@ export function isClientRevokedRpcError(
 
 interface PooledTunnel {
   deviceId: string
-  mode: DeviceMode | "local"
+  mode: DeviceMode | "local" | "bridge"
   tunnelId: string
   expiresAtMs: number
-  mesh: Mesh
+  mesh: MeshCallRpc
   pinnedPub?: string
 }
 
@@ -372,6 +381,7 @@ export class DeviceTunnelManager {
   private readonly accountId: string
   private readonly control: ControlPlaneClient | null
   private readonly localProvider?: LocalTunnelProvider
+  private readonly bridgeTransport?: BridgeTunnelTransport
   private readonly pool = new Map<string, PooledTunnel>()
   private readonly connecting = new Map<string, { promise: Promise<PooledTunnel>; forced: boolean }>()
   private readonly connectGen = new Map<string, number>()
@@ -388,11 +398,13 @@ export class DeviceTunnelManager {
   constructor(
     accountId: string,
     control: ControlPlaneClient | null,
-    localProvider?: LocalTunnelProvider
+    localProvider?: LocalTunnelProvider,
+    bridgeTransport?: BridgeTunnelTransport
   ) {
     this.accountId = accountId
     this.control = control
     this.localProvider = localProvider
+    this.bridgeTransport = bridgeTransport
   }
 
   onClientRevoked(listener: (deviceId: string) => void): () => void {
@@ -449,7 +461,7 @@ export class DeviceTunnelManager {
     const existing = this.pool.get(deviceId)
     this.pool.delete(deviceId)
     if (existing) {
-      await existing.mesh.close().catch(() => undefined)
+      await existing.mesh.close?.().catch(() => undefined)
     }
   }
 
@@ -463,7 +475,7 @@ export class DeviceTunnelManager {
     this.sessionBridges.clear()
     this.clientRevokedListeners.clear()
     this.connectGen.clear()
-    await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
+    await Promise.all(entries.map((entry) => entry.mesh.close?.().catch(() => undefined)))
   }
 
   // ── 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
@@ -754,6 +766,19 @@ export class DeviceTunnelManager {
     if (this.closed) {
       throw new UnavailableError("Tunnel manager closed", { retryable: false })
     }
+    if (this.bridgeTransport) {
+      const existingBridge = this.pool.get(device.id)
+      if (existingBridge && !forceRefresh) return existingBridge
+      const pooled: PooledTunnel = {
+        deviceId: device.id,
+        mode: "bridge",
+        tunnelId: "bridge",
+        expiresAtMs: Number.POSITIVE_INFINITY,
+        mesh: this.bridgeTransport.createRpc(device),
+      }
+      this.pool.set(device.id, pooled)
+      return pooled
+    }
     const existing = this.pool.get(device.id)
     if (!forceRefresh) {
       if (existing) return existing
@@ -779,7 +804,7 @@ export class DeviceTunnelManager {
     const task = (async (): Promise<PooledTunnel> => {
       if (stale) {
         if (this.pool.get(device.id) === stale) this.pool.delete(device.id)
-        await stale.mesh.close().catch(() => undefined)
+        await stale.mesh.close?.().catch(() => undefined)
       }
 
       // 1. Local Desktop Connector ALWAYS wins: plain `mtun_...` on `127.0.0.1` LocalRouter, zero pairing.
@@ -1028,7 +1053,7 @@ export class DeviceTunnelManager {
     throw err
   }
 
-  private withClientPlatform(mesh: Mesh): Mesh {
+  private withClientPlatform(mesh: MeshCallRpc): MeshCallRpc {
     if (typeof mesh.withOptions !== "function") return mesh
     return mesh.withOptions({
       metadata: {
@@ -1039,13 +1064,13 @@ export class DeviceTunnelManager {
 
   private async withRefresh<T>(
     device: TunnelDeviceTarget,
-    fn: (mesh: Mesh) => Promise<T>
+    fn: (mesh: MeshCallRpc) => Promise<T>
   ): Promise<T> {
     let pooled = await this.openTunnelForDevice(device, false)
     try {
       return await fn(this.withClientPlatform(pooled.mesh))
     } catch (err) {
-      if (this.isTunnelRefreshableError(err, pooled)) {
+      if (pooled.mode !== "bridge" && this.isTunnelRefreshableError(err, pooled)) {
         pooled = await this.openTunnelForDevice(device, true, pooled)
         try {
           return await fn(this.withClientPlatform(pooled.mesh))
@@ -1059,7 +1084,7 @@ export class DeviceTunnelManager {
 
   private async *streamWithRefresh<T>(
     device: TunnelDeviceTarget,
-    open: (mesh: Mesh) => AsyncIterable<T>,
+    open: (mesh: MeshCallRpc) => AsyncIterable<T>,
     signal?: AbortSignal
   ): AsyncGenerator<T, void, void> {
     if (signal?.aborted) return
@@ -1075,7 +1100,7 @@ export class DeviceTunnelManager {
       return
     } catch (err) {
       if (signal?.aborted) return
-      if (!this.isTunnelRefreshableError(err, pooled)) {
+      if (pooled.mode === "bridge" || !this.isTunnelRefreshableError(err, pooled)) {
         await this.handlePossibleRevocation(device, pooled, err)
       }
       if (yielded) {
@@ -2620,6 +2645,9 @@ export class DeviceTunnelManager {
     request: TerminalAttachRequest,
     signal?: AbortSignal
   ): Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>> {
+    if (this.bridgeTransport) {
+      return this.bridgeTransport.attachTerminal(device, request, signal)
+    }
     const pooled = await this.openTunnelForDevice(device, false)
     const client = new TerminalsClient(this.withClientPlatform(pooled.mesh), device.id)
     const duplex = client.attach(
@@ -2788,6 +2816,6 @@ export class DeviceTunnelManager {
   private async evict(deviceId: string, pooled: PooledTunnel): Promise<void> {
     if (this.pool.get(deviceId) !== pooled) return
     this.pool.delete(deviceId)
-    await pooled.mesh.close().catch(() => undefined)
+    await pooled.mesh.close?.().catch(() => undefined)
   }
 }

@@ -32,6 +32,7 @@ import type {
 } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { isNativeMobileBridgeActive, nativeOpenPreview } from "@/lib/mobile-embed/native-ui"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { guardImeFormEnter } from "@/lib/ui/ime"
@@ -202,6 +203,10 @@ export function DevicePreviewsPanel({
   }, [device, frpAvailable, reload, tunnelManager])
 
   const openExternal = (url: string) => {
+    if (isNativeMobileBridgeActive()) {
+      nativeOpenPreview(url)
+      return
+    }
     const bridge = getDesktopBridge()
     if (bridge) {
       void bridge.openExternal(url)

@@ -111,6 +111,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.created": "创建于",
   "conv.togglePanel": "侧边面板",
   "conv.offlineReadOnly": "设备离线，正在显示缓存的对话，只能查看。",
+  "conv.loadOlder": "加载更早消息",
+  "conv.loadingOlder": "正在加载更早消息…",
   "conv.lockedByOtherTitle": "当前对话正被其他 {agent} 占用",
   "conv.lockedByOtherDesc": "当前为只读状态，无法在此处操作。请先在原客户端关闭或释放该对话后重试接管。",
   "conv.retryTakeover": "重试接管",
@@ -216,6 +218,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "attach.imageUnavailable": "图片暂时无法显示",
 
   // 侧边面板
+  "panel.title": "工作区面板",
   "panel.files": "文件",
   "panel.diff": "改动",
   "panel.terminal": "终端",

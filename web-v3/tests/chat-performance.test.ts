@@ -8,6 +8,11 @@ import { describe, expect, it, vi } from "vitest"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { TurnCache } from "@/components/conversation/turns"
+import {
+  computeContentTopDelta,
+  resolveAnchoredScrollTarget,
+  shouldLeapBeforeSmoothScrollToEnd,
+} from "@/components/mobile-embed/embed-chat-view"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { AssistantMessage, Message, Session, UserMessage } from "@/lib/types/v3"
 
@@ -21,6 +26,7 @@ function uiValue(headerBlur: boolean): WorkbenchUi {
     openRegisterDevice: noop,
     openSettings: noop,
     openSignIn: noop,
+    openMobileLoginQr: noop,
     openOnboarding: noop,
     requestNormalFallbackConfirm: noop,
     orchesEnabled: true,
@@ -252,5 +258,82 @@ describe("Chat rendering performance regressions", () => {
     expect(page).toContain("<ConnectedThread")
     expect(page).toContain("<ConnectedSidePanel")
     expect(page).toContain("<ConnectedApprovalDock")
+  })
+
+  it("retains at least 6 tool-heavy turns on initial snapshot instead of collapsing to 1 turn", () => {
+    const store = new TimelineStore()
+    const messages: Message[] = []
+    let seq = 1
+    // 10 coding turns × 140 items each = 1400 items (exceeds normal 600-item soft limit, below 1800 hard cap).
+    for (let turn = 1; turn <= 10; turn++) {
+      const uid = `u${turn}`
+      messages.push(makeUser(uid, seq++, `turn ${turn}`))
+      for (let step = 1; step <= 139; step++) {
+        messages.push(makeAssistant(`a${turn}-${step}`, seq++, `step ${step}`, true, uid))
+      }
+    }
+    store.apply({
+      type: "snapshot",
+      session: makeSession(),
+      messages,
+      has_more: true,
+      control: { state: "idle", steer: "interrupt", pending: [], queued: [] },
+    })
+    const retainedUsers = store.snapshot().messages.filter((m) => m.role === "user")
+    expect(retainedUsers.length).toBe(6)
+    expect(retainedUsers[0]?.id).toBe("u5")
+    expect(retainedUsers[5]?.id).toBe("u10")
+  })
+
+  it("keeps mobile-embed scroll anchor invariant to user upward swipes while compensating real layout shifts above", () => {
+    // Anchor originally captured at scrollTop = 5000, rect.top = 120 => document contentTop = 5120.
+    const savedContentTop = 5000 + 120
+
+    // Case 1: User swipes UP 800px before ResizeObserver fires; NO content above changed height.
+    // scrollTop is now 4200, node rect.top is now 920 => delta MUST be 0 (never teleport back down!).
+    expect(computeContentTopDelta(savedContentTop, 4200, 920)).toBe(0)
+
+    // Case 2: User swipes UP 800px AND a LazyBlock above hydrates +140px taller than estimated.
+    // scrollTop is 4200, node document y shifted 5120 -> 5260 so rect.top is 1060 => delta MUST be +140 only.
+    expect(computeContentTopDelta(savedContentTop, 4200, 1060)).toBe(140)
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("[data-virtual-anchor]")
+    expect(embedView).toContain("computeContentTopDelta(")
+    expect(embedView).toContain("resolveAnchoredScrollTarget(")
+  })
+
+  it("preserves pre-load reading position on older-history prepend even during iOS negative rubber-band and block unmount", () => {
+    // User pulled past top on iOS (scrollTop = -25). Oldest turn was at document y = 163.
+    // 10 older turns prepended (+5000px), pushing the turn to document y = 5163 (viewport top = 5188)
+    // and unmounting its inner virtual block (currentBlockViewportTop = null).
+    const resolved = resolveAnchoredScrollTarget({
+      currentScrollTop: -25,
+      savedTurnContentTop: 163,
+      currentTurnViewportTop: 5188,
+      savedBlockContentTop: 220,
+      currentBlockViewportTop: null,
+    })
+    expect(resolved).toEqual({ delta: 5000, nextScrollTop: 4975 })
+  })
+
+  it("runs ResizeObserver settle synchronously before paint, retains LazyBlock heights, and leaps before long scroll-to-bottom", () => {
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    const virtual = readFileSync(path.join(root, "components/conversation/virtual.tsx"), "utf8")
+
+    // ResizeObserver must settle synchronously (not deferred to next rAF) to prevent 1-frame flash/jump.
+    expect(embedView).toMatch(/new ResizeObserver\(\(\)\s*=>\s*\{\s*settle\(\)\s*\}\)/)
+    // Smooth scroll-to-bottom tracks completion via scrollend + idle fallback instead of a fixed 700ms cutoff.
+    expect(embedView).toContain("smoothScrollingToEndRef")
+    expect(embedView).toContain('"scrollend"')
+    expect(embedView).not.toContain("smoothUntilRef")
+    // LazyTurn / LazyBlock must preserve subpixel precision and not wipe remembered heights on unmount.
+    expect(virtual).toContain("Math.round(value * 100) / 100")
+    expect(virtual).not.toContain("threadMemory.heights.delete(id)")
+
+    // Long-distance scroll-to-bottom leaps into the bottom hydration band before gliding smoothly.
+    expect(shouldLeapBeforeSmoothScrollToEnd(800, 844)).toBe(false)
+    expect(shouldLeapBeforeSmoothScrollToEnd(2800, 844)).toBe(false)
+    expect(shouldLeapBeforeSmoothScrollToEnd(6000, 844)).toBe(true)
   })
 })
