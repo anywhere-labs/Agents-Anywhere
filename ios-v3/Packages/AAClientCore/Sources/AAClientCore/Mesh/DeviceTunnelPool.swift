@@ -40,9 +40,17 @@ public enum DeviceBusinessServices {
 
 public actor DeviceTunnelPool {
     public struct PooledTunnel: Sendable {
+        public let id: UUID
         public let mesh: Mesh
         public let info: DeviceTunnelInfo
         public let expiresAt: Date?
+
+        public init(id: UUID = UUID(), mesh: Mesh, info: DeviceTunnelInfo, expiresAt: Date?) {
+            self.id = id
+            self.mesh = mesh
+            self.info = info
+            self.expiresAt = expiresAt
+        }
 
         public func isExpiringSoon(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
             guard let expiresAt else { return false }
@@ -65,7 +73,8 @@ public actor DeviceTunnelPool {
     private let trust: TrustStore
     private let identity: ClientIdentityStore
     private var pool: [String: PooledTunnel] = [:]
-    private var opening: [String: Task<PooledTunnel, Error>] = [:]
+    private var opening: [String: (id: UUID, task: Task<PooledTunnel, Error>)] = [:]
+    private var generation: [String: UInt64] = [:]
     private var modeHints: [String: String] = [:]
 
     public init(issuer: any TunnelIssuer, trust: TrustStore, identity: ClientIdentityStore) {
@@ -96,30 +105,41 @@ public actor DeviceTunnelPool {
     // MARK: - Pooled Connections
 
     public func tunnel(for deviceID: String, forceRefresh: Bool = false) async throws -> PooledTunnel {
-        let needsRefresh: Bool
-        if forceRefresh {
-            needsRefresh = true
-        } else if let existing = pool[deviceID] {
-            needsRefresh = existing.isExpiringSoon()
-        } else {
-            needsRefresh = false
-        }
-        if !needsRefresh, let existing = pool[deviceID] {
+        if !forceRefresh, let existing = pool[deviceID], !existing.isExpiringSoon() {
             return existing
         }
-        if !needsRefresh, let inFlight = opening[deviceID] {
-            return try await inFlight.value
+        if !forceRefresh, let inFlight = opening[deviceID] {
+            return try await inFlight.task.value
         }
-        let stale = needsRefresh ? pool.removeValue(forKey: deviceID) : nil
+
+        let stale = pool.removeValue(forKey: deviceID)
+        if forceRefresh {
+            generation[deviceID, default: 0] &+= 1
+        }
+        let startGen = generation[deviceID, default: 0]
+        let opID = UUID()
         let task = Task<PooledTunnel, Error> {
+            let opened = try await self.openTunnel(deviceID: deviceID)
             if let stale {
-                await stale.mesh.close()
+                Task { await stale.mesh.close() }
             }
-            return try await self.openTunnel(deviceID: deviceID)
+            return opened
         }
-        opening[deviceID] = task
-        defer { opening[deviceID] = nil }
+        opening[deviceID] = (id: opID, task: task)
+        defer {
+            if opening[deviceID]?.id == opID {
+                opening[deviceID] = nil
+            }
+        }
         let opened = try await task.value
+        if generation[deviceID, default: 0] != startGen {
+            await opened.mesh.close()
+            // A concurrent invalidation or newer refresh superseded us; return the active/fresh tunnel instead.
+            return try await tunnel(for: deviceID, forceRefresh: false)
+        }
+        if let previous = pool[deviceID], previous.id != opened.id {
+            Task { await previous.mesh.close() }
+        }
         pool[deviceID] = opened
         return opened
     }
@@ -152,6 +172,16 @@ public actor DeviceTunnelPool {
         default:
             return false
         }
+    }
+
+    /// Errors guaranteed to happen before the server ever received the RPC (safe to retry even for non-idempotent writes).
+    public static func isPreDispatchTunnelError(_ error: Error) -> Bool {
+        guard let mc = error as? MeshCallError else { return false }
+        if mc.code == .unauthenticated { return true }
+        if mc.code == .unavailable && mc.message.localizedCaseInsensitiveContains("client is closed") {
+            return true
+        }
+        return false
     }
 
     /// Verify a freshly pinned SAS pairing by opening a `Noise_IK` tunnel and issuing `aa.v3.Device/info`.
@@ -255,6 +285,72 @@ public actor DeviceTunnelPool {
         PreviewsClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
     }
 
+    // MARK: - Auto-Refreshing Tunnel Execution (Safe Concurrent Retry)
+
+    /// Executes `operation` on a pooled tunnel, automatically rotating ONLY the failed tunnel instance and
+    /// retrying once on refreshable transport errors (`unavailable` / `Client is closed` / `unauthenticated`).
+    /// Concurrent callers failing on the same dead tunnel coalesce cleanly onto a single fresh tunnel without
+    /// ever closing each other's newly opened replacement.
+    public nonisolated func withTunnel<T: Sendable>(
+        for deviceID: String,
+        preDispatchOnly: Bool = false,
+        operation: @Sendable (PooledTunnel) async throws -> T
+    ) async throws -> T {
+        let first = try await tunnel(for: deviceID)
+        do {
+            return try await operation(first)
+        } catch {
+            let shouldRetry = preDispatchOnly
+                ? Self.isPreDispatchTunnelError(error)
+                : Self.isRefreshableTunnelError(error, pooled: first)
+            guard shouldRetry else { throw error }
+            await invalidate(deviceID: deviceID, ifMatching: first.id)
+            let fresh = try await tunnel(for: deviceID)
+            return try await operation(fresh)
+        }
+    }
+
+    public nonisolated func withAAPAgents<T: Sendable>(
+        for deviceID: String,
+        operation: @Sendable (AAPAgentsClient) async throws -> T
+    ) async throws -> T {
+        try await withTunnel(for: deviceID) { pooled in
+            let client = AAPAgentsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
+            return try await operation(client)
+        }
+    }
+
+    public nonisolated func withAAPSessions<T: Sendable>(
+        for deviceID: String,
+        preDispatchOnly: Bool = false,
+        operation: @Sendable (AAPSessionsClient) async throws -> T
+    ) async throws -> T {
+        try await withTunnel(for: deviceID, preDispatchOnly: preDispatchOnly) { pooled in
+            let client = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
+            return try await operation(client)
+        }
+    }
+
+    public nonisolated func withDeviceClient<T: Sendable>(
+        for deviceID: String,
+        operation: @Sendable (DeviceClient) async throws -> T
+    ) async throws -> T {
+        try await withTunnel(for: deviceID) { pooled in
+            let client = DeviceClient(pooled.mesh, instance: deviceID)
+            return try await operation(client)
+        }
+    }
+
+    public nonisolated func withAgentsClient<T: Sendable>(
+        for deviceID: String,
+        operation: @Sendable (AgentsClient) async throws -> T
+    ) async throws -> T {
+        try await withTunnel(for: deviceID) { pooled in
+            let client = AgentsClient(pooled.mesh, instance: deviceID)
+            return try await operation(client)
+        }
+    }
+
     // MARK: - Whitelisted Generic Bridge Forwarding (`aa.native/3`)
 
     public func invokeWhitelistedUnary(
@@ -269,13 +365,9 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
-        let pooled = try await tunnel(for: deviceID)
-        do {
-            return try await pooled.mesh.unary(service, method, payload, as: JSONValue.self, options: callOptions)
-        } catch {
-            guard Self.isRefreshableTunnelError(error, pooled: pooled) else { throw error }
-            let fresh = try await tunnel(for: deviceID, forceRefresh: true)
-            return try await fresh.mesh.unary(service, method, payload, as: JSONValue.self, options: callOptions)
+        let finalOptions = callOptions
+        return try await withTunnel(for: deviceID) { pooled in
+            try await pooled.mesh.unary(service, method, payload, as: JSONValue.self, options: finalOptions)
         }
     }
 
@@ -291,53 +383,70 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
-        let pooled = try await tunnel(for: deviceID)
-        do {
-            return try await pooled.mesh.serverStream(service, method, payload, of: JSONValue.self, options: callOptions)
-        } catch {
-            guard Self.isRefreshableTunnelError(error, pooled: pooled) else { throw error }
-            let fresh = try await tunnel(for: deviceID, forceRefresh: true)
-            return try await fresh.mesh.serverStream(service, method, payload, of: JSONValue.self, options: callOptions)
+        let finalOptions = callOptions
+        return try await withTunnel(for: deviceID) { pooled in
+            try await pooled.mesh.serverStream(service, method, payload, of: JSONValue.self, options: finalOptions)
         }
     }
 
     // MARK: - Lifecycle
 
-    /// Probes every pooled tunnel, pruning any expired or dead connections so callers immediately
-    /// re-open a fresh tunnel on the next RPC / stream retry. Returns pruned device IDs.
+    /// Probes every pooled tunnel, pruning ONLY the exact tunnel instance that failed or is expiring soon so a
+    /// replacement tunnel opened concurrently during the probe is never closed out from under active callers.
     @discardableResult
     public func checkAllConnections(timeout: Duration = .seconds(3)) async -> Set<String> {
         let entries = Array(pool)
-        var pruned: Set<String> = []
-        await withTaskGroup(of: (String, Bool).self) { group in
+        var pruned: [(deviceID: String, tunnelID: UUID)] = []
+        await withTaskGroup(of: (String, UUID, Bool).self) { group in
             for (deviceID, entry) in entries {
                 group.addTask {
                     if entry.isExpiringSoon() {
-                        return (deviceID, false)
+                        return (deviceID, entry.id, false)
                     }
                     let alive = await entry.mesh.checkConnection(timeout: timeout)
-                    return (deviceID, alive)
+                    return (deviceID, entry.id, alive)
                 }
             }
-            for await (deviceID, alive) in group where !alive {
-                pruned.insert(deviceID)
+            for await (deviceID, tunnelID, alive) in group where !alive {
+                pruned.append((deviceID, tunnelID))
             }
         }
-        for deviceID in pruned {
-            if let existing = pool.removeValue(forKey: deviceID) {
-                await existing.mesh.close()
+        var prunedDeviceIDs: Set<String> = []
+        for item in pruned {
+            if await invalidate(deviceID: item.deviceID, ifMatching: item.tunnelID) {
+                prunedDeviceIDs.insert(item.deviceID)
             }
         }
-        return pruned
+        return prunedDeviceIDs
     }
 
-    public func invalidate(deviceID: String) async {
+    /// Invalidates the pooled tunnel for `deviceID`. When `ifMatching` is provided, only removes & closes the tunnel
+    /// if the currently pooled instance still has that exact ID (preventing stale callers or probes from closing a
+    /// freshly opened replacement tunnel). Returns `true` if a tunnel was actually evicted.
+    @discardableResult
+    public func invalidate(deviceID: String, ifMatching tunnelID: UUID? = nil) async -> Bool {
+        if let tunnelID {
+            guard let existing = pool[deviceID], existing.id == tunnelID else {
+                return false
+            }
+            pool.removeValue(forKey: deviceID)
+            await existing.mesh.close()
+            return true
+        }
+        generation[deviceID, default: 0] &+= 1
+        opening.removeValue(forKey: deviceID)
         if let existing = pool.removeValue(forKey: deviceID) {
             await existing.mesh.close()
+            return true
         }
+        return false
     }
 
     public func closeAll() async {
+        for deviceID in Set(pool.keys).union(opening.keys) {
+            generation[deviceID, default: 0] &+= 1
+        }
+        opening.removeAll()
         let all = Array(pool.values)
         pool.removeAll()
         for entry in all {

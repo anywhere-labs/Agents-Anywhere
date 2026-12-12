@@ -550,8 +550,9 @@ struct ModelAndThinkingSheet: View {
         usageError = nil
         defer { loadingQuota = false }
         do {
-            let client = try await appModel.tunnels.agentsClient(for: deviceID)
-            let res = try await client.subscriptionUsage(agentID: agentID, refresh: refresh ? true : nil)
+            let res = try await appModel.tunnels.withAgentsClient(for: deviceID) { client in
+                try await client.subscriptionUsage(agentID: agentID, refresh: refresh ? true : nil)
+            }
             didCheckUsageSupport = true
             usageSupported = res.supported
             if res.supported {

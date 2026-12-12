@@ -788,13 +788,18 @@ final class AppModel {
             try await ensureProjectID(deviceID: nextProj.deviceID, cwd: nextProj.cwd, name: nextProj.name)
         } else { nil }
 
-        let client = try await tunnels.deviceClient(for: project.deviceID)
-        _ = try await client.reorderProject(id: targetID, prevID: prevID, nextID: nextID)
-        if !project.pinned && deviceSortModes[project.deviceID] != .manual {
-            deviceSortModes[project.deviceID] = .manual
-            _ = try? await client.updateSettings(sortMode: "manual")
+        let devID = project.deviceID
+        let shouldSetManual = !project.pinned && deviceSortModes[devID] != .manual
+        try await tunnels.withDeviceClient(for: devID) { client in
+            _ = try await client.reorderProject(id: targetID, prevID: prevID, nextID: nextID)
+            if shouldSetManual {
+                _ = try? await client.updateSettings(sortMode: "manual")
+            }
         }
-        await refreshDeviceProjects(deviceID: project.deviceID)
+        if shouldSetManual {
+            deviceSortModes[devID] = .manual
+        }
+        await refreshDeviceProjects(deviceID: devID)
     }
 
     func reorderSession(
@@ -813,20 +818,28 @@ final class AppModel {
         let prevID = insertAt > 0 ? without[insertAt - 1].id : nil
         let nextID = insertAt < without.count ? without[insertAt].id : nil
 
-        let client = try await tunnels.deviceClient(for: session.deviceID)
-        _ = try await client.reorderSession(sessionID: session.id, prevID: prevID, nextID: nextID)
-        if !session.pinned && deviceSortModes[session.deviceID] != .manual {
-            deviceSortModes[session.deviceID] = .manual
-            _ = try? await client.updateSettings(sortMode: "manual")
+        let devID = session.deviceID
+        let sessID = session.id
+        let shouldSetManual = !session.pinned && deviceSortModes[devID] != .manual
+        try await tunnels.withDeviceClient(for: devID) { client in
+            _ = try await client.reorderSession(sessionID: sessID, prevID: prevID, nextID: nextID)
+            if shouldSetManual {
+                _ = try? await client.updateSettings(sortMode: "manual")
+            }
         }
-        await refreshDeviceSessionsDirect(deviceID: session.deviceID)
+        if shouldSetManual {
+            deviceSortModes[devID] = .manual
+        }
+        await refreshDeviceSessionsDirect(deviceID: devID)
     }
 
     func setDeviceSortMode(deviceID: String, mode: SessionSortMode) async {
         deviceSortModes[deviceID] = mode
+        let rawMode = mode.rawValue
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            _ = try await client.updateSettings(sortMode: mode.rawValue)
+            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+                try await client.updateSettings(sortMode: rawMode)
+            }
             await refreshDeviceProjects(deviceID: deviceID)
             if mode == .manual {
                 await refreshDeviceSessionsDirect(deviceID: deviceID)
@@ -838,8 +851,9 @@ final class AppModel {
 
     func refreshDeviceSessionsDirect(deviceID: String) async {
         do {
-            let sessionsClient = try await tunnels.aapSessions(for: deviceID)
-            let (sessions, _) = try await sessionsClient.getSessions(summaryOnly: true)
+            let (sessions, _) = try await tunnels.withAAPSessions(for: deviceID) { sessionsClient in
+                try await sessionsClient.getSessions(summaryOnly: true)
+            }
             let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
@@ -861,8 +875,10 @@ final class AppModel {
             mergedSessions[idx].pinned = next
         }
         do {
-            let client = try await tunnels.deviceClient(for: item.deviceID)
-            _ = try await client.setSessionPinned(sessionID: item.sessionID, pinned: next)
+            let sessID = item.sessionID
+            _ = try await tunnels.withDeviceClient(for: item.deviceID) { client in
+                try await client.setSessionPinned(sessionID: sessID, pinned: next)
+            }
             refreshSessionLists()
         } catch {
             if let idx = mergedSessions.firstIndex(where: { $0.compositeKey == item.compositeKey }) {
@@ -890,8 +906,9 @@ final class AppModel {
         if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }) {
             mergedSessions[idx].title = trimmed
         }
-        let client = try await tunnels.deviceClient(for: deviceID)
-        _ = try await client.renameSession(sessionID: sessionID, title: trimmed, alsoAgent: true)
+        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+            try await client.renameSession(sessionID: sessionID, title: trimmed, alsoAgent: true)
+        }
         refreshSessionLists()
     }
 
@@ -914,8 +931,9 @@ final class AppModel {
             deviceProjects[deviceID] = list
         }
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            _ = try await client.updateProject(id: pid, pinned: false, archived: true)
+            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+                try await client.updateProject(id: pid, pinned: false, archived: true)
+            }
             await refreshDeviceProjects(deviceID: deviceID)
             return pid
         } catch {
@@ -931,8 +949,9 @@ final class AppModel {
             deviceProjects[deviceID] = list
         }
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            _ = try await client.updateProject(id: projectID, archived: false)
+            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+                try await client.updateProject(id: projectID, archived: false)
+            }
             await refreshDeviceProjects(deviceID: deviceID)
         } catch {
             if let previous { deviceProjects[deviceID] = previous }
@@ -964,11 +983,12 @@ final class AppModel {
         mergedSessions = merger.mergedSessions(sortMode: sortMode)
 
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            if shouldUnpin {
-                _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: false)
+            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+                if shouldUnpin {
+                    _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: false)
+                }
+                return try await client.setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
             }
-            _ = try await client.setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
 
             var restoredParent: ProjectsListResponseProjectRecord?
             if !hidden, let existing {
@@ -1013,8 +1033,9 @@ final class AppModel {
     }
 
     func createProject(deviceID: String, cwd: String, name: String?) async throws -> ProjectRecord {
-        let client = try await tunnels.deviceClient(for: deviceID)
-        let created = try await client.ensureProject(cwd: cwd, name: name)
+        let created = try await tunnels.withDeviceClient(for: deviceID) { client in
+            try await client.ensureProject(cwd: cwd, name: name)
+        }
         await refreshDeviceProjects(deviceID: deviceID)
         return created
     }
@@ -1026,14 +1047,16 @@ final class AppModel {
         pinned: Bool? = nil,
         archived: Bool? = nil
     ) async throws {
-        let client = try await tunnels.deviceClient(for: deviceID)
-        _ = try await client.updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
+        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+            try await client.updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
+        }
         await refreshDeviceProjects(deviceID: deviceID)
     }
 
     func deleteProject(deviceID: String, projectID: String) async throws {
-        let client = try await tunnels.deviceClient(for: deviceID)
-        _ = try await client.deleteProject(id: projectID)
+        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
+            try await client.deleteProject(id: projectID)
+        }
         await refreshDeviceProjects(deviceID: deviceID)
     }
 
@@ -1089,8 +1112,9 @@ final class AppModel {
 
     func refreshDeviceProjects(deviceID: String) async {
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            let resp = try await client.listProjects(includeArchived: true)
+            let resp = try await tunnels.withDeviceClient(for: deviceID) { client in
+                try await client.listProjects(includeArchived: true)
+            }
             deviceProjects[deviceID] = resp.projects
         } catch {
             // Keep existing project list on transient offline state.
@@ -1099,10 +1123,12 @@ final class AppModel {
 
     func refreshDeviceMetadata(deviceID: String) async {
         do {
-            let client = try await tunnels.deviceClient(for: deviceID)
-            async let infoTask = client.info()
-            async let projectsTask = client.listProjects(includeArchived: true)
-            if let info = try? await infoTask {
+            let (info, projResp) = try await tunnels.withDeviceClient(for: deviceID) { client in
+                async let infoTask = client.info()
+                async let projectsTask = client.listProjects(includeArchived: true)
+                return (try? await infoTask, try await projectsTask)
+            }
+            if let info {
                 if deviceScratchRoots[deviceID] != info.scratchRoot {
                     deviceScratchRoots[deviceID] = info.scratchRoot
                 }
@@ -1120,7 +1146,6 @@ final class AppModel {
                     Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
                 }
             }
-            let projResp = try await projectsTask
             if deviceProjects[deviceID] != projResp.projects {
                 deviceProjects[deviceID] = projResp.projects
             }
@@ -1293,8 +1318,9 @@ final class AppModel {
 
     func refreshEncryptedDeviceSessions(deviceID: String) async {
         do {
-            let sessionsClient = try await tunnels.aapSessions(for: deviceID)
-            let (sessions, _) = try await sessionsClient.getSessions(summaryOnly: true)
+            let (sessions, _) = try await tunnels.withAAPSessions(for: deviceID) { sessionsClient in
+                try await sessionsClient.getSessions(summaryOnly: true)
+            }
             let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)

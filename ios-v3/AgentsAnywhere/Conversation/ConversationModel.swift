@@ -471,16 +471,8 @@ final class ConversationModel {
         return true
     }
 
-    private func withFreshTunnelRetry<T>(_ operation: (AAPSessionsClient) async throws -> T) async throws -> T {
-        let first = try await appModel.tunnels.aapSessions(for: deviceID)
-        do {
-            return try await operation(first)
-        } catch {
-            guard isRetryableTransportError(error) else { throw error }
-            await appModel.tunnels.invalidate(deviceID: deviceID)
-            let fresh = try await appModel.tunnels.aapSessions(for: deviceID)
-            return try await operation(fresh)
-        }
+    private func withFreshTunnelRetry<T: Sendable>(_ operation: @Sendable (AAPSessionsClient) async throws -> T) async throws -> T {
+        try await appModel.tunnels.withAAPSessions(for: deviceID, operation: operation)
     }
 
     private func fetchCommandsLazilyIfNeeded() {
@@ -748,10 +740,12 @@ final class ConversationModel {
                 effectiveDelivery = delivery
             }
 
+            let finalParts = parts
+            let targetSessionID = sessionID
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.send(
-                    sessionID: sessionID,
-                    parts: parts,
+                    sessionID: targetSessionID,
+                    parts: finalParts,
                     command: turnCommand,
                     delivery: effectiveDelivery
                 )
@@ -924,10 +918,12 @@ final class ConversationModel {
 
     func loadOlder(beforeTurnSeq: Int?, requestedEpoch: String?) async {
         do {
+            let targetSessionID = sessionID
+            let resolvedEpoch = requestedEpoch ?? (epoch.isEmpty ? nil : epoch)
             let slice = try await withFreshTunnelRetry { sessions in
                 try await sessions.getTimelineRaw(
-                    sessionID: sessionID,
-                    epoch: requestedEpoch ?? (epoch.isEmpty ? nil : epoch),
+                    sessionID: targetSessionID,
+                    epoch: resolvedEpoch,
                     beforeTurnSeq: beforeTurnSeq,
                     maxTurns: 10
                 )

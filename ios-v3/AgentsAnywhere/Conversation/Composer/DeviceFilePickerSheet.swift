@@ -188,8 +188,9 @@ struct DeviceFilePickerSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let client = try await model.tunnels.deviceClient(for: deviceID)
-            let res = try await client.fsList(dirPath: path, showHidden: false)
+            let res = try await model.tunnels.withDeviceClient(for: deviceID) { client in
+                try await client.fsList(dirPath: path, showHidden: false)
+            }
             currentPath = res.path
             parentPath = res.parent
             entries = res.entries
@@ -212,8 +213,10 @@ struct DeviceFilePickerSheet: View {
             isSearching = true
             defer { isSearching = false }
             do {
-                let client = try await model.tunnels.deviceClient(for: deviceID)
-                let res = try await client.fsSearch(cwd: currentPath, query: trimmed, maxResults: 50)
+                let cwd = currentPath
+                let res = try await model.tunnels.withDeviceClient(for: deviceID) { client in
+                    try await client.fsSearch(cwd: cwd, query: trimmed, maxResults: 50)
+                }
                 if !Task.isCancelled {
                     searchResults = res.entries.filter { !$0.isDir }
                 }
