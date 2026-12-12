@@ -36,6 +36,8 @@ import { useThreadEnv } from './env'
 import { threadMemory, VirtualChunkList } from './virtual'
 import { Markdown, useIsInitialSnapshotMessage } from './markdown'
 import { Answered, Confirmation } from './confirmation'
+import { resolveReadImageTarget, type ReadImageTarget } from './read-image'
+import { ReadImagePreview } from './read-image-preview'
 import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
 import { ChecklistEntriesList } from './todo-pill'
 import { classifyToolForStepGroup, formatNaturalToolSummary, parseTodoStepsFromTool, type StepGroupCategory } from './tool-summary'
@@ -511,8 +513,9 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
   )
   const natural = useMemo(() => formatNaturalToolSummary(part, phase, output, locale), [locale, output, part, phase])
   const words = useMemo(() => (natural ? null : toolWords(part, phase, locale)), [locale, natural, part, phase])
+  const readImage = useMemo(() => resolveReadImageTarget(part), [part])
   const hasParams = Boolean(argumentsText(part))
-  const hasDetail = !!(output || diffs.length || part.locations?.length || hasParams || (part.kind === 'execute' && commandOf(part)))
+  const hasDetail = !!(readImage || output || diffs.length || part.locations?.length || hasParams || (part.kind === 'execute' && commandOf(part)))
   const fallbackSummary = useMemo(() => (natural ? '' : compactOutputCounts(output, locale)), [locale, natural, output])
   const detailText = natural ? natural.detail : fallbackSummary
   const detailMono = natural ? Boolean(natural.detailMono) : false
@@ -562,7 +565,7 @@ function ToolStep({ message, part, request }: { message: AssistantMessage; part:
       <TraceCollapsible {...state}>
         <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>
-          <ToolDetail part={part} output={output} rawToolName={natural?.rawToolName} />
+          <ToolDetail part={part} output={output} rawToolName={natural?.rawToolName} open={state.open} readImage={readImage} />
         </TraceCollapsibleContent>
       </TraceCollapsible>
       {marker}
@@ -585,7 +588,19 @@ function isTrivialAckOutput(text: string): boolean {
   return false
 }
 
-function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: string; rawToolName?: string }) {
+function ToolDetail({
+  part,
+  output,
+  rawToolName,
+  open,
+  readImage,
+}: {
+  part: ToolPart
+  output: string
+  rawToolName?: string
+  open: boolean
+  readImage: ReadImageTarget | null
+}) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const diffs = part.diffs ?? []
@@ -593,11 +608,15 @@ function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: str
   const hasTodoEntries = Boolean(todoEntries && todoEntries.length > 0)
   const command = part.kind === 'execute' ? commandOf(part) : undefined
   const scriptCode = !command ? scriptCodeOf(part) : undefined
-  // A read's excerpt and a diff name their file in their header: the location line would say it again.
-  const excerpt = !command && !scriptCode && !!output && !diffs.length && part.kind === 'read' && Boolean(fileOf(part))
-  const shown = new Set([...diffs.map((d) => d.path), ...(excerpt ? [fileOf(part) ?? ''] : [])])
+  // A read's excerpt/image preview and a diff name their file in their header: the location line would say it again.
+  const excerpt = !command && !scriptCode && !readImage && !!output && !diffs.length && part.kind === 'read' && Boolean(fileOf(part))
+  const shown = new Set([
+    ...diffs.map((d) => d.path),
+    ...(excerpt ? [fileOf(part) ?? ''] : []),
+    ...(readImage?.path ? [readImage.path] : []),
+  ])
   const locations = (part.locations ?? []).filter((l) => !shown.has(l.path))
-  const showParamsBlock = !hasTodoEntries && !command && !diffs.length && !excerpt && !scriptCode && Boolean(argumentsText(part))
+  const showParamsBlock = !hasTodoEntries && !command && !diffs.length && !excerpt && !readImage && !scriptCode && Boolean(argumentsText(part))
   const hideTrivialTodoOutput = hasTodoEntries && isTrivialAckOutput(output)
   const paramsText = useMemo(() => {
     if (!showParamsBlock) return ''
@@ -699,7 +718,19 @@ function ToolDetail({ part, output, rawToolName }: { part: ToolPart; output: str
       {diffs.map((d, i) => (
         <DiffBlock key={i} path={d.path} oldText={d.old_text ?? ''} newText={d.new_text} />
       ))}
-      {!command && output && !diffs.length && !hideTrivialTodoOutput && (excerpt ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)}
+      {readImage && (
+        <ReadImagePreview
+          target={readImage}
+          output={output}
+          active={open}
+          renderSource={
+            output
+              ? () => (readImage.path ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)
+              : undefined
+          }
+        />
+      )}
+      {!command && !readImage && output && !diffs.length && !hideTrivialTodoOutput && (excerpt ? <FileExcerpt part={part} text={output} /> : <OutputBlock text={output} />)}
     </>
   )
 }

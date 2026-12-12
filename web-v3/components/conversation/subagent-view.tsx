@@ -245,6 +245,7 @@ export function SubagentPanelView({
       getSlot: threadEnv?.getSlot,
       watchSlot: threadEnv?.watchSlot,
       sessionMeta: threadEnv?.sessionMeta,
+      isLocalDevice: threadEnv?.isLocalDevice,
       markdownControls: threadEnv?.markdownControls,
     }),
     [threadEnv]
