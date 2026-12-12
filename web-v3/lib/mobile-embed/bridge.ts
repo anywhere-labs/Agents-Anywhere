@@ -573,7 +573,11 @@ export class MobileBridge {
   reportScrollState(atBottom: boolean, distance: number): void {
     const rounded = Math.max(0, Math.round(distance))
     const prev = this.lastScrollSent
-    if (prev && prev.atBottom === atBottom && Math.abs(prev.distance - rounded) < 8) {
+    // Native hosts read exact scroll offset via UIScrollView KVO; emitting only on `atBottom`
+    // or >160px show-button boundary transitions eliminates per-frame 120Hz scroll IPC chatter.
+    const prevFar = prev ? prev.distance > 160 : false
+    const nextFar = rounded > 160
+    if (prev && prev.atBottom === atBottom && prevFar === nextFar) {
       return
     }
     this.lastScrollSent = { atBottom, distance: rounded }

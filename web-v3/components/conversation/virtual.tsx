@@ -9,13 +9,13 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { TimelineStore } from '@/lib/timeline/store'
-import { WINDOW } from '@/lib/timeline/store'
+import { TIMELINE_HARD_CAP, TIMELINE_MIN_TURNS, WINDOW } from '@/lib/timeline/store'
 import { clearDiffMemo } from './diff'
 
 export type PressureLevel = 'normal' | 'warning' | 'critical'
 
 /** How far from the viewport a turn keeps its DOM, in viewport heights, by memory level. */
-const NEAR = { normal: 1.5, warning: 0.5, critical: 0.1 } as const
+const NEAR = { normal: 2.0, warning: 0.75, critical: 0.2 } as const
 
 /** Maximum number of remembered step-group / step open flags before evicting oldest entries. */
 const MAX_OPENED_ENTRIES = 1000
@@ -394,7 +394,8 @@ export function VirtualChunkList<T>({
  */
 export function trimWindow(store: TimelineStore, root: Element | null) {
   const s = store.get()
-  const limit = WINDOW[threadMemory.level]
+  const level = threadMemory.level
+  const limit = WINDOW[level]
   if (s.messages.length <= limit || s.loadingOlder) return
   const box = root ? root.getBoundingClientRect() : { top: 0, height: window.innerHeight }
   const scope = root ?? document
@@ -405,7 +406,7 @@ export function trimWindow(store: TimelineStore, root: Element | null) {
       break
     }
   }
-  store.trimHead(limit, protectedSeq)
+  store.trimHead(limit, protectedSeq, TIMELINE_MIN_TURNS[level], TIMELINE_HARD_CAP[level])
 }
 
 function atEnd(root: Element | null) {

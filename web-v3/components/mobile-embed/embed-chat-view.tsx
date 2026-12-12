@@ -25,13 +25,16 @@ import { Button } from "@/components/ui/button"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/workbench/authors"
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const AT_BOTTOM_PX = 48
 const STICK_REENGAGE_PX = 8
-const LOAD_OLDER_PX = 480
+// Match Web v3 `page.tsx:782` exact 96px top autoload margin so slight upward scrolling never flashes.
+const LOAD_OLDER_PX = 96
 
 const DocumentItem: ThreadItem = ({ id, children }) => (
   <div data-turn-id={id} className="min-w-0">
@@ -67,7 +70,8 @@ function distanceFromBottom(): number {
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme, chatController: controller } = useMobileEmbed()
-  const { tunnelManager } = useWorkbench()
+  const { tunnelManager, activeAccount } = useWorkbench()
+  const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
   const sessionId = route.session_id ?? ""
@@ -120,6 +124,10 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   )
 
   const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
+  const sessionMetaId = state.session?.id
+  const sessionMetaAgent = state.session?.agent
+  const sessionMetaCwd = state.session?.cwd
+  const sessionMetaTitle = state.session?.title
 
   const env = useMemo<ThreadEnv>(
     () => ({
@@ -195,14 +203,15 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         bridge.haptic("success")
       },
       haptic: (style) => bridge.haptic(style),
-      sessionMeta: state.session
-        ? {
-            id: state.session.id,
-            agent: state.session.agent,
-            cwd: state.session.cwd,
-            title: state.session.title,
-          }
-        : undefined,
+      sessionMeta:
+        sessionMetaId && sessionMetaAgent !== undefined
+          ? {
+              id: sessionMetaId,
+              agent: sessionMetaAgent,
+              cwd: sessionMetaCwd ?? "",
+              title: sessionMetaTitle ?? "",
+            }
+          : undefined,
       markdownControls: false,
     }),
     [
@@ -213,7 +222,10 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       route.me,
       route.user_id,
       sessionId,
-      state.session,
+      sessionMetaAgent,
+      sessionMetaCwd,
+      sessionMetaId,
+      sessionMetaTitle,
       t,
       theme.reduce_motion,
       tunnelDevice,
@@ -228,6 +240,14 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     controller,
     contentRef,
     epoch: state.epoch,
+    messagesRef: state.messages,
+    outgoingRef: state.outgoing,
+    queuedCount: state.control?.queued.length ?? 0,
+    loadingOlder: state.loadingOlder,
+    loaded: meta.loaded,
+    hasMore: state.has_more,
+    stale: meta.stale,
+    historyLoading: state.control?.load?.state === "loading",
     insetTop: theme.insets.top,
     reduceMotion: theme.reduce_motion,
   })
@@ -246,17 +266,14 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           className="aa-mobile-embed-page mx-auto w-full max-w-3xl min-w-0"
         >
           <div ref={contentRef} className="flex min-w-0 flex-col gap-6 pt-4 pb-8" data-embed-thread="">
-            {state.loadingOlder && (
-              <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
-                {t("conv.loadingOlder")}
-              </p>
-            )}
-            {!state.loadingOlder &&
-              state.has_more &&
-              !meta.stale &&
-              state.messages.length > 0 && (
-                <div className="flex justify-center">
+            {(state.loadingOlder || (state.has_more && !meta.stale && state.messages.length > 0)) && (
+              <div className="flex min-h-8 items-center justify-center">
+                {state.loadingOlder ? (
+                  <p className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    {t("conv.loadingOlder")}
+                  </p>
+                ) : (
                   <Button
                     size="xs"
                     variant="ghost"
@@ -264,8 +281,9 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
                   >
                     {t("conv.loadOlder")}
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
+            )}
 
             {!meta.loaded ? (
               <p className="flex items-center justify-center gap-2 py-24 text-sm text-muted-foreground">
@@ -277,7 +295,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
                 {t("conv.emptyTitle")}
               </p>
             ) : (
-              <Thread state={state} Item={DocumentItem} showQueued />
+              <Thread state={state} Item={DocumentItem} showQueued detail={localPrefs.detail} />
             )}
           </div>
         </main>
@@ -291,6 +309,14 @@ function useDocumentChatScroller({
   controller,
   contentRef,
   epoch,
+  messagesRef,
+  outgoingRef,
+  queuedCount,
+  loadingOlder,
+  loaded,
+  hasMore,
+  stale,
+  historyLoading,
   insetTop,
   reduceMotion,
 }: {
@@ -298,6 +324,14 @@ function useDocumentChatScroller({
   controller: AapChatController
   contentRef: React.RefObject<HTMLDivElement | null>
   epoch: number
+  messagesRef: unknown
+  outgoingRef: unknown
+  queuedCount: number
+  loadingOlder: boolean
+  loaded: boolean
+  hasMore: boolean
+  stale: boolean
+  historyLoading: boolean
   insetTop: number
   reduceMotion: boolean
 }) {
@@ -306,23 +340,40 @@ function useDocumentChatScroller({
   const touchStartYRef = useRef<number | null>(null)
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
   const smoothUntilRef = useRef(0)
+  const autoFillRef = useRef<{
+    epoch: number
+    attempts: number
+    stopped: boolean
+    lastBefore: { messageCount: number; floorSeq?: number } | null
+  }>({ epoch: -1, attempts: 0, stopped: false, lastBefore: null })
 
   const setStick = useCallback((next: boolean) => {
     stickRef.current = next
+    if (next) {
+      anchorRef.current = null
+    }
     const el = scroller()
-    el.dataset.stickToEnd = next ? "true" : "false"
+    if (el.dataset.stickToEnd !== (next ? "true" : "false")) {
+      el.dataset.stickToEnd = next ? "true" : "false"
+    }
   }, [])
 
   const captureAnchor = useCallback(() => {
+    if (stickRef.current) {
+      anchorRef.current = null
+      return
+    }
     anchorRef.current = null
-    for (const el of document.querySelectorAll<HTMLElement>("[data-turn-id]")) {
+    const container = contentRef.current
+    if (!container) return
+    for (const el of container.querySelectorAll<HTMLElement>("[data-turn-id]")) {
       const rect = el.getBoundingClientRect()
       if (rect.bottom > insetTop) {
         anchorRef.current = { id: el.dataset.turnId!, top: rect.top }
         return
       }
     }
-  }, [insetTop])
+  }, [contentRef, insetTop])
 
   const report = useCallback(() => {
     const dist = distanceFromBottom()
@@ -353,18 +404,53 @@ function useDocumentChatScroller({
         const delta = el.getBoundingClientRect().top - anchorRef.current.top
         if (Math.abs(delta) >= 1) window.scrollBy(0, delta)
       }
+      captureAnchor()
     }
-    captureAnchor()
     report()
+
+    // Mirror Web v3 `shouldAutoFillOlderHistory` + `didOlderHistoryAdvance`:
+    // Only auto-fetch older pages on initial mount when the loaded turns don't fill one viewport.
+    const af = autoFillRef.current
+    if (af.epoch !== epoch) {
+      autoFillRef.current = { epoch, attempts: 0, stopped: false, lastBefore: null }
+    }
+    const curAf = autoFillRef.current
+    const snap = controller.store.get()
+    if (!snap.loadingOlder && curAf.lastBefore) {
+      const advanced = didOlderHistoryAdvance(curAf.lastBefore, {
+        messageCount: snap.messages.length,
+        floorSeq: snap.floorSeq,
+      })
+      curAf.lastBefore = null
+      if (!advanced) {
+        curAf.stopped = true
+      }
+    }
     const el = scroller()
-    if (el.scrollHeight <= el.clientHeight + LOAD_OLDER_PX) {
+    if (
+      loaded &&
+      shouldAutoFillOlderHistory({
+        hasMore: snap.has_more,
+        loadingOlder: snap.loadingOlder,
+        connecting: !loaded,
+        historyLoading,
+        offline: stale,
+        hasConnectError: false,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        attempts: curAf.attempts,
+        stopped: curAf.stopped,
+      })
+    ) {
+      curAf.attempts += 1
+      curAf.lastBefore = { messageCount: snap.messages.length, floorSeq: snap.floorSeq }
       controller.requestLoadOlder()
     }
-  }, [captureAnchor, controller, report, toBottom])
+  }, [captureAnchor, controller, epoch, historyLoading, loaded, report, stale, toBottom])
 
   useLayoutEffect(() => {
     settle()
-  })
+  }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
 
   useLayoutEffect(() => {
     setStick(true)
@@ -375,13 +461,32 @@ function useDocumentChatScroller({
   useEffect(() => {
     const el = contentRef.current
     if (!el || typeof ResizeObserver === "undefined") return
-    const ro = new ResizeObserver(() => settle())
+    let raf = 0
+    const ro = new ResizeObserver(() => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        settle()
+      })
+    })
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      if (raf) cancelAnimationFrame(raf)
+    }
   }, [contentRef, settle])
 
   useEffect(() => {
     let raf = 0
+    let anchorTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleAnchorCapture = () => {
+      if (stickRef.current) return
+      if (anchorTimer !== null) clearTimeout(anchorTimer)
+      anchorTimer = setTimeout(() => {
+        anchorTimer = null
+        captureAnchor()
+      }, 120)
+    }
     const onTouchStart = (e: TouchEvent) => {
       touchStartYRef.current = e.touches[0]?.clientY ?? null
     }
@@ -416,10 +521,12 @@ function useDocumentChatScroller({
         } else if (dist > AT_BOTTOM_PX && performance.now() > smoothUntilRef.current) {
           setStick(false)
         }
-        captureAnchor()
         bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
         if (top < LOAD_OLDER_PX) {
+          captureAnchor()
           controller.requestLoadOlder()
+        } else {
+          scheduleAnchorCapture()
         }
       })
     }
@@ -435,6 +542,7 @@ function useDocumentChatScroller({
       window.removeEventListener("scroll", onScroll)
       window.removeEventListener("resize", settle)
       if (raf) cancelAnimationFrame(raf)
+      if (anchorTimer !== null) clearTimeout(anchorTimer)
     }
   }, [bridge, captureAnchor, controller, setStick, settle])
 

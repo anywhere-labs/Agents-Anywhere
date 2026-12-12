@@ -121,7 +121,7 @@ export function Thread({
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - 3}
+              initiallyNear={i >= turns.length - 5}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
               <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />

@@ -162,6 +162,19 @@ export class AapChatController {
         // Ignore mismatched epoch slices gracefully.
       }
     }
+    if (slice.turns.length > 0) {
+      const olderIds: string[] = []
+      for (const turn of slice.turns) {
+        if (!this.bridgeState.turnIds.includes(turn.id)) olderIds.push(turn.id)
+        this.bridgeState.turnIdByMessageId.set(turn.id, turn.id)
+        for (const item of turn.items) {
+          this.bridgeState.turnIdByMessageId.set(item.id, turn.id)
+        }
+      }
+      if (olderIds.length > 0) {
+        this.bridgeState.turnIds = [...olderIds, ...this.bridgeState.turnIds]
+      }
+    }
     const snapshotCtx = this.bridgeState.view
     const olderMessages = snapshotCtx
       ? mapAapTurnsToMessages(slice.turns, snapshotCtx)
@@ -180,9 +193,11 @@ export class AapChatController {
     ) {
       return false
     }
+    // Always derive `before_turn_seq` from the oldest message currently retained in `TimelineStore`
+    // (1:1 with Web v3 `device-tunnel.ts:listMessages`) so head-trimmed turns are never skipped.
     const oldestTurnSeq =
-      this.bridgeState.view?.turns[0]?.seq ??
-      (timeline.messages[0] ? turnSeqFromGlobalSeq(timeline.messages[0].seq) : undefined)
+      (timeline.messages[0] ? turnSeqFromGlobalSeq(timeline.messages[0].seq) : undefined) ??
+      this.bridgeState.view?.turns[0]?.seq
     const epoch = this.bridgeState.view?.epoch
     this.store.setLoadingOlder(true)
     this.bridge.aapLoadOlder({

@@ -254,4 +254,29 @@ describe("Chat rendering performance regressions", () => {
     expect(page).toContain("<ConnectedSidePanel")
     expect(page).toContain("<ConnectedApprovalDock")
   })
+
+  it("retains at least 6 tool-heavy turns on initial snapshot instead of collapsing to 1 turn", () => {
+    const store = new TimelineStore()
+    const messages: Message[] = []
+    let seq = 1
+    // 10 coding turns × 140 items each = 1400 items (exceeds normal 600-item soft limit, below 1800 hard cap).
+    for (let turn = 1; turn <= 10; turn++) {
+      const uid = `u${turn}`
+      messages.push(makeUser(uid, seq++, `turn ${turn}`))
+      for (let step = 1; step <= 139; step++) {
+        messages.push(makeAssistant(`a${turn}-${step}`, seq++, `step ${step}`, true, uid))
+      }
+    }
+    store.apply({
+      type: "snapshot",
+      session: makeSession(),
+      messages,
+      has_more: true,
+      control: { state: "idle", steer: "interrupt", pending: [], queued: [] },
+    })
+    const retainedUsers = store.snapshot().messages.filter((m) => m.role === "user")
+    expect(retainedUsers.length).toBe(6)
+    expect(retainedUsers[0]?.id).toBe("u5")
+    expect(retainedUsers[5]?.id).toBe("u10")
+  })
 })
