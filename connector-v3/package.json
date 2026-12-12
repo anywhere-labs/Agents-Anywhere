@@ -1,6 +1,6 @@
 {
   "name": "@anywhere-labs/aa-connector-v3",
-  "version": "3.0.0-beta.4",
+  "version": "3.0.0-beta.5",
   "description": "Agents Anywhere v3 Connector (local-first MeshCall host, thin ACP v2/v1 runtime, SQLite dual-DB, SAS + Noise_IK gate)",
   "private": true,
   "packageManager": "yarn@4.6.0",
