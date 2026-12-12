@@ -553,11 +553,13 @@ final class AppModel {
         mergedSessions = merger.mergedSessions(sortMode: sortMode)
     }
 
+    private static let isoFormatter = ISO8601DateFormatter()
+
     func bumpSessionToFrontOnSend(deviceID: String, sessionID: String) {
         guard autoReorderSessionOnSend else { return }
         if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }), idx > 0 {
             var item = mergedSessions.remove(at: idx)
-            item.updatedAt = ISO8601DateFormatter().string(from: Date())
+            item.updatedAt = Self.isoFormatter.string(from: Date())
             mergedSessions.insert(item, at: 0)
         }
     }
@@ -812,7 +814,11 @@ final class AppModel {
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
             await cache?.saveSessionSlice(slice, deviceID: deviceID)
-            mergedSessions = merger.mergedSessions(sortMode: sortMode)
+            let nextMerged = merger.mergedSessions(sortMode: sortMode)
+            if mergedSessions != nextMerged {
+                mergedSessions = nextMerged
+                syncLiveActivity()
+            }
         } catch {
             refreshSessionLists()
         }
@@ -959,19 +965,27 @@ final class AppModel {
             async let infoTask = client.info()
             async let projectsTask = client.listProjects(includeArchived: true)
             if let info = try? await infoTask {
-                deviceScratchRoots[deviceID] = info.scratchRoot
+                if deviceScratchRoots[deviceID] != info.scratchRoot {
+                    deviceScratchRoots[deviceID] = info.scratchRoot
+                }
                 let parsedMode: SessionSortMode = (info.settings.sortMode == "manual") ? .manual : .recent
-                deviceSortModes[deviceID] = parsedMode
+                if deviceSortModes[deviceID] != parsedMode {
+                    deviceSortModes[deviceID] = parsedMode
+                }
                 if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
-                    if !info.deviceName.isEmpty { devices[idx].name = info.deviceName }
-                    if let c = info.deviceColor { devices[idx].color = c }
+                    var updated = devices[idx]
+                    if !info.deviceName.isEmpty { updated.name = info.deviceName }
+                    if let c = info.deviceColor { updated.color = c }
+                    if devices[idx] != updated { devices[idx] = updated }
                 }
                 if parsedMode == .manual {
                     Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
                 }
             }
             let projResp = try await projectsTask
-            deviceProjects[deviceID] = projResp.projects
+            if deviceProjects[deviceID] != projResp.projects {
+                deviceProjects[deviceID] = projResp.projects
+            }
         } catch {
             // Keep existing metadata on transient offline state.
         }
@@ -1058,18 +1072,29 @@ final class AppModel {
             }
         case "upsert":
             if let updated = event.device {
-                let wasOnline = devices.first(where: { $0.id == updated.id })?.presence == "online"
+                let previous = devices.first(where: { $0.id == updated.id })
+                let wasOnline = previous?.presence == "online"
+                let deviceRecordChanged: Bool
                 if let idx = devices.firstIndex(where: { $0.id == updated.id }) {
-                    if devices[idx] != updated { devices[idx] = updated }
+                    deviceRecordChanged = (devices[idx] != updated)
+                    if deviceRecordChanged { devices[idx] = updated }
                 } else {
+                    deviceRecordChanged = true
                     devices.append(updated)
                 }
-                await tunnels.updateModeHint(deviceID: updated.id, modeHint: updated.modeHint)
-                await cache?.saveDevices(devices)
-                if isDeviceAccessible(updated) {
+                let modeChanged = previous?.modeHint != updated.modeHint
+                if modeChanged {
+                    await tunnels.updateModeHint(deviceID: updated.id, modeHint: updated.modeHint)
+                }
+                if deviceRecordChanged {
+                    await cache?.saveDevices(devices)
+                }
+                let becameOnline = !wasOnline && updated.presence == "online"
+                let needsMetadataRefresh = (previous == nil || becameOnline || modeChanged || deviceProjects[updated.id] == nil)
+                if needsMetadataRefresh && isDeviceAccessible(updated) {
                     Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
                 }
-                if !wasOnline && updated.presence == "online" {
+                if becameOnline {
                     connectivityEpoch &+= 1
                 }
             }

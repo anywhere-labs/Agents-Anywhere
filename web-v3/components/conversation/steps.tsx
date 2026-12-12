@@ -208,8 +208,36 @@ function useNow(live: boolean) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!live) return
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const start = () => {
+      if (timer !== null) return
+      if (typeof document !== 'undefined' && document.hidden) return
+      timer = setInterval(() => setNow(Date.now()), 1000)
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop()
+      } else {
+        setNow(Date.now())
+        start()
+      }
+    }
+    start()
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      stop()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
   }, [live])
   return now
 }

@@ -8,7 +8,28 @@ import CoreGraphics
 import Foundation
 
 public enum SVGPathParser {
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var pathCache: [String: CGPath] = [:]
+
     public static func parse(_ d: String) -> CGPath {
+        cacheLock.lock()
+        if let cached = pathCache[d] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let parsed = parseUncached(d)
+        let immutable = parsed.copy() ?? parsed
+        cacheLock.lock()
+        if pathCache.count < 256 {
+            pathCache[d] = immutable
+        }
+        cacheLock.unlock()
+        return immutable
+    }
+
+    private static func parseUncached(_ d: String) -> CGPath {
         let path = CGMutablePath()
         var scanner = PathScanner(d)
 

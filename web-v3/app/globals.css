@@ -1332,6 +1332,48 @@ html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot
   border-radius: 20px;
 }
 
+/* Compositor-only running indicator for mobile WebView embed:
+   `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
+   in WebKit and forces full-TileGrid CPU repaints, `Document::updateEventRegions()`, GPU glyph
+   re-rasterization, and per-frame IOSurface commits behind native Liquid Glass bars at 60-120Hz.
+   Replacing it with an isolated `opacity` animation keeps the entire motion on CoreAnimation's
+   Render Server with ~0% WebContent/GPU CPU while preserving a calm, responsive running cue. */
+@keyframes aa-embed-shimmer-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+html[data-mobile-embed="true"] .shimmer,
+html[data-mobile-embed="true"] [data-status="running"] > [data-slot="trace-title"],
+html[data-mobile-embed="true"] .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+html[data-mobile-embed="true"] .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+  -webkit-text-fill-color: currentColor;
+  background-image: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"],
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    will-change: opacity;
+    animation: aa-embed-shimmer-pulse 2.2s ease-in-out infinite;
+  }
+}
+
+/* Keep in-page spinning icons on their own compositor layer so they never dirty surrounding chat tiles. */
+html[data-mobile-embed="true"] .animate-spin {
+  will-change: transform;
+}
+
 @layer components {
   .aa-mobile-embed-page {
     min-height: 100%;

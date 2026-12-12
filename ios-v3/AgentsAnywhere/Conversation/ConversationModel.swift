@@ -538,7 +538,7 @@ final class ConversationModel {
                     if isStaleOffline { isStaleOffline = false }
                     if isReconnecting { isReconnecting = false }
                     let envelope = AAPRawWatchEnvelope(raw: rawEvent)
-                    applyEnvelope(envelope)
+                    let liveActivityRelevant = applyEnvelope(envelope)
 
                     if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
                         lastRawSnapshot = snapshotJSON
@@ -549,7 +549,9 @@ final class ConversationModel {
                         indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
                     }
-                    onLiveActivityRelevantChange?()
+                    if liveActivityRelevant {
+                        onLiveActivityRelevantChange?()
+                    }
                 }
                 isStreamLive = false
                 if Task.isCancelled { break }
@@ -614,29 +616,44 @@ final class ConversationModel {
         if slots != meta.slots { slots = meta.slots }
     }
 
-    private func applyEnvelope(_ env: AAPRawWatchEnvelope) {
+    /// Applies envelope metadata and returns `true` only when fields relevant to Live Activities
+    /// (snapshot arrival, session status/title, pending interactions, or checklist slots) changed.
+    private func applyEnvelope(_ env: AAPRawWatchEnvelope) -> Bool {
         if let meta = env.snapshotMetadata {
             applyMetadata(meta)
-            return
+            return true
         }
+        var liveActivityRelevant = false
         if let s = env.session, session != s {
             let titleChanged = session?.title != s.title
+            let statusChanged = session?.status != s.status
             session = s
             if titleChanged { onSessionTitleChanged?(s.title) }
+            if titleChanged || statusChanged { liveActivityRelevant = true }
         }
         if let l = env.load, loadState != l { loadState = l }
         if let q = env.queued, queued != q { queued = q }
-        if let i = env.interactions, interactions != i { interactions = i }
+        if let i = env.interactions, interactions != i {
+            interactions = i
+            liveActivityRelevant = true
+        }
         if let slot = env.slotSummary {
             if let idx = slots.firstIndex(where: { $0.id == slot.id }) {
-                if slots[idx] != slot { slots[idx] = slot }
+                if slots[idx] != slot {
+                    slots[idx] = slot
+                    if slot.kind == "checklist" { liveActivityRelevant = true }
+                }
             } else {
                 slots.append(slot)
+                if slot.kind == "checklist" { liveActivityRelevant = true }
             }
         }
-        if let deletedID = env.deletedSlotID, slots.contains(where: { $0.id == deletedID }) {
+        if let deletedID = env.deletedSlotID, let idx = slots.firstIndex(where: { $0.id == deletedID }) {
+            let wasChecklist = slots[idx].kind == "checklist"
             slots.removeAll { $0.id == deletedID }
+            if wasChecklist { liveActivityRelevant = true }
         }
+        return liveActivityRelevant
     }
 
     // MARK: - User Actions

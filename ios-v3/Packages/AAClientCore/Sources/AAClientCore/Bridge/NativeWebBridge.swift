@@ -660,6 +660,11 @@ public final class BridgeOutboundQueue: @unchecked Sendable {
         }
     }
 
+    /// Whether one or more envelopes are queued for delivery.
+    public var hasPending: Bool {
+        lock.withLock { !pending.isEmpty }
+    }
+
     /// Returns a ready-to-deliver envelope (single message or `batch`) if the page is ready and messages exist.
     public func flushIfReady() -> JSONValue? {
         lock.withLock {
