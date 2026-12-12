@@ -258,6 +258,58 @@ describe("AapChatController (raw AAP v0.1 → timeline-adapter → TimelineStore
     unbind()
     bridge.dispose()
   })
+
+  it("preserves already-loaded older turns across same-epoch watch reconnect snapshots", () => {
+    const { bridge } = makeTestBridge()
+    const controller = new AapChatController(bridge)
+    const unbind = controller.bind()
+
+    const snap = buildMockAapSnapshot()
+    controller.resetForSession("dev_mock_mac", snap.session.id)
+    bridge.receive({
+      v: 3,
+      type: "aap.snapshot",
+      device_id: "dev_mock_mac",
+      session_id: snap.session.id,
+      snapshot: snap,
+    })
+
+    // User scrolls up and loads turn 1.
+    bridge.receive({
+      v: 3,
+      type: "aap.older",
+      device_id: "dev_mock_mac",
+      session_id: snap.session.id,
+      slice: buildMockOlderSlice(),
+    })
+    expect(controller.store.get().messages[0]?.id).toBe("item_user_1")
+    expect(controller.store.get().has_more).toBe(false)
+
+    // Watch reconnect delivers a fresh tail snapshot with the same epoch: turn 1 must stay preserved.
+    bridge.receive({
+      v: 3,
+      type: "aap.snapshot",
+      device_id: "dev_mock_mac",
+      session_id: snap.session.id,
+      snapshot: snap,
+    })
+    expect(controller.store.get().messages[0]?.id).toBe("item_user_1")
+    expect(controller.store.get().has_more).toBe(false)
+
+    // A genuinely new epoch (e.g. rewind/reload) replaces history cleanly.
+    bridge.receive({
+      v: 3,
+      type: "aap.snapshot",
+      device_id: "dev_mock_mac",
+      session_id: snap.session.id,
+      snapshot: { ...snap, epoch: "epoch_reloaded_2" },
+    })
+    expect(controller.store.get().messages[0]?.id).not.toBe("item_user_1")
+    expect(controller.store.get().has_more).toBe(true)
+
+    unbind()
+    bridge.dispose()
+  })
 })
 
 describe("MobileTunnelAdapter (whitelisted RPC proxy + streams + term.* duplex)", () => {

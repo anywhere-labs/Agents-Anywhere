@@ -33,8 +33,9 @@ import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const AT_BOTTOM_PX = 48
 const STICK_REENGAGE_PX = 8
-// Match Web v3 `page.tsx:782` exact 96px top autoload margin so slight upward scrolling never flashes.
-const LOAD_OLDER_PX = 96
+// Only trigger older-history fetch once the user genuinely scrolls up near the very top edge
+// (taking into account the ~103px translucent native top nav bar inset above the first message).
+const LOAD_OLDER_TOP_PX = 28
 
 const DocumentItem: ThreadItem = ({ id, children }) => (
   <div data-turn-id={id} className="min-w-0">
@@ -239,6 +240,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     bridge,
     controller,
     contentRef,
+    sessionKey: `${deviceId}:${sessionId}`,
     epoch: state.epoch,
     messagesRef: state.messages,
     outgoingRef: state.outgoing,
@@ -308,6 +310,7 @@ function useDocumentChatScroller({
   bridge,
   controller,
   contentRef,
+  sessionKey,
   epoch,
   messagesRef,
   outgoingRef,
@@ -323,6 +326,7 @@ function useDocumentChatScroller({
   bridge: ReturnType<typeof useMobileEmbed>["bridge"]
   controller: AapChatController
   contentRef: React.RefObject<HTMLDivElement | null>
+  sessionKey: string
   epoch: number
   messagesRef: unknown
   outgoingRef: unknown
@@ -341,11 +345,11 @@ function useDocumentChatScroller({
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
   const smoothUntilRef = useRef(0)
   const autoFillRef = useRef<{
-    epoch: number
+    sessionKey: string
     attempts: number
     stopped: boolean
     lastBefore: { messageCount: number; floorSeq?: number } | null
-  }>({ epoch: -1, attempts: 0, stopped: false, lastBefore: null })
+  }>({ sessionKey: "", attempts: 0, stopped: false, lastBefore: null })
 
   const setStick = useCallback((next: boolean) => {
     stickRef.current = next
@@ -409,10 +413,11 @@ function useDocumentChatScroller({
     report()
 
     // Mirror Web v3 `shouldAutoFillOlderHistory` + `didOlderHistoryAdvance`:
-    // Only auto-fetch older pages on initial mount when the loaded turns don't fill one viewport.
+    // Only auto-fetch older pages on initial entry (while sticking to bottom) when the loaded turns
+    // genuinely cannot fill one viewport — never fire while the user is manually scrolling.
     const af = autoFillRef.current
-    if (af.epoch !== epoch) {
-      autoFillRef.current = { epoch, attempts: 0, stopped: false, lastBefore: null }
+    if (af.sessionKey !== sessionKey) {
+      autoFillRef.current = { sessionKey, attempts: 0, stopped: false, lastBefore: null }
     }
     const curAf = autoFillRef.current
     const snap = controller.store.get()
@@ -429,6 +434,7 @@ function useDocumentChatScroller({
     const el = scroller()
     if (
       loaded &&
+      stickRef.current &&
       shouldAutoFillOlderHistory({
         hasMore: snap.has_more,
         loadingOlder: snap.loadingOlder,
@@ -446,17 +452,19 @@ function useDocumentChatScroller({
       curAf.lastBefore = { messageCount: snap.messages.length, floorSeq: snap.floorSeq }
       controller.requestLoadOlder()
     }
-  }, [captureAnchor, controller, epoch, historyLoading, loaded, report, stale, toBottom])
+  }, [captureAnchor, controller, historyLoading, loaded, report, sessionKey, stale, toBottom])
 
   useLayoutEffect(() => {
     settle()
   }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
 
+  // Only reset scroll position to bottom when switching to a different conversation — never on
+  // in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
   useLayoutEffect(() => {
     setStick(true)
     toBottom(false)
     lastScrollTopRef.current = scroller().scrollTop
-  }, [epoch, setStick, toBottom])
+  }, [sessionKey, setStick, toBottom])
 
   useEffect(() => {
     const el = contentRef.current
@@ -522,7 +530,7 @@ function useDocumentChatScroller({
           setStick(false)
         }
         bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
-        if (top < LOAD_OLDER_PX) {
+        if (movedUp && !stickRef.current && top <= LOAD_OLDER_TOP_PX) {
           captureAnchor()
           controller.requestLoadOlder()
         } else {

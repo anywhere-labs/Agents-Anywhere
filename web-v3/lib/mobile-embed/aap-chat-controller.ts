@@ -117,6 +117,20 @@ export class AapChatController {
     opts?: { stale?: boolean }
   ): void {
     if (!this.matchesActive(deviceId, sessionId)) return
+
+    // If this is a live watch reconnect for the exact same session & AAP epoch, preserve any older
+    // turns the user already scrolled up and loaded so reconnects never wipe history or trigger a reload jump.
+    const prevView = this.bridgeState.view
+    const prevTimeline = this.store.get()
+    const isSameEpochReconnect =
+      !opts?.stale &&
+      this.meta.loaded &&
+      this.meta.deviceId === deviceId &&
+      this.meta.sessionId === sessionId &&
+      prevView?.session.id === snapshot.session.id &&
+      prevView.epoch === snapshot.epoch &&
+      prevTimeline.messages.length > 0
+
     this.bridgeState = createAapSessionBridgeState()
     const device = { id: deviceId, name: deviceId }
     const uiEvents = reduceAapWatchEventToUiEvents(
@@ -127,6 +141,18 @@ export class AapChatController {
     for (const ev of uiEvents) {
       this.store.apply(ev)
     }
+
+    if (isSameEpochReconnect) {
+      const incoming = this.store.get()
+      const firstIncomingSeq = incoming.messages[0]?.seq
+      if (firstIncomingSeq !== undefined) {
+        const preservedOlder = prevTimeline.messages.filter((m) => m.seq < firstIncomingSeq)
+        if (preservedOlder.length > 0) {
+          this.store.prependOlder(preservedOlder, prevTimeline.has_more)
+        }
+      }
+    }
+
     this.setMeta({
       deviceId,
       sessionId,
