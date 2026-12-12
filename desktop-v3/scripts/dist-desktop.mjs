@@ -9,9 +9,10 @@
  * 3. Hand secrets to `electron-builder` only (produces `.dmg` + `.zip` + `latest-mac.yml` + `.blockmap`
  *    on macOS, NSIS `.exe` + `latest.yml` + `.blockmap` on Windows, AppImage/deb + `latest-linux.yml`
  *    on Linux).
- * 4. On notarized macOS releases, submit and staple the enclosing `.dmg`, verify all bundled Connector
- *    Mach-O binaries (`meshcall-router`, `node-pty`, etc.), verify `codesign --deep --strict`, and
- *    validate `xcrun stapler` tickets on both `.app` and `.dmg`.
+ * 4. On notarized macOS releases, run a SINGLE Apple Notary submission on the enclosing `.dmg`
+ *    (which notarizes the `.dmg`, inner `.app`, and all nested Mach-O binaries together), staple
+ *    both `.dmg` and `.app`, rebuild the Squirrel.Mac `.zip` + `.zip.blockmap` from the stapled
+ *    `.app`, sync `*-mac.yml` hashes/sizes, and verify `codesign --deep --strict` + `xcrun stapler`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -20,6 +21,12 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  findMacUpdateManifestPaths,
+  isExcludedConnectorPackage,
+  syncMacUpdateManifest,
+  verifyMacUpdateManifest,
+} from "./mac-release-utils.mjs";
 import {
   applyKeychainIdentity,
   parseDeveloperIdIdentities,
@@ -42,9 +49,9 @@ function fail(message) {
   process.exit(1);
 }
 
-function run(command, args, env) {
+function run(command, args, env, cwd = PROJECT_ROOT) {
   const result = spawnSync(command, args, {
-    cwd: PROJECT_ROOT,
+    cwd,
     env,
     stdio: "inherit",
     shell: process.platform === "win32" && command.endsWith(".cmd"),
@@ -52,6 +59,36 @@ function run(command, args, env) {
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} exited with ${result.status ?? "null"}`);
+  }
+}
+
+function locatePackagedMacApp() {
+  const macDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac") && !entry.name.endsWith("-temp"))
+    .map((entry) => entry.name)
+    .sort((a, b) => {
+      if (a === "mac-universal") return -1;
+      if (b === "mac-universal") return 1;
+      return a.localeCompare(b);
+    });
+  return macDirs
+    .map((name) => join(OUTPUT_DIR, name, "Agents Anywhere.app"))
+    .find((candidate) => existsSync(candidate)) ?? null;
+}
+
+async function stapleWithRetry(targetPath, attempts = 4) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const result = spawnSync("xcrun", ["stapler", "staple", targetPath], {
+      cwd: PROJECT_ROOT,
+      env: process.env,
+      stdio: "inherit",
+    });
+    if (result.status === 0) return;
+    if (attempt === attempts) {
+      throw new Error(`xcrun stapler staple ${targetPath} failed after ${attempts} attempts (exit ${result.status ?? "null"})`);
+    }
+    log(`Stapler retry ${attempt}/${attempts - 1} for ${relative(PROJECT_ROOT, targetPath)} in 3s...`);
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 3000));
   }
 }
 
@@ -177,18 +214,8 @@ function findMachOBinaries(rootDir) {
   return results.sort();
 }
 
-function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
-  const macDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac") && !entry.name.endsWith("-temp"))
-    .map((entry) => entry.name)
-    .sort((a, b) => {
-      if (a === "mac-universal") return -1;
-      if (b === "mac-universal") return 1;
-      return a.localeCompare(b);
-    });
-  const app = macDirs
-    .map((name) => join(OUTPUT_DIR, name, "Agents Anywhere.app"))
-    .find((candidate) => existsSync(candidate));
+async function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
+  const app = locatePackagedMacApp();
   if (!app) {
     fail("The packaged application was not found under release/, so it could not be verified.");
   }
@@ -204,6 +231,15 @@ function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
   }
 
   const connectorDir = join(app, "Contents", "Resources", "connector");
+  const anthropicScopeDir = join(connectorDir, "node_modules", "@anthropic-ai");
+  if (existsSync(anthropicScopeDir)) {
+    for (const entry of readdirSync(anthropicScopeDir, { withFileTypes: true })) {
+      const fullPkgName = `@anthropic-ai/${entry.name}`;
+      if (isExcludedConnectorPackage(fullPkgName)) {
+        fail(`Packaged app unexpectedly contains excluded binary package: ${fullPkgName}`);
+      }
+    }
+  }
   const expectedFrpcArches = universal ? ["arm64", "x64"] : [targetArch ?? process.arch];
   for (const arch of expectedFrpcArches) {
     const frpcBin = join(connectorDir, "node_modules", "@corsair-dev", `frpc-darwin-${arch}`, "frpc");
@@ -240,6 +276,11 @@ function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
       log(`Verifying notarization ticket on ${dmgArtifact}`);
       run("xcrun", ["stapler", "validate", dmgArtifact], process.env);
     }
+  }
+
+  for (const manifestPath of findMacUpdateManifestPaths(OUTPUT_DIR)) {
+    const verified = await verifyMacUpdateManifest(manifestPath, OUTPUT_DIR);
+    log(`Verified update manifest ${relative(PROJECT_ROOT, manifestPath)} (${verified.map((v) => v.file).join(", ")})`);
   }
 }
 
@@ -315,7 +356,10 @@ async function main() {
       ...builderFlags,
       "--publish",
       "never",
-      ...(platform === "mac" ? [`--config.mac.notarize=${notarized}`] : []),
+      // Always disable electron-builder's inner `.app` notarization pass: we perform a single
+      // outer `.dmg` notarization below, then staple both `.dmg` and `.app` from Apple's cloud
+      // ticket and re-archive the stapled `.app` into `.zip` + `.zip.blockmap`.
+      ...(platform === "mac" ? ["--config.mac.notarize=false"] : []),
       `--config.directories.output=${OUTPUT_DIR}`,
       ...passthrough,
     ],
@@ -329,10 +373,10 @@ async function main() {
   for (const artifact of artifacts) log(`Artifact: ${relative(PROJECT_ROOT, artifact)}`);
 
   if (platform === "mac") {
+    const app = locatePackagedMacApp();
     const dmgArtifact = artifacts.find((p) => p.endsWith(".dmg"));
-    if (notarized && dmgArtifact) {
-      // App notarization staples the `.app` (and therefore the `.zip` used by electron-updater),
-      // while the enclosing `.dmg` needs its own notarization submission and staple ticket.
+    const zipArtifact = artifacts.find((p) => p.endsWith(".zip"));
+    if (notarized) {
       const require = createRequire(import.meta.url);
       const { notarize } = require("@electron/notarize");
       const env = credentials.environment;
@@ -353,12 +397,51 @@ async function main() {
                 keychainProfile: env.APPLE_KEYCHAIN_PROFILE,
                 ...(env.APPLE_KEYCHAIN ? { keychain: env.APPLE_KEYCHAIN } : {}),
               };
-      log("Submitting the DMG for notarization and stapling its ticket");
-      await notarize({ appPath: dmgArtifact, ...notarizeOptions });
-      // Stapling modifies DMG bytes, invalidating the pre-staple blockmap.
-      rmSync(`${dmgArtifact}.blockmap`, { force: true });
+
+      if (dmgArtifact) {
+        // Single Apple Notary submission: notarizing the `.dmg` recursively notarizes the enclosing
+        // `.dmg`, the inner `.app` bundle, and every nested Mach-O binary in one pass.
+        log(`Submitting ${relative(PROJECT_ROOT, dmgArtifact)} for single-pass notarization and stapling`);
+        await notarize({ appPath: dmgArtifact, ...notarizeOptions });
+        // Stapling modifies DMG bytes, invalidating the pre-staple DMG blockmap (macOS updates use `.zip.blockmap`).
+        rmSync(`${dmgArtifact}.blockmap`, { force: true });
+
+        if (!app) {
+          fail("Packaged .app not found under release/ after DMG notarization.");
+        }
+        log(`Stapling notarization ticket onto ${relative(PROJECT_ROOT, app)}`);
+        await stapleWithRetry(app);
+
+        if (zipArtifact) {
+          log(`Rebuilding ${relative(PROJECT_ROOT, zipArtifact)} from stapled .app and regenerating .blockmap`);
+          rmSync(zipArtifact, { force: true });
+          rmSync(`${zipArtifact}.blockmap`, { force: true });
+          run(
+            "ditto",
+            ["-c", "-k", "--sequesterRsrc", "--keepParent", "Agents Anywhere.app", zipArtifact],
+            process.env,
+            dirname(app),
+          );
+          const { buildBlockMap } = require("app-builder-lib/out/targets/blockmap/blockmap");
+          await buildBlockMap(zipArtifact, "gzip", `${zipArtifact}.blockmap`);
+        }
+
+        for (const manifestPath of findMacUpdateManifestPaths(OUTPUT_DIR)) {
+          const { updatedFiles } = await syncMacUpdateManifest(manifestPath, OUTPUT_DIR);
+          log(
+            `Synced ${relative(PROJECT_ROOT, manifestPath)} (${
+              updatedFiles.length > 0
+                ? updatedFiles.map((u) => `${u.file}: ${u.previousSize} -> ${u.size}`).join(", ")
+                : "already up to date"
+            })`,
+          );
+        }
+      } else if (app) {
+        log(`Submitting ${relative(PROJECT_ROOT, app)} for notarization and stapling (--dir mode)`);
+        await notarize({ appPath: app, ...notarizeOptions });
+      }
     }
-    verifyMac({ signed, notarized, universal: universalMac, targetArch, dmgArtifact });
+    await verifyMac({ signed, notarized, universal: universalMac, targetArch, dmgArtifact });
   }
 }
 

@@ -13,7 +13,11 @@ import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } fr
 import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
 import { connectMeshCall, createAapMeshServices } from "../src/contracts/timeline-types.js";
 import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
-import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
+import {
+  createDefaultAgentHandlerFactory,
+  resolveClaudeExecutableForSpec,
+  type AgentHandlerFactory,
+} from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
@@ -2276,4 +2280,88 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
 
   watchAbort.abort();
   await watchDone;
+});
+
+test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI and rejects missing binary cleanly", async () => {
+  // 1. Explicit CLAUDE_CODE_EXECUTABLE path wins.
+  assert.equal(
+    resolveClaudeExecutableForSpec(
+      { command: "/usr/local/bin/claude", env: { CLAUDE_CODE_EXECUTABLE: "/opt/custom/claude" } },
+      {},
+      { findExecutable: () => "/fallback/claude" },
+    ),
+    "/opt/custom/claude",
+  );
+
+  // 2. Explicit command path wins when CLAUDE_CODE_EXECUTABLE is unset.
+  assert.equal(
+    resolveClaudeExecutableForSpec(
+      { command: "/Users/alice/.local/bin/claude", env: {} },
+      {},
+      { findExecutable: () => "/fallback/claude" },
+    ),
+    "/Users/alice/.local/bin/claude",
+  );
+
+  // 3. Bare command name ("claude") resolves via PATH / ~/.local/bin instead of falling through to a bundled SDK binary.
+  const lookups: string[][] = [];
+  assert.equal(
+    resolveClaudeExecutableForSpec(
+      { command: "claude", env: {} },
+      { PATH: "/usr/bin" },
+      {
+        findExecutable: (names, opts) => {
+          lookups.push([...names]);
+          assert.deepEqual(opts?.folders, ["~/.local/bin"]);
+          return "/Users/alice/.local/bin/claude";
+        },
+      },
+    ),
+    "/Users/alice/.local/bin/claude",
+  );
+  assert.deepEqual(lookups, [["claude"]]);
+
+  // 4. Bare CLAUDE_CODE_EXECUTABLE ("claude") resolves via PATH lookup.
+  assert.equal(
+    resolveClaudeExecutableForSpec(
+      { command: "claude", env: { CLAUDE_CODE_EXECUTABLE: "claude" } },
+      {},
+      { findExecutable: () => "/opt/homebrew/bin/claude" },
+    ),
+    "/opt/homebrew/bin/claude",
+  );
+
+  // 5. When no Claude CLI exists anywhere, return undefined and default factory throws structured not_found error.
+  assert.equal(
+    resolveClaudeExecutableForSpec(
+      { command: "claude", env: {} },
+      { PATH: "" },
+      { findExecutable: () => undefined },
+    ),
+    undefined,
+  );
+
+  const factory = createDefaultAgentHandlerFactory({ findExecutable: () => undefined });
+  await assert.rejects(
+    () =>
+      factory({
+        spec: {
+          agentId: "claude",
+          name: "Claude Code",
+          protocol: "aap",
+          native: "claude",
+          command: "claude",
+          args: [],
+          env: { PATH: "" },
+          fingerprint: "missing-claude",
+        },
+        title: "Claude Code",
+        defaultCwd: process.cwd(),
+        onStderr: () => undefined,
+      }),
+    (err: unknown) =>
+      err instanceof AapError &&
+      err.code === "not_found" &&
+      /Claude Code CLI was not found/i.test(err.message),
+  );
 });

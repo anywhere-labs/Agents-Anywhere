@@ -18,6 +18,7 @@ import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutable, type FindExecutableOptions } from "../../common/executable.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
 import { DshAgentAdapter, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
@@ -154,8 +155,55 @@ function createExitChannel() {
   };
 }
 
+const CLAUDE_INSTALL_FOLDERS = ["~/.local/bin"] as const;
+
+function looksLikeExplicitExecutablePath(candidate: string): boolean {
+  return candidate.includes("/") || candidate.includes("\\") || candidate.startsWith("~");
+}
+
+/**
+ * Resolves the user-installed Claude Code CLI executable for `@anywhere-labs/aap-adapter-claude`.
+ * Desktop installers intentionally exclude `@anthropic-ai/claude-agent-sdk`'s ~400 MiB/arch
+ * bundled binaries, so Connector always prefers an explicit path or a discovered `claude` CLI on
+ * `PATH` / `~/.local/bin` rather than falling back to a bundled SDK binary.
+ */
+export function resolveClaudeExecutableForSpec(
+  spec: Pick<AgentLaunchSpec, "command" | "env">,
+  env: NodeJS.ProcessEnv,
+  options: {
+    findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
+    platform?: NodeJS.Platform;
+  } = {},
+): string | undefined {
+  const lookup = options.findExecutable ?? findExecutable;
+  const lookupOpts: FindExecutableOptions = {
+    folders: CLAUDE_INSTALL_FOLDERS,
+    env,
+    ...(options.platform ? { platform: options.platform } : {}),
+  };
+
+  const candidates = [spec.env.CLAUDE_CODE_EXECUTABLE?.trim(), spec.command?.trim()].filter(
+    (value): value is string => Boolean(value),
+  );
+  if (candidates.length === 0) {
+    return lookup(["claude"], lookupOpts);
+  }
+  for (const candidate of candidates) {
+    if (looksLikeExplicitExecutablePath(candidate)) {
+      return candidate;
+    }
+    const resolved = lookup([candidate], lookupOpts);
+    if (resolved) return resolved;
+  }
+  return undefined;
+}
+
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
-export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
+export function createDefaultAgentHandlerFactory(
+  deps: {
+    findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
+  } = {},
+): AgentHandlerFactory {
   const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
     if (signal?.aborted) {
       throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
@@ -187,14 +235,22 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
     }
     if (spec.native === "claude") {
       // Claude Code runs per session inside the SDK, so there is no long-lived child to watch: onExit never fires.
-      const claudeExecutable =
-        spec.env.CLAUDE_CODE_EXECUTABLE ?? (spec.command && spec.command !== "claude" ? spec.command : undefined);
+      const env = childEnv(spec);
+      const claudeExecutable = resolveClaudeExecutableForSpec(spec, env, {
+        ...(deps.findExecutable ? { findExecutable: deps.findExecutable } : {}),
+      });
+      if (!claudeExecutable) {
+        throw new AapError(
+          "not_found",
+          "Claude Code CLI was not found on this device. Install Claude Code or configure its executable path in Agent settings.",
+        );
+      }
       const adapter = await ClaudeAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
-        ...(claudeExecutable ? { claudeExecutable } : {}),
+        claudeExecutable,
         defaultCwd,
-        env: childEnv(spec),
+        env,
         onStderr,
       });
       if (signal?.aborted) {
