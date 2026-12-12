@@ -744,7 +744,13 @@ struct NewSessionView: View {
             canCompact: false,
             onSend: { _ in Task { await controller.submitCreate() } },
             onStop: {},
-            onTakePhoto: { pickerKind = .camera },
+            onTakePhoto: {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    pickerKind = .camera
+                } else {
+                    controller.errorMessage = "当前设备暂不支持拍照"
+                }
+            },
             onPickPhotos: { pickerKind = .photos },
             onPickFiles: { pickerKind = .files },
             onPickDeviceFile: {

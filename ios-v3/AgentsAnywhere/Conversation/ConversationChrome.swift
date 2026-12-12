@@ -656,7 +656,13 @@ struct ConversationChromeOverlay: View {
                         canCompact: conversation.canCompact,
                         onSend: onSend,
                         onStop: onStop,
-                        onTakePhoto: { pickerKind = .camera },
+                        onTakePhoto: {
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                pickerKind = .camera
+                            } else {
+                                conversation.onNotice?("当前设备暂不支持拍照", "info")
+                            }
+                        },
                         onPickPhotos: { pickerKind = .photos },
                         onPickFiles: { pickerKind = .files },
                         onPickDeviceFile: {

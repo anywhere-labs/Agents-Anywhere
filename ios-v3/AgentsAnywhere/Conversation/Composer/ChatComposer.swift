@@ -305,13 +305,11 @@ struct ChatComposer: View {
 
     private func insertMenuButton(isStandalone: Bool) -> some View {
         Menu {
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onTakePhoto()
-                } label: {
-                    MenuSymbolLabel("拍照", appSymbol: "camera")
-                }
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onTakePhoto()
+            } label: {
+                MenuSymbolLabel("拍照", appSymbol: "camera")
             }
 
             Button {
@@ -337,7 +335,7 @@ struct ChatComposer: View {
                 }
             }
 
-            if !commands.filter({ $0.disabled != true }).isEmpty {
+            if commands.contains(where: { $0.disabled != true }) {
                 Divider()
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
