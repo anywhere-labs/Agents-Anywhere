@@ -105,6 +105,7 @@ import {
   isDeviceIdConflict,
   isMethodNotFound,
   PresenceLoop,
+  type CloudDeviceRecord,
   type RouterTokenEntry,
   type PresenceSnapshot,
 } from "./cloud-client.js";
@@ -284,7 +285,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   #localAdminService!: LocalAdminService;
   #deviceAdminService!: DeviceAdminService;
+  #deviceService!: DeviceService;
   #businessServices: object[] = [];
+  #appearanceSyncPromise: Promise<void> | null = null;
+  #appearanceSyncRequested = false;
 
   /** `aa.v3.LocalAdmin` lives on its own Mesh for the whole host lifetime (never re-mounted). */
   #localAdminMesh: Mesh | null = null;
@@ -438,6 +442,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           onSessionNotification: (event) => {
             void this.#handleSessionNotification(event);
           },
+          onProjectsChanged: () => {
+            this.#deviceService?.notifyProjectsChanged();
+            this.#presence?.reportNow();
+          },
           ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
           ...(this.options.hubOptions ?? {}),
         });
@@ -566,6 +574,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#disconnectRemoteInternal());
     // Let any in-flight state-changing operation bail out before the routers go away.
     await quiet(() => this.#mutex);
+    await quiet(() => this.#appearanceSyncPromise);
     await quiet(() => this.#disconnectRemoteInternal());
     await quiet(() => this.#localMcp?.stop());
     await quiet(() => this.#previews?.disposeAll());
@@ -616,13 +625,33 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onSessionRename: async (sessionId, title, alsoAgent) => {
         await this.#hub.renameSession({ session_id: sessionId, title, also_agent: alsoAgent }, {});
       },
-      onSettingsChanged: () => {
+      onSettingsChanged: (changed) => {
+        if (changed?.deviceNameChanged && this.#stateDb.getSettings().deviceName === null) {
+          const fallbackName = resolveOnlineDeviceName({
+            optionDeviceName: this.options.deviceName,
+          });
+          const profile = this.#activeProfile();
+          if (profile?.binding && profile.binding.deviceName !== fallbackName) {
+            this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+              ...profile.binding,
+              deviceName: fallbackName,
+            });
+          }
+          this.#stateDb.markPendingCloudAppearanceSync({ name: true });
+        }
         this.#localMcp?.refreshDiscovery();
+        if (changed?.deviceNameChanged || changed?.deviceColorChanged) {
+          void this.#syncAppearanceToCloud();
+        }
         this.#presence?.reportNow();
         this.#emitStatus();
       },
+      onProjectsChanged: () => {
+        this.#presence?.reportNow();
+      },
       ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
+    this.#deviceService = device;
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
     const previews = new PreviewsService({
       previews: this.#previews,
@@ -1260,7 +1289,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     }
     if (!registered) throw new MeshCallError("internal", "Device registration failed", { retryable: true });
     if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
-      this.#stateDb.updateSettings({ deviceName: null });
+      this.#stateDb.updateSettings({ deviceName: null }, { markCloudSync: false });
     }
     this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
       enrollOnline: true,
@@ -1272,9 +1301,110 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       allowMcp: mode === "normal" ? this.#stateDb.getSettings().allowMcp : false,
       deviceName,
     });
+    this.#stateDb.clearPendingCloudAppearanceSync();
     this.#routerToken = null;
     await this.#syncLocalInstance();
     await this.#syncLocalMcpServer();
+    this.#deviceService?.notifySettingsChanged();
+  }
+
+  #reconcileServerAppearance(server: {
+    name?: string | null;
+    color?: string | null;
+    hasColor?: boolean;
+  }): boolean {
+    const pending = this.#stateDb.getPendingCloudAppearanceSync();
+    const profile = this.#activeProfile();
+    const binding = profile?.binding ?? null;
+    let changed = false;
+
+    if (!pending.name && typeof server.name === "string") {
+      const trimmed = server.name.trim();
+      if (
+        trimmed.length > 0 &&
+        !isPlaceholderDeviceName(trimmed) &&
+        (this.#activeDeviceName() !== trimmed || (binding !== null && binding.deviceName !== trimmed))
+      ) {
+        this.#stateDb.updateSettings({ deviceName: trimmed }, { markCloudSync: false });
+        if (profile && binding && binding.deviceName !== trimmed) {
+          this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+            ...binding,
+            deviceName: trimmed,
+          });
+        }
+        changed = true;
+      }
+    }
+
+    if (!pending.color && server.hasColor) {
+      const nextColor =
+        typeof server.color === "string" && server.color.trim().length > 0
+          ? server.color.trim().toLowerCase()
+          : null;
+      if (this.#stateDb.getSettings().deviceColor !== nextColor) {
+        this.#stateDb.updateSettings({ deviceColor: nextColor }, { markCloudSync: false });
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.#localMcp?.refreshDiscovery();
+      this.#deviceService?.notifySettingsChanged();
+      this.#emitStatus();
+    }
+    return changed;
+  }
+
+  #syncAppearanceToCloud(): Promise<void> {
+    this.#appearanceSyncRequested = true;
+    if (this.#appearanceSyncPromise) return this.#appearanceSyncPromise;
+    const run = (async () => {
+      while (this.#appearanceSyncRequested && !this.#stopping) {
+        this.#appearanceSyncRequested = false;
+        const profile = this.#activeProfile();
+        const binding = profile?.binding;
+        if (!profile?.auth || !binding?.enrollOnline) return;
+        const pending = this.#stateDb.getPendingCloudAppearanceSync();
+        if (!pending.name && !pending.color) return;
+        const targetName = pending.name ? this.#activeDeviceName() : undefined;
+        const targetColor = pending.color ? this.#stateDb.getSettings().deviceColor : undefined;
+        try {
+          const fresh = await this.#freshAuth(profile);
+          const accessToken = fresh.auth?.accessToken;
+          if (!accessToken || this.#stopping) return;
+          await this.#cloud.updateDevice(profile.serverUrl, accessToken, binding.deviceId, {
+            ...(pending.name && targetName ? { name: targetName } : {}),
+            ...(pending.color
+              ? targetColor
+                ? { color: targetColor }
+                : { clearColor: true }
+              : {}),
+          });
+          if (this.#stopping) return;
+          const clearFields: { name?: boolean; color?: boolean } = {};
+          if (pending.name && this.#activeDeviceName() === targetName) {
+            clearFields.name = true;
+          }
+          if (pending.color && this.#stateDb.getSettings().deviceColor === targetColor) {
+            clearFields.color = true;
+          }
+          if (clearFields.name || clearFields.color) {
+            this.#stateDb.clearPendingCloudAppearanceSync(clearFields);
+          }
+          const stillPending = this.#stateDb.getPendingCloudAppearanceSync();
+          if (stillPending.name || stillPending.color) {
+            this.#appearanceSyncRequested = true;
+          }
+        } catch (error) {
+          this.#log("warn", `device appearance sync failed: ${String(error)}`);
+          return;
+        }
+      }
+    })().finally(() => {
+      this.#appearanceSyncPromise = null;
+    });
+    this.#appearanceSyncPromise = run;
+    return run;
   }
 
   async goOnline(input: { mode?: DeviceMode }): Promise<void> {
@@ -1299,22 +1429,44 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         }
 
         const existingBinding = profile.binding;
+        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
+          this.#stateDb.updateSettings({ deviceName: null }, { markCloudSync: false });
+        }
+        const pendingAppearance = this.#stateDb.getPendingCloudAppearanceSync();
+        const optionName = this.options.deviceName?.trim() || null;
+        const hasExplicitOptionRename = Boolean(
+          optionName && !isPlaceholderDeviceName(optionName) && optionName !== existingBinding.deviceName,
+        );
+        const shouldPushName =
+          pendingAppearance.name ||
+          hasExplicitOptionRename ||
+          isPlaceholderDeviceName(existingBinding.deviceName);
+        const shouldPushColor = pendingAppearance.color;
         const deviceName = resolveOnlineDeviceName({
-          localDeviceName: settingsDeviceName,
+          localDeviceName: this.#stateDb.getSettings().deviceName,
           optionDeviceName: this.options.deviceName,
           bindingDeviceName: existingBinding.deviceName,
         });
-        if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
-          this.#stateDb.updateSettings({ deviceName: null });
-        }
 
         let bindingMissingOnServer = false;
+        let serverDevice: CloudDeviceRecord | undefined;
         const settingsColor = this.#stateDb.getSettings().deviceColor;
         try {
-          await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, {
-            name: deviceName,
-            ...(settingsColor ? { color: settingsColor } : {}),
+          serverDevice = await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, {
+            connectorVersion: this.connectorVersion,
+            ...(shouldPushName ? { name: deviceName } : {}),
+            ...(shouldPushColor
+              ? settingsColor
+                ? { color: settingsColor }
+                : { clearColor: true }
+              : {}),
           });
+          if (shouldPushName || shouldPushColor) {
+            this.#stateDb.clearPendingCloudAppearanceSync({
+              ...(shouldPushName ? { name: true } : {}),
+              ...(shouldPushColor ? { color: true } : {}),
+            });
+          }
         } catch (error) {
           if (error instanceof CloudHttpError && error.status === 404) {
             bindingMissingOnServer = true;
@@ -1330,7 +1482,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
             profile,
             auth.accessToken,
             input.mode ?? existingBinding.mode,
-            settingsDeviceName,
+            this.#stateDb.getSettings().deviceName,
             existingBinding.deviceName,
           );
           await this.#connectRemoteInternal(true);
@@ -1339,9 +1491,16 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           ...existingBinding,
-          deviceName,
+          deviceName: shouldPushName ? deviceName : existingBinding.deviceName,
           enrollOnline: true,
         });
+        if (serverDevice) {
+          this.#reconcileServerAppearance({
+            name: serverDevice.name,
+            color: serverDevice.color,
+            hasColor: Object.prototype.hasOwnProperty.call(serverDevice, "color"),
+          });
+        }
         await this.#syncLocalMcpServer();
         try {
           await this.#connectRemoteInternal(true);
@@ -1409,6 +1568,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           .catch((error) => this.#log("warn", `device mode update failed: ${String(error)}`));
       }
       await this.#syncLocalMcpServer();
+      this.#deviceService?.notifySettingsChanged();
       this.#emitStatus();
       if (wasConnected || binding.enrollOnline) {
         try {
@@ -1432,6 +1592,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
       this.#stateDb.updateSettings({ allowMcp: allow });
       await this.#syncLocalMcpServer();
+      this.#deviceService?.notifySettingsChanged();
       this.#emitStatus();
       return this.#effectiveAllowMcp();
     });
@@ -1475,6 +1636,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       throw new MeshCallError("failed_precondition", "Device is not enrolled online", { retryable: false, details: { reason: "not_enrolled" } });
     }
     const tokens = await this.#cloud.fetchRouterTokens(profile.serverUrl, binding.deviceId, binding.deviceSecret);
+    if (tokens.device_name !== undefined || tokens.device_color !== undefined) {
+      this.#reconcileServerAppearance({
+        name: tokens.device_name,
+        color: tokens.device_color,
+        hasColor: tokens.device_color !== undefined,
+      });
+    }
     const entries = tokens.tokens;
     const entry = entries[0];
     if (!entry) throw new MeshCallError("unavailable", "Control plane returned no router tokens", { retryable: true });
@@ -1534,6 +1702,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#log("info", "remote router link restored");
         this.#setConnection("online", null);
         this.#presence?.reportNow();
+        const pending = this.#stateDb.getPendingCloudAppearanceSync();
+        if (pending.name || pending.color) {
+          void this.#syncAppearanceToCloud();
+        }
       }
     }, intervalMs);
     this.#remoteLinkMonitor.unref();
@@ -1617,6 +1789,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#startPresence(profile, entries, generation);
       this.#startRemoteLinkMonitor(generation);
       this.#setConnection("online");
+      const pendingAppearance = this.#stateDb.getPendingCloudAppearanceSync();
+      if (pendingAppearance.name || pendingAppearance.color) {
+        void this.#syncAppearanceToCloud();
+      }
       this.#log("info", "remote mesh online", { mode: binding.mode });
     } catch (error) {
       if (!throwOnError && isRevokedDeviceCredentialsError(error)) {
@@ -1660,6 +1836,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       connectorVersion: this.connectorVersion,
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
       getColor: () => this.#stateDb.getSettings().deviceColor,
+      shouldClearColor: () =>
+        this.#stateDb.getPendingCloudAppearanceSync().color && this.#stateDb.getSettings().deviceColor === null,
       e2ePublicKey: binding.e2ePublicKey,
       getSnapshot: (): PresenceSnapshot => {
         const sessions = this.#stateDb.listSessionsMeta({
@@ -1820,12 +1998,16 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   resolvePairing(input: { pairingId: string; decision: SasPairingDecision; expectedSasCode?: string }): SasPairingResolveResult {
     const profile = this.#requireProfile();
-    return this.#sas.resolvePairing({
+    const result = this.#sas.resolvePairing({
       profileId: profile.profileId,
       pairingId: input.pairingId,
       decision: input.decision,
       ...(input.expectedSasCode !== undefined ? { expectedSasCode: input.expectedSasCode } : {}),
     });
+    if (result.paired_client !== null) {
+      this.#deviceService?.notifyPairedClientsChanged();
+    }
+    return result;
   }
 
   listClients(): { profileId: string | null; clients: PairedClientRecord[] } {
@@ -1836,17 +2018,23 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   addClient(input: { clientPubKey: string; clientLabel: string; platform?: string }): PairedClientRecord {
     const profile = this.#requireProfile();
-    return this.#stateDb.upsertPairedClient({
+    const record = this.#stateDb.upsertPairedClient({
       profileId: profile.profileId,
       clientPubKey: input.clientPubKey,
       clientLabel: input.clientLabel,
       ...(input.platform !== undefined ? { platform: input.platform } : {}),
     });
+    this.#deviceService?.notifyPairedClientsChanged();
+    return record;
   }
 
   revokeClient(clientPubKey: string): boolean {
     const profile = this.#requireProfile();
-    return this.#gate.revokeClient(profile.profileId, clientPubKey);
+    const revoked = this.#gate.revokeClient(profile.profileId, clientPubKey);
+    if (revoked) {
+      this.#deviceService?.notifyPairedClientsChanged();
+    }
+    return revoked;
   }
 
   async clearCache(): Promise<void> {
@@ -1863,7 +2051,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     return {
       profileId: profile.profileId,
       deviceId: binding.deviceId,
-      deviceName: binding.deviceName,
+      deviceName: this.#activeDeviceName(),
       mode: binding.mode,
       devicePublicKey: binding.e2ePublicKey,
     };
@@ -1873,26 +2061,26 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await this.#exclusive(async () => {
       const trimmed = deviceName.trim();
       if (!trimmed) return;
-      this.#stateDb.updateSettings({ deviceName: trimmed });
+      this.#stateDb.updateSettings({ deviceName: trimmed }, { markCloudSync: false });
+      this.#stateDb.clearPendingCloudAppearanceSync({ name: true });
       const profile = this.#activeProfile();
-      if (!profile?.binding) {
-        this.#emitStatus();
-        return;
+      if (profile?.binding && profile.binding.deviceName !== trimmed) {
+        this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
+          ...profile.binding,
+          deviceName: trimmed,
+        });
       }
-      this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, { ...profile.binding, deviceName: trimmed });
-      if (profile.auth) {
-        const fresh = await this.#freshAuth(profile).catch(() => profile);
-        await this.#cloud.updateDevice(profile.serverUrl, fresh.auth!.accessToken, profile.binding.deviceId, { name: trimmed }).catch(() => undefined);
-      }
-      this.#presence?.reportNow();
+      this.#localMcp?.refreshDiscovery();
+      this.#deviceService?.notifySettingsChanged();
       this.#emitStatus();
     });
   }
 
   async setDeviceColor(deviceColor: string | null): Promise<void> {
     await this.#exclusive(async () => {
-      this.#stateDb.updateSettings({ deviceColor });
-      this.#presence?.reportNow();
+      this.#stateDb.updateSettings({ deviceColor }, { markCloudSync: false });
+      this.#stateDb.clearPendingCloudAppearanceSync({ color: true });
+      this.#deviceService?.notifySettingsChanged();
       this.#emitStatus();
     });
   }

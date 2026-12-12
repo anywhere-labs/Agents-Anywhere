@@ -94,6 +94,8 @@ export interface DeviceRouterTokens {
   device_id: string;
   principal: string;
   tokens: RouterTokenEntry[];
+  device_name?: string | null;
+  device_color?: string | null;
 }
 
 export interface CloudDeviceRecord {
@@ -452,6 +454,23 @@ export class CloudClient {
     return rec as unknown as RegisteredDevice;
   }
 
+  /** `GET /devices/:id`. */
+  async getDevice(
+    serverUrl: string,
+    accessToken: string,
+    deviceId: string,
+  ): Promise<CloudDeviceRecord | undefined> {
+    const { body } = await this.#request(
+      "GET",
+      `${baseUrl(serverUrl)}/devices/${encodeURIComponent(deviceId)}`,
+      {
+        headers: this.#bearer(accessToken),
+      },
+    );
+    const device = asRecord(body).device ?? body;
+    return typeof asRecord(device).id === "string" ? (device as CloudDeviceRecord) : undefined;
+  }
+
   /** `PATCH /devices/:id`. */
   async updateDevice(
     serverUrl: string,
@@ -627,6 +646,7 @@ export interface PresenceReport extends PresenceSnapshot {
   mode_hint: DeviceMode;
   sent_at: string;
   color?: string;
+  clear_color?: boolean;
   e2e_public_key_hint?: string;
 }
 
@@ -638,6 +658,8 @@ export interface PresenceLoopOptions {
   getMode: () => DeviceMode;
   /** Read at every report: device indicator color (UI chrome metadata, safe in both modes). */
   getColor?: () => string | null;
+  /** Optional: true when local color was explicitly cleared and should clear server color too. */
+  shouldClearColor?: () => boolean;
   /** Normal mode only. Never called in encrypted mode. */
   getSnapshot?: () => PresenceSnapshot;
   /** Sent as a hint in encrypted mode only. */
@@ -745,6 +767,7 @@ export class PresenceLoop {
   buildReport(): PresenceReport {
     const mode = this.#options.getMode();
     const color = this.#options.getColor?.() ?? null;
+    const clearColor = !color && Boolean(this.#options.shouldClearColor?.());
     const report: PresenceReport = {
       device_id: this.#options.deviceId,
       platform: this.#options.platform,
@@ -752,6 +775,7 @@ export class PresenceLoop {
       mode_hint: mode,
       sent_at: new Date().toISOString(),
       ...(color ? { color } : {}),
+      ...(clearColor ? { clear_color: true } : {}),
     };
     if (mode === "encrypted") {
       if (this.#options.e2ePublicKey) report.e2e_public_key_hint = this.#options.e2ePublicKey;

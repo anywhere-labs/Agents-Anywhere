@@ -45,6 +45,13 @@ export interface GlobalSettings {
   allowMcp: boolean;
 }
 
+export interface PendingCloudAppearanceSync {
+  name: boolean;
+  color: boolean;
+}
+
+const PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY = "pending_cloud_appearance_sync";
+
 const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
 
 export function normalizeDeviceColor(raw: unknown): string | null {
@@ -573,7 +580,43 @@ export class StateDb {
     return token;
   }
 
-  updateSettings(patch: Partial<GlobalSettings>): GlobalSettings {
+  getPendingCloudAppearanceSync(): PendingCloudAppearanceSync {
+    const raw = this.getKv<Partial<PendingCloudAppearanceSync>>(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY);
+    return {
+      name: raw?.name === true,
+      color: raw?.color === true,
+    };
+  }
+
+  markPendingCloudAppearanceSync(patch: Partial<PendingCloudAppearanceSync>): PendingCloudAppearanceSync {
+    const cur = this.getPendingCloudAppearanceSync();
+    const next: PendingCloudAppearanceSync = {
+      name: patch.name === undefined ? cur.name : Boolean(patch.name),
+      color: patch.color === undefined ? cur.color : Boolean(patch.color),
+    };
+    if (!next.name && !next.color) {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, null);
+    } else {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, next);
+    }
+    return next;
+  }
+
+  clearPendingCloudAppearanceSync(fields?: { name?: boolean; color?: boolean }): PendingCloudAppearanceSync {
+    if (!fields) {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, null);
+      return { name: false, color: false };
+    }
+    return this.markPendingCloudAppearanceSync({
+      ...(fields.name ? { name: false } : {}),
+      ...(fields.color ? { color: false } : {}),
+    });
+  }
+
+  updateSettings(
+    patch: Partial<GlobalSettings>,
+    options?: { markCloudSync?: boolean },
+  ): GlobalSettings {
     const current = this.getSettings();
     const normalizedName =
       patch.deviceName === undefined
@@ -597,6 +640,16 @@ export class StateDb {
       allowMcp: typeof patch.allowMcp === "boolean" ? patch.allowMcp : current.allowMcp,
     };
     this.setKv("settings", next);
+    if (options?.markCloudSync !== false) {
+      const nameChanged = patch.deviceName !== undefined && normalizedName !== current.deviceName && normalizedName !== null;
+      const colorChanged = patch.deviceColor !== undefined && normalizedColor !== current.deviceColor;
+      if (nameChanged || colorChanged) {
+        this.markPendingCloudAppearanceSync({
+          ...(nameChanged ? { name: true } : {}),
+          ...(colorChanged ? { color: true } : {}),
+        });
+      }
+    }
     if (patch.deviceName !== undefined && normalizedName !== null) {
       const activeProfileId = this.getActiveProfileId();
       if (activeProfileId) {

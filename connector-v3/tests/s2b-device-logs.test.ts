@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -757,4 +757,168 @@ test("pushDriveFile streams file body with Content-Length and SHA-256 without a 
     () => pushDriveFile({ filePath, uploadUrl, maxBytes: 1024 }),
     /exceeding the 1024-byte cap/,
   );
+});
+
+test("Device/watch streams initial snapshot, settings updates, project mutations, and paired client changes", async (t) => {
+  const dir = makeTempDir(t, "aa-v3-device-watch-");
+  const workDir = path.join(dir, "work");
+  mkdirSync(workDir, { recursive: true });
+  const stateDb = new StateDb(dir);
+  t.after(() => stateDb.close());
+
+  const profileId = "prof-watch-1";
+  stateDb.upsertProfileBinding(profileId, "https://aa.example.test", "usr-1", {
+    enrollOnline: true,
+    mode: "encrypted",
+    deviceId: "dev-watch-1",
+    deviceSecret: "sec-1",
+    e2ePublicKey: "pub-dev-1",
+    e2ePrivateKey: "priv-dev-1",
+    allowMcp: false,
+    deviceName: "Watch Mac",
+  });
+  stateDb.setActiveProfileId(profileId);
+  stateDb.upsertPairedClient({
+    profileId,
+    clientPubKey: "cli-pub-1",
+    clientLabel: "iPhone",
+    platform: "ios",
+  });
+
+  await using router = await LocalRouter.start({ port: 0 });
+
+  const resolveCaller = (ctx: RpcContext): CallerIdentity => {
+    if (ctx.metadata["x-caller-kind"] === "mcp") {
+      return { surface: "remote", kind: "mcp", clientId: "principal:mcp-bot" };
+    }
+    return { surface: "local", kind: "local_client", clientId: "local:test" };
+  };
+
+  const deviceService = new DeviceService({
+    stateDb,
+    dataDir: dir,
+    connectorVersion: "3.0.0-test",
+    resolveCaller,
+    onRevokeClient: (pubKey, pid) => {
+      stateDb.revokePairedClient(pid, pubKey);
+    },
+  });
+  const server = new Mesh(router);
+  server.mount(deviceService, { instanceId: "dev-watch-1", accessLog: false, strict: true });
+  await using _serving = await server.startServing({ instanceId: "dev-watch-1", accessLog: false, strict: true });
+
+  await using client = await Mesh.connect(router);
+
+  // MCP caller must be rejected from Device/watch.
+  await assert.rejects(async () => {
+    for await (const _ev of client.serverStream(
+      "aa.v3.Device",
+      "watch",
+      {},
+      { instance: "dev-watch-1", metadata: { "x-caller-kind": "mcp" } },
+    )) {
+      break;
+    }
+  }, (err: unknown) => err instanceof MeshCallError && err.code === "permission_denied");
+
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const events: Array<{
+    type: string;
+    info?: { device_name: string; settings: { sort_mode: string; device_color: string | null } };
+    projects?: Array<{ id: string; name: string; archived: boolean }>;
+    paired_clients?: Array<{ client_pub_key: string }>;
+  }> = [];
+
+  const streamTask = (async () => {
+    try {
+      for await (const ev of client.serverStream<Record<string, never>, (typeof events)[number]>(
+        "aa.v3.Device",
+        "watch",
+        {},
+        { instance: "dev-watch-1", signal: ac.signal },
+      )) {
+        events.push(ev);
+      }
+    } catch {
+      // expected on abort
+    }
+  })();
+
+  const waitFor = async (predicate: () => boolean, label: string) => {
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.fail(`timed out waiting for ${label}; got ${JSON.stringify(events.map((e) => e.type))}`);
+  };
+
+  await waitFor(() => events.some((e) => e.type === "snapshot"), "initial snapshot");
+  assert.equal(events[0]?.type, "snapshot");
+  assert.equal(events[0]?.info?.device_name, "Watch Mac");
+  assert.deepEqual(events[0]?.projects, []);
+
+  // Project create -> projects_updated
+  const proj = await client.unary<{ cwd: string; name?: string }, { id: string }>(
+    "aa.v3.Device",
+    "ensure_project",
+    { cwd: path.join(workDir, "alpha"), name: "Alpha" },
+    { instance: "dev-watch-1" },
+  );
+  await waitFor(
+    () => events.some((e) => e.type === "projects_updated" && e.projects?.some((p) => p.id === proj.id)),
+    "projects_updated after ensure_project",
+  );
+
+  // Settings update -> settings_updated
+  await client.unary(
+    "aa.v3.Device",
+    "update_settings",
+    { device_name: "Renamed Watch Mac", device_color: "amber" },
+    { instance: "dev-watch-1" },
+  );
+  await waitFor(
+    () =>
+      events.some(
+        (e) =>
+          e.type === "settings_updated" &&
+          e.info?.device_name === "Renamed Watch Mac" &&
+          e.info?.settings.device_color === "amber",
+      ),
+    "settings_updated after update_settings",
+  );
+
+  // Reorder project while in `recent` mode flips sort_mode -> `manual` AND emits settings_updated + projects_updated
+  const proj2 = await client.unary<{ cwd: string; name?: string }, { id: string }>(
+    "aa.v3.Device",
+    "ensure_project",
+    { cwd: path.join(workDir, "beta"), name: "Beta" },
+    { instance: "dev-watch-1" },
+  );
+  await client.unary(
+    "aa.v3.Device",
+    "reorder_project",
+    { id: proj2.id, prev_id: null, next_id: proj.id },
+    { instance: "dev-watch-1" },
+  );
+  await waitFor(
+    () => events.some((e) => e.type === "settings_updated" && e.info?.settings.sort_mode === "manual"),
+    "settings_updated after reorder_project sort_mode flip",
+  );
+
+  // Revoke paired client -> paired_clients_updated
+  await client.unary(
+    "aa.v3.Device",
+    "revoke_paired_client",
+    { client_pub_key: "cli-pub-1" },
+    { instance: "dev-watch-1" },
+  );
+  await waitFor(
+    () => events.some((e) => e.type === "paired_clients_updated" && e.paired_clients?.length === 0),
+    "paired_clients_updated after revoke_paired_client",
+  );
+
+  ac.abort();
+  await streamTask;
 });

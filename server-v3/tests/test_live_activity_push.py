@@ -311,6 +311,8 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
     assert remaining == []
 
     # 5. Encrypted notify fans out to wildcard encrypted Live Activity with stripped content
+    #    and uses the latest authoritative device.name even if the device was renamed after Live Activity start.
+    repo._devices["dev_enc"].name = "Renamed Encrypted Mac"
     ack_enc = await service.notify_from_device(
         authenticated_device_id="dev_enc",
         req=PushNotificationRequest(
@@ -327,6 +329,7 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
     assert enc_job["platform"] == "ios_live_activity"
     assert enc_job["encrypted_device"] is True
     assert enc_job["session_id"] is None
+    assert enc_job["live_activity"]["device_name"] == "Renamed Encrypted Mac"
 
     # 6. Explicit unregister works cleanly
     assert await service.unregister_live_activity_token(user_id="u1", activity_id="act-enc-1") is True
