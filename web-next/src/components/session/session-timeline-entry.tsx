@@ -22,7 +22,12 @@ import { cn } from "@/lib/utils"
 import { copyText } from "@/lib/clipboard"
 import type { Notice, SessionView, TimelineItem } from "@/features/dashboard/types"
 import { firstTextOf, messageText, recordsOf, textOf } from "@/components/session/session-utils"
-import { extractAttachments, stripInjectedAttachmentMentions } from "@/features/dashboard/attachments"
+import {
+  attachmentIsImage,
+  extractAttachments,
+  stripInjectedAttachmentMentions,
+} from "@/features/dashboard/attachments"
+import { DeviceInlineImage } from "@/components/session/device-inline-image"
 import { MessageAttachments } from "@/components/session/message-attachments"
 import { CollapsibleUserMessage } from "@/components/session/collapsible-user-message"
 
@@ -404,6 +409,8 @@ function ArtifactCard({
   const kind = textOf(item.content.kind) || "artifact"
   if (kind === "diff") return null
   const path = firstTextOf(item.content.path, item.content.filePath, item.content.file, item.content.uri)
+  const mediaType = textOf(item.content.mediaType) ?? ""
+  const isImageArtifact = kind === "image" || Boolean(path && attachmentIsImage(path, mediaType))
   const title = path ?? kind
   const markerContent = (
     <>
@@ -428,11 +435,9 @@ function ArtifactCard({
     </>
   )
 
-  if (!hasExpandableDetail(item.content)) {
-    return <Marker className="w-full">{markerContent}</Marker>
-  }
-
-  return (
+  const markerNode = !hasExpandableDetail(item.content) ? (
+    <Marker className="w-full">{markerContent}</Marker>
+  ) : (
     <Collapsible className="min-w-0 max-w-full overflow-hidden">
       <div className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden">
         <CollapsibleTrigger asChild>
@@ -449,6 +454,23 @@ function ArtifactCard({
       </div>
     </Collapsible>
   )
+
+  if (isImageArtifact && path && !readOnly && token) {
+    return (
+      <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5">
+        <DeviceInlineImage
+          token={token}
+          session={session}
+          path={path}
+          mediaType={mediaType || undefined}
+          maxHeightClass="max-h-[300px]"
+        />
+        {markerNode}
+      </div>
+    )
+  }
+
+  return markerNode
 }
 
 export function JsonMarker({

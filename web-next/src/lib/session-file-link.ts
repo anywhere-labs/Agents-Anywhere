@@ -12,6 +12,8 @@ const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/
 const LINE_ANCHOR = /#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/
 const LINE_SUFFIX = /:\d+(?:-\d+)?(?::\d+)?$/
 const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/
+const UNC_SHARE = /^\/\/([^/?#\\]+)\/[^/?#]/
+const PRIVATE_LAN_IPV4 = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/
 const PATH_ROOT = /^(?:\/|~[/\\]|\.{1,2}[/\\]|[A-Za-z]:[/\\]|\\\\)/
 const EXTENSION = /^[a-z0-9]+$/
 const SHELL_SYNTAX = /[|&;<>`*?"]|\$\(|(?:^|\s)-{1,2}[A-Za-z]/
@@ -75,12 +77,26 @@ export function markdownUrlTransform(value: string): string {
 }
 
 /**
+ * Whether a `//host/share/...` destination is a Windows UNC share (single-label
+ * LAN hostname like `//fileserver/share/...` or RFC1918 IP) rather than a
+ * protocol-relative public web URL like `//cdn.example/x.js`.
+ */
+export function isUncSharePath(value: string): boolean {
+  const match = UNC_SHARE.exec(value.trim())
+  if (!match) return false
+  const host = match[1] ?? ""
+  if (!host) return false
+  return !host.includes(".") || PRIVATE_LAN_IPV4.test(host)
+}
+
+/**
  * Whether a link destination should stay a navigation link (web URL, mailto,
  * protocol-relative URL, or a pure anchor) instead of opening the preview tab.
  */
 export function isExternalMarkdownHref(href: string): boolean {
   if (!href) return false
-  if (href.startsWith("#") || href.startsWith("//")) return true
+  if (href.startsWith("#")) return true
+  if (href.startsWith("//")) return !isUncSharePath(href)
   const scheme = URI_SCHEME.exec(href)?.[1]
   if (!scheme) return false
   return scheme.toLowerCase() !== "file"
@@ -96,7 +112,8 @@ export function sessionFileLinkPath(destination: string): string | null {
   if (value.length >= 2 && value.startsWith("<") && value.endsWith(">")) {
     value = value.slice(1, -1).trim()
   }
-  if (!value || value.startsWith("#") || value.startsWith("//")) return null
+  if (!value || value.startsWith("#")) return null
+  if (value.startsWith("//") && !isUncSharePath(value)) return null
 
   const scheme = URI_SCHEME.exec(value)?.[1]
   if (scheme) {

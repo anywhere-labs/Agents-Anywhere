@@ -36,6 +36,8 @@ test("isExternalMarkdownHref classifies web, anchors and file destinations", () 
   assert.equal(isExternalMarkdownHref("file:///tmp/a.pdf"), false)
   assert.equal(isExternalMarkdownHref("out/a.pdf"), false)
   assert.equal(isExternalMarkdownHref("C:\\Users\\me\\a.txt"), false)
+  assert.equal(isExternalMarkdownHref("//fileserver/SharedDocs/diagram.png"), false)
+  assert.equal(isExternalMarkdownHref("//192.168.2.10/share/a.png"), false)
 })
 
 test("sessionFileLinkPath decodes file:// URIs including percent-encoding", () => {
@@ -52,6 +54,18 @@ test("sessionFileLinkPath handles plain, tilde, drive and spaced paths", () => {
   assert.equal(sessionFileLinkPath("C:\\Users\\me\\a.txt"), "C:\\Users\\me\\a.txt")
   assert.equal(sessionFileLinkPath("out/季度 报告.pdf"), "out/季度 报告.pdf")
   assert.equal(sessionFileLinkPath("<file:///tmp/a b.pdf>"), "/tmp/a b.pdf")
+  assert.equal(
+    sessionFileLinkPath("<//fileserver/SharedDocs/diagram.png>"),
+    "//fileserver/SharedDocs/diagram.png",
+  )
+  assert.equal(
+    sessionFileLinkPath("\\\\fileserver\\SharedDocs\\diagram.png"),
+    "\\\\fileserver\\SharedDocs\\diagram.png",
+  )
+  assert.equal(
+    sessionFileLinkPath("C:\\Users\\alice\\work\\preview.png"),
+    "C:\\Users\\alice\\work\\preview.png",
+  )
 })
 
 test("sessionFileLinkPath strips line and column suffixes", () => {
