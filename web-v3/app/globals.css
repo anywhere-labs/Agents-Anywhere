@@ -691,6 +691,12 @@ html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topba
  * Only activates inside the workbench (`:has([data-workbench-shell])`) so standalone pages stay opaque,
  * and paints a single crisp 1px inset hairline inside `[data-slot="sidebar-inner"]` while removing the
  * outer container border to guarantee zero unpainted 1px seam gap and zero duplicate/thickened dividers.
+ *
+ * Tint opacities are calibrated per OS backdrop material:
+ * - macOS `under-window` vibrancy already applies native frost, so lighter CSS tints (55% / 32% / 12%)
+ *   let the desktop blur read clearly while preserving crisp text contrast on bright/dark wallpapers.
+ * - Windows 11 Mica itself carries a strong system mask (~80% neutral surface + blurred wallpaper chroma),
+ *   so `win32` uses much lighter CSS tints (40% / 18% / transparent) — with Airy (30) showing 100% pure Mica.
  */
 html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]),
 html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
@@ -698,33 +704,60 @@ html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
 }
 
 html[data-desktop-sidebar-translucent="true"] {
-  --sidebar: rgb(250 250 250 / 80%);
-  --sidebar-accent: rgb(0 0 0 / 6%);
-  --sidebar-seam: rgb(0 0 0 / 6%);
+  --sidebar: rgb(250 250 250 / 32%);
+  --sidebar-accent: rgb(0 0 0 / 7%);
+  --sidebar-seam: rgb(0 0 0 / 8%);
 }
 html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
-  --sidebar: rgb(250 250 250 / 90%);
+  --sidebar: rgb(250 250 250 / 55%);
 }
 html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
-  --sidebar: rgb(250 250 250 / 80%);
+  --sidebar: rgb(250 250 250 / 32%);
 }
 html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
-  --sidebar: rgb(250 250 250 / 70%);
+  --sidebar: rgb(250 250 250 / 12%);
 }
 
 html.dark[data-desktop-sidebar-translucent="true"] {
-  --sidebar: rgb(0 0 0 / 80%);
-  --sidebar-accent: rgb(255 255 255 / 9%);
-  --sidebar-seam: rgb(255 255 255 / 7%);
+  --sidebar: rgb(0 0 0 / 32%);
+  --sidebar-accent: rgb(255 255 255 / 10%);
+  --sidebar-seam: rgb(255 255 255 / 9%);
 }
 html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
-  --sidebar: rgb(0 0 0 / 90%);
+  --sidebar: rgb(0 0 0 / 55%);
 }
 html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
-  --sidebar: rgb(0 0 0 / 80%);
+  --sidebar: rgb(0 0 0 / 32%);
 }
 html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
-  --sidebar: rgb(0 0 0 / 70%);
+  --sidebar: rgb(0 0 0 / 12%);
+}
+
+/* Windows 11 Mica carries its own built-in DWM surface mask — use lighter CSS overlays so each tier is distinct. */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 40%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 40%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
 }
 
 html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="left"] {
