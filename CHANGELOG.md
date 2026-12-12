@@ -82,6 +82,10 @@
 - 打开 Claude Code 的历史会话时可以直接选择模型，并显示这条会话已用的上下文。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
 - Codex 的权限档位改为 Codex 应用自己的三档「Ask for approval」「Approve for me」「Full access」，并从本机配置的档位开始。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
 
+### Codex 与 Claude
+
+- Connector 上报的 Codex 会话时间线位置改为从 1 开始，2.2.0 之前的 Android 客户端不再把第一条消息排到最后、把回复显示在它回答的问题上方；其他客户端不受影响。（[#838](https://github.com/anywhere-labs/Agents-Anywhere/issues/838)）
+
 ### DSH 同步
 
 - Agents Anywhere 现会核验本机 DSH 插件的安装证明是否真实有效（不再被卸载或损坏后的残留文件误判为已安装），并在「安装 DSH」弹窗中直接提供 DSH 桌面版与命令行的插件安装步骤、一键复制与切回窗口自动识别。
