@@ -1202,15 +1202,17 @@ private struct NewSessionComposerSettingsPage: View {
     @Bindable var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
+        let effectivePlacement = model.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
         WebAlignedList {
             Section {
                 HStack(spacing: 20) {
                     NewSessionPlacementPreviewTile(
                         title: "跟随内容居中",
                         isCentered: true,
-                        isSelected: model.newSessionComposerPlacement == .centered
+                        isSelected: effectivePlacement == .centered
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
@@ -1221,7 +1223,7 @@ private struct NewSessionComposerSettingsPage: View {
                     NewSessionPlacementPreviewTile(
                         title: "固定在底部",
                         isCentered: false,
-                        isSelected: model.newSessionComposerPlacement == .bottom
+                        isSelected: effectivePlacement == .bottom
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
@@ -1246,7 +1248,7 @@ private struct NewSessionComposerSettingsPage: View {
                     }
                 }
             } footer: {
-                Text("居中模式与网页版一致，选型胶囊与输入卡片视线集中；底部模式更适合单手握持输入，发起对话后输入框保持在屏幕底部。")
+                Text("选择「自动」时，iPhone、折叠屏以及 iPad 窄窗口会把输入框固定在底部，iPad 宽屏下居中显示；你也可以手动固定其中一种位置。")
             }
         }
         .settingsPage("新对话输入框位置")

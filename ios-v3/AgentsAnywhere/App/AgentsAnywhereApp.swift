@@ -85,14 +85,11 @@ private struct RootContainerView: View {
 }
 
 private struct LaunchSplashView: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         ZStack {
-            AppTheme.appBackground(colorScheme)
+            Color("LaunchBackground")
 
-            AAWordmark(fontSize: AAWordmark.brandFontSize)
-                .foregroundStyle(AppTheme.primaryText(colorScheme))
+            Image("LaunchWordmark")
         }
         .ignoresSafeArea()
         .accessibilityElement(children: .ignore)

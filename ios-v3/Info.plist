@@ -4,6 +4,13 @@
 <dict>
 	<key>AADisplayVersion</key>
 	<string>3.0.0-beta.5</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>LaunchWordmark</string>
+	</dict>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

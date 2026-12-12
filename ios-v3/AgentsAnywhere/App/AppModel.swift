@@ -117,19 +117,16 @@ enum SendWhileRunningMode: String, CaseIterable, Identifiable {
 }
 
 enum NewSessionComposerPlacement: String, CaseIterable, Identifiable {
+    case automatic
     case centered
     case bottom
 
     var id: String { rawValue }
     static let storageKey = "aa.v3.newSessionComposerPlacement"
 
-    @MainActor
-    static var defaultForCurrentDevice: NewSessionComposerPlacement {
-        UIDevice.current.userInterfaceIdiom == .pad ? .centered : .bottom
-    }
-
     var title: String {
         switch self {
+        case .automatic: "自动"
         case .centered: "跟随内容居中"
         case .bottom: "固定在底部"
         }
@@ -137,8 +134,24 @@ enum NewSessionComposerPlacement: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
+        case .automatic: "手机、折叠屏与 iPad 窄窗口固定在底部，iPad 宽屏居中"
         case .centered: "与网页版一致，输入框紧随胶囊选择器居中展开"
         case .bottom: "胶囊选择器居中，输入框停靠在屏幕底部拇指区"
+        }
+    }
+
+    @MainActor
+    func resolved(for horizontalSizeClass: UserInterfaceSizeClass?) -> NewSessionComposerPlacement {
+        switch self {
+        case .centered:
+            return .centered
+        case .bottom:
+            return .bottom
+        case .automatic:
+            if UIDevice.current.userInterfaceIdiom == .pad, horizontalSizeClass != .compact {
+                return .centered
+            }
+            return .bottom
         }
     }
 }
@@ -263,13 +276,9 @@ final class AppModel {
         }
     }
 
-    var newSessionComposerPlacement: NewSessionComposerPlacement = {
-        if let raw = UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey),
-           let parsed = NewSessionComposerPlacement(rawValue: raw) {
-            return parsed
-        }
-        return NewSessionComposerPlacement.defaultForCurrentDevice
-    }() {
+    var newSessionComposerPlacement: NewSessionComposerPlacement = NewSessionComposerPlacement(
+        rawValue: UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey) ?? NewSessionComposerPlacement.automatic.rawValue
+    ) ?? .automatic {
         didSet {
             UserDefaults.standard.set(newSessionComposerPlacement.rawValue, forKey: NewSessionComposerPlacement.storageKey)
         }

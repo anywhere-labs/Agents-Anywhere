@@ -518,8 +518,10 @@ struct NewSessionView: View {
     private enum PickerKind { case camera, photos, files }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     private var placement: NewSessionComposerPlacement {
-        controller.appModel.newSessionComposerPlacement
+        controller.appModel.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
     }
 
     var body: some View {
