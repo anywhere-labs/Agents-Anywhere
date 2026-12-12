@@ -6,12 +6,14 @@ export function Group({ title, description, action, children }: { title?: string
   return (
     <section className="space-y-2.5">
       {(title || description || action) && (
-        <div className="flex items-end justify-between gap-4">
-          <div className="min-w-0 space-y-0.5">
-            {title && <h3 className="text-sm font-medium text-foreground">{title}</h3>}
-            {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
-          </div>
-          {action}
+        <div className="space-y-1">
+          {(title || action) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+              {title && <h3 className="min-w-0 text-sm font-medium text-foreground">{title}</h3>}
+              {action && <div className="ml-auto flex shrink-0 items-center">{action}</div>}
+            </div>
+          )}
+          {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
         </div>
       )}
       {children}
@@ -30,7 +32,7 @@ export function Row({ label, hint, children }: { label: React.ReactNode; hint?: 
         <div className="text-sm text-foreground">{label}</div>
         {hint && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{hint}</p>}
       </div>
-      {children !== undefined && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children !== undefined && <div className="flex max-w-full flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
 }

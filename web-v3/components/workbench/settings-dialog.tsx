@@ -22,6 +22,7 @@ import {
   LogOutIcon,
   MonitorIcon,
   MoonIcon,
+  QrCodeIcon,
   SlidersHorizontalIcon,
   SunIcon,
   TerminalIcon,
@@ -109,7 +110,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "cloud",
     label: "settings.nav.account",
     Icon: UserIcon,
-    keywords: "account profile role limits quota sign out 账号 资料 配额 退出登录",
+    keywords: "account profile role limits quota sign out mobile phone qr scan login 账号 资料 配额 退出登录 手机 扫码",
     cloudOnly: true,
   },
   {
@@ -341,7 +342,7 @@ function SettingsBody({
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
   const queryClient = useQueryClient()
-  const { openOnboarding } = useWorkbenchUi()
+  const { openMobileLoginQr, openOnboarding } = useWorkbenchUi()
   const {
     activeAccount,
     clientIdentity,
@@ -820,6 +821,12 @@ function SettingsBody({
                     ? t("settings.authModeOidc")
                     : t("settings.authModeLocal")}
                 </span>
+              </Row>
+              <Row label={t("settings.mobileLoginTitle")} hint={t("settings.mobileLoginDesc")}>
+                <Button type="button" variant="outline" size="sm" onClick={openMobileLoginQr}>
+                  <QrCodeIcon className="size-3.5" />
+                  {t("settings.mobileLoginAction")}
+                </Button>
               </Row>
             </Card>
           </Group>

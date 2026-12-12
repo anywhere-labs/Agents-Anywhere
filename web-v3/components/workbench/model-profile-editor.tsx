@@ -5,7 +5,7 @@
 //   Supports both custom multi-protocol Profiles (new or edit) and the built-in
 //   Tokens Anywhere Profile (site switch, protocol toggles, model overrides, disconnect).
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
@@ -161,10 +161,26 @@ function buildTokensOverridesFromDraft(
   }
 }
 
+export interface ModelProfileEditorBarState {
+  title: string
+  dirty: boolean
+  saving: boolean
+  canApply: boolean
+  canSave: boolean
+}
+
+export interface ModelProfileEditorActionHandle {
+  save: () => void
+  apply: () => void
+}
+
 export function ModelProfileEditor({
   profile,
   bindingOverview,
   tokensLoading,
+  hideHeader = false,
+  onNativeBarStateChange,
+  nativeActionRef,
   onBack,
   onSaveCustom,
   onSaveTokensOverrides,
@@ -177,6 +193,10 @@ export function ModelProfileEditor({
   profile: ModelProviderProfile | null
   bindingOverview?: ProfileBindingOverview
   tokensLoading?: boolean
+  /** Hides the in-page sticky breadcrumb bar when a native `NavigationStack` owns title, back, and toolbar buttons. */
+  hideHeader?: boolean
+  onNativeBarStateChange?: (state: ModelProfileEditorBarState) => void
+  nativeActionRef?: MutableRefObject<ModelProfileEditorActionHandle | null>
   onBack: () => void
   onSaveCustom: (input: AccountProviderInput) => Promise<ModelProviderProfile | null>
   onSaveTokensOverrides: (overrides: TokensModelOverrides) => Promise<void>
@@ -513,10 +533,42 @@ export function ModelProfileEditor({
   }, [modelSearch, models])
 
   const activeOnlineCount = bindingOverview?.activeOnlineCount ?? 0
+  const editorTitle = isNew ? t("providers.editorNewTitle") : name.trim() || profile?.name || ""
+  const canApply = !isNew
+  const canSave = !isTokens || dirty
+
+  const latestHandlersRef = useRef({ handleSave, handleApplyClick })
+  latestHandlersRef.current = { handleSave, handleApplyClick }
+
+  useEffect(() => {
+    if (!nativeActionRef) return
+    nativeActionRef.current = {
+      save: () => {
+        void latestHandlersRef.current.handleSave()
+      },
+      apply: () => {
+        void latestHandlersRef.current.handleApplyClick()
+      },
+    }
+    return () => {
+      nativeActionRef.current = null
+    }
+  }, [nativeActionRef])
+
+  useEffect(() => {
+    onNativeBarStateChange?.({
+      title: editorTitle,
+      dirty,
+      saving,
+      canApply,
+      canSave,
+    })
+  }, [canApply, canSave, dirty, editorTitle, onNativeBarStateChange, saving])
 
   return (
     <div ref={rootRef} className="flex flex-col gap-5">
-      {/* Sticky subpage navigation header */}
+      {/* Sticky subpage navigation header (hidden when native NavigationStack owns header + actions) */}
+      {!hideHeader && (
       <div className="sticky top-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-2.5 border-b border-border/70 bg-popover/95 px-1 pb-3 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-1.5 text-sm">
           <Button
@@ -532,7 +584,7 @@ export function ModelProfileEditor({
           </Button>
           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
           <span className="truncate font-medium text-foreground">
-            {isNew ? t("providers.editorNewTitle") : name.trim() || profile?.name}
+            {editorTitle}
           </span>
           {dirty && (
             <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
@@ -542,7 +594,7 @@ export function ModelProfileEditor({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {!isNew && (
+          {canApply && (
             <Button
               type="button"
               variant="outline"
@@ -554,7 +606,7 @@ export function ModelProfileEditor({
               {t("providers.editorApply")}
             </Button>
           )}
-          {(!isTokens || dirty) && (
+          {canSave && (
             <Button
               type="button"
               size="xs"
@@ -567,6 +619,7 @@ export function ModelProfileEditor({
           )}
         </div>
       </div>
+      )}
 
       {/* Section 1: Basic Info / Tokens Connection */}
       <Group title={t("providers.editorBasicTitle")}>

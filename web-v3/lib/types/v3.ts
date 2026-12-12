@@ -337,6 +337,45 @@ export interface DeviceAuthClaimResponse {
   access_level: "device" | "full"
 }
 
+export type MobileLoginStatus =
+  | "pending_scan"
+  | "pending_web_confirm"
+  | "approved"
+  | "rejected"
+  | "consumed"
+  | "expired"
+
+export interface MobileLoginQrCreateResponse {
+  user_id: string
+  user_email?: string | null
+  display_name: string
+  login_token: string
+  expires_at: Instant
+  expires_in: number
+  server_time: Instant
+}
+
+export interface MobileLoginStatusResponse {
+  status: MobileLoginStatus
+  user_id: string
+  device_name?: string | null
+  client_platform?: ClientPlatform | null
+  expires_at: Instant
+  requested_at?: Instant | null
+  approved_at?: Instant | null
+  server_time: Instant
+}
+
+export interface MobileLoginQrPayload {
+  type: "agents-anywhere.mobile-login"
+  version: 3
+  serverUrl: string
+  userId: string
+  userLabel: string
+  loginToken: string
+  expiresAt: string
+}
+
 export interface PairingPayload {
   v: 1
   instance_id: string

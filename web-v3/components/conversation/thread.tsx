@@ -4,7 +4,7 @@
 // Bubble, Attachment and the step patterns. Items become turns (turns.ts); each turn is one scroller item, anchored on
 // the person's message as Chat says. Who scrolls is the caller's: the web wraps these in Message Scroller, the renderer
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
@@ -19,6 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
+import { blobUrlToBase64, isNativeMobileBridgeActive, nativeImageViewer } from '@/lib/mobile-embed/native-ui'
 import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
@@ -120,7 +121,7 @@ export function Thread({
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - 3}
+              initiallyNear={i >= turns.length - 5}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
               <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />
@@ -188,13 +189,50 @@ const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: Turn
 
 // ── The person's message ───────────────────────────────────────────────────────────────────────────────────────────
 
+const MOBILE_USER_FOLD_TRIGGER_LINES = 6
+const MOBILE_USER_FOLD_VISIBLE_LINES = 5
+
 function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
-  // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
-  const long = text.length > 900 || text.split('\n').length > 14
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
+  // Desktop keeps character/newline heuristic; mobile embed measures exact rendered lines
+  // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
+  const desktopLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>({
+    long: false,
+    collapsedMaxPx: 145,
+  })
+  const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const [expanded, setExpanded] = useState(false)
+
+  useLayoutEffect(() => {
+    if (!isMobileEmbed || !text) return
+    const el = textMeasureRef.current
+    if (!el) return
+    const measure = () => {
+      const style = window.getComputedStyle(el)
+      const parsedLH = parseFloat(style.lineHeight)
+      const fontSize = parseFloat(style.fontSize) || 17
+      const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+      const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
+      const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+      setMobileFoldMetrics((prev) =>
+        prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
+          ? prev
+          : { long: isLong, collapsedMaxPx }
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isMobileEmbed, text])
+
+  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopLong
   const authorName =
     !message.author && !message.author_platform
       ? null
@@ -247,13 +285,24 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
               ])
             }}
           >
-            <BubbleContent
-              className={cn(
-                'px-4 py-2.5 text-reading whitespace-pre-wrap',
-                !expanded && long && 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]'
-              )}
-            >
-              {text}
+            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">
+              <div
+                ref={textMeasureRef}
+                className={cn(
+                  !expanded &&
+                    long &&
+                    (isMobileEmbed
+                      ? 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_68%,transparent)]'
+                      : 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]')
+                )}
+                style={
+                  !expanded && long && isMobileEmbed
+                    ? { maxHeight: `${mobileFoldMetrics.collapsedMaxPx}px` }
+                    : undefined
+                }
+              >
+                {text}
+              </div>
             </BubbleContent>
           </Bubble>
         )}
@@ -329,6 +378,37 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           aria-label={t('conv.openAttachment', { name: part.name })}
           onClick={() => {
             env.haptic?.('light')
+            if (isNativeMobileBridgeActive()) {
+              const immediate = env.imageSrc(part.path, part.mime, part.name)
+              if (immediate && immediate.startsWith('aa-app://')) {
+                // Native host already cached this image in `NativeBlobStore`; skip Base64 round-trip completely.
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              } else if (immediate) {
+                void blobUrlToBase64(immediate).then((dataBase64) => {
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else if (env.loadImage) {
+                void env.loadImage(part.path, part.mime).then(async (url) => {
+                  if (url && url.startsWith('aa-app://')) {
+                    nativeImageViewer({ title: part.name, path: resolvedPath })
+                    return
+                  }
+                  const dataBase64 = url ? await blobUrlToBase64(url) : null
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else {
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              }
+              return
+            }
             setZoomed(true)
           }}
           onContextMenu={(e) =>

@@ -60,6 +60,8 @@ import {
 } from "@/lib/drive/entries"
 import { DRIVE_ROOT, driveBasename, driveJoin, driveParent, isOrchesPath } from "@/lib/drive/paths"
 import { useDriveTransfers } from "@/lib/drive/transfers-context"
+import { getMobileBridge } from "@/lib/mobile-embed/bridge"
+import { isNativeMobileBridgeActive, nativeOpenLink } from "@/lib/mobile-embed/native-ui"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveEntriesResponse, DriveQuotaView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -96,6 +98,7 @@ export function DriveBrowser({
   path,
   file = null,
   tab = "files",
+  embedMode = false,
   onTabChange,
   onNavigate,
   onOpenFile,
@@ -104,6 +107,8 @@ export function DriveBrowser({
   /** The file of the folder whose page is open (by id), e.g. one a reply linked to. */
   file?: string | null
   tab?: DriveTab
+  /** True inside `aa.native/3` mobile embed: top bar & actions belong to native Liquid Glass chrome. */
+  embedMode?: boolean
   onTabChange?: (next: DriveTab) => void
   onNavigate: (path: string) => void
   onOpenFile: (folder: string, fileId: string) => void
@@ -238,6 +243,11 @@ export function DriveBrowser({
   }
 
   const copyRef = async (ref: string) => {
+    if (isNativeMobileBridgeActive()) {
+      getMobileBridge().copy(ref)
+      toast.success(t("drive.refCopied"), { description: ref })
+      return
+    }
     try {
       await navigator.clipboard.writeText(ref)
       toast.success(t("drive.refCopied"), { description: ref })
@@ -251,6 +261,10 @@ export function DriveBrowser({
     try {
       const tok = await getFreshAccessToken()
       const res = await fetchDriveDownloadUrl(serverUrl, tok, row.id)
+      if (isNativeMobileBridgeActive()) {
+        nativeOpenLink(res.download.url)
+        return
+      }
       // The presigned link answers with "Content-Disposition: attachment", so the browser saves the file.
       const link = document.createElement("a")
       link.href = res.download.url
@@ -343,6 +357,61 @@ export function DriveBrowser({
     const resolved: DriveTab = next === "transfers" ? "transfers" : "files"
     onTabChange?.(resolved)
   }
+
+  // Sync the top-right native Liquid Glass button group (`[新建文件夹  上传]`) with the current
+  // Drive folder & write permissions in mobile embed mode, and handle native button triggers.
+  const canMutateFolder = Boolean(enabled && writable && !filePage && activeTab === "files")
+  useEffect(() => {
+    if (!embedMode) return
+    getMobileBridge().setChromeActions({
+      subtitle: path,
+      actions: [
+        {
+          id: "drive.new_folder",
+          label: t("drive.newFolder"),
+          symbol: "folder.badge.plus",
+          disabled: !canMutateFolder,
+        },
+        {
+          id: "drive.upload",
+          label: t("drive.upload"),
+          symbol: "arrow.up.to.line",
+          disabled: !canMutateFolder,
+        },
+      ],
+    })
+  }, [canMutateFolder, embedMode, path, t])
+
+  const driveActionHandlersRef = useRef({
+    canMutateFolder,
+    openCreateFolder: () => nameDialog.show({ mode: "create" }),
+    openUploadPicker: () => fileInput.current?.click(),
+    reload: () => void load(),
+  })
+  useEffect(() => {
+    driveActionHandlersRef.current = {
+      canMutateFolder,
+      openCreateFolder: () => nameDialog.show({ mode: "create" }),
+      openUploadPicker: () => fileInput.current?.click(),
+      reload: () => void load(),
+    }
+  })
+
+  useEffect(() => {
+    if (!embedMode) return
+    return getMobileBridge().on("chrome.action_trigger", (msg) => {
+      if (msg.action_id === "drive.refresh") {
+        driveActionHandlersRef.current.reload()
+        return
+      }
+      if (!driveActionHandlersRef.current.canMutateFolder) return
+      if (msg.action_id === "drive.new_folder") {
+        driveActionHandlersRef.current.openCreateFolder()
+      } else if (msg.action_id === "drive.upload") {
+        driveActionHandlersRef.current.openUploadPicker()
+      }
+    })
+  }, [embedMode])
 
   const dropProps = writable && !filePage && activeTab === "files"
     ? {
@@ -481,7 +550,7 @@ export function DriveBrowser({
               ? t("drive.rootEmptyDesc")
               : t("drive.emptyDesc")
         }
-        action={writable ? uploadButton("outline") : undefined}
+        action={!embedMode && writable ? uploadButton("outline") : undefined}
       />
     )
   } else {
@@ -511,7 +580,10 @@ export function DriveBrowser({
   const renaming = nameDialog.subject?.mode === "rename" ? nameDialog.subject.row : null
 
   return (
-    <PageContainer className="min-h-full pt-20" {...dropProps}>
+    <PageContainer
+      className={cn("min-h-full", embedMode ? "px-0 py-0 sm:px-0 md:px-0" : "pt-20")}
+      {...dropProps}
+    >
       <PageHeader
         title={t("drive.title")}
         description={t("drive.description")}
@@ -527,7 +599,7 @@ export function DriveBrowser({
               >
                 <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
               </Button>
-              {writable && !filePage && activeTab === "files" && (
+              {!embedMode && writable && !filePage && activeTab === "files" && (
                 <>
                   <Button variant="outline" size="sm" onClick={() => nameDialog.show({ mode: "create" })}>
                     <FolderPlusIcon className="size-4" />

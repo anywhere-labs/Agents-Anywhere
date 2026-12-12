@@ -11,6 +11,7 @@ export interface WorkbenchUi {
   openRegisterDevice: (method?: RegisterDeviceMethod) => void
   openSettings: (section?: SettingsSection) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
+  openMobileLoginQr: () => void
   openOnboarding: () => void
   requestNormalFallbackConfirm: (deviceId: string) => void
   orchesEnabled: boolean
@@ -29,6 +30,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openRegisterDevice: noop,
   openSettings: noop,
   openSignIn: noop,
+  openMobileLoginQr: noop,
   openOnboarding: noop,
   requestNormalFallbackConfirm: noop,
   orchesEnabled: true,

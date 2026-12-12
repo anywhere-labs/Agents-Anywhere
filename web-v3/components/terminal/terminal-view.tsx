@@ -12,6 +12,8 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalExtraKeys } from "@/components/terminal/extra-keys"
 import { Button } from "@/components/ui/button"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import { resolveTermKeyAction } from "@/lib/mobile-embed/term-keys"
 import { applyCtrl, keySequence, type ExtraKey, type KeyModifiers } from "@/lib/terminal/keys"
 import {
   canType,
@@ -104,6 +106,10 @@ function isTypingKey(ev: KeyboardEvent): boolean {
 }
 
 async function writeClipboard(text: string): Promise<boolean> {
+  if (isNativeMobileBridgeActive()) {
+    getMobileBridge().copy(text)
+    return true
+  }
   try {
     await navigator.clipboard.writeText(text)
     return true
@@ -553,6 +559,26 @@ export function TerminalView({
     type: (data) => void session?.input(data, { intent: "type" }),
     toggleCtrl: () => setCtrl(!ctrlRef.current),
   }))
+
+  const nativeTermKeyRef = useRef({ handleKey, session, setCtrl })
+  useEffect(() => {
+    nativeTermKeyRef.current = { handleKey, session, setCtrl }
+  })
+  useEffect(() => {
+    if (!isNativeMobileBridgeActive()) return
+    return getMobileBridge().on("term.key", (msg) => {
+      const action = resolveTermKeyAction(msg)
+      const cur = nativeTermKeyRef.current
+      if (action.kind === "toggle_ctrl") {
+        cur.setCtrl(!ctrlRef.current)
+      } else if (action.kind === "key") {
+        cur.handleKey(action.key, action.mods)
+      } else if (action.kind === "text") {
+        cur.setCtrl(false)
+        void cur.session?.input(action.data, { intent: "type" })
+      }
+    })
+  }, [])
   const handleCopySelection = async () => {
     const term = termRef.current
     if (!term) return
@@ -569,7 +595,7 @@ export function TerminalView({
   const controllerName = state?.controller?.label || t("terminal.anotherDevice")
 
   return (
-    <div className={cn("flex min-w-0 flex-col", fill ? "gap-0" : "gap-2", className)}>
+    <div className={cn("flex min-w-0 max-w-full flex-col overflow-hidden", fill ? "gap-0" : "gap-2", className)}>
       {info.mode !== "pty" && (
         <p
           className={cn(
@@ -608,7 +634,7 @@ export function TerminalView({
         ref={hostRef}
         className={cn(
           "relative overflow-auto bg-background",
-          fill ? "min-h-0 flex-1 border-t border-border/60 px-2 py-1" : "min-h-40 h-[min(64dvh,560px)] rounded-xl p-1",
+          fill ? "min-h-0 flex-1 border-t border-border/60 px-3.5 py-1.5" : "min-h-40 h-[min(64dvh,560px)] rounded-xl p-1",
           status !== "live" && status !== "exited" && "opacity-80"
         )}
       >
@@ -691,7 +717,7 @@ export function TerminalView({
       {/* Status / control bar */}
       <div
         className={cn(
-          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-3 py-1.5 text-xs",
+          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-4 py-1.5 text-xs",
           fill ? "min-h-8 border-t border-border/60" : "min-h-9 rounded-xl"
         )}
       >
@@ -760,7 +786,7 @@ export function TerminalView({
         </span>
       </div>
 
-      {extraKeys && coarse && status === "live" && !state?.readOnly && (
+      {!isNativeMobileBridgeActive() && extraKeys && coarse && status === "live" && !state?.readOnly && (
         <TerminalExtraKeys
           disabled={!typing}
           ctrlActive={ctrlActive}

@@ -75,6 +75,7 @@ import {
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
 import { isOrchesLocalMcpEnabled, resolveOrchesLocalMcpServer } from "@/lib/assistant/local-mcp"
 import { resetMcpSessions } from "@/lib/assistant/mcp-client"
+import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
@@ -1172,6 +1173,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       await Promise.allSettled([syncProvidersNowRef.current(), refreshTokensRef.current()])
       if (orchesEnabledRef.current && !abort.signal.aborted) {
         void syncNowRef.current()
+      }
+      if (isNativeMobileBridgeActive()) {
+        return
       }
 
       // Live SSE stream from server-v3 Redis Pub/Sub (shared for encryption, providers, Tokens, and Orches).
@@ -2761,3 +2765,5 @@ export function useAssistant(): AssistantContextValue {
 export function useOptionalAssistant(): AssistantContextValue | null {
   return useContext(AssistantContext)
 }
+
+export const MobileProvidersScope = AssistantProvider

@@ -18,6 +18,7 @@
     "contracts:sync": "node scripts/sync-contracts.mjs",
     "contracts:check": "node scripts/sync-contracts.mjs --check",
     "protocol:check": "node scripts/sync-contracts.mjs --check",
+    "mobile:build": "node scripts/export-mobile-embed.mjs",
     "embed:build": "vite build --config embed/vite.config.ts",
     "embed:dev": "vite --config embed/vite.config.ts",
     "embed:schema": "node embed/scripts/gen-schema.mjs",
