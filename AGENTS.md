@@ -101,7 +101,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 ## 提交与 PR
 
-- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`con`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`dsh`、`docs`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/con/codex-ipc-takeover`、`fix/ios/testflight-entry`、`feat/con+be/runtime-phase`。
+- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`conn`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`dsh`、`docs`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/conn/codex-ipc-takeover`、`fix/ios/testflight-entry`、`feat/conn+be/runtime-phase`。Connector 的缩写用 `conn` 而不是 `con`：`con` 是 Windows 的保留设备名，`feat/con/<topic>` 这类分支在 Windows 检出上建不出来。
 - 提交信息使用 Conventional Commits，并带上作用域，例如 `fix(dsh): ...`、`feat(android): ...`、`docs(ios): ...`。正文可以用中文或英文。
 - 用户能感知到的改动，要在同一个 PR 里更新 [CHANGELOG.md](CHANGELOG.md)，规则见上一节。
 - 一个 PR 只做一件事。不要顺手提交与任务无关的本地改动、部署检查点或调试产物（`.local-dev/`、截图、日志）。
