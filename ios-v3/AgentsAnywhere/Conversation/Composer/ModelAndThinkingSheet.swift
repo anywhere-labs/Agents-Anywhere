@@ -581,12 +581,16 @@ struct ModelAndThinkingSheet: View {
         }
     }
 
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasic = ISO8601DateFormatter()
+
     private static func formatResetLabel(_ iso: String?) -> String? {
         guard let iso, !iso.isEmpty else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return nil }
+        guard let date = isoWithFractional.date(from: iso) ?? isoBasic.date(from: iso) else { return nil }
         let diff = date.timeIntervalSinceNow
         guard diff > 60 else { return nil }
         let minutes = Int((diff / 60).rounded())

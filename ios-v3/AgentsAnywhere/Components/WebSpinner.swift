@@ -1,11 +1,18 @@
 // Web-v3-aligned Lucide `Loader2` (`LoaderCircle`) spinning ring for both SwiftUI (`WebSpinner`)
 // and UIKit (`WebSpinnerView`).
-// Driven by CoreAnimation `CABasicAnimation` (`transform.rotation.z`, 1.0s linear infinite) on a
-// `CAShapeLayer` so every spinner renders at native 120Hz on the Render Server with zero SwiftUI
-// per-frame body invalidation and zero main-thread timer wakeups.
+// Driven by CoreAnimation `CABasicAnimation` (`transform.rotation.z`, 0.9s linear infinite) on a
+// `CAShapeLayer` with an adaptive `preferredFrameRateRange` (30Hz preferred, 20–60Hz) so small
+// spinners never pin ProMotion at 120Hz, and automatically paused when detached from a window,
+// hidden, backgrounded, or inside a closed sidebar drawer.
 
 import SwiftUI
 import UIKit
+
+extension EnvironmentValues {
+    /// Signals descendant `WebSpinner` views to pause their CoreAnimation rotation (e.g. while an
+    /// off-screen sidebar drawer is closed so invisible spinners never wake the Render Server).
+    @Entry var aaAnimationsPaused: Bool = false
+}
 
 /// Native UIKit view rendering Web v3's Lucide `Loader2` spinning arc (`270°` round-capped stroke).
 final class WebSpinnerView: UIView {
@@ -30,7 +37,25 @@ final class WebSpinnerView: UIView {
         didSet { isHidden = hidesWhenStopped && !isAnimating }
     }
 
+    var isExternallyPaused: Bool = false {
+        didSet {
+            if oldValue != isExternallyPaused {
+                syncAnimationState()
+            }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden {
+                syncAnimationState()
+            }
+        }
+    }
+
     private(set) var isAnimating: Bool = false
+    private var isAppInBackground: Bool = false
+    nonisolated(unsafe) private var lifecycleObservers: [any NSObjectProtocol] = []
 
     private let shapeLayer = CAShapeLayer()
     private static let rotationAnimationKey = "aa.webSpinner.rotation"
@@ -52,6 +77,28 @@ final class WebSpinnerView: UIView {
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: Self, _) in
             self.updateStrokeColor()
+        }
+
+        let nc = NotificationCenter.default
+        lifecycleObservers = [
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isAppInBackground = true
+                    self?.syncAnimationState()
+                }
+            },
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isAppInBackground = false
+                    self?.syncAnimationState()
+                }
+            },
+        ]
+    }
+
+    deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -90,15 +137,13 @@ final class WebSpinnerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && isAnimating {
-            ensureAnimationAttached()
-        }
+        syncAnimationState()
     }
 
     func startAnimating() {
         isAnimating = true
         isHidden = false
-        ensureAnimationAttached()
+        syncAnimationState()
     }
 
     func stopAnimating() {
@@ -113,8 +158,17 @@ final class WebSpinnerView: UIView {
         shapeLayer.strokeColor = color.resolvedColor(with: traitCollection).cgColor
     }
 
-    private func ensureAnimationAttached() {
-        guard !UIAccessibility.isReduceMotionEnabled else {
+    private var shouldRunAnimation: Bool {
+        isAnimating
+            && window != nil
+            && !isHidden
+            && !isExternallyPaused
+            && !isAppInBackground
+            && !UIAccessibility.isReduceMotionEnabled
+    }
+
+    private func syncAnimationState() {
+        guard shouldRunAnimation else {
             shapeLayer.removeAnimation(forKey: Self.rotationAnimationKey)
             return
         }
@@ -126,18 +180,22 @@ final class WebSpinnerView: UIView {
         anim.repeatCount = .infinity
         anim.timingFunction = CAMediaTimingFunction(name: .linear)
         anim.isRemovedOnCompletion = false
+        // Cap small spinning indicators to 30-60Hz so a 14pt arc never locks ProMotion displays at 120Hz.
+        anim.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 30)
         shapeLayer.add(anim, forKey: Self.rotationAnimationKey)
     }
 }
 
 /// Drop-in SwiftUI replacement for indeterminate `ProgressView()`, matching Web v3's Lucide `Loader2` spinner.
 struct WebSpinner: View {
+    @Environment(\.aaAnimationsPaused) private var isPaused
+
     var size: CGFloat = 16
     var color: Color = .secondary
     var strokeWidth: CGFloat? = nil
 
     var body: some View {
-        WebSpinnerRepresentable(size: size, uiColor: UIColor(color), strokeWidth: strokeWidth)
+        WebSpinnerRepresentable(size: size, uiColor: UIColor(color), strokeWidth: strokeWidth, isPaused: isPaused)
             .frame(width: size, height: size)
             .accessibilityElement()
             .accessibilityLabel("加载中")
@@ -148,10 +206,12 @@ private struct WebSpinnerRepresentable: UIViewRepresentable {
     let size: CGFloat
     let uiColor: UIColor
     let strokeWidth: CGFloat?
+    let isPaused: Bool
 
     func makeUIView(context: Context) -> WebSpinnerView {
         let view = WebSpinnerView(size: size, color: uiColor, strokeWidth: strokeWidth)
         view.hidesWhenStopped = false
+        view.isExternallyPaused = isPaused
         view.startAnimating()
         return view
     }
@@ -160,6 +220,7 @@ private struct WebSpinnerRepresentable: UIViewRepresentable {
         uiView.spinnerSize = size
         uiView.strokeWidth = strokeWidth
         uiView.color = uiColor
+        uiView.isExternallyPaused = isPaused
         if !uiView.isAnimating {
             uiView.startAnimating()
         }

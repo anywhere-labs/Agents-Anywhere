@@ -18,13 +18,22 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         self.auth = auth
     }
 
+    private static let isoLock = NSLock()
+    private nonisolated(unsafe) static let isoWithFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private nonisolated(unsafe) static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     private static func parseISO8601Date(_ raw: String) -> Date? {
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFrac.date(from: raw) { return d }
-        let basic = ISO8601DateFormatter()
-        basic.formatOptions = [.withInternetDateTime]
-        return basic.date(from: raw)
+        isoLock.withLock {
+            isoWithFrac.date(from: raw) ?? isoBasic.date(from: raw)
+        }
     }
 
     private func isTokenFresh() -> Bool {

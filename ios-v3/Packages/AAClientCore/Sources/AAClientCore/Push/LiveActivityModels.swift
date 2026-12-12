@@ -85,6 +85,19 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         guard todoTotal > 0 else { return 0 }
         return min(1.0, max(0.0, Double(todoDone) / Double(todoTotal)))
     }
+
+    /// Compares all user-visible fields while deliberately ignoring `updatedAtEpoch`.
+    /// Prevents `LiveActivityCoordinator` from firing redundant `Activity.update(...)` calls
+    /// every 1.5s when only the timestamp advanced during streaming.
+    public func hasSameVisibleContent(as other: SessionActivityState) -> Bool {
+        phase == other.phase
+            && title == other.title
+            && detail == other.detail
+            && todoDone == other.todoDone
+            && todoTotal == other.todoTotal
+            && startedAtEpoch == other.startedAtEpoch
+            && encrypted == other.encrypted
+    }
 }
 
 /// Static attributes fixed when a Live Activity is started.

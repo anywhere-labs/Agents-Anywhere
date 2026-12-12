@@ -507,7 +507,7 @@ final class LiveActivityCoordinator {
         state: SessionActivityState,
         immediate: Bool
     ) {
-        if activeState == state { return }
+        if let activeState, activeState.hasSameVisibleContent(as: state) { return }
         activeContext = context
         activeState = state
 
@@ -821,12 +821,21 @@ final class LiveActivityCoordinator {
         return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     private func parseISOEpoch(_ raw: String?) -> Double? {
         guard let raw, !raw.isEmpty else { return nil }
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = fmt.date(from: raw) { return d.timeIntervalSince1970 }
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt.date(from: raw)?.timeIntervalSince1970
+        if let d = Self.isoWithFractional.date(from: raw) { return d.timeIntervalSince1970 }
+        return Self.isoBasic.date(from: raw)?.timeIntervalSince1970
     }
 }

@@ -108,16 +108,24 @@ struct SessionDetailsSheet: View {
         .buttonStyle(.plain)
     }
 
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasic = ISO8601DateFormatter()
+    private static let displayFormatter: DateFormatter = {
+        let d = DateFormatter()
+        d.locale = Locale(identifier: "zh_CN")
+        d.dateStyle = .medium
+        d.timeStyle = .short
+        return d
+    }()
+
     private static func formatISO(_ iso: String) -> String {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = f1.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else {
+        guard let date = isoWithFractional.date(from: iso) ?? isoBasic.date(from: iso) else {
             return iso
         }
-        let display = DateFormatter()
-        display.locale = Locale(identifier: "zh_CN")
-        display.dateStyle = .medium
-        display.timeStyle = .short
-        return display.string(from: date)
+        return displayFormatter.string(from: date)
     }
 }

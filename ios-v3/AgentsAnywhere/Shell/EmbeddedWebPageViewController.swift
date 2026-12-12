@@ -70,11 +70,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         return item
     }()
 
-    // Pre-warmed auxiliary `NativeWebViewHost` while a Conversation is active so tapping the top-right panel button
-    // opens `ConversationPanelSheet` instantaneously with zero white boot delay, releasing automatically when leaving
-    // `.conversation` or on memory warning / backgrounding.
-    private var warmPanelHost: NativeWebViewHost?
-    private let warmPanelStagingView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
     nonisolated(unsafe) private var lifecycleObservers: [any NSObjectProtocol] = []
 
     // Native main-card New Session canvas (overlays hidden persistent WKWebView)
@@ -301,12 +296,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         edgesForExtendedLayout = .all
         extendedLayoutIncludesOpaqueBars = true
 
-        // Hidden 0-alpha staging container (kept `isHidden = false` so WebKit does not throttle pre-warm boot).
-        warmPanelStagingView.alpha = 0
-        warmPanelStagingView.isUserInteractionEnabled = false
-        warmPanelStagingView.accessibilityElementsHidden = true
-        view.addSubview(warmPanelStagingView)
-
         addChild(webViewportVC)
         webViewportVC.view.backgroundColor = .clear
         webViewportVC.view.translatesAutoresizingMaskIntoConstraints = false
@@ -370,12 +359,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         let nc = NotificationCenter.default
         lifecycleObservers = [
-            nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.releaseWarmPanelHost() }
-            },
-            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.releaseWarmPanelHost() }
-            },
             nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.isKeyboardAnimating = true
@@ -511,7 +494,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         switch destination {
         case .newSession(let deviceID, let agentID, let cwd):
-            releaseWarmPanelHost()
             teardownConversationChrome()
             setWebViewCoveredByNativeCanvas(true)
             showNewSessionCanvas(true)
@@ -526,7 +508,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             if destinationChanged || conversationModel?.deviceID != deviceID || conversationModel?.sessionID != sessionID {
                 mountConversationChrome(deviceID: deviceID, sessionID: sessionID)
             }
-            warmPanelWebViewIfNeeded(deviceID: deviceID, sessionID: sessionID)
             let device = model.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
             webHost.send(.chromeRoute(BridgeRoute(
@@ -539,7 +520,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             )))
 
         case .device(let deviceID):
-            releaseWarmPanelHost()
             teardownConversationChrome()
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
@@ -553,7 +533,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             )))
 
         case .drive(let path):
-            releaseWarmPanelHost()
             teardownConversationChrome()
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
@@ -1328,55 +1307,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         present(alert, animated: true)
     }
 
-    private func warmPanelWebViewIfNeeded(deviceID: String, sessionID: String) {
-        guard view.window != nil, presentedViewController == nil else { return }
-        _ = deviceID
-        _ = sessionID
-        let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
-        let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
-        let host = warmPanelHost ?? NativeWebViewHost(opaqueBackground: true)
-        host.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
-        warmPanelHost = host
-        let wv = host.ensureWebView(
-            initialScheme: scheme,
-            initialInsets: BridgeInsets(top: 20, bottom: 34, left: 0, right: 0),
-            initialFontScale: scale
-        )
-        if wv.superview !== warmPanelStagingView {
-            wv.frame = warmPanelStagingView.bounds
-            warmPanelStagingView.addSubview(wv)
-        }
-    }
-
-    private func reclaimWarmPanelHost(_ host: NativeWebViewHost) {
-        guard case .conversation = currentDestination else {
-            host.teardownAuxiliaryWebView()
-            return
-        }
-        warmPanelHost = host
-        if let wv = host.webView {
-            wv.frame = warmPanelStagingView.bounds
-            warmPanelStagingView.addSubview(wv)
-        }
-        // Unmount `<EmbedPanelView>` (stopping all panel watchers/streams) while keeping the WebView & JS chunks hot.
-        host.send(.chromeRoute(BridgeRoute(kind: "chat", deviceID: "", sessionID: "")))
-    }
-
-    private func releaseWarmPanelHost() {
-        warmPanelHost?.teardownAuxiliaryWebView()
-        warmPanelHost = nil
-    }
-
     private func presentPanelSheet(_ request: PanelSheetRequest) {
-        let borrowed = warmPanelHost
-        warmPanelHost = nil
+        // Create the auxiliary panel WebView on demand and tear it down immediately on dismiss so we never
+        // keep a second 3-process WebKit stack (WebContent + GPU + Networking, ~92 MiB) burning RAM/wakeups
+        // in the background while the user is only chatting.
         let nav = ConversationPanelViewController.makeSheetController(
             model: model,
             request: request,
-            warmHost: borrowed,
-            onReturnWarmHost: { [weak self] returned in
-                self?.reclaimWarmPanelHost(returned)
-            }
+            warmHost: nil,
+            onReturnWarmHost: nil
         )
         nav.modalPresentationStyle = .pageSheet
         let isRegularWidth = traitCollection.horizontalSizeClass == .regular
@@ -1441,18 +1380,18 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         if case .newSession = currentDestination {
             setWebViewCoveredByNativeCanvas(true)
-        } else if case .conversation(let deviceID, let sessionID) = currentDestination {
-            warmPanelWebViewIfNeeded(deviceID: deviceID, sessionID: sessionID)
         }
         updateTopScrollEdgeMode()
         pushThemeAndInsets()
     }
 
-    /// Keeps `WKWebView.isHidden == false` so WebKit never throttles initial WebContent boot while covered
-    /// by the opaque `NewSessionView` canvas, disabling hit-testing and VoiceOver access when covered.
+    /// Keeps `WKWebView.isHidden == false` until initial boot completes (`webHost.isReady`) so WebKit does not
+    /// throttle startup; once ready, hides the occluded WebView while covered by `NewSessionView` so WebKit
+    /// suspends rendering and animations without discarding the mounted chat DOM or scroll position.
     private func setWebViewCoveredByNativeCanvas(_ covered: Bool) {
         webView?.isUserInteractionEnabled = !covered
         webView?.accessibilityElementsHidden = covered
+        webView?.isHidden = covered && webHost.isReady
     }
 
     private func showNewSessionCanvas(_ show: Bool) {
@@ -1616,8 +1555,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         webHost.onReady = { [weak self] in
             guard let self else { return }
             self.lastSyncedSafeTop = -1
-            UIView.animate(withDuration: 0.14) {
+            if case .newSession = self.currentDestination {
                 self.webView?.alpha = 1
+                self.setWebViewCoveredByNativeCanvas(true)
+            } else {
+                UIView.animate(withDuration: 0.14) {
+                    self.webView?.alpha = 1
+                }
             }
             self.pushThemeAndInsets(force: true)
             self.conversationModel?.replaySnapshotToWebView()
@@ -1634,7 +1578,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         model.onChromePrefsChanged = { [weak self] prefs in
             self?.lastPushedPrefs = prefs
             self?.webHost.send(.chromePrefs(prefs))
-            self?.warmPanelHost?.send(.chromePrefs(prefs))
         }
     }
 

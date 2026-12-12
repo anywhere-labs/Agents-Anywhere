@@ -433,6 +433,7 @@ private struct CompactDrawerShellView: View {
                 safeAreaInsets: safeAreaInsets,
                 onSelectDestination: onSelectDestination
             )
+            .environment(\.aaAnimationsPaused, !drawerState.isOpen)
         } content: { _ in
             PersistentNavigationContainer(navigationController: compactNav)
                 .modifier(CompactDrawerObscureBridge(onChanged: onObscuresDetailChanged))

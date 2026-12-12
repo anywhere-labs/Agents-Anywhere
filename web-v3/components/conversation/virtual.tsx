@@ -419,15 +419,53 @@ function atEnd(root: Element | null) {
  */
 export function useWindowTrimmer(store: TimelineStore, getRoot: () => Element | null) {
   useEffect(() => {
-    const t = setInterval(() => {
-      const root = getRoot()
-      if (atEnd(root)) trimWindow(store, root)
-    }, 1000)
-    const onLevel = () => trimWindow(store, getRoot())
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const syncTimer = () => {
+      const hidden = typeof document !== 'undefined' && document.hidden
+      const needsTrim = store.get().messages.length > WINDOW[threadMemory.level]
+      if (!needsTrim || hidden) {
+        stopTimer()
+        return
+      }
+      if (timer === null) {
+        timer = setInterval(() => {
+          const root = getRoot()
+          if (atEnd(root)) trimWindow(store, root)
+          if (store.get().messages.length <= WINDOW[threadMemory.level]) {
+            stopTimer()
+          }
+        }, 1000)
+      }
+    }
+
+    const onLevel = () => {
+      trimWindow(store, getRoot())
+      syncTimer()
+    }
+    const onVisibility = () => syncTimer()
+
+    const unsubscribe = store.subscribe(syncTimer)
     threadMemory.listeners.add(onLevel)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    syncTimer()
+
     return () => {
-      clearInterval(t)
+      stopTimer()
+      unsubscribe()
       threadMemory.listeners.delete(onLevel)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
     }
   }, [store, getRoot])
 }

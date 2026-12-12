@@ -158,4 +158,34 @@ struct LiveActivityTests {
         #expect(allDone.todoTotal == 0)
         #expect(allDone.detail == "正在运行…")
     }
+
+    @Test("Visible content comparison ignores updatedAtEpoch to avoid 1.5s Activity.update storms")
+    func visibleContentComparisonIgnoresUpdatedAtEpoch() {
+        let a = SessionActivityState(
+            phase: .running,
+            title: "Build iOS app",
+            detail: "正在执行：优化发热",
+            todoDone: 2,
+            todoTotal: 5,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1100,
+            encrypted: false
+        )
+        var b = a
+        b.updatedAtEpoch = 1105.75
+        #expect(a != b)
+        #expect(a.hasSameVisibleContent(as: b))
+
+        var c = a
+        c.todoDone = 3
+        #expect(!a.hasSameVisibleContent(as: c))
+
+        var d = a
+        d.detail = "正在执行：验收"
+        #expect(!a.hasSameVisibleContent(as: d))
+
+        var e = a
+        e.phase = .waitingApproval
+        #expect(!a.hasSameVisibleContent(as: e))
+    }
 }

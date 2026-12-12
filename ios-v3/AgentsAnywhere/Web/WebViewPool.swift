@@ -28,6 +28,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var inFlight = false
     @ObservationIgnored private var pageEpoch = 0
     @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var lastObservedContentHeight: CGFloat = -1
 
     @ObservationIgnored private(set) var webView: WKWebView?
     private(set) var isReady = false
@@ -151,12 +152,19 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         )
 
         self.webView = wv
+        lastObservedContentHeight = scrollView.contentSize.height
+        // Observe `contentOffset` via `UIScrollViewDelegate.scrollViewDidScroll` instead of KVO to avoid
+        // ObjC-to-Swift KVO bridging overhead on every scroll tick; filter `contentSize` KVO to real height
+        // changes so WebKit's per-commit `_NSSetSizeValueAndNotify` no-ops cheaply.
         scrollObservations = [
-            scrollView.observe(\.contentOffset) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateEndButton() }
-            },
-            scrollView.observe(\.contentSize) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateEndButton() }
+            scrollView.observe(\.contentSize) { [weak self] sv, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let h = sv.contentSize.height
+                    guard abs(h - self.lastObservedContentHeight) >= 1 else { return }
+                    self.lastObservedContentHeight = h
+                    self.updateEndButton()
+                }
             },
         ]
 
@@ -237,7 +245,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func schedulePump() {
-        guard isReady else { return }
+        guard isReady, !inFlight, outboundQueue.hasPending else { return }
         if displayLink == nil {
             let link = CADisplayLink(
                 target: DisplayLinkProxy { [weak self] in self?.pump() },
@@ -250,7 +258,10 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func pump() {
-        guard isReady, !inFlight else { return }
+        guard isReady, !inFlight else {
+            displayLink?.isPaused = true
+            return
+        }
         guard let envelope = outboundQueue.flushIfReady() else {
             displayLink?.isPaused = true
             return
@@ -261,6 +272,8 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     private func dispatch(_ envelope: JSONValue) {
         guard let webView else { return }
         inFlight = true
+        // Pause the display link while `callAsyncJavaScript` is in flight so it never fires wasted 120Hz ticks.
+        displayLink?.isPaused = true
         let epoch = pageEpoch
 
         if BridgeOutboundQueue.isHeavyEnvelope(envelope) {
@@ -272,7 +285,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                     guard let self, self.pageEpoch == epoch else { return }
                     guard let jsonString = encoded, let activeWebView = self.webView else {
                         self.inFlight = false
-                        self.pump()
+                        if self.outboundQueue.hasPending {
+                            self.schedulePump()
+                        }
                         return
                     }
                     self.deliverJSONString(jsonString, on: activeWebView, epoch: epoch)
@@ -281,7 +296,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         } else {
             guard let jsonString = try? BridgeOutboundQueue.jsonString(for: envelope) else {
                 inFlight = false
-                pump()
+                if outboundQueue.hasPending {
+                    schedulePump()
+                }
                 return
             }
             deliverJSONString(jsonString, on: webView, epoch: epoch)
@@ -302,7 +319,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             guard let self, self.pageEpoch == epoch else { return }
             self.inFlight = false
-            self.pump()
+            if self.outboundQueue.hasPending {
+                self.schedulePump()
+            }
         }
     }
 
@@ -315,6 +334,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func updateEndButton() {
+        if webReportedAtBottom && !showsEndButton {
+            return
+        }
         let distance = distanceToEnd
         let next = showsEndButton
             ? !(webReportedAtBottom || distance <= EndButton.hideDistance)
@@ -362,7 +384,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         onMessage?(parsed)
     }
 
-    // MARK: - UIScrollViewDelegate (Disable WebView Pinch-to-Zoom App-Wide)
+    // MARK: - UIScrollViewDelegate (Scroll Hysteresis + Disable WebView Pinch-to-Zoom App-Wide)
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateEndButton()
+    }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         nil
