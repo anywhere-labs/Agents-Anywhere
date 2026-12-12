@@ -5,6 +5,7 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 | 产物 | 构建内容 | 交付目标 |
 | --- | --- | --- |
 | **Desktop v3（CI）** | Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`）；**macOS Universal 签名公证包改为本地编译上传** | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
+| **iOS / iPadOS v3（本地）** | 原生 Swift 6 客户端 + 通知服务扩展 + 灵动岛扩展（内嵌 `web-v3/out-mobile` 静态包与 `PrivacyInfo.xcprivacy`） | TestFlight / App Store Connect（本地 Xcode Archive 上传） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
 | **Connector & Orches CLI** | `@agents-anywhere/connector`（提供 `aa-connector` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
 
@@ -14,12 +15,13 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 
 ### 1. 打版本 Tag 正式 / 预发布（推荐）
 
-先对齐四个 v3 子项目版本号：
+先对齐各 v3 子项目版本号：
 
 - `connector-v3/package.json`（及 `connector-v3/src/common/version.ts`）
 - `desktop-v3/package.json`
 - `web-v3/package.json`
-- `server-v3/pyproject.toml`（基础 `X.Y.Z` 需一致，预发布可写成 `3.0.0` 或 PEP 440 `3.0.0b2`）
+- `server-v3/pyproject.toml`（基础 `X.Y.Z` 需一致，预发布可写成 `3.0.0` 或 PEP 440 `3.0.0b5`）
+- `ios-v3/Info.plist`（`AADisplayVersion`，如 `3.0.0-beta.5`）与 `ios-v3/AgentsAnywhere.xcodeproj/project.pbxproj`（三个目标统一的 `MARKETING_VERSION` 如 `3.0.0` 与递增整数 `CURRENT_PROJECT_VERSION`）
 
 推送 `v3.*` Tag 后自动触发全量构建与发布：
 
@@ -113,3 +115,49 @@ cd connector-v3 && corepack yarn pack:npm --smoke
 # 本地验证 Desktop 打包（按当前平台）
 cd desktop-v3 && corepack yarn dist
 ```
+
+---
+
+## iOS / iPadOS v3 本地归档与 TestFlight 发布
+
+iOS v3 依赖 Xcode 26/27 SDK（原生 Liquid Glass），因此由具备 Apple Developer 签名凭据的本地 Mac 执行 Archive 并上传 TestFlight / App Store Connect：
+
+1. **准备依赖与签名配置**（一次性）：
+   ```bash
+   ./ios-v3/scripts/bootstrap.sh --clone
+   cp ios-v3/Config/LocalSigning.xcconfig.example ios-v3/Config/LocalSigning.xcconfig
+   # 编辑 ios-v3/Config/LocalSigning.xcconfig，填入 DEVELOPMENT_TEAM（以及可选的正式 AA_BUNDLE_ID_PREFIX）
+   ```
+2. **构建最新 `web-v3` 移动端嵌入包并执行发布前自检**：
+   ```bash
+   (cd web-v3 && AA_MOBILE_EMBED=1 corepack yarn mobile:build)
+   ./ios-v3/scripts/preflight-release.sh
+   ```
+   > Release / Archive 构建已加硬校验：若缺少 `web-v3/out-mobile/index.html` 或 `_next/`，Xcode 构建阶段会直接失败，避免误发占位回退页。
+3. **归档并上传 TestFlight**：
+   ```bash
+   xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
+     -scheme AgentsAnywhere \
+     -configuration Release \
+     -destination 'generic/platform=iOS' \
+     -archivePath ios-v3/build/AgentsAnywhere.xcarchive \
+     -allowProvisioningUpdates \
+     archive
+   ```
+   在 Xcode Organizer（或 `xcodebuild -exportArchive`）中以 **App Store Connect** 方式上传。分发签名时，Xcode 会根据 Distribution 配置文件自动将 `aps-environment` 设为 `production`。
+4. **App Store Connect 合规提示**：
+   - `AgentsAnywhere`、`AgentsAnywhereNotificationService`、`AgentsAnywhereLiveActivity` 与 `AAClientCore` 均已自带 `PrivacyInfo.xcprivacy`（`CA92.1` + `C617.1`，无广告追踪）。
+   - 出口加密合规：应用实现 `Noise_IK` + `AES-GCM` 端到端加密，首次提交 TestFlight 时请按实际合规要求在 App Store Connect 填写申报。
+
+### 生产环境 `server-v3` APNs 推送配置（启用离线通知与灵动岛后台更新）
+
+若希望 iOS 客户端在退到后台/锁屏时收到离线推送并自动刷新灵动岛，部署 `server-v3` 时在 `docker/v3/.env` 配置以下环境变量（与 App Store 分发 Bundle ID 保持一致）：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `AA_IOS_PUSH_PROVIDER` | 建议 `auto`（仅配 APNs 时自动走直连 APNs）或显式 `apns` |
+| `AA_APNS_KEY` | Apple Developer 签发的 `.p8` 私钥 PEM 原文（在 `.env` 单行里将换行写成 `\n`，服务端会自动还原；若改为容器内挂载 `.p8` 文件，也可改配容器环境变量 `AA_CONTROL_APNS_KEY_PATH` 指向文件路径，二者只配其一） |
+| `AA_APNS_KEY_ID` | 10 位 Key ID（下载 `AuthKey_<KEY_ID>.p8` 文件名里的 10 位字符） |
+| `AA_APNS_TEAM_ID` | 10 位 Apple Developer Team ID（Membership 页面里的 Team ID） |
+| `AA_APNS_BUNDLE_ID` | 主 App Bundle ID（默认 `dev.agentsanywhere.v3`，如改用正式 ID 须一致；服务端会自动向 `<bundle_id>.push-type.liveactivity` 发灵动岛推送） |
+| `AA_APNS_ENVIRONMENT` | TestFlight / App Store 正式包填 `production`；Xcode USB 调试包填 `sandbox` |

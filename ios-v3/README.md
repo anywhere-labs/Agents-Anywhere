@@ -11,7 +11,7 @@
   - `Security/`：Keychain 存储（`AfterFirstUnlockThisDeviceOnly`，绝不进 iCloud）、客户端 X25519 身份密钥、`TrustStore`（`verified_app` 绿锁 + 公钥防篡改）、Commit-Reveal 8 位 Crockford Base32 SAS 配对状态机。
   - `Auth/`：Local 账号密码 + OIDC 授权码交换 + `/push/config` + `/push/token` + 严格相对路径 HTTP 代理（401 单飞刷新）。
   - `AAP/`：AAP v0.1 轻量原生元数据解码 + 原始 JSON 帧透传（`AAPRawWatchEnvelope`）。
-  - `Mesh/`：Control Plane 自动换票、`DeviceTunnelPool`（每设备单隧道覆盖 7 个业务服务、纯 `Noise_IK` 防降级）、`SessionMerger`（`recent` / `manual`）、`AttachmentTransfer`（≤8 MiB 内联 + >8 MiB 云盘直传 + 一次性 AES-256-GCM 密封）。
+  - `Mesh/`：Control Plane 自动换票、`DeviceTunnelPool`（每设备单隧道覆盖 7 个业务服务、纯 `Noise_IK` 防降级）、`SessionMerger`（`recent` / `manual`）、`AttachmentTransfer`（≤10 MiB 内联 + >10 MiB 云盘直传 + 一次性 AES-256-GCM 密封）。
   - `Push/`：`PushCoordinator`（按服务端 `/push/config` 动态在直连 APNs 与 JPush 间切换；加密设备推送强制剥离 `session_id`）。
   - `Bridge/`：`aa.native/3` 双向桥接协议、16ms 合批队列与精确错误码映射（`BridgeErrorMapper`）。
 - `AgentsAnywhere/` — iOS / iPadOS 原生壳层：
@@ -23,21 +23,29 @@
 
 ## 环境准备与运行
 
-1. **链接本地 `meshcall-swift` 依赖**（只需执行一次）：
+1. **链接本地 `meshcall-swift` 依赖**（只需执行一次；若同级目录未克隆 `meshcall`，直接加 `--clone` 自动拉取 `v0.5.1`）：
 
 ```bash
 cd ios-v3
-./scripts/bootstrap.sh
+./scripts/bootstrap.sh          # 复用同级 ../meshcall/meshcall-swift
+./scripts/bootstrap.sh --clone  # 干净环境自动浅克隆 t4wefan/meshcall (v0.5.1)
 ```
 
-2. **同步 MeshCall Swift 契约客户端**（修改 `server-v3` 或 `connector-v3` 服务签名后）：
+2. **配置本地签名（真机 / Archive 必做，绝不污染 `project.pbxproj`）**：
+
+```bash
+cp ios-v3/Config/LocalSigning.xcconfig.example ios-v3/Config/LocalSigning.xcconfig
+# 在 LocalSigning.xcconfig 中填入 DEVELOPMENT_TEAM（以及可选的 AA_BUNDLE_ID_PREFIX）
+```
+
+3. **同步 MeshCall Swift 契约客户端**（修改 `server-v3` 或 `connector-v3` 服务签名后）：
 
 ```bash
 ./scripts/sync-contracts.sh          # 重新生成
 ./scripts/sync-contracts.sh --check  # 仅校验无漂移
 ```
 
-3. **打包 `web-v3` 移动端纯 Next.js 静态嵌入包**（可选；若未构建则自动回退到内建 `Resources/WebFallback/`）：
+4. **打包 `web-v3` 移动端纯 Next.js 静态嵌入包**（Debug 未构建时回退到 `Resources/WebFallback/`；**Release / Archive 强校验存在 `web-v3/out-mobile/index.html` 与 `_next/`**）：
 
 ```bash
 cd ../web-v3
@@ -45,22 +53,42 @@ AA_MOBILE_EMBED=1 corepack yarn mobile:build
 # 构建时可通过 AA_WEB_BUNDLE_DIR=/path/to/web-v3/out-mobile 覆盖默认查找路径
 ```
 
-4. **运行核心包单元测试**（Swift 6 / macOS + iOS 通用）：
+5. **运行发布前一键自检 / 核心包单元测试**：
 
 ```bash
-cd Packages/AAClientCore
-swift test
+# 完整自检（含 MeshCall 链接、web-v3 嵌入包新鲜度、10 份 plist/PrivacyInfo 校验、三目标版本一致性、AAClientCore 单测与契约检查）
+./ios-v3/scripts/preflight-release.sh
+
+# 仅运行核心包单元测试（Swift 6 / macOS + iOS 通用）
+cd ios-v3/Packages/AAClientCore && swift test
 ```
 
-5. **构建并运行到 iOS 模拟器**：
+6. **构建并运行到 iOS 模拟器**：
 
 ```bash
-xcodebuild -project AgentsAnywhere.xcodeproj \
+xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
   -scheme AgentsAnywhere \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
-  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+  -configuration Debug \
+  -sdk iphonesimulator \
+  CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
   build
 ```
+
+7. **打包 TestFlight / App Store Archive（Release）**：
+
+```bash
+# 确保已完成 web-v3 mobile:build、配置好 Config/LocalSigning.xcconfig 并跑过 preflight-release.sh
+xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
+  -scheme AgentsAnywhere \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath ios-v3/build/AgentsAnywhere.xcarchive \
+  -allowProvisioningUpdates \
+  archive
+```
+
+> 三个目标（`AgentsAnywhere`、`AgentsAnywhereNotificationService`、`AgentsAnywhereLiveActivity`）及 `AAClientCore` 均已内置 `PrivacyInfo.xcprivacy`（声明 `UserDefaults` `CA92.1` 与文件时间戳 `C617.1`、`NSPrivacyTracking = false`）。
+> 首次上传 TestFlight 时，请注意在 App Store Connect 中按实申报加密合规（本应用使用 `Noise_IK` + `AES-GCM` 端到端加密）。
 
 ## 推送配置（APNs 直连 / JPush 双通道）
 

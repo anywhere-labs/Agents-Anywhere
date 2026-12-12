@@ -70,6 +70,7 @@ jobs:
       web_v3: ${{ steps.paths.outputs.web_v3 }}
       desktop_v3: ${{ steps.paths.outputs.desktop_v3 }}
       server_v3: ${{ steps.paths.outputs.server_v3 }}
+      ios_v3: ${{ steps.paths.outputs.ios_v3 }}
       orches_cli: ${{ steps.paths.outputs.orches_cli }}
     steps:
       - name: Check out repository
@@ -91,6 +92,7 @@ jobs:
           web_v3=false
           desktop_v3=false
           server_v3=false
+          ios_v3=false
           orches_cli=false
 
           run_everything() {
@@ -105,6 +107,7 @@ jobs:
             web_v3=true
             desktop_v3=true
             server_v3=true
+            ios_v3=true
             orches_cli=true
           }
 
@@ -129,7 +132,7 @@ jobs:
                   ;;
                 .github/workflows/dsh-bridge.yml) plugin=true ;;
                 .github/workflows/release-v3.yml)
-                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; orches_cli=true ;;
+                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; ios_v3=true; orches_cli=true ;;
                 .github/actions/setup-yarn/action.yml)
                   plugin=true; web=true; desktop=true
                   connector_v3=true; web_v3=true; desktop_v3=true ;;
@@ -150,17 +153,20 @@ jobs:
                 desktop-workbench/*) desktop=true ;;
                 # v3: Web and Desktop check the Connector's generated contract, Desktop runs a real Connector,
                 # and all three install the vendored AAP tarballs.
+                connector-v3/generated/*) connector_v3=true; web_v3=true; desktop_v3=true; ios_v3=true ;;
                 connector-v3/*|vendor/aap/*) connector_v3=true; web_v3=true; desktop_v3=true ;;
                 web-v3/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
+                server-v3/generated/*) server_v3=true; ios_v3=true ;;
                 server-v3/*) server_v3=true ;;
+                ios-v3/*) ios_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
                 skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
               esac
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3 server_v3 orches_cli; do
+          for scope in plugin connector acp server web desktop connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -588,3 +594,42 @@ jobs:
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-arm64 ./cmd/orches
           GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-amd64 ./cmd/orches
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-windows-amd64.exe ./cmd/orches
+
+  ios-v3:
+    name: iOS v3 core & contract checks
+    needs: changes
+    if: needs.changes.outputs.ios_v3 == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go for MeshCall contract codegen check
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Bootstrap MeshCall Swift SDK (v0.5.1)
+        run: ./ios-v3/scripts/bootstrap.sh --clone
+      - name: Lint Info.plist, entitlements, and PrivacyInfo manifests
+        run: |
+          for f in \
+            ios-v3/Info.plist \
+            ios-v3/NotificationServiceExtension/Info.plist \
+            ios-v3/LiveActivityExtension/Info.plist \
+            ios-v3/AgentsAnywhere.entitlements \
+            ios-v3/NotificationServiceExtension/AgentsAnywhereNotificationService.entitlements \
+            ios-v3/LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements \
+            ios-v3/AgentsAnywhere/PrivacyInfo.xcprivacy \
+            ios-v3/NotificationServiceExtension/PrivacyInfo.xcprivacy \
+            ios-v3/LiveActivityExtension/PrivacyInfo.xcprivacy \
+            ios-v3/Packages/AAClientCore/Sources/AAClientCore/PrivacyInfo.xcprivacy; do
+            plutil -lint -s "$f"
+          done
+      - name: Verify Swift MeshCall contracts are up to date
+        run: |
+          (cd ios-v3/Vendor/.meshcall-src/meshcall-router && go build -o "$RUNNER_TEMP/meshcall" ./cmd/meshcall)
+          MESHCALL_BIN="$RUNNER_TEMP/meshcall" ./ios-v3/scripts/sync-contracts.sh --check
+      - name: Run AAClientCore Swift 6 tests
+        working-directory: ios-v3/Packages/AAClientCore
+        run: swift test

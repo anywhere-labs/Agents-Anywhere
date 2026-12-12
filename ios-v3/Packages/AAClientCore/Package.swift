@@ -18,6 +18,9 @@ let package = Package(
             name: "AAClientCore",
             dependencies: [
                 .product(name: "MeshCall", package: "MeshCall"),
+            ],
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
             ]
         ),
         .testTarget(
