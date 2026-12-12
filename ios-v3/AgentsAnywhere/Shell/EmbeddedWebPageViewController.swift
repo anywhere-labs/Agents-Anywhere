@@ -76,12 +76,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private lazy var newSessionController = NewSessionController(appModel: model)
     private var newSessionHosting: UIHostingController<NewSessionView>?
 
-    // Conversation-specific native chrome layer (sibling above WKWebView)
+    // Conversation-specific native chrome layers (siblings above WKWebView):
+    // - `chromeLayer`: constant-height bottom layer pinned to `keyboardLayoutGuide.topAnchor` so the composer
+    //   rides smoothly with the iOS keyboard animation instead of snapping via a SwiftUI `Spacer` resize.
+    // - `bannerLayer`: independent top layer pinned beneath the navigation bar.
     private var conversationModel: ConversationModel?
     private let conversationPresentation = ConversationChromePresentation()
     private let editorController = ComposerEditorController()
     private let chromeLayer = ChromeLayerView()
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
+    private let bannerLayer = ChromeLayerView()
+    private var bannerHosting: UIHostingController<ConversationBannerOverlay>?
     private var bottomBarFrame: CGRect?
     private var insetSyncTask: Task<Void, Never>?
     private var isKeyboardAnimating = false
@@ -400,14 +405,27 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         updateTopScrollEdgeMode()
     }
 
+    private func ensureChromeZOrder() {
+        var desiredTopOrder: [UIView] = []
+        if !chromeLayer.isHidden { desiredTopOrder.append(chromeLayer) }
+        if !bannerLayer.isHidden { desiredTopOrder.append(bannerLayer) }
+        if let extraView = deviceExtraKeysHost?.view, !extraView.isHidden {
+            desiredTopOrder.append(extraView)
+        }
+        guard !desiredTopOrder.isEmpty else { return }
+        let suffix = view.subviews.suffix(desiredTopOrder.count)
+        let alreadyOrdered = suffix.count == desiredTopOrder.count
+            && zip(suffix, desiredTopOrder).allSatisfy { $0 === $1 }
+        guard !alreadyOrdered else { return }
+        for sub in desiredTopOrder {
+            view.bringSubviewToFront(sub)
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if !chromeLayer.isHidden {
-            view.bringSubviewToFront(chromeLayer)
-        }
-        if let extraView = deviceExtraKeysHost?.view, !extraView.isHidden {
-            view.bringSubviewToFront(extraView)
-        }
+        ensureChromeZOrder()
+        guard !isKeyboardAnimating else { return }
         pushThemeAndInsets(deferBottomInset: true)
     }
 
@@ -465,16 +483,31 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func setupChromeLayer() {
+        let guide = view.safeAreaLayoutGuide
+
+        // Pin `heightAnchor == guide.heightAnchor` and ONLY `bottomAnchor == view.keyboardLayoutGuide.topAnchor`
+        // so `chromeHosting.view.bounds.size` stays constant while the keyboard rises/falls or is dragged
+        // interactively. CoreAnimation then animates `chromeLayer.layer.position.y` 1:1 with the system keyboard
+        // spring curve instead of SwiftUI snapping its `Spacer()` to the destination on frame 0.
         chromeLayer.translatesAutoresizingMaskIntoConstraints = false
         chromeLayer.backgroundColor = .clear
         chromeLayer.isHidden = true
         view.addSubview(chromeLayer)
-        let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            chromeLayer.topAnchor.constraint(equalTo: guide.topAnchor),
             chromeLayer.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             chromeLayer.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            chromeLayer.heightAnchor.constraint(equalTo: guide.heightAnchor),
             chromeLayer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        bannerLayer.translatesAutoresizingMaskIntoConstraints = false
+        bannerLayer.backgroundColor = .clear
+        bannerLayer.isHidden = true
+        view.addSubview(bannerLayer)
+        NSLayoutConstraint.activate([
+            bannerLayer.topAnchor.constraint(equalTo: guide.topAnchor),
+            bannerLayer.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            bannerLayer.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
         ])
     }
 
@@ -682,10 +715,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             },
             onRegionsChanged: { [weak self] regions, barFrame in
                 guard let self else { return }
-                self.chromeLayer.regions = regions
+                if self.chromeLayer.regions != regions {
+                    self.chromeLayer.regions = regions
+                }
                 if self.bottomBarFrame != barFrame {
                     self.bottomBarFrame = barFrame
-                    self.scheduleInsetOnlySync()
+                    if !self.isKeyboardAnimating {
+                        self.scheduleInsetOnlySync()
+                    }
                 }
             }
         )
@@ -706,6 +743,34 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         chromeHosting = host
         chromeLayer.isHidden = false
         view.bringSubviewToFront(chromeLayer)
+
+        let bannerOverlay = ConversationBannerOverlay(
+            conversation: conv,
+            appModel: model,
+            onRegionsChanged: { [weak self] regions in
+                guard let self else { return }
+                if self.bannerLayer.regions != regions {
+                    self.bannerLayer.regions = regions
+                }
+            }
+        )
+        let bannerHost = UIHostingController(rootView: bannerOverlay)
+        bannerHost.safeAreaRegions = []
+        bannerHost.sizingOptions = [.intrinsicContentSize]
+        bannerHost.view.backgroundColor = .clear
+        bannerHost.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(bannerHost)
+        bannerLayer.addSubview(bannerHost.view)
+        NSLayoutConstraint.activate([
+            bannerHost.view.topAnchor.constraint(equalTo: bannerLayer.topAnchor),
+            bannerHost.view.leadingAnchor.constraint(equalTo: bannerLayer.leadingAnchor),
+            bannerHost.view.trailingAnchor.constraint(equalTo: bannerLayer.trailingAnchor),
+            bannerHost.view.bottomAnchor.constraint(equalTo: bannerLayer.bottomAnchor),
+        ])
+        bannerHost.didMove(toParent: self)
+        bannerHosting = bannerHost
+        bannerLayer.isHidden = false
+        view.bringSubviewToFront(bannerLayer)
 
         conv.start()
         observeConversationChanges(conv)
@@ -764,6 +829,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
         chromeLayer.regions = []
         chromeLayer.isHidden = true
+        if let bannerHost = bannerHosting {
+            bannerHost.willMove(toParent: nil)
+            bannerHost.view.removeFromSuperview()
+            bannerHost.removeFromParent()
+            bannerHosting = nil
+        }
+        bannerLayer.regions = []
+        bannerLayer.isHidden = true
         bottomBarFrame = nil
     }
 
