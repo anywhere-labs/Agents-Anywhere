@@ -514,6 +514,7 @@ final class NewSessionController {
             draft.clear()
             draftSaveTask?.cancel()
             ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+            appModel.prependSession(created.session, deviceID: selectedDeviceID)
             appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
             appModel.refreshSessionLists()
         } catch {

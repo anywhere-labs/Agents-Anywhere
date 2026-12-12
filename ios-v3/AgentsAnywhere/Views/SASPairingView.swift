@@ -239,6 +239,7 @@ struct SASPairingView: View {
                 }
                 AppGlassButton("进入设备", systemImage: "arrow.right", style: .prominent) {
                     model.destination = .device(deviceID: device.id)
+                    model.syncDeviceSessionWatchers()
                     model.refreshSessionLists()
                     dismiss()
                 }

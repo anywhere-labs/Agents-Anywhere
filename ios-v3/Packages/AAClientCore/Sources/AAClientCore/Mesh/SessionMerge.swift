@@ -246,6 +246,84 @@ public struct SessionMerger: Sendable {
         }
     }
 
+    /// Returns `true` when `deviceID` has received live session data directly over its device tunnel.
+    public func hasLiveTunnelSlice(for deviceID: String) -> Bool {
+        liveTunnelDevices.contains(deviceID) && slices[deviceID] != nil
+    }
+
+    /// 1:1 port of `applyDeviceSessionsWatchEvent` in `web-v3/lib/mesh/session-merge.ts`:
+    /// applies live `aap.v1.Sessions/watch_sessions` events (`sessions_snapshot` / `session_upsert` /
+    /// `session_deleted`) directly to `deviceID`'s slice. Returns `true` if the slice changed.
+    @discardableResult
+    public mutating func applyWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) -> Bool {
+        let previous = slices[deviceID]
+        let prevSessions = previous?.sessions ?? []
+        var nextProjects = previous?.projects ?? []
+        var nextSessions = prevSessions
+
+        switch event.type {
+        case "sessions_snapshot":
+            nextSessions = (event.sessions ?? []).map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
+            nextProjects = Array(Set(nextSessions.map(\.cwd).filter { !$0.isEmpty })).sorted()
+        case "session_upsert":
+            guard let session = event.session else { return false }
+            let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+            if let idx = nextSessions.firstIndex(where: { $0.id == item.id }) {
+                nextSessions[idx] = item
+            } else {
+                nextSessions.insert(item, at: 0)
+            }
+            if !item.cwd.isEmpty && !nextProjects.contains(item.cwd) {
+                nextProjects.append(item.cwd)
+                nextProjects.sort()
+            }
+        case "session_deleted":
+            guard let sid = event.sessionID else { return false }
+            nextSessions.removeAll { $0.id == sid }
+        default:
+            return false
+        }
+
+        let nextSlice = DeviceSessionSlice(projects: nextProjects, sessions: nextSessions)
+        let changed = (previous != nextSlice)
+        slices[deviceID] = nextSlice
+        deviceStates[deviceID] = DeviceSliceStatus(status: "ok", stale: false)
+        liveTunnelDevices.insert(deviceID)
+        return changed
+    }
+
+    /// 1:1 port of `prependDeviceSession`: immediately inserts a newly created session at the head of its device slice.
+    public mutating func prependSession(_ item: MergedSessionItem) {
+        let prev = slices[item.deviceID]
+        var sessions = (prev?.sessions ?? []).filter { $0.id != item.id }
+        sessions.insert(item, at: 0)
+        var projects = prev?.projects ?? []
+        if !item.cwd.isEmpty && !projects.contains(item.cwd) {
+            projects.append(item.cwd)
+            projects.sort()
+        }
+        slices[item.deviceID] = DeviceSessionSlice(projects: projects, sessions: sessions)
+        if deviceStates[item.deviceID] == nil {
+            deviceStates[item.deviceID] = DeviceSliceStatus(status: "ok", stale: false)
+        }
+    }
+
+    /// Updates `updatedAt` on a single session inside the merger so optimistic reordering stays consistent.
+    public mutating func touchSession(deviceID: String, sessionID: String, updatedAt: String) {
+        guard var slice = slices[deviceID],
+              let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
+        else { return }
+        slice.sessions[idx].updatedAt = updatedAt
+        slices[deviceID] = slice
+    }
+
+    /// Drops all cached state for a removed device.
+    public mutating func removeDevice(_ deviceID: String) {
+        slices.removeValue(forKey: deviceID)
+        deviceStates.removeValue(forKey: deviceID)
+        liveTunnelDevices.remove(deviceID)
+    }
+
     /// Optimistically patches `archived` / `pinned` metadata for a single session in memory.
     public mutating func patchSessionMeta(
         deviceID: String,
