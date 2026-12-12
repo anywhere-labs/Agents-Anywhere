@@ -335,5 +335,9 @@ describe("Chat rendering performance regressions", () => {
     expect(shouldLeapBeforeSmoothScrollToEnd(800, 844)).toBe(false)
     expect(shouldLeapBeforeSmoothScrollToEnd(2800, 844)).toBe(false)
     expect(shouldLeapBeforeSmoothScrollToEnd(6000, 844)).toBe(true)
+
+    // Native iOS/Android shells render their own queue tray above the composer; embed WebView must not duplicate queued bubbles in the timeline.
+    expect(embedView).toContain("showQueued={false}")
+    expect(embedView).not.toMatch(/<Thread[^>]*\sshowQueued(?:\s|>)/)
   })
 })

@@ -461,6 +461,8 @@ final class NewSessionController {
                     switch att.source {
                     case .workspaceFile(let path, _):
                         parts.append(.fileRef(path: path, label: att.filename))
+                    case .uploadedAttachment(let path, let mediaType, let sizeBytes):
+                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
