@@ -53,13 +53,13 @@
 		A30000000000000000000007 /* AgentsAnywhere.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AgentsAnywhere.entitlements; sourceTree = "<group>"; };
 		A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentsAnywhereNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentsAnywhereLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000000000000000000090 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Base.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
 		A30000000000000000000057 /* Exceptions for "NotificationServiceExtension" folder in "AgentsAnywhereNotificationService" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				AgentsAnywhereNotificationService.entitlements,
 				Info.plist,
 			);
 			target = A30000000000000000000060 /* AgentsAnywhereNotificationService */;
@@ -67,7 +67,6 @@
 		A30000000000000000000077 /* Exceptions for "LiveActivityExtension" folder in "AgentsAnywhereLiveActivity" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				AgentsAnywhereLiveActivity.entitlements,
 				Info.plist,
 			);
 			target = A30000000000000000000080 /* AgentsAnywhereLiveActivity */;
@@ -134,6 +133,7 @@
 				A30000000000000000000076 /* LiveActivityExtension */,
 				A30000000000000000000003 /* Info.plist */,
 				A30000000000000000000007 /* AgentsAnywhere.entitlements */,
+				A30000000000000000000090 /* Base.xcconfig */,
 				A30000000000000000000004 /* README.md */,
 				A30000000000000000000006 /* Products */,
 			);
@@ -358,6 +358,7 @@
 /* Begin XCBuildConfiguration section */
 		A30000000000000000000033 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A30000000000000000000090 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -385,6 +386,7 @@
 		};
 		A30000000000000000000034 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A30000000000000000000090 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -408,8 +410,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "ios-dark";
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = AgentsAnywhere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 5;
@@ -427,7 +429,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.agentsanywhere.v3;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -443,12 +445,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "ios-dark";
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = AgentsAnywhere.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 5;
-				ENABLE_PREVIEWS = YES;
+				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Agents Anywhere";
@@ -462,7 +464,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.agentsanywhere.v3;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -490,7 +492,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.notification-service";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX).notification-service";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -517,7 +519,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.notification-service";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX).notification-service";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -546,7 +548,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.live-activity";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX).live-activity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -577,7 +579,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 3.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.live-activity";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AA_BUNDLE_ID_PREFIX).live-activity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

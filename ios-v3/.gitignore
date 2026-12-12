@@ -1,3 +1,5 @@
+# Local signing overrides (copy from Config/LocalSigning.xcconfig.example)
+Config/LocalSigning.xcconfig
 # Linked locally by scripts/bootstrap.sh
 Vendor/
 # Built locally by scripts/build-web-bundle.sh
