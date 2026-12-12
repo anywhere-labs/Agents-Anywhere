@@ -41,7 +41,7 @@ const KNOWN_AGENTS: Record<string, string> = {
   "claude-code": "Claude Code",
   antigravity: "Antigravity",
   pi: "Pi",
-  dsh: "DSH",
+  dsh: "DeepSeek Harness",
   opencode: "OpenCode",
   cursor: "Cursor",
   qwen: "Qwen Code",
