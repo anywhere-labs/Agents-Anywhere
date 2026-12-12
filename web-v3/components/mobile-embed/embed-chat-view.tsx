@@ -236,12 +236,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
 
   useWindowTrimmer(controller.store, documentRoot)
   const contentRef = useRef<HTMLDivElement>(null)
-  useDocumentChatScroller({
+  const requestLoadOlderWithAnchor = useDocumentChatScroller({
     bridge,
     controller,
     contentRef,
     sessionKey: `${deviceId}:${sessionId}`,
     epoch: state.epoch,
+    firstMessageSeq: state.messages[0]?.seq,
     messagesRef: state.messages,
     outgoingRef: state.outgoing,
     queuedCount: state.control?.queued.length ?? 0,
@@ -279,7 +280,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
                   <Button
                     size="xs"
                     variant="ghost"
-                    onClick={() => controller.requestLoadOlder()}
+                    onClick={requestLoadOlderWithAnchor}
                   >
                     {t("conv.loadOlder")}
                   </Button>
@@ -308,15 +309,18 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
 
 interface ScrollAnchor {
   key?: string
+  turnContentTop: number
   blockId?: string
+  blockContentTop?: number
   node: HTMLElement
-  contentTop: number
 }
 
 /**
  * Pure document-relative scroll anchor calculation (1:1 with Web v3 `message-scroller.tsx`).
  * Storing `scrollTop + rect.top` makes the anchor invariant to the user's own upward/downward
- * scroll so a `ResizeObserver` / `LazyBlock` hydration mid-swipe NEVER undoes the user's scroll.
+ * scroll so a `ResizeObserver` / `LazyBlock` hydration mid-swipe NEVER undoes the user's scroll,
+ * while older-history prepends during iOS top rubber-band overscroll (`scrollTop < 0`) still
+ * preserve the exact pre-load reading position.
  */
 export function computeContentTopDelta(
   savedContentTop: number,
@@ -324,6 +328,36 @@ export function computeContentTopDelta(
   currentNodeViewportTop: number
 ): number {
   return currentScrollTop + currentNodeViewportTop - savedContentTop
+}
+
+export function resolveAnchoredScrollTarget(params: {
+  currentScrollTop: number
+  savedTurnContentTop: number
+  currentTurnViewportTop: number | null
+  savedBlockContentTop?: number
+  currentBlockViewportTop?: number | null
+}): { delta: number; nextScrollTop: number } | null {
+  if (
+    params.savedBlockContentTop !== undefined &&
+    params.currentBlockViewportTop !== undefined &&
+    params.currentBlockViewportTop !== null
+  ) {
+    const delta = computeContentTopDelta(
+      params.savedBlockContentTop,
+      params.currentScrollTop,
+      params.currentBlockViewportTop
+    )
+    return { delta, nextScrollTop: Math.max(0, params.currentScrollTop + delta) }
+  }
+  if (params.currentTurnViewportTop !== null) {
+    const delta = computeContentTopDelta(
+      params.savedTurnContentTop,
+      params.currentScrollTop,
+      params.currentTurnViewportTop
+    )
+    return { delta, nextScrollTop: Math.max(0, params.currentScrollTop + delta) }
+  }
+  return null
 }
 
 function findFirstVisibleByBinarySearch(
@@ -350,6 +384,7 @@ function useDocumentChatScroller({
   contentRef,
   sessionKey,
   epoch,
+  firstMessageSeq,
   messagesRef,
   outgoingRef,
   queuedCount,
@@ -366,6 +401,7 @@ function useDocumentChatScroller({
   contentRef: React.RefObject<HTMLDivElement | null>
   sessionKey: string
   epoch: number
+  firstMessageSeq: number | undefined
   messagesRef: unknown
   outgoingRef: unknown
   queuedCount: number
@@ -382,6 +418,12 @@ function useDocumentChatScroller({
   const touchStartYRef = useRef<number | null>(null)
   const anchorRef = useRef<ScrollAnchor | null>(null)
   const anchorRafRef = useRef<number | null>(null)
+  const prependGuardRafRef = useRef<number | null>(null)
+  const prevFirstSeqRef = useRef<{ sessionKey: string; seq: number | undefined }>({
+    sessionKey: "",
+    seq: undefined,
+  })
+  const userTouchedSincePrependRef = useRef(false)
   const smoothUntilRef = useRef(0)
   const autoFillRef = useRef<{
     sessionKey: string
@@ -397,11 +439,19 @@ function useDocumentChatScroller({
     anchorRafRef.current = null
   }, [])
 
+  const cancelPrependGuard = useCallback(() => {
+    if (prependGuardRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(prependGuardRafRef.current)
+    }
+    prependGuardRafRef.current = null
+  }, [])
+
   const setStick = useCallback(
     (next: boolean) => {
       stickRef.current = next
       if (next) {
         cancelAnchorCapture()
+        cancelPrependGuard()
         anchorRef.current = null
       }
       const el = scroller()
@@ -409,11 +459,13 @@ function useDocumentChatScroller({
         el.dataset.stickToEnd = next ? "true" : "false"
       }
     },
-    [cancelAnchorCapture]
+    [cancelAnchorCapture, cancelPrependGuard]
   )
 
   // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(log N + log K) layout reads
-  // and record its document-relative `contentTop = scrollTop + rect.top` (invariant to user scroll).
+  // and record BOTH turn-level and block-level document-relative `contentTop = scrollTop + rect.top`
+  // so even if a large prepend temporarily pushes a `LazyTurn`'s inner blocks off-screen, we still
+  // anchor accurately onto its outer `[data-turn-id]` wrapper.
   const captureAnchor = useCallback(() => {
     if (stickRef.current) {
       anchorRef.current = null
@@ -431,23 +483,31 @@ function useDocumentChatScroller({
       return
     }
     const scrollTop = scroller().scrollTop
+    const turnContentTop = scrollTop + turnNode.getBoundingClientRect().top
     const blocks = turnNode.querySelectorAll<HTMLElement>("[data-virtual-anchor]")
     const block = findFirstVisibleByBinarySearch(blocks, insetTop)
     if (block && block.dataset.virtualAnchor) {
       anchorRef.current = {
         key: turnNode.dataset.turnId,
+        turnContentTop,
         blockId: block.dataset.virtualAnchor,
+        blockContentTop: scrollTop + block.getBoundingClientRect().top,
         node: block,
-        contentTop: scrollTop + block.getBoundingClientRect().top,
       }
       return
     }
     anchorRef.current = {
       key: turnNode.dataset.turnId,
+      turnContentTop,
       node: turnNode,
-      contentTop: scrollTop + turnNode.getBoundingClientRect().top,
     }
   }, [contentRef, insetTop])
+
+  const requestLoadOlderWithAnchor = useCallback(() => {
+    setStick(false)
+    captureAnchor()
+    controller.requestLoadOlder()
+  }, [captureAnchor, controller, setStick])
 
   const scheduleAnchorCapture = useCallback(() => {
     if (stickRef.current) {
@@ -496,6 +556,14 @@ function useDocumentChatScroller({
       setStick(false)
       lastScrollTopRef.current = el.scrollTop
     }
+    const prevFirst = prevFirstSeqRef.current
+    const didPrependOlder =
+      prevFirst.sessionKey === sessionKey &&
+      prevFirst.seq !== undefined &&
+      firstMessageSeq !== undefined &&
+      firstMessageSeq < prevFirst.seq
+    prevFirstSeqRef.current = { sessionKey, seq: firstMessageSeq }
+
     if (stickRef.current) {
       if (dist > 1 && performance.now() > smoothUntilRef.current) {
         toBottom(false)
@@ -503,26 +571,47 @@ function useDocumentChatScroller({
     } else if (anchorRef.current) {
       const a = anchorRef.current
       const container = contentRef.current
-      const node = a.blockId
+      const blockNode = a.blockId
         ? container?.querySelector<HTMLElement>(
             `[data-virtual-anchor="${CSS.escape(a.blockId)}"]`
           ) ?? null
-        : a.key
-          ? container?.querySelector<HTMLElement>(
-              `[data-turn-id="${CSS.escape(a.key)}"]`
-            ) ?? null
-          : a.node.isConnected
-            ? a.node
-            : null
-      if (node && el.scrollTop >= 0) {
-        const delta = computeContentTopDelta(
-          a.contentTop,
-          el.scrollTop,
-          node.getBoundingClientRect().top
-        )
-        if (Math.abs(delta) > 0.5) {
-          window.scrollBy(0, delta)
-          lastScrollTopRef.current = scroller().scrollTop
+        : null
+      const turnNode = a.key
+        ? container?.querySelector<HTMLElement>(
+            `[data-turn-id="${CSS.escape(a.key)}"]`
+          ) ?? null
+        : a.node.isConnected
+          ? a.node
+          : null
+
+      const resolved = resolveAnchoredScrollTarget({
+        currentScrollTop: el.scrollTop,
+        savedTurnContentTop: a.turnContentTop,
+        currentTurnViewportTop: turnNode ? turnNode.getBoundingClientRect().top : null,
+        savedBlockContentTop: a.blockContentTop,
+        currentBlockViewportTop: blockNode ? blockNode.getBoundingClientRect().top : null,
+      })
+
+      if (resolved && Math.abs(resolved.delta) > 0.5) {
+        window.scrollTo(0, resolved.nextScrollTop)
+        lastScrollTopRef.current = scroller().scrollTop
+
+        // On iOS WKWebView, an active top rubber-band bounce can override a synchronous scrollTo on
+        // the next compositor tick; re-verify once on the next frame after an older-history prepend.
+        if (didPrependOlder && typeof requestAnimationFrame === "function") {
+          cancelPrependGuard()
+          userTouchedSincePrependRef.current = false
+          const targetTop = resolved.nextScrollTop
+          prependGuardRafRef.current = requestAnimationFrame(() => {
+            prependGuardRafRef.current = null
+            if (userTouchedSincePrependRef.current || stickRef.current) return
+            const cur = scroller().scrollTop
+            if (Math.abs(cur - targetTop) > 8) {
+              window.scrollTo(0, targetTop)
+              lastScrollTopRef.current = scroller().scrollTop
+              captureAnchor()
+            }
+          })
         }
       }
       captureAnchor()
@@ -568,7 +657,20 @@ function useDocumentChatScroller({
       curAf.lastBefore = { messageCount: snap.messages.length, floorSeq: snap.floorSeq }
       controller.requestLoadOlder()
     }
-  }, [captureAnchor, contentRef, controller, historyLoading, loaded, report, sessionKey, setStick, stale, toBottom])
+  }, [
+    cancelPrependGuard,
+    captureAnchor,
+    contentRef,
+    controller,
+    firstMessageSeq,
+    historyLoading,
+    loaded,
+    report,
+    sessionKey,
+    setStick,
+    stale,
+    toBottom,
+  ])
 
   useLayoutEffect(() => {
     settle()
@@ -603,6 +705,8 @@ function useDocumentChatScroller({
   useEffect(() => {
     let raf = 0
     const onTouchStart = (e: TouchEvent) => {
+      userTouchedSincePrependRef.current = true
+      cancelPrependGuard()
       touchStartYRef.current = e.touches[0]?.clientY ?? null
     }
     const onTouchMove = (e: TouchEvent) => {
@@ -664,8 +768,18 @@ function useDocumentChatScroller({
       window.removeEventListener("resize", settle)
       if (raf) cancelAnimationFrame(raf)
       cancelAnchorCapture()
+      cancelPrependGuard()
     }
-  }, [bridge, cancelAnchorCapture, captureAnchor, controller, scheduleAnchorCapture, setStick, settle])
+  }, [
+    bridge,
+    cancelAnchorCapture,
+    cancelPrependGuard,
+    captureAnchor,
+    controller,
+    scheduleAnchorCapture,
+    setStick,
+    settle,
+  ])
 
   useEffect(
     () =>
@@ -680,4 +794,6 @@ function useDocumentChatScroller({
       }),
     [bridge, reduceMotion, setStick, toBottom]
   )
+
+  return requestLoadOlderWithAnchor
 }

@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { TurnCache } from "@/components/conversation/turns"
-import { computeContentTopDelta } from "@/components/mobile-embed/embed-chat-view"
+import { computeContentTopDelta, resolveAnchoredScrollTarget } from "@/components/mobile-embed/embed-chat-view"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { AssistantMessage, Message, Session, UserMessage } from "@/lib/types/v3"
 
@@ -296,5 +296,20 @@ describe("Chat rendering performance regressions", () => {
     const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
     expect(embedView).toContain("[data-virtual-anchor]")
     expect(embedView).toContain("computeContentTopDelta(")
+    expect(embedView).toContain("resolveAnchoredScrollTarget(")
+  })
+
+  it("preserves pre-load reading position on older-history prepend even during iOS negative rubber-band and block unmount", () => {
+    // User pulled past top on iOS (scrollTop = -25). Oldest turn was at document y = 163.
+    // 10 older turns prepended (+5000px), pushing the turn to document y = 5163 (viewport top = 5188)
+    // and unmounting its inner virtual block (currentBlockViewportTop = null).
+    const resolved = resolveAnchoredScrollTarget({
+      currentScrollTop: -25,
+      savedTurnContentTop: 163,
+      currentTurnViewportTop: 5188,
+      savedBlockContentTop: 220,
+      currentBlockViewportTop: null,
+    })
+    expect(resolved).toEqual({ delta: 5000, nextScrollTop: 4975 })
   })
 })
