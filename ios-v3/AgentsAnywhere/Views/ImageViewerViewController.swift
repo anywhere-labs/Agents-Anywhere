@@ -15,7 +15,7 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
 
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
-    private let spinner = UIActivityIndicatorView(style: .large)
+    private let spinner = WebSpinnerView(size: 24, color: .white)
     private let errorLabel = UILabel()
     private var loadedImage: UIImage?
     private var loadedData: Data?

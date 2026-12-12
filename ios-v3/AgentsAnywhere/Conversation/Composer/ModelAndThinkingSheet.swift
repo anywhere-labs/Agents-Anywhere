@@ -392,7 +392,7 @@ struct ModelAndThinkingSheet: View {
                         Task { await loadSubscriptionQuota(refresh: true) }
                     } label: {
                         if loadingQuota {
-                            ProgressView().controlSize(.mini)
+                            WebSpinner(size: 14)
                         } else {
                             AppSymbol("arrow.clockwise", size: 15)
                                 .foregroundStyle(AppTheme.mutedForeground(colorScheme))
@@ -418,7 +418,7 @@ struct ModelAndThinkingSheet: View {
                 .foregroundStyle(.secondary)
         } else if subscriptionUsage == nil {
             HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
+                WebSpinner(size: 15)
                 Text("正在获取订阅用量…")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

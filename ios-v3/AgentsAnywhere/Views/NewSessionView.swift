@@ -507,6 +507,7 @@ struct NewSessionView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showsCustomPathAlert = false
@@ -611,20 +612,22 @@ struct NewSessionView: View {
     }
 
     private var mainCanvas: some View {
-        ScrollViewReader { scrollProxy in
+        let isCompactHeight = verticalSizeClass == .compact
+        return ScrollViewReader { scrollProxy in
             ScrollView {
-                let topReserved: CGFloat = 54
+                let topInset: CGFloat = isCompactHeight ? 8 : 14
                 let baseHeight = stableViewportHeight > 0 ? stableViewportHeight : 660
-                let availableHeight = max(220, baseHeight - topReserved - (placement == .bottom ? 12 : 20))
+                let availableHeight = max(180, baseHeight - topInset - (placement == .bottom ? 12 : 20))
 
                 NewSessionVerticalCenterLayout(
                     viewportHeight: availableHeight,
-                    verticalBias: placement == .centered ? 0.42 : 0.45
+                    verticalBias: isCompactHeight ? 0.36 : (placement == .centered ? 0.42 : 0.45)
                 ) {
                     centeredLauncherStack
                 }
-                .padding(.top, topReserved)
+                .padding(.top, topInset)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await controller.appModel.refreshDevicesOnce()
@@ -660,7 +663,8 @@ struct NewSessionView: View {
     }
 
     private var centeredLauncherStack: some View {
-        VStack(spacing: 20) {
+        let isCompactHeight = verticalSizeClass == .compact
+        return VStack(spacing: isCompactHeight ? 14 : 20) {
             headerSection
 
             capsuleBar
@@ -669,7 +673,7 @@ struct NewSessionView: View {
 
             if placement == .centered {
                 newSessionComposer(
-                    maximumEditorHeight: 132,
+                    maximumEditorHeight: isCompactHeight ? 72 : 132,
                     collapsedHorizontalInset: 0,
                     expandedHorizontalInset: 0,
                     topPadding: 4,
@@ -688,7 +692,7 @@ struct NewSessionView: View {
     private var bottomComposerInset: some View {
         if placement == .bottom {
             newSessionComposer(
-                maximumEditorHeight: 140,
+                maximumEditorHeight: verticalSizeClass == .compact ? 72 : 140,
                 collapsedHorizontalInset: ChatControlMetrics.collapsedHorizontalInset,
                 expandedHorizontalInset: ChatControlMetrics.expandedHorizontalInset,
                 topPadding: 8,
@@ -890,7 +894,7 @@ struct NewSessionView: View {
         } label: {
             WebCapsuleChip(disabled: sortedDevices.isEmpty) {
                 if isDevicesBootstrapping {
-                    ProgressView().controlSize(.mini)
+                    WebSpinner(size: 14)
                 } else if let device = controller.selectedDevice {
                     DeviceStatusIconView(
                         device: device,
@@ -921,7 +925,7 @@ struct NewSessionView: View {
         } label: {
             WebCapsuleChip(disabled: disabled) {
                 if isLoadingAgents {
-                    ProgressView().controlSize(.mini)
+                    WebSpinner(size: 14)
                 } else if !controller.selectedAgentID.isEmpty {
                     SessionAgentIcon(
                         agent: controller.selectedAgentID,
@@ -1374,7 +1378,12 @@ struct DeviceDirectoryBrowserSheet: View {
 
                 Section("子目录") {
                     if isLoading {
-                        ProgressView("正在读取目录…")
+                        HStack(spacing: 8) {
+                            WebSpinner(size: 15)
+                            Text("正在读取目录…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     } else if let errorMessage {
                         Text(errorMessage).font(.footnote).foregroundStyle(.red)
                         Button("重试") { Task { await load(path: currentPath) } }

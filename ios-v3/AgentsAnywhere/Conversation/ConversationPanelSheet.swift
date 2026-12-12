@@ -82,7 +82,7 @@ final class ConversationPanelViewController: UIViewController {
     private var ctrlLatched = false
     private var activeStreams: [String: Task<Void, Never>] = [:]
     private let inertTopScrollView = UIScrollView(frame: .zero)
-    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+    private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private var panelContentMounted = false
     private var delayedSpinnerWorkItem: DispatchWorkItem?
     private var fallbackRevealWorkItem: DispatchWorkItem?
@@ -182,6 +182,10 @@ final class ConversationPanelViewController: UIViewController {
             }
         )
         closeItem.accessibilityLabel = "关闭面板"
+        if #available(iOS 27.1, *) {
+            addTabItem.axisBehavior = .verticalPreferred
+            closeItem.axisBehavior = .verticalPreferred
+        }
         navigationItem.rightBarButtonItems = [closeItem, addTabItem]
 
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
@@ -194,6 +198,11 @@ final class ConversationPanelViewController: UIViewController {
             self.webView?.scrollView.backgroundColor = Self.webCanvasBackgroundColor
             self.webView?.underPageBackgroundColor = Self.webCanvasBackgroundColor
             self.pushThemeAndInsets()
+        }
+        if #available(iOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Self, _) in
+                self.pushThemeAndInsets()
+            }
         }
     }
 
@@ -350,20 +359,31 @@ final class ConversationPanelViewController: UIViewController {
     }
 
     /// Returns `(topOffset, barHeight, rightClearance)` aligned pixel-for-pixel with the native top-right
-    /// `[+  ×]` Liquid Glass pill inside `PassthroughNavigationBar`.
+    /// `[+  ×]` Liquid Glass pill inside `PassthroughNavigationBar`. When iOS moves those controls into a
+    /// vertical bar (e.g. folded iPhone Duo full-height sheet), `controlGroupFrame` is empty and clearance
+    /// collapses to `4pt` so Web's tab-strip fade sits cleanly at the right edge of the Web panel rather
+    /// than reserving 116pt of empty space.
     private func measuredPanelHeaderMetrics() -> (top: Double, height: Double, clearance: Double) {
         if let navBar = navigationController?.navigationBar as? PassthroughNavigationBar {
             navBar.layoutIfNeeded()
             let barFrame = navBar.convert(navBar.bounds, to: view)
-            if let pillFrame = navBar.controlGroupFrame(in: view), pillFrame.height >= 28 {
+            if let pillFrame = navBar.controlGroupFrame(in: view),
+               pillFrame.height >= 28,
+               pillFrame.minX < view.bounds.width - 12 {
                 let height = Double(max(44.0, pillFrame.height.rounded()))
                 let top = max(0.0, Double((pillFrame.midY - CGFloat(height) / 2.0).rounded()))
                 let clearance = Double(max(108.0, ceil(view.bounds.width - pillFrame.minX + 12.0)))
                 return (top, height, clearance)
             }
+            if #available(iOS 27.1, *), traitCollection.verticalBarEdge != .unspecified {
+                return (20.0, 44.0, 4.0)
+            }
             if barFrame.height >= 28 {
                 return (max(0.0, Double(barFrame.minY.rounded())), Double(barFrame.height.rounded()), 116.0)
             }
+        }
+        if #available(iOS 27.1, *), traitCollection.verticalBarEdge != .unspecified {
+            return (20.0, 44.0, 4.0)
         }
         return (20.0, 44.0, 116.0)
     }

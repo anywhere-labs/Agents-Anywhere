@@ -774,7 +774,7 @@ private struct ApprovalDockCard: View {
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 if answeringActionID == action.id {
-                    ProgressView().controlSize(.mini)
+                    WebSpinner(size: 14)
                 } else {
                     AppSymbol(isConfirming ? "checkmark" : "chevron.right", size: 13)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -827,9 +827,7 @@ private struct ApprovalDockCard: View {
             } label: {
                 Group {
                     if answeringActionID == action.id {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(AppTheme.primaryControlForeground(colorScheme))
+                        WebSpinner(size: 14, color: AppTheme.primaryControlForeground(colorScheme))
                     } else {
                         AppSymbol("arrow.up", size: 14)
                             .foregroundStyle(
@@ -907,9 +905,7 @@ private struct ApprovalDockCard: View {
         } label: {
             HStack(spacing: 6) {
                 if answeringActionID == action.id {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(fg)
+                    WebSpinner(size: 14, color: fg)
                 }
                 Text(isConfirming ? "再次轻点确认" : action.label)
                     .font(.subheadline.weight(.semibold))
@@ -1078,9 +1074,7 @@ private struct ApprovalDockCard: View {
                 } label: {
                     HStack(spacing: 6) {
                         if answeringActionID == formAction.id {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(AppTheme.primaryControlForeground(colorScheme))
+                            WebSpinner(size: 14, color: AppTheme.primaryControlForeground(colorScheme))
                         }
                         Text(formAction.submitLabel?.isEmpty == false ? formAction.submitLabel! : "提交回答")
                             .font(.subheadline.weight(.semibold))
@@ -1477,9 +1471,7 @@ private struct InteractionFullContentSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetCloseToolbar { dismiss() } }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(AppTheme.appBackground(colorScheme))
+        .appSheetPresentation(.compact)
     }
 }
 

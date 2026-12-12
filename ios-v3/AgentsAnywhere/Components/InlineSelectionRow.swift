@@ -50,7 +50,7 @@ private struct InlineSelectionLabel: View {
         HStack(spacing: 12) {
             ZStack {
                 AppSymbol("checkmark", size: 18).opacity(isSelected && !isWorking ? 1 : 0)
-                if isWorking { ProgressView().controlSize(.small) }
+                if isWorking { WebSpinner(size: 15) }
             }
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)

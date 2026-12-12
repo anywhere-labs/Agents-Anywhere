@@ -367,8 +367,7 @@ struct ChatComposer: View {
                     .layoutPriority(1)
             } else if isLoadingSelections && selections.isEmpty {
                 HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.mini)
+                    WebSpinner(size: 14)
                     Text(agentLabel)
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -629,9 +628,7 @@ struct ChatComposer: View {
                 } label: {
                     Group {
                         if isSending || isUploading {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(AppTheme.primaryControlForeground(colorScheme))
+                            WebSpinner(size: 15, color: AppTheme.primaryControlForeground(colorScheme))
                         } else {
                             AppSymbol("arrow.up", size: 18)
                                 .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))

@@ -1,27 +1,424 @@
-// V2's exact `SidebarDrawer` (`ConcentricRectangle(corners: isFullyClosed ? .fixed(0) : .concentric)`)
-// hosting `SidebarView` on the left and the single persistent `WKWebView` navigation card on the right.
+// Native `UISplitViewController(style: .doubleColumn)` shell host:
+// - Uses UIKit's native sidebar capability (`!isCollapsed` / `splitViewControllerLayoutEnvironment == .expanded`)
+//   so EVERY device, orientation, foldable posture, and resizable window that supports a native sidebar
+//   (iPad fullscreen/windowed, unfolded foldable / iPhone Duo, iPhone Pro Max landscape) renders the
+//   system Liquid Glass sidebar (`.primary` + `.secondary`) and NEVER mounts the mobile slide-over drawer.
+// - Whenever the system collapses the split view (`isCollapsed == true`: iPhone portrait, compact iPhone
+//   landscape, folded foldable, narrow iPad Split View / Slide Over), UIKit automatically displays `.compact`
+//   hosting V2's concentric `SidebarDrawer(.drawer)`.
+// - Keeps strictly ONE persistent `EmbeddedWebPageViewController` (and its single `WKWebView`, active
+//   `ConversationModel`, and `NewSessionController`) across collapse <-> expand transitions by seamlessly
+//   reparenting it between `secondaryNav` and `compactNav`, never dropping live streams or drafts.
+// - Full-bleed edge-to-edge layout (`ignoresSafeArea()`) so `WKWebView` scrolls smoothly behind the
+//   translucent Liquid Glass top bar and bottom composer with zero opaque top band or bottom clipping.
 
+import Observation
 import SwiftUI
 import UIKit
 
 struct ShellView: View {
     @Bindable var model: AppModel
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var isSidebarOpen = false
-    @State private var webHost = NativeWebViewHost(opaqueBackground: true)
+    var body: some View {
+        ShellSplitHost(model: model, destination: model.destination)
+            .ignoresSafeArea()
+    }
+}
+
+private struct ShellSplitHost: UIViewControllerRepresentable {
+    let model: AppModel
+    let destination: MainDestination
+
+    func makeUIViewController(context: Context) -> ShellSplitViewController {
+        let split = ShellSplitViewController(model: model)
+        split.apply(destination: destination)
+        return split
+    }
+
+    func updateUIViewController(_ uiViewController: ShellSplitViewController, context: Context) {
+        uiViewController.apply(destination: destination)
+    }
+}
+
+@MainActor
+@Observable
+private final class CompactDrawerState {
+    var isOpen = false
+}
+
+@MainActor
+@Observable
+private final class PrimarySidebarLayoutMetrics {
+    var extraLeadingInset: CGFloat = 0
+    var extraTopInset: CGFloat = 0
+}
+
+final class ShellSplitViewController: UISplitViewController, UISplitViewControllerDelegate {
+    private let model: AppModel
+    private let webHost = NativeWebViewHost(opaqueBackground: true)
+    private let pageVC: EmbeddedWebPageViewController
+    private let secondaryNav: UINavigationController
+    private let compactNav: UINavigationController
+    private let drawerState = CompactDrawerState()
+    private let primarySidebarMetrics = PrimarySidebarLayoutMetrics()
+    private weak var primaryHostingView: UIView?
+    private var lastDestination: MainDestination?
     #if DEBUG
-    @State private var didApplyDebugSidebar = false
+    private var didApplyDebugSidebar = false
     #endif
 
-    private var isRegularSplit: Bool {
-        horizontalSizeClass == .regular
+    init(model: AppModel) {
+        self.model = model
+        self.pageVC = EmbeddedWebPageViewController(model: model, webHost: webHost)
+        self.secondaryNav = Self.makeContentNavigationController()
+        self.compactNav = Self.makeContentNavigationController()
+        super.init(style: .doubleColumn)
+        self.delegate = self
     }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private static func makeContentNavigationController() -> UINavigationController {
+        let nav = UINavigationController()
+        nav.interactivePopGestureRecognizer?.isEnabled = false
+        nav.interactiveContentPopGestureRecognizer?.isEnabled = false
+        nav.navigationBar.tintColor = .label
+        return nav
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        primaryBackgroundStyle = .sidebar
+        preferredSplitBehavior = .automatic
+        preferredDisplayMode = .automatic
+        preferredPrimaryColumnWidth = 312
+        minimumPrimaryColumnWidth = 280
+        maximumPrimaryColumnWidth = 360
+        presentsWithGesture = true
+        // `EmbeddedWebPageViewController` supplies one unified Liquid Glass sidebar toggle button
+        // across all 4 destinations so there are never duplicate sidebar buttons.
+        displayModeButtonVisibility = .never
+
+        pageVC.onMenuTapped = { [weak self] in
+            self?.handleMenuToggle()
+        }
+
+        // 1. `.primary` — Native iPadOS / Foldable / Regular-Landscape Liquid Glass Sidebar
+        let primaryHost = UIHostingController(
+            rootView: NativePrimarySidebarView(
+                model: model,
+                metrics: primarySidebarMetrics,
+                onSelectDestination: { [weak self] dest in
+                    self?.handleSidebarDestinationSelected(dest, fromCompactDrawer: false)
+                }
+            )
+        )
+        primaryHost.view.backgroundColor = .clear
+        self.primaryHostingView = primaryHost.view
+        let primaryNav = UINavigationController(rootViewController: primaryHost)
+        primaryNav.setNavigationBarHidden(true, animated: false)
+        primaryNav.view.backgroundColor = .clear
+        setViewController(primaryNav, for: .primary)
+
+        // 2. `.secondary` — Persistent full-bleed Detail Navigation Controller
+        setViewController(secondaryNav, for: .secondary)
+
+        // 3. `.compact` — Concentric Slide-Over Drawer (ONLY mounted by UIKit when `isCollapsed == true`)
+        let compactHost = CompactDrawerHostingController(
+            compactNav: compactNav,
+            rootView: CompactDrawerShellView(
+                model: model,
+                drawerState: drawerState,
+                compactNav: compactNav,
+                onSelectDestination: { [weak self] dest in
+                    self?.handleSidebarDestinationSelected(dest, fromCompactDrawer: true)
+                },
+                onObscuresDetailChanged: { [weak self] obscures in
+                    self?.pageVC.setCompactDrawerObscuringDetail(obscures)
+                }
+            )
+        )
+        compactHost.view.backgroundColor = .systemBackground
+        setViewController(compactHost, for: .compact)
+
+        attachPageViewController(collapsed: isCollapsed)
+
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (self: Self, _) in
+            self.syncPreferredDisplayBehavior()
+            self.attachPageViewController(collapsed: self.isCollapsed)
+            self.updatePrimarySidebarMetrics()
+        }
+        if #available(iOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Self, _) in
+                self.updatePrimarySidebarMetrics()
+            }
+        }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        syncPreferredDisplayBehavior()
+        attachPageViewController(collapsed: isCollapsed)
+        updatePrimarySidebarMetrics()
+        #if DEBUG
+        if !didApplyDebugSidebar && DebugLaunch.shouldOpenSidebarOnLaunch {
+            didApplyDebugSidebar = true
+            if isCollapsed {
+                drawerState.isOpen = true
+            } else {
+                show(.primary)
+            }
+        }
+        #endif
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        attachPageViewController(collapsed: isCollapsed)
+        updatePrimarySidebarMetrics()
+        updatePageSplitPresentation(displayModeOverride: nil)
+    }
+
+    private func updatePrimarySidebarMetrics() {
+        var hasVerticalBar = false
+        if #available(iOS 27.1, *) {
+            hasVerticalBar = traitCollection.verticalBarEdge != .unspecified
+        }
+        var cornerGuideDelta: CGFloat = 0
+        if let primaryView = primaryHostingView {
+            let guide = primaryView.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal))
+            cornerGuideDelta = max(0, guide.layoutFrame.minX - primaryView.safeAreaInsets.left)
+        }
+        // On vertical-bar foldables (e.g. iPhone Duo unfolded), the sidebar header sits at y≈0 with
+        // no top status bar directly inside a deep physical display corner; shift it right & down
+        // slightly so the italic wordmark clears the curved bezel and aligns with the `+ 新对话` glyph.
+        let nextLeading: CGFloat = hasVerticalBar ? max(cornerGuideDelta, 12) : 0
+        let nextTop: CGFloat = hasVerticalBar ? 6 : 0
+        if abs(primarySidebarMetrics.extraLeadingInset - nextLeading) > 0.5 {
+            primarySidebarMetrics.extraLeadingInset = nextLeading
+        }
+        if abs(primarySidebarMetrics.extraTopInset - nextTop) > 0.5 {
+            primarySidebarMetrics.extraTopInset = nextTop
+        }
+    }
+
+    func apply(destination: MainDestination) {
+        guard lastDestination != destination else { return }
+        lastDestination = destination
+        if isViewLoaded {
+            pageVC.loadViewIfNeeded()
+            pageVC.configure(for: destination)
+        }
+        if isCollapsed && drawerState.isOpen {
+            drawerState.isOpen = false
+        }
+    }
+
+    // MARK: - Sidebar Toggle & Keyboard Shortcuts
+
+    private func handleMenuToggle() {
+        if isCollapsed {
+            drawerState.isOpen.toggle()
+        } else {
+            togglePrimarySidebar()
+        }
+    }
+
+    private func togglePrimarySidebar() {
+        if isShowing(.primary) {
+            hide(.primary)
+        } else {
+            show(.primary)
+        }
+    }
+
+    @objc override func toggleSidebar(_ sender: Any?) {
+        handleMenuToggle()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(
+                title: "切换侧边栏",
+                action: #selector(toggleSidebar(_:)),
+                input: "s",
+                modifierFlags: [.command, .alternate]
+            ),
+            UIKeyCommand(
+                title: "新对话",
+                action: #selector(handleNewSessionShortcut),
+                input: "n",
+                modifierFlags: [.command]
+            ),
+            UIKeyCommand(
+                title: "设置",
+                action: #selector(handleSettingsShortcut),
+                input: ",",
+                modifierFlags: [.command]
+            ),
+        ]
+    }
+
+    @objc private func handleNewSessionShortcut() {
+        model.destination = .newSession()
+        apply(destination: model.destination)
+    }
+
+    @objc private func handleSettingsShortcut() {
+        model.showingSettings = true
+    }
+
+    private func handleSidebarDestinationSelected(_ dest: MainDestination, fromCompactDrawer: Bool) {
+        model.destination = dest
+        apply(destination: dest)
+        if fromCompactDrawer {
+            drawerState.isOpen = false
+        } else if !isCollapsed && displayMode == .oneOverSecondary {
+            hide(.primary)
+        }
+    }
+
+    private func syncPreferredDisplayBehavior() {
+        // In compact-height regular-width environments (e.g. iPhone Pro Max landscape), use overlay split
+        // behavior so the native sidebar never crushes the short vertical canvas when closed, while opening
+        // cleanly over detail when invoked. On regular-height iPads / unfolded foldables, `.automatic`
+        // tiles in wide landscape and overlays gracefully in narrow portrait windows.
+        if traitCollection.verticalSizeClass == .compact {
+            if preferredSplitBehavior != .overlay {
+                preferredSplitBehavior = .overlay
+            }
+            if preferredDisplayMode != .secondaryOnly {
+                preferredDisplayMode = .secondaryOnly
+            }
+        } else {
+            if preferredSplitBehavior != .automatic {
+                preferredSplitBehavior = .automatic
+            }
+            if preferredDisplayMode != .automatic {
+                preferredDisplayMode = .automatic
+            }
+        }
+    }
+
+    // MARK: - Single Persistent `EmbeddedWebPageViewController` Reparenting
+
+    private func attachPageViewController(collapsed: Bool) {
+        let targetNav = collapsed ? compactNav : secondaryNav
+        let otherNav = collapsed ? secondaryNav : compactNav
+
+        if targetNav.viewControllers.first !== pageVC {
+            if otherNav.viewControllers.contains(where: { $0 === pageVC }) {
+                otherNav.setViewControllers([], animated: false)
+            }
+            pageVC.loadViewIfNeeded()
+            targetNav.setViewControllers([pageVC], animated: false)
+            if let dest = lastDestination {
+                pageVC.configure(for: dest)
+            }
+        }
+        updatePageSplitPresentation(displayModeOverride: nil)
+    }
+
+    private func updatePageSplitPresentation(displayModeOverride: UISplitViewController.DisplayMode?) {
+        let expanded = !isCollapsed
+        let effectiveMode = displayModeOverride ?? displayMode
+        let isPrimaryTiled = expanded && (effectiveMode == .oneBesideSecondary)
+        pageVC.updateSplitPresentation(isExpandedSplit: expanded, isPrimaryTiled: isPrimaryTiled)
+    }
+
+    // MARK: - `UISplitViewControllerDelegate`
+
+    func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
+        drawerState.isOpen = false
+        attachPageViewController(collapsed: true)
+    }
+
+    func splitViewControllerDidExpand(_ svc: UISplitViewController) {
+        drawerState.isOpen = false
+        pageVC.setCompactDrawerObscuringDetail(false)
+        syncPreferredDisplayBehavior()
+        attachPageViewController(collapsed: false)
+    }
+
+    func splitViewController(
+        _ svc: UISplitViewController,
+        willChangeTo displayMode: UISplitViewController.DisplayMode
+    ) {
+        updatePageSplitPresentation(displayModeOverride: displayMode)
+    }
+
+    func splitViewController(_ svc: UISplitViewController, didShow column: UISplitViewController.Column) {
+        if column == .primary {
+            updatePageSplitPresentation(displayModeOverride: nil)
+        }
+    }
+
+    func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
+        if column == .primary {
+            updatePageSplitPresentation(displayModeOverride: nil)
+        }
+    }
+}
+
+// MARK: - Native `.primary` Sidebar View (iPadOS / Foldable / Regular Landscape)
+
+private struct NativePrimarySidebarView: View {
+    @Bindable var model: AppModel
+    @Bindable var metrics: PrimarySidebarLayoutMetrics
+    let onSelectDestination: (MainDestination) -> Void
+
+    var body: some View {
+        SidebarView(
+            model: model,
+            safeAreaInsets: EdgeInsets(),
+            onSelectDestination: onSelectDestination
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .safeAreaBar(edge: .top, spacing: 0) {
+            ChatSidebarHeaderView(
+                extraLeadingInset: metrics.extraLeadingInset,
+                extraTopInset: metrics.extraTopInset
+            )
+        }
+        .environment(\.sidebarDrawerPresentation, .nativeSidebar)
+        .ignoresSafeArea(.keyboard)
+    }
+}
+
+// MARK: - Compact `.compact` Concentric Drawer Shell (iPhone Portrait / Compact Width Only)
+
+private final class CompactDrawerHostingController: UIHostingController<CompactDrawerShellView> {
+    private weak var compactNav: UINavigationController?
+
+    init(compactNav: UINavigationController, rootView: CompactDrawerShellView) {
+        self.compactNav = compactNav
+        super.init(rootView: rootView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) { fatalError() }
+
+    @available(iOS 27.1, *)
+    override var childForPreferredVerticalBarBehavior: UIViewController? {
+        compactNav
+    }
+}
+
+private struct CompactDrawerShellView: View {
+    @Bindable var model: AppModel
+    @Bindable var drawerState: CompactDrawerState
+    let compactNav: UINavigationController
+    let onSelectDestination: (MainDestination) -> Void
+    let onObscuresDetailChanged: (Bool) -> Void
 
     var body: some View {
         SidebarDrawer(
-            isOpen: $isSidebarOpen,
-            presentation: isRegularSplit ? .nativeSidebar : .drawer,
+            isOpen: $drawerState.isOpen,
+            presentation: .drawer,
             configuration: .chat
         ) { _ in
             ChatSidebarHeaderView()
@@ -29,83 +426,35 @@ struct ShellView: View {
             SidebarView(
                 model: model,
                 safeAreaInsets: safeAreaInsets,
-                onSelectDestination: { dest in
-                    model.destination = dest
-                    if !isRegularSplit {
-                        isSidebarOpen = false
-                    }
-                }
+                onSelectDestination: onSelectDestination
             )
         } content: { _ in
-            MainCardNavigationHost(
-                model: model,
-                webHost: webHost,
-                destination: model.destination,
-                onToggleSidebar: {
-                    isSidebarOpen.toggle()
-                }
-            )
+            PersistentNavigationContainer(navigationController: compactNav)
+                .modifier(CompactDrawerObscureBridge(onChanged: onObscuresDetailChanged))
         }
         .ignoresSafeArea(.keyboard)
-        .onChange(of: model.destination) { _, _ in
-            if !isRegularSplit && isSidebarOpen {
-                isSidebarOpen = false
-            }
-        }
-        .onChange(of: isRegularSplit, initial: true) { _, regular in
-            if regular {
-                isSidebarOpen = true
-            }
-            #if DEBUG
-            if !regular && !didApplyDebugSidebar && DebugLaunch.shouldOpenSidebarOnLaunch {
-                didApplyDebugSidebar = true
-                isSidebarOpen = true
-            }
-            #endif
-        }
     }
 }
 
-private struct MainCardNavigationHost: UIViewControllerRepresentable {
-    let model: AppModel
-    let webHost: NativeWebViewHost
-    let destination: MainDestination
-    let onToggleSidebar: () -> Void
+private struct CompactDrawerObscureBridge: ViewModifier {
+    @Environment(\.sidebarDrawerObscuresDetail) private var obscuresDetail
+    let onChanged: (Bool) -> Void
 
-    final class Coordinator {
-        let pageVC: EmbeddedWebPageViewController
-        let nav: UINavigationController
-        var lastDestination: MainDestination?
-
-        init(model: AppModel, webHost: NativeWebViewHost) {
-            let page = EmbeddedWebPageViewController(model: model, webHost: webHost)
-            let navigation = UINavigationController(rootViewController: page)
-            navigation.interactivePopGestureRecognizer?.isEnabled = false
-            navigation.interactiveContentPopGestureRecognizer?.isEnabled = false
-            navigation.navigationBar.tintColor = .label
-            self.pageVC = page
-            self.nav = navigation
-        }
+    func body(content: Content) -> some View {
+        content
+            .onAppear { onChanged(obscuresDetail) }
+            .onChange(of: obscuresDetail) { _, next in
+                onChanged(next)
+            }
     }
+}
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(model: model, webHost: webHost)
-    }
+private struct PersistentNavigationContainer: UIViewControllerRepresentable {
+    let navigationController: UINavigationController
 
     func makeUIViewController(context: Context) -> UINavigationController {
-        let coordinator = context.coordinator
-        coordinator.pageVC.onMenuTapped = onToggleSidebar
-        coordinator.lastDestination = destination
-        coordinator.pageVC.configure(for: destination)
-        return coordinator.nav
+        navigationController
     }
 
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.pageVC.onMenuTapped = onToggleSidebar
-        if coordinator.lastDestination != destination {
-            coordinator.lastDestination = destination
-            coordinator.pageVC.configure(for: destination)
-        }
-    }
+    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
 }

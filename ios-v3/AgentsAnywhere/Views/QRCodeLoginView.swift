@@ -326,9 +326,7 @@ private struct QRWaitingStepView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
 
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(AppTheme.primaryText(colorScheme))
+                WebSpinner(size: 24, color: AppTheme.primaryText(colorScheme))
                     .padding(.top, 4)
             }
             .padding(.vertical, 24)

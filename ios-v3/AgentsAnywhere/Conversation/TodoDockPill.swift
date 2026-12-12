@@ -20,6 +20,7 @@ struct ConversationFloatingPillRow: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Namespace private var pillGlass
 
     private var effectiveExpanded: Bool {
@@ -86,8 +87,7 @@ struct ConversationFloatingPillRow: View {
                         AppSymbol("exclamationmark.circle", size: 14)
                             .foregroundStyle(.red)
                     } else if progress.hasInProgress {
-                        ProgressView()
-                            .controlSize(.mini)
+                        WebSpinner(size: 14)
                     } else {
                         AppSymbol("list.clipboard", size: 14)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -115,21 +115,31 @@ struct ConversationFloatingPillRow: View {
         .accessibilityHint(effectiveExpanded ? "轻点收起清单" : "轻点展开清单")
     }
 
-    // MARK: - Scroll-to-Bottom Capsule
+    // MARK: - Scroll-to-Bottom Capsule / Compact Circle
 
     private var scrollToBottomPill: some View {
-        Button {
+        let isCompactCircle = showsTodo && progress != nil
+        return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onScrollToBottom()
         } label: {
-            Label("到底部", appSymbol: "arrow.down")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(AppTheme.primaryText(colorScheme))
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(minHeight: 44)
-                .contentShape(.capsule)
+            HStack(spacing: isCompactCircle ? 0 : 6) {
+                AppSymbol("arrow.down", size: isCompactCircle ? 15 : 14)
+                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                if !isCompactCircle {
+                    Text("到底部")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .leading)))
+                }
+            }
+            .padding(.horizontal, isCompactCircle ? 0 : 14)
+            .frame(width: isCompactCircle ? 36 : nil, height: 36)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .frame(minHeight: 44)
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("滚动到底部")
@@ -222,7 +232,7 @@ struct ConversationFloatingPillRow: View {
                     }
                     .scrollIndicators(.automatic)
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: 244)
+                    .frame(height: verticalSizeClass == .compact ? 140 : 244)
                 } else {
                     listContent
                 }
@@ -250,8 +260,7 @@ struct ConversationFloatingPillRow: View {
                 .padding(.vertical, 14)
             } else {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
+                    WebSpinner(size: 15)
                     Text("正在加载待办事项…")
                         .font(.footnote)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
@@ -272,8 +281,7 @@ struct ConversationFloatingPillRow: View {
                     AppSymbol("checkmark.circle", size: 15)
                         .foregroundStyle(.green)
                 case "in_progress":
-                    ProgressView()
-                        .controlSize(.mini)
+                    WebSpinner(size: 14)
                 case "failed":
                     AppSymbol("exclamationmark.circle", size: 15)
                         .foregroundStyle(.red)

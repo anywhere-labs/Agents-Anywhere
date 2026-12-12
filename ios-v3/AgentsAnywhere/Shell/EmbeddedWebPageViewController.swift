@@ -37,21 +37,38 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private let headerModel = NavigationHeaderModel()
     private var titleHost: UIHostingController<PageLeadingTitleView>!
     private var leadingTitleView: LeadingTitleView!
-    private var floatingWordmarkHost: UIHostingController<NewSessionTopWordmarkView>!
-    private var floatingWordmarkTitleView: LeadingTitleView!
-
-    // Top scroll-edge pocket control:
-    // - `.conversation` shows `UINavigationController.navigationBar` (`safeAreaInsets.top == statusBar + navBar`)
-    //   and binds `webView.scrollView` (`topEdgeEffect.style = .soft`) so the two-line conversation title + buttons
-    //   receive the full `0 .. 106pt` native `.soft` scroll-edge blur.
-    // - Non-conversation pages (`.newSession`, `.device`, `.drive`) hide `UINavigationController.navigationBar`
-    //   (keeping `safeAreaInsets.top == window.safeAreaInsets.top`, i.e. Status Bar / Dynamic Island ONLY, so
-    //   `webView.scrollView.topEdgeEffect` `.soft` blurs strictly `0 .. 62pt` and 0pt below!) and host the exact
-    //   same native Liquid Glass `UIBarButtonItem`s in a standalone `PassthroughNavigationBar` (`floatingNavBar`,
-    //   whose scroll-edge interaction has `scrollView == nil` so `y = 62 .. 106pt` stays 100% unblurred).
-    private let floatingNavBar = PassthroughNavigationBar()
-    private let floatingNavItem = UINavigationItem()
+    private var wordmarkHost: UIHostingController<NewSessionTopWordmarkView>!
+    private var wordmarkTitleView: LeadingTitleView!
     private let webViewportVC = UIViewController()
+
+    private var isExpandedSplit = false
+    private var isPrimaryTiled = false
+    private var isCompactDrawerObscuringDetail = false
+
+    private static func preferVerticalBarIfSupported(_ item: UIBarButtonItem) {
+        if #available(iOS 27.1, *) {
+            item.axisBehavior = .verticalPreferred
+        }
+    }
+
+    private var hasVerticalBar: Bool {
+        if #available(iOS 27.1, *) {
+            return traitCollection.verticalBarEdge != .unspecified
+        }
+        return false
+    }
+
+    private lazy var sidebarToggleBarItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: AppSymbolImage.named("sidebar.left", pointSize: 22),
+            primaryAction: UIAction { [weak self] _ in
+                self?.menuButtonPressed()
+            }
+        )
+        item.accessibilityLabel = "侧边栏"
+        Self.preferVerticalBarIfSupported(item)
+        return item
+    }()
 
     // Pre-warmed auxiliary `NativeWebViewHost` while a Conversation is active so tapping the top-right panel button
     // opens `ConversationPanelSheet` instantaneously with zero white boot delay, releasing automatically when leaving
@@ -84,7 +101,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("panel.bottom", pointSize: 19),
             primaryAction: UIAction(title: "工作区面板") { [weak self] _ in
-                guard let self, case .conversation(let deviceID, let sessionID) = self.currentDestination else { return }
+                guard let self, !self.isCompactDrawerObscuringDetail,
+                      case .conversation(let deviceID, let sessionID) = self.currentDestination
+                else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.presentPanelSheet(PanelSheetRequest(
                     deviceID: deviceID,
@@ -97,6 +116,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
         )
         item.accessibilityLabel = "工作区面板"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -105,7 +125,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             image: AppSymbolImage.named("ellipsis", pointSize: 20),
             menu: UIMenu(children: [
                 UIDeferredMenuElement.uncached { [weak self] completion in
-                    guard let self, case .conversation(let deviceID, let sessionID) = self.currentDestination else {
+                    guard let self, !self.isCompactDrawerObscuringDetail,
+                          case .conversation(let deviceID, let sessionID) = self.currentDestination
+                    else {
                         completion([])
                         return
                     }
@@ -114,6 +136,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             ])
         )
         item.accessibilityLabel = "对话菜单"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -126,8 +149,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }()
 
     private lazy var homeAccountBarItem: UIBarButtonItem = {
-        // Must wrap inside a real `UIButton` (`UIControl`) so `PassthroughNavigationBar.hitTest`
-        // intercepts touches reliably instead of passing them through to views underneath.
         let button = UIButton(type: .custom)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = "账号与设置"
@@ -142,12 +163,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             avatarView.heightAnchor.constraint(equalToConstant: 32),
         ])
         button.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
+            guard let self, !self.isCompactDrawerObscuringDetail else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             self.model.showingSettings = true
         }, for: .touchUpInside)
         let item = UIBarButtonItem(customView: button)
         item.accessibilityLabel = "账号与设置"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -155,13 +177,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("plus", pointSize: 20),
             primaryAction: UIAction(title: "新对话") { [weak self] _ in
-                guard let self, case .device(let deviceID) = self.currentDestination else { return }
+                guard let self, !self.isCompactDrawerObscuringDetail,
+                      case .device(let deviceID) = self.currentDestination
+                else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.model.destination = .newSession(deviceID: deviceID)
                 self.configure(for: self.model.destination)
             }
         )
         item.accessibilityLabel = "新对话"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -169,12 +194,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("slider.horizontal.2", pointSize: 19),
             primaryAction: UIAction(title: "设备设置") { [weak self] _ in
-                guard let self, case .device(let deviceID) = self.currentDestination else { return }
+                guard let self, !self.isCompactDrawerObscuringDetail,
+                      case .device(let deviceID) = self.currentDestination
+                else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
             }
         )
         item.accessibilityLabel = "设备设置"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -182,11 +210,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let item = UIBarButtonItem(
             image: AppSymbolImage.named("folder.badge.plus", pointSize: 19),
             primaryAction: UIAction(title: "新建文件夹") { [weak self] _ in
+                guard let self, !self.isCompactDrawerObscuringDetail else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                self?.webHost.send(.chromeActionTrigger(actionID: "drive.new_folder"))
+                self.webHost.send(.chromeActionTrigger(actionID: "drive.new_folder"))
             }
         )
         item.accessibilityLabel = "新建文件夹"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
 
@@ -195,7 +225,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             image: AppSymbolImage.named("arrow.up.to.line", pointSize: 19),
             menu: UIMenu(children: [
                 UIDeferredMenuElement.uncached { [weak self] completion in
-                    guard let self else {
+                    guard let self, !self.isCompactDrawerObscuringDetail else {
                         completion([])
                         return
                     }
@@ -222,6 +252,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             ])
         )
         item.accessibilityLabel = "上传"
+        Self.preferVerticalBarIfSupported(item)
         return item
     }()
     #if DEBUG
@@ -246,6 +277,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        edgesForExtendedLayout = .all
+        extendedLayoutIncludesOpaqueBars = true
 
         // Hidden 0-alpha staging container (kept `isHidden = false` so WebKit does not throttle pre-warm boot).
         warmPanelStagingView.alpha = 0
@@ -255,9 +288,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         addChild(webViewportVC)
         webViewportVC.view.backgroundColor = .clear
-        webViewportVC.view.frame = view.bounds
-        webViewportVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        webViewportVC.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webViewportVC.view)
+        NSLayoutConstraint.activate([
+            webViewportVC.view.topAnchor.constraint(equalTo: view.topAnchor),
+            webViewportVC.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webViewportVC.view.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            webViewportVC.view.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+        ])
         webViewportVC.didMove(toParent: self)
 
         titleHost = UIHostingController(rootView: PageLeadingTitleView(header: headerModel))
@@ -266,46 +304,21 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         leadingTitleView = LeadingTitleView(content: titleHost.view)
         navigationItem.titleView = nil
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.leftBarButtonItems = [sidebarToggleBarItem]
+        if #available(iOS 27.0, *) {
+            // Keep `view.safeAreaInsets.top` stable while the navigation bar minimizes on scroll
+            // (e.g. iPhone Duo unfolded). Otherwise shrinking `--aa-inset-top` mid-scroll reduces
+            // WebView document height and forces `contentOffset.y` upward, creating a bounce/flicker
+            // loop with UIKit's scroll-driven bar minimization.
+            var minimization = navigationItem.navigationBarMinimization
+            minimization.safeAreaAdjustment = .disabled
+            navigationItem.navigationBarMinimization = minimization
+        }
 
-        let menuItem = UIBarButtonItem(
-            image: AppSymbolImage.named("sidebar.left", pointSize: 22),
-            primaryAction: UIAction { [weak self] _ in
-                self?.menuButtonPressed()
-            }
-        )
-        menuItem.accessibilityLabel = "侧边栏"
-        navigationItem.leftBarButtonItems = [menuItem]
-
-        let floatingMenuItem = UIBarButtonItem(
-            image: AppSymbolImage.named("sidebar.left", pointSize: 22),
-            primaryAction: UIAction { [weak self] _ in
-                self?.menuButtonPressed()
-            }
-        )
-        floatingMenuItem.accessibilityLabel = "侧边栏"
-        floatingNavItem.leftBarButtonItems = [floatingMenuItem]
-
-        floatingWordmarkHost = UIHostingController(rootView: NewSessionTopWordmarkView())
-        floatingWordmarkHost.sizingOptions = [.intrinsicContentSize]
-        floatingWordmarkHost.view.backgroundColor = .clear
-        floatingWordmarkTitleView = LeadingTitleView(content: floatingWordmarkHost.view)
-
-        let clearBarAppearance = UINavigationBarAppearance()
-        clearBarAppearance.configureWithTransparentBackground()
-        floatingNavBar.standardAppearance = clearBarAppearance
-        floatingNavBar.scrollEdgeAppearance = clearBarAppearance
-        floatingNavBar.compactAppearance = clearBarAppearance
-        floatingNavBar.compactScrollEdgeAppearance = clearBarAppearance
-        floatingNavBar.isTranslucent = true
-        floatingNavBar.tintColor = .label
-        floatingNavBar.items = [floatingNavItem]
-        floatingNavBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(floatingNavBar)
-        NSLayoutConstraint.activate([
-            floatingNavBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            floatingNavBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            floatingNavBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
+        wordmarkHost = UIHostingController(rootView: NewSessionTopWordmarkView())
+        wordmarkHost.sizingOptions = [.intrinsicContentSize]
+        wordmarkHost.view.backgroundColor = .clear
+        wordmarkTitleView = LeadingTitleView(content: wordmarkHost.view)
 
         setupChromeLayer()
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
@@ -314,9 +327,24 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         bindBridge()
         observeAppModelDevices()
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitPreferredContentSizeCategory.self,
+            UITraitHorizontalSizeClass.self,
+            UITraitVerticalSizeClass.self,
+            UITraitSplitViewControllerLayoutEnvironment.self,
+        ]) { (self: Self, _) in
             self.webView?.underPageBackgroundColor = .systemBackground
+            self.leadingTitleView.invalidateIntrinsicContentSize()
+            self.updateNavigationBar()
+            self.updateTopScrollEdgeMode()
             self.pushThemeAndInsets()
+        }
+        if #available(iOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Self, _) in
+                self.updateNavigationBar()
+                self.pushThemeAndInsets()
+            }
         }
 
         let nc = NotificationCenter.default
@@ -370,7 +398,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        view.bringSubviewToFront(floatingNavBar)
+        if !chromeLayer.isHidden {
+            view.bringSubviewToFront(chromeLayer)
+        }
+        if let extraView = deviceExtraKeysHost?.view, !extraView.isHidden {
+            view.bringSubviewToFront(extraView)
+        }
         pushThemeAndInsets(deferBottomInset: true)
     }
 
@@ -379,10 +412,25 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         pushThemeAndInsets()
     }
 
+    func updateSplitPresentation(isExpandedSplit: Bool, isPrimaryTiled: Bool) {
+        let changed = (self.isExpandedSplit != isExpandedSplit) || (self.isPrimaryTiled != isPrimaryTiled)
+        self.isExpandedSplit = isExpandedSplit
+        self.isPrimaryTiled = isPrimaryTiled
+        guard changed, isViewLoaded else { return }
+        updateNavigationBar()
+        pushThemeAndInsets()
+    }
+
+    func setCompactDrawerObscuringDetail(_ obscuring: Bool) {
+        guard isCompactDrawerObscuringDetail != obscuring else { return }
+        isCompactDrawerObscuringDetail = obscuring
+        guard isViewLoaded else { return }
+        updateNavigationBar()
+    }
+
     private func updateTopScrollEdgeMode() {
         switch currentDestination {
         case .conversation:
-            floatingNavBar.isHidden = true
             navigationController?.setNavigationBarHidden(false, animated: false)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
@@ -390,21 +438,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 setContentScrollView(sv, for: .top)
             }
         case .device, .drive:
-            setContentScrollView(nil, for: .top)
-            navigationController?.setNavigationBarHidden(true, animated: false)
-            floatingNavBar.isHidden = isChromeModalOpen
-            if !isChromeModalOpen {
-                view.bringSubviewToFront(floatingNavBar)
-            }
+            navigationController?.setNavigationBarHidden(isChromeModalOpen, animated: false)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
                 sv.topEdgeEffect.isHidden = isChromeModalOpen
+                setContentScrollView(isChromeModalOpen ? nil : sv, for: .top)
+            } else {
+                setContentScrollView(nil, for: .top)
             }
         case .newSession:
             setContentScrollView(nil, for: .top)
-            navigationController?.setNavigationBarHidden(true, animated: false)
-            floatingNavBar.isHidden = false
-            view.bringSubviewToFront(floatingNavBar)
+            navigationController?.setNavigationBarHidden(false, animated: false)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.isHidden = true
             }
@@ -739,19 +783,29 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func updateNavigationBar() {
+        guard isViewLoaded else { return }
+        // Keep the exact same Lucide `sidebar.left` icon across phone, foldable, and iPad.
+        let toggleImage = AppSymbolImage.named("sidebar.left", pointSize: 22)
+        if sidebarToggleBarItem.image !== toggleImage {
+            sidebarToggleBarItem.image = toggleImage
+        }
+        // When the compact slide-over drawer is open on a vertical-bar device (e.g. folded iPhone Duo),
+        // system vertical bar items remain floating at window level above the dimmed main card. Hide
+        // page-level trailing actions while the drawer obscures the page so they never collide with
+        // the shifted card or fire against an obscured page; keep `[☰]` to toggle the drawer closed.
+        let hideTrailingForDrawer = isCompactDrawerObscuringDetail && hasVerticalBar
+
         switch currentDestination {
         case .newSession:
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
-            syncTitleView(nil, on: navigationItem)
-            syncRightBarItems(nil, on: navigationItem)
-            syncTitleView(floatingWordmarkTitleView, on: floatingNavItem)
-            syncRightBarItems([homeAccountBarItem], on: floatingNavItem)
+            // When the native sidebar is visibly tiled right beside New Session, avoid duplicating
+            // the `Agents Anywhere` wordmark and account avatar that already sit in the sidebar.
+            syncTitleView(isPrimaryTiled ? nil : wordmarkTitleView, on: navigationItem)
+            syncRightBarItems((isPrimaryTiled || hideTrailingForDrawer) ? nil : [homeAccountBarItem], on: navigationItem)
 
         case .conversation(let deviceID, let sessionID):
-            syncTitleView(nil, on: floatingNavItem)
-            syncRightBarItems(nil, on: floatingNavItem)
             syncTitleView(leadingTitleView, on: navigationItem)
 
             let device = model.devices.first { $0.id == deviceID }
@@ -785,36 +839,32 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if headerModel.status != nextStatus { headerModel.status = nextStatus }
 
-            syncRightBarItems([conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
+            syncRightBarItems(hideTrailingForDrawer ? nil : [conversationMenuBarItem, conversationPanelBarItem], on: navigationItem)
 
         case .device(let deviceID):
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
             syncTitleView(nil, on: navigationItem)
-            syncTitleView(nil, on: floatingNavItem)
 
             let device = model.devices.first { $0.id == deviceID }
             let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
             deviceNewSessionBarItem.isEnabled = canCreateSession
 
-            syncRightBarItems(nil, on: navigationItem)
-            syncRightBarItems([deviceSettingsBarItem, deviceNewSessionBarItem], on: floatingNavItem)
+            syncRightBarItems(hideTrailingForDrawer ? nil : [deviceSettingsBarItem, deviceNewSessionBarItem], on: navigationItem)
 
         case .drive:
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
             syncTitleView(nil, on: navigationItem)
-            syncTitleView(nil, on: floatingNavItem)
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }
             let uploadAction = dynamicActions.first { $0.id == "drive.upload" }
             driveNewFolderBarItem.isEnabled = newFolderAction.map { !($0.disabled ?? false) } ?? false
             driveUploadBarItem.isEnabled = uploadAction.map { !($0.disabled ?? false) } ?? false
 
-            syncRightBarItems(nil, on: navigationItem)
-            syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: floatingNavItem)
+            syncRightBarItems(hideTrailingForDrawer ? nil : [driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
         }
     }
 
@@ -1265,13 +1315,26 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
         )
         nav.modalPresentationStyle = .pageSheet
+        let isRegularWidth = traitCollection.horizontalSizeClass == .regular
+        let isCompactHeight = traitCollection.verticalSizeClass == .compact
+        if isRegularWidth {
+            nav.preferredContentSize = CGSize(width: 720, height: 760)
+        }
         if let sheet = nav.sheetPresentationController {
-            let savedDetent = UserDefaults.standard.string(forKey: Self.panelSheetDetentDefaultsKey)
-            let initialDetent: UISheetPresentationController.Detent.Identifier =
-                (savedDetent == "large") ? .large : .medium
-            sheet.detents = [.medium(), .large()]
-            sheet.selectedDetentIdentifier = initialDetent
-            sheet.prefersGrabberVisible = true
+            if isRegularWidth || isCompactHeight {
+                sheet.detents = [.large()]
+                sheet.selectedDetentIdentifier = .large
+                sheet.prefersGrabberVisible = !isRegularWidth
+                sheet.prefersEdgeAttachedInCompactHeight = true
+                sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
+            } else {
+                let savedDetent = UserDefaults.standard.string(forKey: Self.panelSheetDetentDefaultsKey)
+                let initialDetent: UISheetPresentationController.Detent.Identifier =
+                    (savedDetent == "large") ? .large : .medium
+                sheet.detents = [.medium(), .large()]
+                sheet.selectedDetentIdentifier = initialDetent
+                sheet.prefersGrabberVisible = true
+            }
             sheet.delegate = self
         }
         present(nav, animated: true)
@@ -1280,6 +1343,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     func sheetPresentationControllerDidChangeSelectedDetentIdentifier(
         _ sheetPresentationController: UISheetPresentationController
     ) {
+        guard traitCollection.horizontalSizeClass != .regular,
+              traitCollection.verticalSizeClass != .compact
+        else { return }
         let raw = (sheetPresentationController.selectedDetentIdentifier == .large) ? "large" : "medium"
         UserDefaults.standard.set(raw, forKey: Self.panelSheetDetentDefaultsKey)
     }
@@ -1298,10 +1364,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
         let scale = NativeWebViewHost.bodyAnchoredWebFontScale(for: traitCollection)
         let wv = webHost.ensureWebView(initialScheme: scheme, initialInsets: currentInsets(), initialFontScale: scale)
-        wv.frame = webViewportVC.view.bounds
-        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        wv.translatesAutoresizingMaskIntoConstraints = false
         wv.alpha = webHost.isReady ? 1 : 0
         webViewportVC.view.addSubview(wv)
+        NSLayoutConstraint.activate([
+            wv.topAnchor.constraint(equalTo: webViewportVC.view.topAnchor),
+            wv.bottomAnchor.constraint(equalTo: webViewportVC.view.bottomAnchor),
+            wv.leadingAnchor.constraint(equalTo: webViewportVC.view.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: webViewportVC.view.trailingAnchor),
+        ])
         self.webView = wv
 
         if case .newSession = currentDestination {
@@ -1328,10 +1399,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     onOpenSidebar: { [weak self] in self?.onMenuTapped?() }
                 ))
                 host.view.backgroundColor = .systemBackground
-                host.view.frame = view.bounds
-                host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                host.view.translatesAutoresizingMaskIntoConstraints = false
                 addChild(host)
                 view.insertSubview(host.view, belowSubview: chromeLayer)
+                NSLayoutConstraint.activate([
+                    host.view.topAnchor.constraint(equalTo: view.topAnchor),
+                    host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                    host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                ])
                 host.didMove(toParent: self)
                 newSessionHosting = host
             }
@@ -1342,13 +1418,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func currentInsets() -> BridgeInsets {
-        let top: Double
-        if case .conversation = currentDestination {
-            top = Double(view.safeAreaInsets.top)
-        } else {
-            let floatingHeight = max(44.0, Double(floatingNavBar.bounds.height))
-            top = Double(view.safeAreaInsets.top) + floatingHeight + 6.0
-        }
+        let top = Double(view.safeAreaInsets.top)
         let bottom: Double
         if case .conversation = currentDestination {
             let barTop = bottomBarFrame.map { chromeLayer.convert($0, to: view).minY } ?? chromeLayer.frame.maxY
@@ -1358,11 +1428,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         } else {
             bottom = Double(view.safeAreaInsets.bottom)
         }
+        // `webViewportVC.view` is already pinned horizontally to `view.safeAreaLayoutGuide` so WebView content
+        // centers cleanly inside the visible detail column (clearing both iPadOS 26 floating sidebar insets and
+        // iPhone Landscape Dynamic Island safe areas without double-insetting `mx-auto` containers).
         return BridgeInsets(
             top: top,
             bottom: bottom,
-            left: Double(view.safeAreaInsets.left),
-            right: Double(view.safeAreaInsets.right)
+            left: 0,
+            right: 0
         )
     }
 
@@ -1463,7 +1536,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastPushedPrefs = prefs
             webHost.send(.chromePrefs(prefs))
         }
-        let safeTopPx = Int(max(0, view.safeAreaInsets.top.rounded()))
+        let windowSafeTop = view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top
+        let safeTopPx = Int(max(0, windowSafeTop.rounded()))
         if webHost.isReady && safeTopPx != lastSyncedSafeTop {
             lastSyncedSafeTop = safeTopPx
             webHost.updateSafeTopCSSVariable(Double(safeTopPx))

@@ -134,10 +134,30 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
             // sample. Equality on the resulting page cannot prevent expensive
             // work that has already happened in its initializer.
             GeometryReader { geometry in
+                let fullWidth = geometry.size.width + geometry.safeAreaInsets.leading + geometry.safeAreaInsets.trailing
+                let revealWidth = min(
+                    max(
+                        fullWidth * configuration.revealFraction.clamped(to: 0.01 ... 1),
+                        1
+                    ),
+                    360
+                )
+                // The left slide-over drawer spans `0 ..< revealWidth`, so it only needs trailing
+                // safe-area padding if its right edge actually overlaps the trailing safe area
+                // (e.g. avoids an empty 76pt strip beside iPhone Duo's right vertical bar or
+                // iPhone Landscape's right Dynamic Island).
+                let sidebarTrailing = max(0, geometry.safeAreaInsets.trailing - max(0, fullWidth - revealWidth))
+                let sidebarSafeArea = EdgeInsets(
+                    top: geometry.safeAreaInsets.top,
+                    leading: geometry.safeAreaInsets.leading,
+                    bottom: geometry.safeAreaInsets.bottom,
+                    trailing: sidebarTrailing
+                )
                 SidebarDrawerPages(
                     isOpen: $isOpen,
                     configuration: configuration,
                     safeAreaInsets: geometry.safeAreaInsets,
+                    sidebarSafeAreaInsets: sidebarSafeArea,
                     sidebarHeader: sidebarHeader,
                     sidebarContent: sidebarContent,
                     mainContent: mainContent
@@ -153,6 +173,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
     @Binding var isOpen: Bool
     let configuration: SidebarDrawerConfiguration
     let safeAreaInsets: EdgeInsets
+    let sidebarSafeAreaInsets: EdgeInsets
     let sidebarHeader: (EdgeInsets) -> SidebarHeader
     let sidebarContent: (EdgeInsets) -> SidebarContent
     let mainContent: (EdgeInsets) -> MainContent
@@ -162,8 +183,9 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
             isOpen: $isOpen,
             configuration: configuration,
             safeAreaInsets: safeAreaInsets,
-            sidebarHeader: sidebarHeader(safeAreaInsets),
-            sidebarContent: sidebarContent(safeAreaInsets),
+            sidebarSafeAreaInsets: sidebarSafeAreaInsets,
+            sidebarHeader: sidebarHeader(sidebarSafeAreaInsets),
+            sidebarContent: sidebarContent(sidebarSafeAreaInsets),
             mainContent: mainContent(safeAreaInsets)
         )
     }
@@ -178,6 +200,7 @@ private struct SidebarDrawerInteractive<
 
     private let configuration: SidebarDrawerConfiguration
     private let safeAreaInsets: EdgeInsets
+    private let sidebarSafeAreaInsets: EdgeInsets
     private let sidebarHeader: SidebarHeader
     private let sidebarContent: SidebarContent
     private let mainContent: MainContent
@@ -195,6 +218,7 @@ private struct SidebarDrawerInteractive<
         isOpen: Binding<Bool>,
         configuration: SidebarDrawerConfiguration,
         safeAreaInsets: EdgeInsets,
+        sidebarSafeAreaInsets: EdgeInsets,
         sidebarHeader: SidebarHeader,
         sidebarContent: SidebarContent,
         mainContent: MainContent
@@ -203,6 +227,7 @@ private struct SidebarDrawerInteractive<
         _motion = State(initialValue: SidebarDrawerMotion(progress: isOpen.wrappedValue ? 1 : 0))
         self.configuration = configuration
         self.safeAreaInsets = safeAreaInsets
+        self.sidebarSafeAreaInsets = sidebarSafeAreaInsets
         self.sidebarHeader = sidebarHeader
         self.sidebarContent = sidebarContent
         self.mainContent = mainContent
@@ -211,9 +236,12 @@ private struct SidebarDrawerInteractive<
     var body: some View {
         GeometryReader { fullScreenGeometry in
             let screenSize = fullScreenGeometry.size
-            let revealWidth = max(
-                screenSize.width * configuration.revealFraction.clamped(to: 0.01 ... 1),
-                1
+            let revealWidth = min(
+                max(
+                    screenSize.width * configuration.revealFraction.clamped(to: 0.01 ... 1),
+                    1
+                ),
+                360
             )
             let interaction = DrawerInteractionState(isOpen: isOpen, progress: motion.restingProgress,
                 isAnimating: isAnimating, isDragging: dragStartProgress != nil)
@@ -223,7 +251,7 @@ private struct SidebarDrawerInteractive<
 
                 SidebarDrawerSidebar(
                     width: revealWidth,
-                    safeAreaInsets: safeAreaInsets,
+                    safeAreaInsets: sidebarSafeAreaInsets,
                     edgeEffectStyle: configuration.sidebarHeaderEdgeEffectStyle,
                     header: sidebarHeader,
                     content: sidebarContent
@@ -558,6 +586,7 @@ private struct SidebarDrawerNativeSplitView<
                 mainContent(geometry.safeAreaInsets)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .ignoresSafeArea()
         }
         .navigationSplitViewStyle(.balanced)
         .environment(\.sidebarDrawerPresentation, .nativeSidebar)

@@ -20,21 +20,32 @@ extension View {
 private struct AppSheetPresentationModifier: ViewModifier {
     let size: AppSheetSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var compactDetent: PresentationDetent = .medium
+
+    private var forcesFullSheet: Bool {
+        size == .expanded || horizontalSizeClass == .regular || verticalSizeClass == .compact
+    }
 
     private var selection: Binding<PresentationDetent> {
         Binding(
-            get: { size == .expanded ? .large : compactDetent },
-            set: { if size == .compact { compactDetent = $0 } }
+            get: { forcesFullSheet ? .large : compactDetent },
+            set: { if !forcesFullSheet { compactDetent = $0 } }
         )
     }
 
     func body(content: Content) -> some View {
-        content
-            .presentationDetents(size == .expanded ? [.large] : [.medium, .large], selection: selection)
+        let base = content
+            .presentationDetents(forcesFullSheet ? [.large] : [.medium, .large], selection: selection)
             .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.visible)
+            .presentationDragIndicator(horizontalSizeClass == .regular ? .hidden : .visible)
             .presentationBackground(AppTheme.appBackground(colorScheme))
+        if size == .expanded {
+            base.presentationSizing(.page)
+        } else {
+            base.presentationSizing(.form)
+        }
     }
 }
 

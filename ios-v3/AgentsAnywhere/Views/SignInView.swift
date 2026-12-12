@@ -427,7 +427,7 @@ struct ManualLoginView: View {
                             }
                         } else {
                             HStack(spacing: 12) {
-                                ProgressView()
+                                WebSpinner(size: 18)
                                 Text("正在准备浏览器授权…")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -834,17 +834,20 @@ private struct DeviceFlowBrowserStepView: View {
                     openVerificationBrowser()
                 }
 
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text("正在等待浏览器完成授权…")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                if errorMessage == nil {
+                    HStack(spacing: 10) {
+                        WebSpinner(size: 15)
+                        Text("正在等待浏览器完成授权…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -853,15 +856,6 @@ private struct DeviceFlowBrowserStepView: View {
                 .ignoresSafeArea()
         }
         .onAppear {
-            var shouldAutoOpen = true
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["AA_DEBUG_SKIP_SAFARI_AUTO_OPEN"] == "1" {
-                shouldAutoOpen = false
-            }
-            #endif
-            if shouldAutoOpen {
-                openVerificationBrowser()
-            }
             startPolling()
         }
         .onDisappear {
@@ -884,34 +878,42 @@ private struct DeviceFlowBrowserStepView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(waitSeconds))
                 guard !Task.isCancelled else { return }
+                let outcome: DeviceFlowPollOutcome
                 do {
-                    let outcome = try await client.pollDeviceFlow(deviceCode: started.deviceCode)
-                    switch outcome {
-                    case .pending(let nextInterval):
-                        waitSeconds = max(1, nextInterval)
-                    case .approved(let tokens):
+                    outcome = try await client.pollDeviceFlow(deviceCode: started.deviceCode)
+                } catch {
+                    waitSeconds = min(10, waitSeconds + 1)
+                    continue
+                }
+                switch outcome {
+                case .pending(let nextInterval):
+                    waitSeconds = max(1, nextInterval)
+                case .approved(let tokens):
+                    do {
                         try await model.completeTokenLogin(
                             serverURL: serverURL,
                             response: tokens,
                             activateImmediately: false
                         )
-                        if safariURL != nil {
-                            safariURL = nil
-                            try? await Task.sleep(for: .milliseconds(380))
-                        }
-                        onSignedIn()
-                        return
-                    case .denied:
+                    } catch {
                         safariURL = nil
-                        errorMessage = "浏览器中已拒绝本次登录授权。"
-                        return
-                    case .expired:
-                        safariURL = nil
-                        errorMessage = "授权码已过期，请返回重新发起连接。"
+                        errorMessage = "保存登录状态失败：\(error.localizedDescription)"
                         return
                     }
-                } catch {
-                    waitSeconds = min(10, waitSeconds + 1)
+                    if safariURL != nil {
+                        safariURL = nil
+                        try? await Task.sleep(for: .milliseconds(380))
+                    }
+                    onSignedIn()
+                    return
+                case .denied:
+                    safariURL = nil
+                    errorMessage = "浏览器中已拒绝本次登录授权。"
+                    return
+                case .expired:
+                    safariURL = nil
+                    errorMessage = "授权码已过期，请返回重新发起连接。"
+                    return
                 }
             }
         }

@@ -1090,8 +1090,7 @@ private struct ChatStepDetailSettingsPage: View {
     private func traceHeaderLine(text: String, expanded: Bool, isRunning: Bool = false) -> some View {
         HStack(spacing: 4) {
             if isRunning {
-                ProgressView()
-                    .controlSize(.mini)
+                WebSpinner(size: 13)
                     .padding(.trailing, 2)
             }
             Text(text)
@@ -1633,7 +1632,7 @@ private struct AccountAndQuotaSettingsPage: View {
             Section("额度") {
                 if isLoading && driveQuota == nil && model.currentUser?.entitlements == nil {
                     HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
+                        WebSpinner(size: 15)
                         Text("正在加载额度…")
                             .foregroundStyle(.secondary)
                     }
@@ -1768,7 +1767,7 @@ private struct DriveStorageSettingsPage: View {
             Section {
                 if isLoading && quota == nil {
                     HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
+                        WebSpinner(size: 15)
                         Text("正在读取云盘用量…")
                             .foregroundStyle(.secondary)
                     }
@@ -1863,7 +1862,7 @@ private struct AuthorizedAppsSettingsPage: View {
             Section {
                 if isLoading && grants.isEmpty {
                     HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
+                        WebSpinner(size: 15)
                         Text("正在读取已授权应用…")
                             .foregroundStyle(.secondary)
                     }

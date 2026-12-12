@@ -21,14 +21,20 @@ final class ChromeLayerView: UIView {
 /// Expands inside `UINavigationBar` so the title & subtitle read from the leading edge
 /// rather than being centered like a generic iOS placeholder bar.
 final class LeadingTitleView: UIView {
+    private let content: UIView
+
     init(content: UIView) {
+        self.content = content
         super.init(frame: .zero)
+        clipsToBounds = false
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor),
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
             content.centerYAnchor.constraint(equalTo: centerYAnchor),
+            content.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
         ])
     }
 
@@ -36,7 +42,8 @@ final class LeadingTitleView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.layoutFittingExpandedSize.width, height: 44)
+        let maxHeight: CGFloat = traitCollection.verticalSizeClass == .compact ? 32 : 44
+        return CGSize(width: UIView.layoutFittingExpandedSize.width, height: maxHeight)
     }
 }
 
@@ -77,7 +84,12 @@ final class NavigationHeaderModel {
 
 struct PageLeadingTitleView: View {
     let header: NavigationHeaderModel
-    @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 17
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 15
+
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
 
     private var compactSubtitle: String {
         [header.subtitle, header.status?.title]
@@ -90,9 +102,9 @@ struct PageLeadingTitleView: View {
         if header.title.isEmpty {
             Color.clear.frame(height: 1)
         } else {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: isCompactHeight ? 0 : 1) {
                 Text(header.title)
-                    .font(.headline)
+                    .font(isCompactHeight ? .subheadline.weight(.semibold) : .headline)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
 
@@ -101,23 +113,23 @@ struct PageLeadingTitleView: View {
                         if let status = header.status {
                             Group {
                                 if status.isProgress {
-                                    ProgressView().controlSize(.mini)
+                                    WebSpinner(size: isCompactHeight ? 11 : 12)
                                 } else {
-                                    AppSymbol(status.symbol, size: 12)
+                                    AppSymbol(status.symbol, size: isCompactHeight ? 11 : 12)
                                 }
                             }
-                            .frame(width: 14, height: 14)
+                            .frame(width: 13, height: 13)
                         }
 
                         if !compactSubtitle.isEmpty {
                             Text(verbatim: compactSubtitle)
-                                .font(.caption)
+                                .font(isCompactHeight ? .caption2 : .caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
                     }
-                    .frame(height: subtitleHeight)
+                    .frame(height: isCompactHeight ? 13 : subtitleHeight)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -193,6 +205,7 @@ struct ConversationChromeOverlay: View {
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private enum PickerKind { case camera, photos, files }
     private enum ConversationOverlaySheet: Identifiable {
@@ -235,11 +248,12 @@ struct ConversationChromeOverlay: View {
     }
 
     var body: some View {
+        let maxEditorHeight: CGFloat = verticalSizeClass == .compact ? 72 : 140
         VStack(spacing: 0) {
             bannerView
             Spacer(minLength: 0)
             endButton
-            bottomBar(maximumEditorHeight: 140)
+            bottomBar(maximumEditorHeight: maxEditorHeight)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .coordinateSpace(.named(ChromeRegion.space))
@@ -475,8 +489,7 @@ struct ConversationChromeOverlay: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             } else if deviceOnline && conversation.isReconnecting {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.mini)
+                    WebSpinner(size: 14)
                     Text("连接已断开，正在自动重连…")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)

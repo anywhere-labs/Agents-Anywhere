@@ -21,10 +21,15 @@ enum SidebarPreferences {
 }
 
 struct ChatSidebarHeaderView: View {
+    var extraLeadingInset: CGFloat = 0
+    var extraTopInset: CGFloat = 0
+
     var body: some View {
         AAWordmark(fontSize: 24)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.leading, 16 + extraLeadingInset)
+            .padding(.trailing, 16)
+            .padding(.top, extraTopInset)
             .containerCornerOffset(.horizontal, sizeToFit: true)
     }
 }
@@ -298,7 +303,7 @@ struct SidebarView: View {
                                 .padding(.vertical, 4)
                         } else if model.devices.isEmpty && !model.devicesLoaded {
                             HStack(spacing: 8) {
-                                ProgressView().controlSize(.mini)
+                                WebSpinner(size: 14)
                                 Text("正在连接设备…")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
@@ -770,10 +775,7 @@ struct SidebarView: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if !isExpanded && project.hasRunning {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.secondary)
-                                .frame(width: 14, height: 14)
+                            WebSpinner(size: 14)
                                 .padding(.trailing, 2)
                         }
                     }
@@ -1570,10 +1572,7 @@ struct SessionIndicator: View {
                 .frame(width: 8, height: 8)
                 .accessibilityLabel("等待回应")
         case "running":
-            ProgressView()
-                .controlSize(.mini)
-                .tint(.secondary)
-                .frame(width: 14, height: 14)
+            WebSpinner(size: 14)
                 .accessibilityLabel("运行中")
         case "error", "disconnected":
             AppSymbol("exclamationmark.circle", size: 14)

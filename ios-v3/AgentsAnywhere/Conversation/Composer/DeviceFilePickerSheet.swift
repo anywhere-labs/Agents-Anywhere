@@ -70,9 +70,12 @@ struct DeviceFilePickerSheet: View {
                 if isLoading && displayedEntries.isEmpty {
                     VStack {
                         Spacer()
-                        ProgressView("正在读取设备文件…")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        HStack(spacing: 8) {
+                            WebSpinner(size: 16)
+                            Text("正在读取设备文件…")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        }
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -177,9 +180,7 @@ struct DeviceFilePickerSheet: View {
                 await loadDirectory(currentPath)
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(AppTheme.appBackground(colorScheme))
+        .appSheetPresentation(.compact)
     }
 
     private func loadDirectory(_ path: String) async {

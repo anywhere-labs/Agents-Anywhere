@@ -52,7 +52,7 @@ struct SheetSaveToolbar: ToolbarContent {
                 Text(saveTitle)
                     .opacity(isWorking ? 0 : 1)
                     .overlay {
-                        if isWorking { ProgressView().controlSize(.small) }
+                        if isWorking { WebSpinner(size: 15, color: .primary) }
                     }
             }
             .disabled(isWorking || saveDisabled)

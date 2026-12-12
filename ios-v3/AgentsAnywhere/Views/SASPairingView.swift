@@ -184,7 +184,7 @@ struct SASPairingView: View {
 
         case .waitingForAllow:
             VStack(spacing: 14) {
-                ProgressView()
+                WebSpinner(size: 20)
                 Text("已向「\(device.name)」发起配对请求，请在电脑桌面端或终端确认响应…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -221,7 +221,7 @@ struct SASPairingView: View {
                 Text(formattedSAS(challenge.sasCode))
                     .font(.system(size: 28, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
-                ProgressView()
+                WebSpinner(size: 20)
                 Text("正在等待电脑端确认并验证 Noise_IK 端到端加密握手…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

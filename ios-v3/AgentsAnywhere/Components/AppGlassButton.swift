@@ -76,9 +76,7 @@ struct AppGlassButton: View {
                 .opacity(isLoading ? 0 : 1)
                 .overlay {
                     if isLoading {
-                        ProgressView()
-                            .scaleEffect(0.75)
-                            .tint(progressTint)
+                        WebSpinner(size: 16, color: progressTint)
                     }
                 }
                 .frame(maxWidth: maxWidth)

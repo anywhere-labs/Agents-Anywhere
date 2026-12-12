@@ -353,7 +353,7 @@ private struct CompactTrailingView: View {
                 // Compact Dynamic Island shows only the clean progress ring (no numbers);
                 // ring + `done/total` numbers appear in the expanded top-right pill.
                 MiniProgressRing(fraction: state.todoFraction)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 18, height: 18)
                     .padding(.trailing, 2)
             } else if startedAtEpoch > 0 && !encrypted {
                 let overOneHour = max(0, state.updatedAtEpoch - startedAtEpoch) >= 3600
@@ -534,7 +534,7 @@ private struct LiveActivityBadgeView: View {
                     Circle()
                         .stroke(dotCutoutColor, lineWidth: size >= 30 ? 1.8 : 1.3)
                 }
-                .offset(x: 1.5, y: 1.5)
+                .offset(x: 0.5, y: 0.5)
         }
         .frame(width: size, height: size)
     }
@@ -603,14 +603,20 @@ private struct AgentVectorMarkView: View {
 
 private struct MiniProgressRing: View {
     let fraction: Double
+    var lineWidth: CGFloat = 2.1
 
     var body: some View {
+        // Inset by `lineWidth / 2` (+ hairline guard) so the rounded stroke never overflows
+        // the Dynamic Island compact container bounds and gets flat-clipped on the edge.
+        let inset = lineWidth * 0.5 + 0.4
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.22), lineWidth: 2.2)
+                .inset(by: inset)
+                .stroke(Color.white.opacity(0.22), lineWidth: lineWidth)
             Circle()
+                .inset(by: inset)
                 .trim(from: 0, to: min(1.0, max(0.05, fraction)))
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .stroke(Color.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
     }

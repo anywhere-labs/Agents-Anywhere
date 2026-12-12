@@ -991,7 +991,7 @@ struct PrewarmedSettingsSectionWebContainer: UIViewControllerRepresentable {
 final class PrewarmedSettingsSectionViewController: UIViewController {
     private let host: PrewarmedSettingsWebHost
     private var route: BridgeRoute
-    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+    private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private(set) var snapshotOverlay: UIView?
     private(set) var restoredScrollOffsetY: CGFloat?
     private var pendingSnapshotClearWorkItem: DispatchWorkItem?
