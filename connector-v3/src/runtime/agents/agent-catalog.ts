@@ -150,7 +150,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
   },
   {
     id: "dsh",
-    name: "DSH",
+    name: "DeepSeek Harness",
     website: "https://github.com/anywhere-labs/dsh-agent-bridge",
     protocol: "aap",
     programs: ["dsh-agent-bridge"],

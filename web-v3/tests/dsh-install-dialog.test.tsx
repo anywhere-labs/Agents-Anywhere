@@ -14,7 +14,7 @@ import type { AgentEntry } from "@/lib/types/v3"
 
 const dshEntry: AgentEntry = {
   id: "dsh",
-  name: "DSH",
+  name: "DeepSeek Harness",
   builtin: true,
   installed: false,
   enabled: false,
@@ -64,11 +64,11 @@ describe("DSH plugin install flow in AgentInstallDialog", () => {
       </Dialog>
     )
 
-    expect(html).toContain("安装 DSH")
-    expect(html).toContain("通过 DSH 插件连接 DeepSeek Harness")
-    expect(html).toContain("安装 DSH 插件")
-    expect(html).toContain("DSH 桌面版")
-    expect(html).toContain("DSH 命令行")
+    expect(html).toContain("安装 DeepSeek Harness")
+    expect(html).toContain("通过插件连接 DeepSeek Harness")
+    expect(html).toContain("安装 DeepSeek Harness 插件")
+    expect(html).toContain("桌面版")
+    expect(html).toContain("命令行")
     expect(html).toContain(DSH_PLUGIN_PACKAGE)
     expect(html).toContain("插件")
     expect(html).toContain("重新查找")
