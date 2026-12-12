@@ -75,8 +75,10 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         self.encrypted = (try? c.decodeIfPresent(Bool.self, forKey: .encrypted)) ?? false
     }
 
+    /// Only show active todo progress while running with unfinished steps (`done < total`).
+    /// Once all todos finish (`done >= total`), drop todo counters and fall back to running / completed UI.
     public var hasTodoProgress: Bool {
-        !encrypted && todoTotal > 0
+        !encrypted && phase == .running && todoTotal > 0 && todoDone < todoTotal
     }
 
     public var todoFraction: Double {
@@ -228,6 +230,7 @@ public enum LiveActivityPrivacy {
 
         let trimmedTitle = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = truncate(trimmedTitle.isEmpty ? "正在处理对话" : trimmedTitle, limit: maxTitleLength)
+        let keepActiveTodos = (phase == .running && todoTotal > 0 && todoDone < todoTotal)
         let detailValue: String? = {
             if let raw = rawDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
                 return truncate(raw, limit: maxDetailLength)
@@ -240,7 +243,7 @@ public enum LiveActivityPrivacy {
             case .error:
                 return "执行出错 · 轻点查看详情"
             case .running:
-                return nil
+                return keepActiveTodos ? nil : "正在运行…"
             }
         }()
 
@@ -248,8 +251,8 @@ public enum LiveActivityPrivacy {
             phase: phase,
             title: displayTitle,
             detail: detailValue,
-            todoDone: max(0, todoDone),
-            todoTotal: max(0, todoTotal),
+            todoDone: keepActiveTodos ? max(0, todoDone) : 0,
+            todoTotal: keepActiveTodos ? max(0, todoTotal) : 0,
             startedAtEpoch: startedAtEpoch,
             updatedAtEpoch: updatedAtEpoch,
             encrypted: false

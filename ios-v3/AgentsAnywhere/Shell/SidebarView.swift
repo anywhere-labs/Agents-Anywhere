@@ -368,7 +368,7 @@ struct SidebarView: View {
                                     partitionProjects: pinnedProjects,
                                     allProjectsInScope: allHomeProjects,
                                     hideDeviceDisambiguation: false,
-                                    forceDeviceDot: homeNonEncryptedDevices.count > 1
+                                    forceDeviceDot: true
                                 )
                             }
                             ForEach(pinnedSessions, id: \.compositeKey) { session in
@@ -377,7 +377,7 @@ struct SidebarView: View {
                                     siblingSessions: pinnedSessions,
                                     showAge: false,
                                     indented: false,
-                                    showsDeviceDot: homeNonEncryptedDevices.count > 1
+                                    showsDeviceDot: true
                                 )
                             }
                         }
@@ -462,7 +462,7 @@ struct SidebarView: View {
 
                     if recentExpanded {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            recentDayBucketedList(recentUnassigned, showsDeviceDot: homeNonEncryptedDevices.count > 1)
+                            recentDayBucketedList(recentUnassigned, showsDeviceDot: true)
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
                     }
@@ -722,10 +722,16 @@ struct SidebarView: View {
         let hasDuplicateName = !hideDeviceDisambiguation && allProjectsInScope.contains {
             $0.id != project.id && $0.name.caseInsensitiveCompare(project.name) == .orderedSame
         }
-        let showDeviceDot = forceDeviceDot || hasDuplicateName
+        let showDeviceDot = !hideDeviceDisambiguation && (forceDeviceDot || hasDuplicateName || project.pinned)
         let device = model.devices.first(where: { $0.id == project.deviceID })
         let deviceOnline = device?.presence == "online"
         let sessions = project.sessions
+        let containsActiveSession: Bool = {
+            if case .conversation(let d, let s) = model.destination {
+                return sessions.contains(where: { $0.deviceID == d && $0.sessionID == s })
+            }
+            return false
+        }()
 
         let sameDevicePartition = partitionProjects.filter { $0.deviceID == project.deviceID && $0.pinned == project.pinned }
         let partIndex = sameDevicePartition.firstIndex(where: { $0.id == project.id })
@@ -741,22 +747,27 @@ struct SidebarView: View {
                         else { collapsedProjects.remove(project.id) }
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        AppSymbol(isExpanded ? "folder.fill" : "folder", size: 17)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        ZStack(alignment: .bottomTrailing) {
+                            AppSymbol(isExpanded ? "folder.fill" : "folder", size: 17)
+                                .foregroundStyle(containsActiveSession ? .primary : .secondary)
+                            if showDeviceDot, let device {
+                                Circle()
+                                    .fill(DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme))
+                                    .frame(width: 6, height: 6)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(AppTheme.appBackground(colorScheme), lineWidth: 1.5)
+                                    )
+                                    .offset(x: 2.5, y: 2)
+                            }
+                        }
+                        .frame(width: 18, height: 18)
+
                         Text(project.name)
                             .font(.body)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(containsActiveSession ? .primary : .secondary)
                             .lineLimit(1)
-                        if showDeviceDot, let device {
-                            Circle()
-                                .fill(
-                                    device.presence == "online"
-                                        ? DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme)
-                                        : Color.secondary.opacity(0.45)
-                                )
-                                .frame(width: 6, height: 6)
-                        }
                         Spacer(minLength: 0)
                         if !isExpanded && project.hasRunning {
                             ProgressView()
@@ -777,12 +788,14 @@ struct SidebarView: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onSelectDestination(.newSession(deviceID: project.deviceID, agentID: nil, cwd: project.cwd))
                 } label: {
-                    AppSymbol("plus", size: 16)
+                    AppSymbol("square.and.pencil", size: 15)
                         .foregroundStyle(.secondary)
                         .frame(width: 32, height: 32)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!deviceOnline)
+                .opacity(deviceOnline ? 1 : 0.4)
                 .accessibilityLabel("在 \(project.name) 中新建对话")
             }
             .overlay(alignment: .top) {
@@ -924,7 +937,7 @@ struct SidebarView: View {
                             siblingSessions: sessions,
                             showAge: true,
                             indented: true,
-                            showsDeviceDot: false
+                            showsDeviceDot: !hideDeviceDisambiguation
                         )
                     }
 
@@ -1369,7 +1382,7 @@ private struct SidebarDeviceCapsuleRow: View {
 
                 if isDowngradeProblem {
                     AppSymbol("exclamationmark.circle", size: 15)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.red)
                 }
                 if showsDrillChevron {
                     AppSymbol("chevron.right", size: 15)
@@ -1551,26 +1564,28 @@ struct SessionIndicator: View {
     var body: some View {
         switch state {
         case "waiting", "waiting_interaction":
-            Text("待回应")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.mint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .background(.mint.opacity(0.16), in: .capsule)
-                .fixedSize()
+            // Matches Web v3 `SessionStatus`: 8pt amber warning dot (`size-2 rounded-full bg-warning`).
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 8, height: 8)
+                .accessibilityLabel("等待回应")
         case "running":
             ProgressView()
                 .controlSize(.mini)
                 .tint(.secondary)
                 .frame(width: 14, height: 14)
+                .accessibilityLabel("运行中")
         case "error", "disconnected":
             AppSymbol("exclamationmark.circle", size: 14)
                 .foregroundStyle(.red)
+                .accessibilityLabel("出错")
         default:
             if unread {
+                // Matches Web v3 `SessionStatus`: 8pt foreground dot (`size-2 rounded-full bg-foreground`).
                 Circle()
-                    .fill(.green)
-                    .frame(width: 7, height: 7)
+                    .fill(Color.primary)
+                    .frame(width: 8, height: 8)
+                    .accessibilityLabel("未读")
             }
         }
     }

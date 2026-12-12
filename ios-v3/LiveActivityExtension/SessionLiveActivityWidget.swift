@@ -28,19 +28,20 @@ struct SessionLiveActivityWidget: Widget {
                         deviceID: context.attributes.deviceID,
                         deviceColor: context.attributes.deviceColor,
                         encrypted: isEncrypted,
-                        size: 36,
+                        size: 28,
+                        showTileBackground: false,
                         dotCutoutColor: .black
                     )
-                    .padding(.leading, 2)
+                    .padding(.leading, 8)
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
                     ExpandedStatusPill(
-                        phase: phase,
+                        state: context.state,
                         encrypted: isEncrypted,
                         startedAtEpoch: effectiveStartEpoch(attributes: context.attributes, state: context.state)
                     )
-                    .padding(.trailing, 2)
+                    .padding(.trailing, 8)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
@@ -49,7 +50,9 @@ struct SessionLiveActivityWidget: Widget {
                         state: context.state,
                         encrypted: isEncrypted
                     )
+                    .padding(.horizontal, 10)
                     .padding(.top, 2)
+                    .padding(.bottom, 6)
                 }
             } compactLeading: {
                 LiveActivityBadgeView(
@@ -135,7 +138,8 @@ private struct LockScreenActivityView: View {
                     deviceID: attributes.deviceID,
                     deviceColor: attributes.deviceColor,
                     encrypted: isEncrypted,
-                    size: 36,
+                    size: 30,
+                    showTileBackground: false,
                     dotCutoutColor: Color(red: 0.09, green: 0.09, blue: 0.11)
                 )
 
@@ -163,7 +167,7 @@ private struct LockScreenActivityView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 ExpandedStatusPill(
-                    phase: state.phase,
+                    state: state,
                     encrypted: isEncrypted,
                     startedAtEpoch: effectiveStartEpoch
                 )
@@ -190,27 +194,14 @@ private struct LockScreenActivityView: View {
             } else if state.hasTodoProgress {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressBarTrack(
-                        fraction: state.phase == .completed ? 1.0 : state.todoFraction,
-                        fillColor: state.phase == .completed
-                            ? Color(red: 0.29, green: 0.87, blue: 0.50)
-                            : .white
+                        fraction: state.todoFraction,
+                        fillColor: .white
                     )
-                    HStack(spacing: 8) {
-                        Text(state.detail ?? (state.phase == .completed ? "全部步骤已完成 · 轻点查看回复" : "正在执行任务…"))
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.78))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Text("待办 \(state.todoDone)/\(state.todoTotal)")
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(
-                                state.phase == .completed
-                                    ? Color(red: 0.29, green: 0.87, blue: 0.50)
-                                    : .white.opacity(0.58)
-                            )
-                    }
+                    Text(state.detail ?? "正在执行任务…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             } else if let detail = state.detail, !detail.isEmpty {
                 Text(detail)
@@ -296,29 +287,12 @@ private struct ExpandedBottomContent: View {
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                 )
             } else if state.hasTodoProgress {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressBarTrack(
-                        fraction: state.phase == .completed ? 1.0 : state.todoFraction,
-                        fillColor: state.phase == .completed
-                            ? Color(red: 0.29, green: 0.87, blue: 0.50)
-                            : .white
-                    )
-                    HStack(spacing: 8) {
-                        Text(state.detail ?? (state.phase == .completed ? "全部步骤已完成 · 轻点查看回复" : "正在执行任务…"))
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.82))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Text("待办 \(state.todoDone)/\(state.todoTotal)")
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(
-                                state.phase == .completed
-                                    ? Color(red: 0.29, green: 0.87, blue: 0.50)
-                                    : .white.opacity(0.58)
-                            )
-                    }
+                HStack(spacing: 6) {
+                    Text(state.detail ?? "正在执行任务…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             } else if let detail = state.detail, !detail.isEmpty {
                 Text(detail)
@@ -326,10 +300,15 @@ private struct ExpandedBottomContent: View {
                     .foregroundStyle(
                         state.phase == .error
                             ? Color(red: 0.99, green: 0.65, blue: 0.65)
-                            : .white.opacity(0.75)
+                            : .white.opacity(0.72)
                     )
                     .lineLimit(1)
                     .truncationMode(.tail)
+            } else if state.phase == .running {
+                Text("正在运行…")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
             }
         }
     }
@@ -371,14 +350,11 @@ private struct CompactTrailingView: View {
 
         case .running:
             if state.hasTodoProgress {
-                HStack(spacing: 4) {
-                    MiniProgressRing(fraction: state.todoFraction)
-                        .frame(width: 14, height: 14)
-                    Text("\(state.todoDone)/\(state.todoTotal)")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                }
+                // Compact Dynamic Island shows only the clean progress ring (no numbers);
+                // ring + `done/total` numbers appear in the expanded top-right pill.
+                MiniProgressRing(fraction: state.todoFraction)
+                    .frame(width: 16, height: 16)
+                    .padding(.trailing, 2)
             } else if startedAtEpoch > 0 && !encrypted {
                 let overOneHour = max(0, state.updatedAtEpoch - startedAtEpoch) >= 3600
                 Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
@@ -432,12 +408,12 @@ private struct MinimalIslandView: View {
 }
 
 private struct ExpandedStatusPill: View {
-    let phase: LiveActivityPhase
+    let state: SessionActivityState
     let encrypted: Bool
     let startedAtEpoch: Double
 
     var body: some View {
-        switch phase {
+        switch state.phase {
         case .waitingApproval:
             HStack(spacing: 5) {
                 Circle()
@@ -477,7 +453,16 @@ private struct ExpandedStatusPill: View {
 
         case .running:
             Group {
-                if startedAtEpoch > 0 && !encrypted {
+                if state.hasTodoProgress {
+                    HStack(spacing: 5) {
+                        MiniProgressRing(fraction: state.todoFraction)
+                            .frame(width: 13, height: 13)
+                        Text("\(state.todoDone)/\(state.todoTotal)")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    }
+                } else if startedAtEpoch > 0 && !encrypted {
                     let overOneHour = Date().timeIntervalSince1970 - startedAtEpoch >= 3600
                     Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
                         .font(.caption2.weight(.semibold))
@@ -488,7 +473,7 @@ private struct ExpandedStatusPill: View {
                         .minimumScaleFactor(0.8)
                         .frame(width: overOneHour ? 54 : 40, alignment: .center)
                 } else {
-                    Text("运行中")
+                    Text("正在运行")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white)
                 }

@@ -24,7 +24,8 @@ struct LiveActivityTests {
         #expect(decoded.detail == "请求执行终端命令 · 轻点前往审批")
         #expect(decoded.todoDone == 3)
         #expect(decoded.todoTotal == 5)
-        #expect(decoded.hasTodoProgress == true)
+        // Waiting approval displays the amber approval banner rather than the running todo ring.
+        #expect(decoded.hasTodoProgress == false)
         #expect(abs(decoded.todoFraction - 0.6) < 0.001)
         #expect(decoded.encrypted == false)
     }
@@ -112,5 +113,49 @@ struct LiveActivityTests {
         #expect(LiveActivityArbitrator.selectPrimary(from: [bgRunning, fgRunning, bgWaiting], pinnedKey: "d1:s1")?.key == "d1:s1")
         // Foreground running beats newer background running
         #expect(LiveActivityArbitrator.selectPrimary(from: [bgRunning, fgRunning], pinnedKey: nil)?.key == "d1:s2")
+    }
+
+    @Test("Hides todo progress once all todos are completed during running")
+    func hidesCompletedTodosWhileRunning() {
+        let (_, unfinished) = LiveActivityPrivacy.buildSanitized(
+            deviceID: "d1",
+            deviceName: "mac",
+            deviceColor: "crimson",
+            sessionID: "s1",
+            agentID: "antigravity",
+            agentName: "Antigravity",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "Build iOS app",
+            rawDetail: "正在执行：编译",
+            todoDone: 3,
+            todoTotal: 6,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1100
+        )
+        #expect(unfinished.hasTodoProgress == true)
+        #expect(unfinished.todoDone == 3)
+        #expect(unfinished.todoTotal == 6)
+
+        let (_, allDone) = LiveActivityPrivacy.buildSanitized(
+            deviceID: "d1",
+            deviceName: "mac",
+            deviceColor: "crimson",
+            sessionID: "s1",
+            agentID: "antigravity",
+            agentName: "Antigravity",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "Build iOS app",
+            rawDetail: nil,
+            todoDone: 6,
+            todoTotal: 6,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1100
+        )
+        #expect(allDone.hasTodoProgress == false)
+        #expect(allDone.todoDone == 0)
+        #expect(allDone.todoTotal == 0)
+        #expect(allDone.detail == "正在运行…")
     }
 }

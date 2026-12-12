@@ -751,8 +751,11 @@ final class LiveActivityCoordinator {
         let title = conversation?.session?.title ?? summary?.title
 
         let progress = conversation?.checklistProgress
-        let todoDone = progress?.done ?? 0
-        let todoTotal = progress?.total ?? 0
+        let rawDone = progress?.done ?? 0
+        let rawTotal = progress?.total ?? 0
+        let hasActiveTodos = (phase == .running && rawTotal > 0 && rawDone < rawTotal)
+        let todoDone = hasActiveTodos ? rawDone : 0
+        let todoTotal = hasActiveTodos ? rawTotal : 0
 
         let detail: String? = {
             if phase == .waitingApproval, let interaction = conversation?.activeInteraction {
@@ -763,6 +766,9 @@ final class LiveActivityCoordinator {
                 return "Agent 等待你的确认 · 轻点前往审批"
             }
             if phase == .running {
+                if !hasActiveTodos {
+                    return "正在运行…"
+                }
                 if let entries = conversation?.todoEntries,
                    let current = entries.first(where: { $0.status == "in_progress" }) ?? entries.first(where: { $0.status == "pending" }) {
                     return "正在执行：\(current.text)"
@@ -770,9 +776,13 @@ final class LiveActivityCoordinator {
                 if let active = progress?.activeText, !active.isEmpty {
                     return "正在执行：\(active)"
                 }
-                if let summaryText = conversation?.primaryChecklistSlot?.summary, !summaryText.isEmpty {
+                if let summaryText = conversation?.primaryChecklistSlot?.summary?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !summaryText.isEmpty,
+                   !Self.isBareFractionSummary(summaryText) {
                     return summaryText
                 }
+                return "正在执行任务…"
             }
             return nil
         }()
@@ -793,6 +803,12 @@ final class LiveActivityCoordinator {
             startedAtEpoch: startedAt,
             updatedAtEpoch: updatedAt
         )
+    }
+
+    private static func isBareFractionSummary(_ text: String) -> Bool {
+        let parts = text.split(separator: "/")
+        guard parts.count == 2 else { return false }
+        return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
     private func parseISOEpoch(_ raw: String?) -> Double? {

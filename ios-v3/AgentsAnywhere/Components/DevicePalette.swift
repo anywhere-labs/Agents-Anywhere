@@ -117,16 +117,16 @@ struct DeviceStatusIconView: View {
                     .frame(width: 8, height: 8)
             } else if isEncrypted && !isPaired {
                 AppSymbol("lock", size: 14)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
             } else if isEncrypted && isPaired {
                 ZStack(alignment: .bottomTrailing) {
                     AppSymbol("lock.open", size: 14)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
                     Circle()
                         .fill(swatchColor)
                         .frame(width: 6, height: 6)
                         .overlay(
-                            Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5)
+                            Circle().stroke(AppTheme.appBackground(colorScheme), lineWidth: 1.5)
                         )
                         .offset(x: 2, y: 2)
                 }
@@ -156,15 +156,13 @@ struct SessionAgentBadgedIcon: View {
             SessionAgentIcon(agent: agent, size: size)
                 .foregroundStyle(.secondary)
             if showsDeviceDot, let device {
-                let dotColor = device.presence == "online"
-                    ? DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme)
-                    : Color.secondary.opacity(0.45)
+                let dotColor = DevicePalette.resolve(deviceID: device.id, customColorID: device.color).color(for: colorScheme)
                 Circle()
                     .fill(dotColor)
                     .frame(width: 6, height: 6)
                     .overlay(
                         Circle()
-                            .stroke(Color(uiColor: .systemBackground), lineWidth: 1.5)
+                            .stroke(AppTheme.appBackground(colorScheme), lineWidth: 1.5)
                     )
                     .offset(x: 2.5, y: 2.5)
             }

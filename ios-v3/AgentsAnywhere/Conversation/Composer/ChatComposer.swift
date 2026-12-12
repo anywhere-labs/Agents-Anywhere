@@ -70,19 +70,21 @@ struct ChatComposer: View {
         canSend && (canQueue || canSteer)
     }
 
-    // 1:1 with Web v3 `composer.tsx` lines 478-480:
-    // - `showStopButton`: always shown while streaming.
-    // - `showSendButton`: shown when idle, OR while streaming once there is input/uploading/sending and queue/steer is supported.
-    private var showStopButton: Bool {
-        isStreaming
-    }
-
+    // Mobile single-button streaming ergonomics:
+    // - Idle: show Send (`↑`).
+    // - Streaming with empty draft: show Stop (`■`).
+    // - Streaming with text/attachments (when queue/steer is supported): replace Stop with Send (`↑`)
+    //   so only one clean action circle occupies the bar (long-press still exposes `立即引导` / `排队` / `停止`).
     private var showSendButton: Bool {
         !isStreaming || ((draft.canAttemptSend || isSending || isUploading) && canSendWhileStreaming)
     }
 
+    private var showStopButton: Bool {
+        isStreaming && !showSendButton
+    }
+
     private var showsDualStreamingActions: Bool {
-        showStopButton && showSendButton
+        false
     }
 
     private var canExecuteSend: Bool {
@@ -644,7 +646,7 @@ struct ChatComposer: View {
                 .buttonStyle(.plain)
                 .disabled(!canExecuteSend)
                 .contextMenu {
-                    if showsDualStreamingActions {
+                    if isStreaming {
                         if canQueue {
                             Button {
                                 onSend("queue")
@@ -658,6 +660,13 @@ struct ChatComposer: View {
                             } label: {
                                 MenuSymbolLabel("立即引导", appSymbol: "bolt")
                             }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            onStop()
+                        } label: {
+                            MenuSymbolLabel("停止运行", appSymbol: "stop.circle")
                         }
                     }
                 }
