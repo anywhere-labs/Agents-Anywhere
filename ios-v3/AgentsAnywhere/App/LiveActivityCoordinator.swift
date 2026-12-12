@@ -312,6 +312,16 @@ final class LiveActivityCoordinator {
             agentName = nil
             deviceName = "Mac Studio"
             deviceColor = "violet"
+        case "timer":
+            phase = .running
+            title = "我们得做 ios app 了，现在应该是一些很简单的壳子"
+            detail = "正在运行…"
+            done = 0
+            total = 0
+            agentID = "antigravity"
+            agentName = "Antigravity"
+            deviceName = "mac"
+            deviceColor = "crimson"
         default:
             phase = .running
             title = "重构 iOS 桥接性能优化与待办清单"

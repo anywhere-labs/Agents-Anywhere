@@ -315,61 +315,125 @@ private struct ExpandedBottomContent: View {
     }
 }
 
+private struct DynamicIslandWidthLimitReader<Content: View>: View {
+    @ViewBuilder let content: (_ isLimitedInWidth: Bool) -> Content
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            DynamicIslandWidthLimitReader27(content: content)
+        } else {
+            content(false)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct DynamicIslandWidthLimitReader27<Content: View>: View {
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
+    @ViewBuilder let content: (_ isLimitedInWidth: Bool) -> Content
+
+    var body: some View {
+        content(isLimitedInWidth)
+    }
+}
+
 private struct CompactTrailingView: View {
     let state: SessionActivityState
     let startedAtEpoch: Double
     let encrypted: Bool
 
     var body: some View {
-        switch state.phase {
-        case .waitingApproval:
-            HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("待确认")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
+        DynamicIslandWidthLimitReader { isLimitedInWidth in
+            switch state.phase {
+            case .waitingApproval:
+                Group {
+                    if isLimitedInWidth {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                    } else {
+                        HStack(spacing: 3) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("待确认")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                }
+                .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
 
-        case .completed:
-            HStack(spacing: 3) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .bold))
-                Text("完成")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(Color(red: 0.29, green: 0.87, blue: 0.50))
+            case .completed:
+                Group {
+                    if isLimitedInWidth {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                    } else {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("完成")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                }
+                .foregroundStyle(Color(red: 0.29, green: 0.87, blue: 0.50))
 
-        case .error:
-            HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                Text("出错")
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(Color(red: 0.97, green: 0.44, blue: 0.44))
+            case .error:
+                Group {
+                    if isLimitedInWidth {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                    } else {
+                        HStack(spacing: 3) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("出错")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                }
+                .foregroundStyle(Color(red: 0.97, green: 0.44, blue: 0.44))
 
-        case .running:
-            if state.hasTodoProgress {
-                // Compact Dynamic Island shows only the clean progress ring (no numbers);
-                // ring + `done/total` numbers appear in the expanded top-right pill.
-                MiniProgressRing(fraction: state.todoFraction)
-                    .frame(width: 18, height: 18)
-                    .padding(.trailing, 2)
-            } else if startedAtEpoch > 0 && !encrypted {
-                let overOneHour = max(0, state.updatedAtEpoch - startedAtEpoch) >= 3600
-                Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(width: overOneHour ? 52 : 38, alignment: .trailing)
-            } else {
-                Text("运行中")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white.opacity(0.88))
+            case .running:
+                if state.hasTodoProgress {
+                    // Compact Dynamic Island shows only the clean progress ring (no numbers);
+                    // ring + `done/total` numbers appear in the expanded top-right pill.
+                    MiniProgressRing(fraction: state.todoFraction)
+                        .frame(width: 18, height: 18)
+                        .padding(.trailing, isLimitedInWidth ? 0 : 2)
+                } else if startedAtEpoch > 0 && !encrypted {
+                    if isLimitedInWidth {
+                        // On width-limited Dynamic Islands (iPhone Duo vertical pill, landscape iPhone),
+                        // center the timer inside the narrow slot and allow scale-down instead of
+                        // forcing a wide trailing-aligned frame that clips digits off the right edge.
+                        Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.55)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.horizontal, 1)
+                    } else {
+                        let overOneHour = max(0, state.updatedAtEpoch - startedAtEpoch) >= 3600
+                        Text(Date(timeIntervalSince1970: startedAtEpoch), style: .timer)
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(width: overOneHour ? 52 : 38, alignment: .trailing)
+                    }
+                } else if isLimitedInWidth {
+                    Image(systemName: encrypted ? "lock.fill" : "ellipsis")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white.opacity(0.88))
+                } else {
+                    Text("运行中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white.opacity(0.88))
+                }
             }
         }
     }
