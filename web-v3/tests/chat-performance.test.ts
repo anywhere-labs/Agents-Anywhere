@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { TurnCache } from "@/components/conversation/turns"
+import { computeContentTopDelta } from "@/components/mobile-embed/embed-chat-view"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { AssistantMessage, Message, Session, UserMessage } from "@/lib/types/v3"
 
@@ -278,5 +279,22 @@ describe("Chat rendering performance regressions", () => {
     expect(retainedUsers.length).toBe(6)
     expect(retainedUsers[0]?.id).toBe("u5")
     expect(retainedUsers[5]?.id).toBe("u10")
+  })
+
+  it("keeps mobile-embed scroll anchor invariant to user upward swipes while compensating real layout shifts above", () => {
+    // Anchor originally captured at scrollTop = 5000, rect.top = 120 => document contentTop = 5120.
+    const savedContentTop = 5000 + 120
+
+    // Case 1: User swipes UP 800px before ResizeObserver fires; NO content above changed height.
+    // scrollTop is now 4200, node rect.top is now 920 => delta MUST be 0 (never teleport back down!).
+    expect(computeContentTopDelta(savedContentTop, 4200, 920)).toBe(0)
+
+    // Case 2: User swipes UP 800px AND a LazyBlock above hydrates +140px taller than estimated.
+    // scrollTop is 4200, node document y shifted 5120 -> 5260 so rect.top is 1060 => delta MUST be +140 only.
+    expect(computeContentTopDelta(savedContentTop, 4200, 1060)).toBe(140)
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("[data-virtual-anchor]")
+    expect(embedView).toContain("computeContentTopDelta(")
   })
 })

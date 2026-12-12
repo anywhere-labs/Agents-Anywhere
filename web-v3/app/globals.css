@@ -1337,6 +1337,7 @@ html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot
     min-height: 100%;
     max-width: 100%;
     overflow-x: clip;
+    overflow-anchor: none;
     padding-top: calc(var(--aa-inset-top, 0px) + 12px);
     padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
     padding-left: calc(var(--aa-inset-left, 0px) + 20px);
