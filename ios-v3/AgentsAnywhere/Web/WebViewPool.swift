@@ -216,9 +216,19 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             }
             lastPrefs = prefs
         case .chromeRoute(let route):
+            let isSameChatRoute = (lastRoute?.kind == "chat"
+                && route.kind == "chat"
+                && lastRoute?.deviceID == route.deviceID
+                && lastRoute?.sessionID == route.sessionID)
             lastRoute = route
-            webReportedAtBottom = true
-            showsEndButton = false
+            if isSameChatRoute {
+                // Returning to the exact same still-mounted chat (e.g. Chat -> NewSession -> Chat):
+                // re-evaluate immediately from the live UIScrollView offset instead of hiding the pill.
+                updateEndButton()
+            } else {
+                webReportedAtBottom = true
+                showsEndButton = false
+            }
         default:
             break
         }
