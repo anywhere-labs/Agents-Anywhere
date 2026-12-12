@@ -662,8 +662,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         conversationPresentation.showsModelSheet = false
 
         let conv = ConversationModel(deviceID: deviceID, sessionID: sessionID, appModel: model, webHost: webHost)
-        conv.onSessionTitleChanged = { [weak self] _ in
+        conv.onSessionTitleChanged = { [weak self] title in
             self?.updateNavigationBar()
+            self?.model.syncSessionTitle(deviceID: deviceID, sessionID: sessionID, title: title)
         }
         conv.onSessionStatusChanged = { [weak self] status in
             self?.model.syncSessionStatus(deviceID: deviceID, sessionID: sessionID, status: status)

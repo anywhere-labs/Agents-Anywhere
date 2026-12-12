@@ -847,6 +847,15 @@ final class AppModel {
         }
     }
 
+    func syncSessionTitle(deviceID: String, sessionID: String, title: String?) {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return }
+        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }),
+           mergedSessions[idx].title != trimmed {
+            mergedSessions[idx].title = trimmed
+        }
+    }
+
     func markSessionRead(deviceID: String, sessionID: String) async {
         if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }),
            mergedSessions[idx].unread {
