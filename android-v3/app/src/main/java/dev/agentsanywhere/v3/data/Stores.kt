@@ -51,9 +51,16 @@ class KeystoreSecureStore(context: Context) : SecureStore {
             cipher.init(Cipher.DECRYPT_MODE, this.key, GCMParameterSpec(128, bytes, 0, IV_BYTES))
             cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
             String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES), Charsets.UTF_8)
+        } catch (err: javax.crypto.AEADBadTagException) {
+            Log.w(TAG, "Secure value '$key' failed GCM tag check; clearing corrupted entry")
+            prefs.edit().remove(key).commit()
+            null
+        } catch (err: IllegalArgumentException) {
+            Log.w(TAG, "Secure value '$key' malformed Base64; clearing corrupted entry")
+            prefs.edit().remove(key).commit()
+            null
         } catch (err: Exception) {
-            Log.w(TAG, "Secure value '$key' unreadable (${err.javaClass.simpleName}); clearing entry")
-            prefs.edit().remove(key).apply()
+            Log.w(TAG, "Secure value '$key' temporarily unreadable (${err.javaClass.simpleName}); preserving entry")
             null
         }
     }
@@ -64,12 +71,13 @@ class KeystoreSecureStore(context: Context) : SecureStore {
         cipher.init(Cipher.ENCRYPT_MODE, this.key)
         cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
         val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
+        // Use synchronous commit() so single-use rotating refresh tokens are durably flushed before returning.
+        prefs.edit().putString(key, Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
     }
 
     @Synchronized
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit().remove(key).commit()
     }
 
     private companion object {

@@ -70,6 +70,7 @@ import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.CancellationException
@@ -264,9 +265,8 @@ fun QrCodeLoginSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousRect(22.dp))
-                                .background(c.sheetCard)
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                                .glass(continuousRect(28.dp))
+                                .padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             QrInfoRow("账号", payload.resolvedUserLabel)

@@ -56,6 +56,7 @@ import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -426,8 +427,7 @@ private fun ManualLoginSheet(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousRect(20.dp))
-                                .background(c.sheetCard)
+                                .glass(continuousRect(22.dp))
                                 .padding(vertical = 20.dp, horizontal = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {

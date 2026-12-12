@@ -23,32 +23,42 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.App
+import dev.agentsanywhere.v3.DeviceSettingsRequest
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.auth.AuthState
-import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
-import dev.agentsanywhere.v3.core.aap.AapContentPart
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.GlassToolbarAction
+import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalGlassFrost
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import dev.agentsanywhere.v3.design.MenuItem
+import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.OverlayCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,8 +68,8 @@ import kotlinx.coroutines.withContext
  * Root Compose hierarchy for Agents Anywhere v3 Android:
  * - Provides HarmonyOS Sans SC + Liquid Glass theme tokens, `GlassMode`, `GlassFrost`, and `OverlayCount`.
  * - Layer 1: `SignInScreen` (+ `QrCodeLoginSheet` + `ManualLoginSheet` + `PrivacyPolicySheet`),
- *   adaptive `SidebarDrawer` + `Sidebar`, `SettingsSheet`, `DeviceSettingsSheet` (with native `已隐藏`),
- *   `SasPairingSheet`, `NewConversationSheet`.
+ *   adaptive `SidebarDrawer` + `Sidebar`, `NewSessionScreen` (+ pickers), `SettingsSheet`,
+ *   `DeviceSettingsSheet` (with native `已隐藏`), `SasPairingSheet`, `SessionDetailsSheet`, `ExportContextSheet`.
  * - Layer 2: `ConversationScreen` + `ConversationPanelSheet`.
  * - Layer 3: `EmbeddedWebPage` (Device Detail & Cloud Drive) with native Liquid Glass TopBar.
  * - Native Overlay Host (`ui.confirm` / `ui.menu` / `ui.prompt` / `ui.toast` with Undo / `ui.image_viewer` / `nav.open_sheet`).
@@ -71,8 +81,12 @@ fun Root(
     isUnfoldedPosture: Boolean = false,
     debugDemoScreen: String? = null,
 ) {
-    val dark = darkOverride ?: isSystemInDarkTheme()
     val state = app.state
+    val dark = darkOverride ?: when (state.appearance) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -84,14 +98,25 @@ fun Root(
         app.webPool.sheetIfCreated?.setLocale(tag)
     }
 
+    var pendingDriveFolder by remember { mutableStateOf<String?>(null) }
+
     fun ingestPickedUris(uris: List<Uri>) {
-        if (uris.isEmpty()) return
+        if (uris.isEmpty()) {
+            pendingDriveFolder = null
+            return
+        }
+        val driveTarget = pendingDriveFolder
+        pendingDriveFolder = null
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 uris.mapNotNull { readAttachmentFromUri(context, it) }
             }
             if (loaded.isNotEmpty()) {
-                state.pendingPickedAttachments = state.pendingPickedAttachments + loaded
+                if (driveTarget != null) {
+                    state.uploadFilesToDrive(loaded, driveTarget)
+                } else {
+                    state.pendingPickedAttachments = state.pendingPickedAttachments + loaded
+                }
             }
         }
     }
@@ -118,8 +143,11 @@ fun Root(
                         state.complexWebSheet == null &&
                         state.deviceSettingsRequest == null &&
                         !state.settingsOpen &&
+                        !state.sessionDetailsOpen &&
+                        !state.exportContextOpen &&
                         !state.newConversationOpen &&
                         state.sasPairingSheet == null &&
+                        state.activeMenu == null &&
                         state.activeOverlay == null &&
                         !app.webPool.main.chromeModalOpen &&
                         !app.webPool.main.canGoBack
@@ -132,10 +160,19 @@ fun Root(
                         sidebar = { Sidebar(state) },
                     ) { isSplitLayout ->
                         when (val dest = state.destination) {
-                            PrimaryDestination.Empty -> EmptyHomeScreen(
+                            is PrimaryDestination.NewSession -> NewSessionScreen(
+                                state = state,
+                                presetDeviceId = dest.deviceId,
+                                presetAgentId = dest.agentId,
+                                presetCwd = dest.cwd,
                                 isSplitLayout = isSplitLayout,
                                 onOpenDrawer = { state.drawerOpen = true },
-                                onNewConversation = { state.openNewConversation() },
+                                onPickPhotos = {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                onPickFiles = { filePicker.launch("*/*") },
                             )
 
                             is PrimaryDestination.Conversation -> ConversationScreen(
@@ -166,29 +203,111 @@ fun Root(
                                     showGreenLock = encrypted && paired,
                                     isSplitLayout = isSplitLayout,
                                     onOpenDrawer = { state.drawerOpen = true },
+                                    trailingToolbar = {
+                                        // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
+                                        GlassToolbarGroup { interaction ->
+                                            GlassToolbarAction("Plus", "新对话", interaction) {
+                                                state.openNewConversation(deviceId = dest.deviceId)
+                                            }
+                                            GlassToolbarAction("Settings2", "设备设置", interaction) {
+                                                state.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
+                                            }
+                                        }
+                                    },
                                 )
                             }
 
-                            is PrimaryDestination.Drive -> EmbeddedWebPage(
-                                state = state,
-                                ownerKey = "drive",
-                                defaultTitle = "云盘",
-                                defaultSubtitle = dest.path,
-                                isSplitLayout = isSplitLayout,
-                                onOpenDrawer = { state.drawerOpen = true },
-                            )
+                            is PrimaryDestination.Drive -> {
+                                var uploadAnchor by remember { mutableStateOf(Rect.Zero) }
+                                val currentFolder = app.webPool.main.barSubtitle?.takeIf { it.isNotBlank() } ?: dest.path
+                                EmbeddedWebPage(
+                                    state = state,
+                                    ownerKey = "drive",
+                                    defaultTitle = "云盘",
+                                    defaultSubtitle = dest.path,
+                                    isSplitLayout = isSplitLayout,
+                                    onOpenDrawer = { state.drawerOpen = true },
+                                    trailingToolbar = {
+                                        // 1:1 iOS Drive top-right bar: [新建文件夹 | 上传菜单]
+                                        GlassToolbarGroup { interaction ->
+                                            GlassToolbarAction("FolderPlus", "新建文件夹", interaction) {
+                                                app.webPool.main.triggerAction("drive.new_folder")
+                                            }
+                                            GlassToolbarAction(
+                                                "Upload",
+                                                "上传",
+                                                interaction,
+                                                modifier = Modifier.onGloballyPositioned { uploadAnchor = it.boundsInRoot() },
+                                            ) {
+                                                state.activeMenu = MenuRequest(
+                                                    anchor = uploadAnchor,
+                                                    alignEnd = true,
+                                                    items = listOf(
+                                                        MenuItem("选择文件", "Folder") {
+                                                            pendingDriveFolder = currentFolder
+                                                            filePicker.launch("*/*")
+                                                        },
+                                                        MenuItem("从相册选择", "Images") {
+                                                            pendingDriveFolder = currentFolder
+                                                            photoPicker.launch(
+                                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
 
                     // Native Liquid Glass Sheets
                     ConversationPanelSheet(state = state, panel = state.panelSheet)
                     DeviceSettingsSheet(state = state, request = state.deviceSettingsRequest)
-                    NewConversationSheet(state = state, visible = state.newConversationOpen)
                     SettingsSheet(state = state, glass = app.glass, visible = state.settingsOpen)
                     SasPairingSheet(state = state, pairing = state.sasPairingSheet)
+                    val conv = state.destination as? PrimaryDestination.Conversation
+                    SessionDetailsSheet(
+                        visible = state.sessionDetailsOpen && conv != null,
+                        deviceName = state.devices.firstOrNull { it.id == conv?.deviceId }?.name ?: conv?.deviceId.orEmpty(),
+                        sessionId = conv?.sessionId.orEmpty(),
+                        session = state.activeSession,
+                        onCopy = { label, value ->
+                            state.copyToClipboard(value)
+                            state.showToast("已复制$label", "success")
+                        },
+                        onDismiss = { state.sessionDetailsOpen = false },
+                    )
+                    ExportContextSheet(
+                        visible = state.exportContextOpen && conv != null,
+                        snapshot = state.activeSnapshotRaw,
+                        session = state.activeSession,
+                        deviceName = state.devices.firstOrNull { it.id == conv?.deviceId }?.name ?: conv?.deviceId,
+                        onHandoffNewSession = { state.handoffContextToNewSession(it) },
+                        onCopyMarkdown = {
+                            state.copyToClipboard(it.content)
+                            state.showToast("已复制 Markdown 上下文", "success")
+                        },
+                        onShareFile = { state.shareExportArtifact(it, "text/markdown") },
+                        onDismiss = { state.exportContextOpen = false },
+                    )
+                    state.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
+                        NativeRenameDialog(
+                            title = "重命名对话",
+                            initialValue = curTitle,
+                            onConfirm = { next ->
+                                state.renameSessionPrompt = null
+                                state.renameSession(devId, sessId, next)
+                            },
+                            onDismiss = { state.renameSessionPrompt = null },
+                        )
+                    }
                 }
 
-                // Native overlays intercepted from WebView (`ui.*` & `nav.open_sheet`) + Undo Toast
+                // Native Liquid Glass anchored popover menu (`AAMenuHost`) + WebView overlays + Undo Toast
+                AAMenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
                 NativeOverlaysHost(state)
             }
         }
@@ -208,44 +327,3 @@ private fun readAttachmentFromUri(context: Context, uri: Uri): LocalDraftAttachm
     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
     LocalDraftAttachment(filename = name, mimeType = mime, bytes = bytes, sizeBytes = bytes.size.toLong())
 }.getOrNull()
-
-@Composable
-private fun EmptyHomeScreen(
-    isSplitLayout: Boolean,
-    onOpenDrawer: () -> Unit,
-    onNewConversation: () -> Unit,
-) {
-    val c = AA.colors
-    Box(Modifier.fillMaxSize().background(c.background)) {
-        if (!isSplitLayout) {
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassCircleButton(symbol = "TextAlignStart", label = "打开侧栏", onClick = onOpenDrawer)
-            }
-        }
-
-        Column(
-            Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AAWordmark()
-            AAText(
-                "从左侧滑抽屉选择对话或设备，或直接开始一段新对话。",
-                font = AAFonts.subheadline,
-                color = c.secondaryLabel,
-                align = TextAlign.Center,
-            )
-            Spacer(Modifier.height(4.dp))
-            GlassButton(title = "新建对话", symbol = "SquarePen", prominent = true, onClick = onNewConversation)
-        }
-    }
-}

@@ -49,8 +49,8 @@ class WebViewPool(private val app: Application) {
         }
         val created = NativeWebViewBridge(
             app = app,
-            // Sheets use opaque semantic backgrounds (no nested backdrop blur), saving GPU texture memory.
-            hardwareLayerForBackdrop = false,
+            // Hardware layer lets Kyant Liquid Glass ([+ ×] pill & TerminalExtraKeysBar) refract cleanly over the panel WebView.
+            hardwareLayerForBackdrop = true,
             tag = "AAv3SheetWV",
             blobStore = sharedBlobStore,
         )

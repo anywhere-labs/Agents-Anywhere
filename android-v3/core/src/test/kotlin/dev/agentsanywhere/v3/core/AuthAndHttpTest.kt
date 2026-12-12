@@ -6,8 +6,12 @@ import dev.agentsanywhere.v3.core.auth.ControlHttpClient
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.RelativePathValidator
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -165,6 +169,40 @@ class AuthAndHttpTest {
         assertFalse(auth.isSignedIn)
         assertEquals(AuthState.SignedOut, auth.state.value)
         assertNull(secure.get(AuthSession.DEFAULT_STORAGE_KEY))
+    }
+
+    @Test
+    fun callerCancellationDuringRefreshStillPersistsRotatedRefreshToken() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.target) {
+                "/auth/login" -> MockResponse(
+                    code = 200,
+                    body = """{"user":{"id":"u1","display_name":"Alice","role":"user"},"access_token":"acc-1","refresh_token":"ref-old","expires_in":1,"client_id":"cid-1"}""",
+                )
+                "/auth/refresh" -> {
+                    Thread.sleep(150)
+                    MockResponse(
+                        code = 200,
+                        body = """{"user":{"id":"u1","display_name":"Alice","role":"user"},"access_token":"acc-2","refresh_token":"ref-rotated-new","expires_in":3600,"client_id":"cid-1"}""",
+                    )
+                }
+                else -> MockResponse(code = 404)
+            }
+        }
+
+        val secure = InMemorySecureStore()
+        var clock = 1_000_000L
+        val auth = AuthSession(secure, nowMs = { clock })
+        auth.signInLocal(baseUrl(), "a@b.c", "pw")
+        clock += 120_000L
+
+        val job = launch(Dispatchers.IO) { auth.validAccessToken() }
+        Thread.sleep(40)
+        job.cancelAndJoin()
+
+        val persisted = secure.get(AuthSession.DEFAULT_STORAGE_KEY).orEmpty()
+        assertTrue(persisted.contains("ref-rotated-new"), "Rotated refresh token must survive caller cancellation")
+        assertTrue(auth.isSignedIn)
     }
 
     @Test

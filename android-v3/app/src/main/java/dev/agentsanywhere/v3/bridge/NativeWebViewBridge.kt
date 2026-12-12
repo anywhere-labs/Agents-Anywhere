@@ -185,18 +185,43 @@ class NativeWebViewBridge(
         load()
     }
 
+    private var readyTimeoutRunnable: Runnable? = null
+
     fun load() {
         val view = webView ?: return
+        readyTimeoutRunnable?.let { main.removeCallbacks(it) }
+        readyTimeoutRunnable = null
         phase = Phase.Loading
         chromeModalOpen = false
         outbox.reset(dropPending = true)
         view.loadUrl(assets.entryUrl)
+        if (view.isAttachedToWindow) {
+            armReadyTimeout()
+        }
+    }
+
+    /** Called by [WebViewHost] once the underlying WebView is attached into a visible window. */
+    fun onHostAttached() {
+        val view = webView ?: return
+        when (phase) {
+            Phase.Ready -> Unit
+            Phase.Loading -> armReadyTimeout()
+            is Phase.Failed -> load()
+        }
+        view.onResume()
+    }
+
+    private fun armReadyTimeout() {
+        readyTimeoutRunnable?.let { main.removeCallbacks(it) }
         val expectedGen = generation
-        main.postDelayed({
-            if (expectedGen == generation && phase == Phase.Loading) {
+        val r = Runnable {
+            val view = webView
+            if (expectedGen == generation && phase == Phase.Loading && view?.isAttachedToWindow == true) {
                 phase = Phase.Failed("页面加载超时，请重试。")
             }
-        }, READY_TIMEOUT_MS)
+        }
+        readyTimeoutRunnable = r
+        main.postDelayed(r, READY_TIMEOUT_MS)
     }
 
     // ── Native → Web ──
@@ -246,6 +271,38 @@ class NativeWebViewBridge(
     }
 
     fun triggerAction(actionId: String) = send(NativeToWebMessage.ChromeActionTrigger(actionId))
+
+    /** Syncs `--aa-safe-top` so centered Web modal dialogs never sit under Android's status bar. */
+    fun setSafeTop(safeTopDp: Float) {
+        val px = Math.round(safeTopDp).coerceAtLeast(0)
+        main.post {
+            val view = webView ?: return@post
+            if (!isReady) return@post
+            view.evaluateJavascript(
+                "document.documentElement.style.setProperty('--aa-safe-top','${px}px');",
+                null,
+            )
+        }
+    }
+
+    /**
+     * Synchronizes `--aa-inset-top`, `--aa-panel-tabbar-height`, and `--aa-panel-controls-clearance`
+     * with the measured native top-right `[+ ×]` Liquid Glass capsule so `<SidePanel>`'s tab strip
+     * aligns pixel-for-pixel with native controls (1:1 `ConversationPanelSheet.swift`).
+     */
+    fun setPanelHeaderMetrics(topDp: Float, heightDp: Float, clearanceDp: Float) {
+        val top = Math.round(topDp).coerceAtLeast(0)
+        val height = Math.round(heightDp).coerceAtLeast(44)
+        val clearance = Math.round(clearanceDp).coerceAtLeast(4)
+        main.post {
+            val view = webView ?: return@post
+            if (!isReady) return@post
+            val js = "document.documentElement.style.setProperty('--aa-inset-top','${top}px');" +
+                "document.documentElement.style.setProperty('--aa-panel-tabbar-height','${height}px');" +
+                "document.documentElement.style.setProperty('--aa-panel-controls-clearance','${clearance}px');"
+            view.evaluateJavascript(js, null)
+        }
+    }
 
     /**
      * Stops native `OverScroller` fling inertia BEFORE sending `scroll: bottom` so decelerating
@@ -420,6 +477,6 @@ class NativeWebViewBridge(
     }
 
     companion object {
-        private const val READY_TIMEOUT_MS = 10_000L
+        private const val READY_TIMEOUT_MS = 15_000L
     }
 }

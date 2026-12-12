@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,7 +10,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,18 +44,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
@@ -65,17 +74,15 @@ import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SlashCommandMatcher
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassKind
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.MenuItem
+import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
@@ -83,19 +90,19 @@ import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * 1:1 Android counterpart to iOS `ChatComposer.swift` + `ChatControlMetrics.swift` (Plan B):
  * - **Resting (unfocused & empty)**: standalone `48.dp` circular Liquid Glass `[+]` + `9.dp` gap
- *   + single-line `48.dp` Liquid Glass capsule (`continuousRect(24.dp)`) with unified CJK/Latin
- *   baseline height and trailing `34.dp` Send/Stop circle.
+ *   + single-line `48.dp` Liquid Glass capsule (`continuousRect(24.dp)`) with collapsed Permission
+ *   & ContextRing status indicators cleanly ahead of the `34.dp` Send/Stop circle.
  * - **Expanded (focused, non-empty, or with attachments)**: critically-damped iOS keyboard spring
  *   (`response = 0.30, dampingRatio = 1.0`) morphs smoothly into a unified `14.dp`-inset card with
- *   the SAME `24.dp` corner radius so the Liquid Glass mask never pops mid-morph; bottom toolbar
- *   stays persistently mounted (`height` / `alpha` animated, ZERO node teardown) for 120Hz fluidity.
- * - Floating `/` slash-command popover + `@` workspace file mention picker + `OptionsSheet`
- *   (Model / Effort / Permission / Overflow toggles / ContextRing / Compact).
- * - Losslessly consumes [recalledDraft] (restoring both text and attachment chips from QueuedBar).
+ *   the SAME `24.dp` corner radius; persistent bottom toolbar reveals `[+]` (34dp) + concentric
+ *   shared-arc `[ (34dp PermissionCircle) Model Thought ⌄ ]` capsule + `ContextRing` + Send/Stop.
+ * - Anchored Liquid Glass `AAMenuHost` popovers for `+` insert, `ContextRing`, and streaming Send long-press.
+ * - Native `ModelAndThinkingSheet`, `DeviceFilePickerSheet`, and `DraftAttachmentPreviewSheet`.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -123,6 +130,11 @@ fun Composer(
     onUpdateSelection: (selectionId: String, update: AapSelectionUpdate) -> Unit,
     onExecuteSlashCommand: (AapCommand, args: String?) -> Unit,
     onCompactContext: () -> Unit,
+    state: AppState? = null,
+    deviceId: String? = null,
+    agentId: String? = null,
+    cwd: String? = null,
+    placeholder: String = "询问 Agents…",
     modifier: Modifier = Modifier,
 ) {
     val c = AA.colors
@@ -134,10 +146,16 @@ fun Composer(
     var text by remember { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<LocalDraftAttachment>>(emptyList()) }
     var focused by remember { mutableStateOf(false) }
+    var slashMenuForced by remember { mutableStateOf(false) }
     var optionsSheetOpen by remember { mutableStateOf(false) }
-    var insertSheetOpen by remember { mutableStateOf(false) }
-    var deliveryMenuOpen by remember { mutableStateOf(false) }
+    var deviceFilePickerOpen by remember { mutableStateOf(false) }
+    var previewAttachment by remember { mutableStateOf<LocalDraftAttachment?>(null) }
     var mentionCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    var standalonePlusAnchor by remember { mutableStateOf(Rect.Zero) }
+    var expandedPlusAnchor by remember { mutableStateOf(Rect.Zero) }
+    var contextRingAnchor by remember { mutableStateOf(Rect.Zero) }
+    var sendActionAnchor by remember { mutableStateOf(Rect.Zero) }
 
     // Stage newly picked photos/files as draft chips so user can type alongside them before sending
     LaunchedEffect(pickedAttachments) {
@@ -179,10 +197,18 @@ fun Composer(
     val showSendButton = !running || ((canAttemptSend || sending || uploading) && canSendWhileStreaming)
     val showStopButton = running && !showSendButton
     val canExecuteSend = !disabled && canAttemptSend && !sending && !uploading
+    val canReferenceDeviceFile = state != null && !deviceId.isNullOrBlank() && !disabled
 
-    val activeSlashCommands = remember(expanded, text, commands) {
+    val activeSlashCommands = remember(expanded, text, commands, slashMenuForced) {
         if (!expanded || commands.isEmpty()) emptyList()
-        else SlashCommandMatcher.activeQuery(text)?.let { q -> SlashCommandMatcher.filter(commands, q) }.orEmpty()
+        else {
+            val q = SlashCommandMatcher.activeQuery(text)
+            when {
+                q != null -> SlashCommandMatcher.filter(commands, q)
+                slashMenuForced -> SlashCommandMatcher.filter(commands, "")
+                else -> emptyList()
+            }
+        }
     }
 
     val activeMention = remember(expanded, text) {
@@ -203,13 +229,14 @@ fun Composer(
         val limit = usage?.contextLimitTokens
         if (used != null && limit != null && limit > 0L) (used.toDouble() / limit.toDouble()).toFloat().coerceIn(0f, 1f) else null
     }
-    val softChipFill = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
+    val softChipFill = if (dark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.045f)
 
     fun submit(delivery: String) {
         if (!canExecuteSend) return
         val slash = SlashCommandMatcher.parseSubmission(text, commands)
         if (slash != null && slash.command.execution == "action" && attachments.isEmpty()) {
             text = ""
+            slashMenuForced = false
             onExecuteSlashCommand(slash.command, slash.args)
             return
         }
@@ -217,9 +244,89 @@ fun Composer(
         val outAtts = attachments
         text = ""
         attachments = emptyList()
+        slashMenuForced = false
         focusManager.clearFocus()
         onSend(outText, outAtts, delivery)
     }
+
+    fun openInsertMenu(anchor: Rect) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val items = mutableListOf(
+            MenuItem("照片图库", "Images") { onPickPhotos() },
+            MenuItem("本地文件", "File") { onPickFiles() },
+        )
+        if (canReferenceDeviceFile) {
+            items.add(
+                MenuItem("引用设备文件", "Folder") {
+                    focusManager.clearFocus()
+                    deviceFilePickerOpen = true
+                },
+            )
+        }
+        if (commands.any { it.disabled != true }) {
+            items.add(
+                MenuItem("斜杠命令", "Terminal", divider = true) {
+                    val trimmed = text.trim()
+                    if (trimmed.isEmpty()) {
+                        slashMenuForced = false
+                        text = "/"
+                    } else if (!trimmed.startsWith("/")) {
+                        slashMenuForced = true
+                    }
+                },
+            )
+        }
+        state?.activeMenu = MenuRequest(anchor = anchor, alignEnd = false, items = items)
+    }
+
+    fun openContextRingMenu(fraction: Float) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val pct = (fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+        val usedK = (usage?.contextUsedTokens ?: 0L) / 1000L
+        val limitK = (usage?.contextLimitTokens ?: 0L) / 1000L
+        val items = mutableListOf(
+            MenuItem(
+                title = "上下文已用 $pct% · ${usedK}k / ${limitK}k",
+                symbol = "Info",
+                enabled = false,
+                action = {},
+            ),
+        )
+        if (canCompact) {
+            items.add(
+                MenuItem("压缩上下文", "Shrink", divider = true) {
+                    onCompactContext()
+                },
+            )
+        }
+        state?.activeMenu = MenuRequest(anchor = contextRingAnchor, alignEnd = true, items = items)
+    }
+
+    fun openDeliveryMenu() {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        val items = mutableListOf<MenuItem>()
+        if (canQueue) {
+            items.add(MenuItem("排队", "Clock") { submit("queue") })
+        }
+        if (canSteer) {
+            items.add(MenuItem("立即引导", "Zap") { submit("steer") })
+        }
+        items.add(
+            MenuItem("停止运行", "CircleStop", destructive = true, divider = items.isNotEmpty()) {
+                onInterrupt()
+            },
+        )
+        state?.activeMenu = MenuRequest(anchor = sendActionAnchor, alignEnd = true, items = items)
+    }
+
+    // Reserve collapsed trailing width matching `ChatComposer.swift:135-147`
+    val collapsedBadgesWidth = remember(partition.mode, contextFraction) {
+        val modeW = if (partition.mode != null) 30.dp else 0.dp
+        val ringW = if (contextFraction != null) 30.dp else 0.dp
+        val gap = if (partition.mode != null && contextFraction != null) 2.dp else 0.dp
+        modeW + ringW + gap
+    }
+    val collapsedTrailingReserved = 7.dp + 34.dp + 8.dp + if (collapsedBadgesWidth > 0.dp) (collapsedBadgesWidth + 6.dp) else 0.dp
 
     Column(
         modifier = modifier
@@ -248,6 +355,8 @@ fun Composer(
                         Modifier
                             .fillMaxWidth()
                             .pressable(Press.Dim) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                slashMenuForced = false
                                 if (cmd.execution == "action") {
                                     text = ""
                                     onExecuteSlashCommand(cmd, null)
@@ -307,12 +416,11 @@ fun Composer(
             }
         }
 
-        // Main Row: Standalone collapsed circular `[+]` + Morphing Liquid Glass Composer Capsule/Card
+        // Main Row: Standalone collapsed circular `[+]` (48dp + 9dp splitGap) + Morphing Liquid Glass Card
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
         ) {
-            // Standalone `[+]` circle (shrinks cleanly to 0dp as card expands, zero flicker)
             if (standalonePlusWidth > 1.dp) {
                 Box(
                     Modifier
@@ -324,11 +432,14 @@ fun Composer(
                     Box(
                         Modifier
                             .size(48.dp)
-                            .pressable(Press.Scale, enabled = !disabled, label = "添加附件") { insertSheetOpen = true }
+                            .onGloballyPositioned { standalonePlusAnchor = it.boundsInRoot() }
+                            .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
+                                openInsertMenu(standalonePlusAnchor)
+                            }
                             .glass(CircleShape, GlassKind.Button),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("Plus", size = 20.dp, tint = c.label)
+                        AASymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))
                     }
                 }
             }
@@ -340,63 +451,48 @@ fun Composer(
                     .glass(continuousRect(24.dp), exportTo = cardBackdrop),
             ) {
                 Column(Modifier.fillMaxWidth()) {
-                    // Draft Attachment Chips Tray (shown when expanded with attachments)
+                    // Rich 13dp Draft Attachment Strip (tappable to open `DraftAttachmentPreviewSheet`)
                     if (expanded && attachments.isNotEmpty()) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(start = 14.dp, end = 14.dp, top = 12.dp),
+                                .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             for (att in attachments) {
-                                Row(
-                                    Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(softChipFill)
-                                        .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    AASymbol(
-                                        if (att.workspacePath != null) "FileCode" else if (att.mimeType?.startsWith("image/") == true) "Image" else "File",
-                                        size = 13.dp,
-                                        tint = c.controlSecondaryLabel,
-                                    )
-                                    AAText(att.filename, font = AAFonts.caption, color = c.label, maxLines = 1)
-                                    Box(
-                                        Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .pressable(Press.Dim, label = "移除附件") {
-                                                attachments = attachments.filterNot { it.id == att.id }
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        AASymbol("X", size = 11.dp, tint = c.controlSecondaryLabel)
-                                    }
-                                }
+                                DraftAttachmentChip(
+                                    attachment = att,
+                                    onPreview = {
+                                        focusManager.clearFocus()
+                                        previewAttachment = att
+                                    },
+                                    onRemove = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        attachments = attachments.filterNot { it.id == att.id }
+                                    },
+                                )
                             }
                         }
                     }
 
-                    // Row 1: Persistent Editor (never unmounts across collapse ↔ expand morph!)
+                    // Row 1: Persistent Editor (exact `ChatControlMetrics` insets: 18dp top / 12dp w/atts / 22dp bottom)
                     val topPad by animateDpAsState(
                         targetValue = when {
                             !expanded -> 13.dp
-                            attachments.isNotEmpty() -> 10.dp
-                            else -> 16.dp
+                            attachments.isNotEmpty() -> 12.dp
+                            else -> 18.dp
                         },
                         morphDpSpring,
                         label = "editorTopPad",
                     )
                     val bottomPad by animateDpAsState(
-                        targetValue = if (expanded) 16.dp else 13.dp,
+                        targetValue = if (expanded) 22.dp else 13.dp,
                         morphDpSpring,
                         label = "editorBottomPad",
                     )
                     val endPad by animateDpAsState(
-                        targetValue = if (expanded) 16.dp else 54.dp,
+                        targetValue = if (expanded) 16.dp else collapsedTrailingReserved,
                         morphDpSpring,
                         label = "editorEndPad",
                     )
@@ -409,12 +505,9 @@ fun Composer(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (text.isEmpty()) {
-                            val placeholder = when {
-                                disabled -> "设备离线"
-                                else -> "$agentLabel…"
-                            }
+                            val activePlaceholder = if (disabled) "设备离线" else placeholder
                             AAText(
-                                text = placeholder,
+                                text = activePlaceholder,
                                 font = AAFonts.body,
                                 color = c.controlSecondaryLabel,
                                 maxLines = 1,
@@ -422,17 +515,23 @@ fun Composer(
                         }
                         BasicTextField(
                             value = text,
-                            onValueChange = { text = it },
+                            onValueChange = {
+                                text = it
+                                if (slashMenuForced) slashMenuForced = false
+                            },
                             enabled = !disabled,
                             textStyle = AAFonts.body.style(color = c.label),
                             cursorBrush = SolidColor(c.label),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onFocusChanged { focused = it.isFocused },
+                                .onFocusChanged {
+                                    focused = it.isFocused
+                                    if (!it.isFocused && slashMenuForced) slashMenuForced = false
+                                },
                         )
                     }
 
-                    // Row 2: Persistent Expanded Bottom Toolbar (height 0 -> 44dp, alpha 0 -> 1, ZERO teardown!)
+                    // Row 2: Persistent Expanded Bottom Toolbar (`[+]` + concentric `[ (Shield) Model Thought ⌄ ]` + ContextRing)
                     if (toolbarHeight > 0.5.dp) {
                         OnGlass(cardBackdrop) {
                             Row(
@@ -440,7 +539,7 @@ fun Composer(
                                     .fillMaxWidth()
                                     .height(toolbarHeight)
                                     .graphicsLayer { alpha = ((expandProgress - 0.15f) / 0.85f).coerceIn(0f, 1f) }
-                                    .padding(start = 10.dp, end = 52.dp, bottom = 10.dp),
+                                    .padding(start = 10.dp, end = 50.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -448,74 +547,154 @@ fun Composer(
                                 Box(
                                     Modifier
                                         .size(34.dp)
+                                        .onGloballyPositioned { expandedPlusAnchor = it.boundsInRoot() }
                                         .clip(CircleShape)
                                         .background(softChipFill)
-                                        .pressable(Press.Scale, enabled = !disabled, label = "添加附件") { insertSheetOpen = true },
+                                        .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
+                                            openInsertMenu(expandedPlusAnchor)
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol("Plus", size = 18.dp, tint = c.label)
+                                    AASymbol("Plus", size = 18.dp, tint = c.label.copy(alpha = 0.88f))
                                 }
 
-                                // Model · Thinking + Permission mode chips
+                                // Middle Controls: Concentric shared-arc `[ (Permission) Model Thought ⌄ ]` + ContextRing
                                 Row(
-                                    Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(rememberScrollState()),
+                                    Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    partition.composerModelParts(agentLabel = agentLabel)?.let { (modelText, thoughtText) ->
-                                        Row(
-                                            Modifier
-                                                .height(34.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .background(softChipFill)
-                                                .pressable(Press.Dim, enabled = !disabled) {
-                                                    focusManager.clearFocus()
-                                                    optionsSheetOpen = true
-                                                }
-                                                .padding(horizontal = 11.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            AAText(modelText, font = AAFonts.footnote, weight = 500, color = c.label, maxLines = 1)
-                                            if (!thoughtText.isNullOrBlank()) {
-                                                AAText("· $thoughtText", font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
-                                            }
-                                            AASymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
-                                        }
-                                    }
+                                    val mode = partition.mode
+                                    val hasModel = partition.hasModelSheetContent
+                                    val parts = partition.composerModelParts(agentLabel = agentLabel)
 
-                                    partition.mode?.let { modeSel ->
-                                        val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
-                                        Box(
-                                            Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (level.isElevatedWarning) c.orange.copy(alpha = 0.16f) else softChipFill,
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        when {
+                                            mode != null && hasModel && parts != null -> {
+                                                val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
+                                                val circleFill = if (level.isElevatedWarning) {
+                                                    c.orange.copy(alpha = if (dark) 0.18f else 0.11f)
+                                                } else {
+                                                    if (dark) Color.White.copy(alpha = 0.085f) else Color.White.copy(alpha = 0.88f)
+                                                }
+                                                Row(
+                                                    Modifier
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(softChipFill)
+                                                        .pressable(Press.Dim, enabled = !sending) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            focusManager.clearFocus()
+                                                            optionsSheetOpen = true
+                                                        },
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    // Flush left 34dp concentric Permission circle badge (zero gap!)
+                                                    Box(
+                                                        Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(circleFill),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        AASymbol(
+                                                            level.symbolName,
+                                                            size = 16.dp,
+                                                            tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
+                                                        )
+                                                    }
+                                                    Row(
+                                                        Modifier.padding(start = 9.dp, end = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        AAText(
+                                                            parts.first,
+                                                            font = AAFonts.callout,
+                                                            weight = 500,
+                                                            color = c.label,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        parts.second?.takeIf { it.isNotBlank() }?.let { thought ->
+                                                            AAText(thought, font = AAFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
+                                                        }
+                                                        AASymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
+                                                    }
+                                                }
+                                            }
+
+                                            hasModel && parts != null -> {
+                                                Row(
+                                                    Modifier
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(softChipFill)
+                                                        .pressable(Press.Dim, enabled = !sending) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            focusManager.clearFocus()
+                                                            optionsSheetOpen = true
+                                                        }
+                                                        .padding(start = 13.dp, end = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    AAText(
+                                                        parts.first,
+                                                        font = AAFonts.callout,
+                                                        weight = 500,
+                                                        color = c.label,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    parts.second?.takeIf { it.isNotBlank() }?.let { thought ->
+                                                        AAText(thought, font = AAFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
+                                                    }
+                                                    AASymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
+                                                }
+                                            }
+
+                                            mode != null -> {
+                                                val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
+                                                Box(
+                                                    Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (level.isElevatedWarning) c.orange.copy(alpha = if (dark) 0.18f else 0.11f) else softChipFill,
+                                                        )
+                                                        .pressable(Press.Scale, enabled = !sending, label = mode.label) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            focusManager.clearFocus()
+                                                            optionsSheetOpen = true
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    AASymbol(
+                                                        level.symbolName,
+                                                        size = 16.dp,
+                                                        tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
+                                                    )
+                                                }
+                                            }
+
+                                            else -> {
+                                                AAText(
+                                                    agentLabel,
+                                                    font = AAFonts.subheadline,
+                                                    color = c.controlSecondaryLabel,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(start = 4.dp),
                                                 )
-                                                .pressable(Press.Scale, enabled = !disabled, label = modeSel.label) {
-                                                    focusManager.clearFocus()
-                                                    optionsSheetOpen = true
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            AASymbol(
-                                                level.symbolName,
-                                                size = 15.dp,
-                                                tint = if (level.isElevatedWarning) c.orange else c.controlSecondaryLabel,
-                                            )
+                                            }
                                         }
                                     }
 
                                     if (contextFraction != null) {
                                         ContextRingButton(
                                             fraction = contextFraction,
-                                            onClick = {
-                                                focusManager.clearFocus()
-                                                optionsSheetOpen = true
-                                            },
+                                            modifier = Modifier.onGloballyPositioned { contextRingAnchor = it.boundsInRoot() },
+                                            onClick = { openContextRingMenu(contextFraction) },
                                         )
                                     }
                                 }
@@ -524,65 +703,106 @@ fun Composer(
                     }
                 }
 
-                // Trailing 34dp Pure-Circle Action Button pinned to bottom-end (aligned with collapsed AND expanded states!)
+                // Trailing Cluster pinned to bottom-end: collapsed [Permission + ContextRing] + 34dp Send/Stop circle
                 val actionBottomPad by animateDpAsState(if (expanded) 10.dp else 7.dp, morphDpSpring, label = "actionBottom")
                 val actionEndPad by animateDpAsState(if (expanded) 10.dp else 7.dp, morphDpSpring, label = "actionEnd")
                 OnGlass(cardBackdrop) {
-                    Box(
+                    Row(
                         Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = actionEndPad, bottom = actionBottomPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (expanded) 0.dp else 6.dp),
                     ) {
-                        if (sending || uploading) {
-                            Box(
-                                Modifier
-                                    .size(34.dp)
-                                    .glass(CircleShape, GlassKind.Button),
-                                contentAlignment = Alignment.Center,
+                        // Resting-state quick status indicators (`ChatComposer.swift:632-646`)
+                        if (!expanded && collapsedBadgesWidth > 0.dp) {
+                            Row(
+                                Modifier.graphicsLayer { alpha = (1f - expandProgress * 1.6f).coerceIn(0f, 1f) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                AASpinner(15.dp, color = c.label)
-                            }
-                        } else if (showStopButton) {
-                            Box(
-                                Modifier
-                                    .size(34.dp)
-                                    .pressable(Press.Scale, label = "停止生成") {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onInterrupt()
+                                partition.mode?.let { mode ->
+                                    val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
+                                    Box(
+                                        Modifier
+                                            .size(width = 30.dp, height = 34.dp)
+                                            .pressable(Press.Dim, enabled = !sending, label = mode.label) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                optionsSheetOpen = true
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AASymbol(
+                                            level.symbolName,
+                                            size = 17.dp,
+                                            tint = if (level.isElevatedWarning) c.orange else c.controlSecondaryLabel,
+                                        )
                                     }
-                                    .glass(CircleShape, GlassKind.Prominent),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AASymbol("SquareFill", size = 12.dp, tint = c.primaryControlForeground)
-                            }
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        enabled = canExecuteSend,
+                                }
+                                if (contextFraction != null) {
+                                    ContextRingButton(
+                                        fraction = contextFraction,
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            submit(if (running) "queue" else "auto")
-                                        },
-                                        onLongClick = {
-                                            if (running && canExecuteSend) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                deliveryMenuOpen = true
-                                            }
+                                            optionsSheetOpen = true
                                         },
                                     )
-                                    .glass(CircleShape, if (canExecuteSend) GlassKind.Prominent else GlassKind.Button),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AASymbol(
-                                    "ArrowUp",
-                                    size = 17.dp,
-                                    tint = if (canExecuteSend) c.primaryControlForeground else c.secondaryLabel,
-                                )
+                                }
+                            }
+                        }
+
+                        // 34dp Pure-Circle Send / Stop Action Button
+                        Box(Modifier.onGloballyPositioned { sendActionAnchor = it.boundsInRoot() }) {
+                            if (sending || uploading) {
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(c.primaryControlBackground),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASpinner(15.dp, color = c.primaryControlForeground)
+                                }
+                            } else if (showStopButton) {
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(c.primaryControlBackground)
+                                        .pressable(Press.Scale, label = "停止生成") {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onInterrupt()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASymbol("SquareFill", size = 11.5.dp, tint = c.primaryControlForeground)
+                                }
+                            } else {
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            c.primaryControlBackground.copy(alpha = if (canExecuteSend) 1f else 0.38f),
+                                        )
+                                        .combinedClickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = canExecuteSend,
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                submit(if (running) "queue" else "auto")
+                                            },
+                                            onLongClick = {
+                                                if (running && canExecuteSend) {
+                                                    openDeliveryMenu()
+                                                }
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASymbol("ArrowUp", size = 18.dp, tint = c.primaryControlForeground)
+                                }
                             }
                         }
                     }
@@ -591,59 +811,15 @@ fun Composer(
         }
     }
 
-    // Insert Attachment Sheet (lazy permission / system picker ONLY on tap!)
-    AASheet(visible = insertSheetOpen, onDismiss = { insertSheetOpen = false }, allowsLarge = false) {
-        SheetHeader(title = "添加内容") { insertSheetOpen = false }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            QueueMenuOptionRow("选择照片", "Images", destructive = false) {
-                insertSheetOpen = false
-                onPickPhotos()
-            }
-            QueueMenuOptionRow("选择文件", "FileUp", destructive = false) {
-                insertSheetOpen = false
-                onPickFiles()
-            }
-            QueueMenuOptionRow("引用工作区文件 (@)", "FileCode", destructive = false) {
-                insertSheetOpen = false
-                text = if (text.isEmpty() || text.endsWith(" ")) "$text@" else "$text @"
-            }
-        }
-    }
-
-    // Streaming Long-Press Send Delivery Sheet (`立即插话` / `加入排队` / `停止生成`)
-    AASheet(visible = deliveryMenuOpen, onDismiss = { deliveryMenuOpen = false }, allowsLarge = false) {
-        SheetHeader(title = "发送方式") { deliveryMenuOpen = false }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (canSteer) {
-                QueueMenuOptionRow("立即插话发送", "Zap", destructive = false) {
-                    deliveryMenuOpen = false
-                    submit("steer")
-                }
-            }
-            if (canQueue) {
-                QueueMenuOptionRow("加入等待队列", "Clock", destructive = false) {
-                    deliveryMenuOpen = false
-                    submit("queue")
-                }
-            }
-            QueueMenuOptionRow("停止当前生成", "CircleStop", destructive = true) {
-                deliveryMenuOpen = false
-                onInterrupt()
-            }
-        }
-    }
-
-    // Model & Thinking / Permission / Context Options Sheet (aligned with iOS `ModelAndThinkingSheet.swift`)
-    ComposerOptionsSheet(
+    // 1:1 Unified `ModelAndThinkingSheet` (Model / Effort Slider / Permission / Subscription Usage / Context / Rest)
+    ModelAndThinkingSheet(
         visible = optionsSheetOpen,
         partition = partition,
         usage = usage,
+        deviceId = deviceId,
+        agentId = agentId,
+        agentLabel = agentLabel,
+        state = state,
         canCompact = canCompact,
         onUpdateSelection = onUpdateSelection,
         onCompactContext = {
@@ -652,10 +828,141 @@ fun Composer(
         },
         onDismiss = { optionsSheetOpen = false },
     )
+
+    // 1:1 Native Workspace File Picker (`引用设备文件`)
+    if (state != null && !deviceId.isNullOrBlank()) {
+        DeviceFilePickerSheet(
+            visible = deviceFilePickerOpen,
+            deviceId = deviceId,
+            initialPath = cwd.orEmpty(),
+            state = state,
+            onPickFile = { path, filename, sizeBytes ->
+                attachments = attachments + LocalDraftAttachment(
+                    filename = filename,
+                    workspacePath = path,
+                    sizeBytes = sizeBytes,
+                )
+            },
+            onDismiss = { deviceFilePickerOpen = false },
+        )
+    }
+
+    // 1:1 Draft Attachment Preview Sheet
+    DraftAttachmentPreviewSheet(
+        attachment = previewAttachment,
+        onRemove = {
+            val targetId = previewAttachment?.id
+            if (targetId != null) {
+                attachments = attachments.filterNot { it.id == targetId }
+            }
+        },
+        onDismiss = { previewAttachment = null },
+    )
 }
 
 @Composable
-private fun ContextRingButton(fraction: Float, onClick: () -> Unit) {
+private fun DraftAttachmentChip(
+    attachment: LocalDraftAttachment,
+    onPreview: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val isWorkspaceRef = !attachment.workspacePath.isNullOrBlank()
+    val isImage = attachment.mimeType?.startsWith("image/") == true
+    val viaCloudDrive = !isWorkspaceRef && attachment.sizeBytes > 10L * 1024L * 1024L
+    val thumb = remember(attachment.id) {
+        if (isImage && attachment.bytes != null) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(attachment.bytes, 0, attachment.bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        } else null
+    }
+    val chipBg = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+    val chipBorder = c.separator.copy(alpha = 0.75f)
+    val shape = continuousRect(13.dp)
+
+    Row(
+        Modifier
+            .clip(shape)
+            .background(chipBg)
+            .border(0.5.dp, chipBorder, shape)
+            .padding(start = 7.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            Modifier.pressable(Press.Dim, label = "预览附件 ${attachment.filename}", onClick = onPreview),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = attachment.filename,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(26.dp).clip(continuousRect(7.dp)),
+                )
+            } else {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(continuousRect(7.dp))
+                        .background(c.groupedFill),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AASymbol(
+                        if (isWorkspaceRef) "Folder" else fileSymbolForName(attachment.filename),
+                        size = 15.dp,
+                        tint = c.controlSecondaryLabel,
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                AAText(
+                    attachment.filename,
+                    font = AAFonts.caption,
+                    weight = 500,
+                    color = c.label,
+                    maxLines = 1,
+                    modifier = Modifier.widthIn(max = 140.dp),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (viaCloudDrive) {
+                        AASymbol("Cloud", size = 10.dp, tint = c.controlSecondaryLabel)
+                    }
+                    AAText(
+                        if (attachment.sizeBytes > 0L) formatFileSize(attachment.sizeBytes) else if (isWorkspaceRef) "工作区引用" else "附件",
+                        font = AAFonts.caption2,
+                        color = c.controlSecondaryLabel,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .pressable(Press.Dim, label = "移除附件 ${attachment.filename}", onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            AASymbol("X", size = 12.dp, tint = c.controlSecondaryLabel)
+        }
+    }
+}
+
+@Composable
+private fun ContextRingButton(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val c = AA.colors
     val ringColor = when {
         fraction >= 0.85f -> c.red
@@ -663,14 +970,14 @@ private fun ContextRingButton(fraction: Float, onClick: () -> Unit) {
         else -> c.label
     }
     Box(
-        Modifier
-            .size(30.dp)
+        modifier
+            .size(width = 30.dp, height = 34.dp)
             .clip(CircleShape)
             .pressable(Press.Scale, label = "上下文用量", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(18.dp)) {
-            val stroke = 2.2.dp.toPx()
+        Canvas(Modifier.size(16.dp)) {
+            val stroke = 2.dp.toPx()
             val inset = stroke / 2f
             val d = size.minDimension - stroke
             drawArc(
@@ -692,136 +999,5 @@ private fun ContextRingButton(fraction: Float, onClick: () -> Unit) {
                 style = Stroke(stroke, cap = StrokeCap.Round),
             )
         }
-    }
-}
-
-@Composable
-private fun ComposerOptionsSheet(
-    visible: Boolean,
-    partition: ComposerSelectionPartition,
-    usage: AapUsageSummary?,
-    canCompact: Boolean,
-    onUpdateSelection: (String, AapSelectionUpdate) -> Unit,
-    onCompactContext: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
-        SheetHeader(title = "会话配置") { onDismiss() }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // Context usage card
-            val used = usage?.contextUsedTokens
-            val limit = usage?.contextLimitTokens
-            if (used != null && limit != null && limit > 0L) {
-                val pct = ((used.toDouble() / limit.toDouble()) * 100.0).toInt().coerceIn(0, 100)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(20.dp))
-                        .background(c.sheetCard)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        AAText("上下文用量", font = AAFonts.subheadline, weight = 600, color = c.label)
-                        AAText("${used / 1000}k / ${limit / 1000}k ($pct%)", font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
-                    }
-                    if (canCompact) {
-                        GlassButton(
-                            title = "压缩上下文",
-                            symbol = "Archive",
-                            height = 40.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = onCompactContext,
-                        )
-                    }
-                }
-            }
-
-            // Selections: Model, Thinking Effort, Permission Mode, Overflow
-            val ordered = listOfNotNull(partition.model, partition.thought, partition.mode) + partition.rest
-            for (sel in ordered) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(20.dp))
-                        .background(c.sheetCard)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (sel.kind == "toggle") {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AAText(sel.label, font = AAFonts.subheadline, weight = 500, color = c.label)
-                            AASwitch(checked = sel.boolValue == true) { checked ->
-                                onUpdateSelection(sel.id, AapSelectionUpdate.Toggle(checked))
-                            }
-                        }
-                    } else {
-                        AAText(sel.label, font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
-                        val curVal = ComposerSelectionPartition.currentStringValue(sel)
-                        for (opt in sel.options.orEmpty()) {
-                            val active = opt.value == curVal
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(continuousRect(12.dp))
-                                    .background(if (active) c.groupedFill else Color.Transparent)
-                                    .pressable(Press.Dim) {
-                                        onUpdateSelection(sel.id, AapSelectionUpdate.Text(opt.value))
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    AAText(opt.label, font = AAFonts.subheadline, weight = if (active) 600 else 400, color = c.label)
-                                    opt.description?.takeIf { it.isNotBlank() }?.let {
-                                        AAText(it, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 2)
-                                    }
-                                }
-                                if (active) AASymbol("Check", size = 16.dp, tint = c.label)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun QueueMenuOptionRow(
-    title: String,
-    symbol: String,
-    destructive: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = AA.colors
-    val tint = if (destructive) c.red else c.label
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(continuousRect(14.dp))
-            .background(c.sheetCard)
-            .pressable(Press.Dim, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        AAText(title, font = AAFonts.body, color = tint)
-        AASymbol(symbol, size = 18.dp, tint = if (destructive) c.red else c.secondaryLabel)
     }
 }

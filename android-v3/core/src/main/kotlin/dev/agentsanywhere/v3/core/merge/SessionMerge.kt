@@ -332,7 +332,7 @@ object SessionMerge {
         )
     }
 
-    /** Optimistically patches `archived` / `pinned` / `title` metadata for a single conversation in memory. */
+    /** Optimistically patches `archived` / `pinned` / `title` / `unread` metadata for a single conversation in memory. */
     fun patchSessionMeta(
         state: SessionMergeState,
         deviceId: String,
@@ -340,6 +340,7 @@ object SessionMerge {
         archived: Boolean? = null,
         pinned: Boolean? = null,
         title: String? = null,
+        unread: Boolean? = null,
     ): SessionMergeState {
         val prev = state.byDevice[deviceId] ?: return state
         val idx = prev.sessions.indexOfFirst { it.id == sessionId }
@@ -349,6 +350,7 @@ object SessionMerge {
             archived = archived ?: current.archived,
             pinned = pinned ?: current.pinned,
             title = title ?: current.title,
+            unread = unread ?: current.unread,
         )
         if (patched == current) return state
         val updated = prev.sessions.toMutableList().apply { this[idx] = patched }

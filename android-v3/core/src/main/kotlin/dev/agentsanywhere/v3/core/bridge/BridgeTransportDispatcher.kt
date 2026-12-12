@@ -15,6 +15,8 @@ import io.github.t4wefan.meshcall.DuplexCall
 import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.PermissionDeniedException
 import io.github.t4wefan.meshcall.ResourceExhaustedException
+import io.github.t4wefan.meshcall.UnauthenticatedException
+import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -69,15 +71,22 @@ class BridgeTransportDispatcher(
     private val proxyHttp: suspend (method: String, relativePath: String, headers: Map<String, String>, body: ByteArray?) -> ProxiedHttpResponse,
     private val attachTerminal: (suspend (TerminalAttachParams) -> BridgeTerminalDuplex)? = null,
     private val registerHttpBlob: ((bytes: ByteArray, mimeType: String) -> String)? = null,
+    private val defaultDeviceId: () -> String? = { null },
+    private val onActiveTerminalsChanged: ((Boolean) -> Unit)? = null,
 ) {
-    private data class ActiveTerminal(
+    private class ActiveTerminal(
         val terminalId: String,
-        var duplex: BridgeTerminalDuplex? = null,
-        var job: Job? = null,
-    )
+    ) {
+        @Volatile var duplex: BridgeTerminalDuplex? = null
+        @Volatile var job: Job? = null
+        @Volatile var detachedLocally: Boolean = false
+        val pendingInputs = ArrayDeque<JsonObject>()
+    }
 
     private val activeStreams = ConcurrentHashMap<String, Job>()
     private val activeTerminals = ConcurrentHashMap<String, ActiveTerminal>()
+
+    val hasActiveTerminals: Boolean get() = activeTerminals.isNotEmpty()
 
     constructor(
         scope: CoroutineScope,
@@ -85,6 +94,8 @@ class BridgeTransportDispatcher(
         tunnelPool: DeviceTunnelPool,
         authSession: AuthSession,
         registerHttpBlob: ((bytes: ByteArray, mimeType: String) -> String)? = null,
+        defaultDeviceId: () -> String? = { null },
+        onActiveTerminalsChanged: ((Boolean) -> Unit)? = null,
     ) : this(
         scope = scope,
         sendToWeb = sendToWeb,
@@ -98,19 +109,39 @@ class BridgeTransportDispatcher(
             authSession.proxyAuthenticatedHttp(method, path, headers, body)
         },
         attachTerminal = { params ->
-            val call = tunnelPool.withTerminalsClient(params.deviceId) { client ->
-                client.attach(
-                    terminalId = params.terminalId,
-                    mode = params.mode,
-                    cols = params.cols,
-                    rows = params.rows,
-                    resumeSeq = params.resumeSeq,
-                    label = params.label,
-                )
+            val call = try {
+                tunnelPool.withTerminalsClient(params.deviceId) { client ->
+                    client.attach(
+                        terminalId = params.terminalId,
+                        mode = params.mode,
+                        cols = params.cols,
+                        rows = params.rows,
+                        resumeSeq = params.resumeSeq,
+                        label = params.label,
+                    )
+                }
+            } catch (err: Throwable) {
+                if (err is UnauthenticatedException || err is UnavailableException) {
+                    tunnelPool.tunnel(params.deviceId, forceRefresh = true)
+                    tunnelPool.withTerminalsClient(params.deviceId) { client ->
+                        client.attach(
+                            terminalId = params.terminalId,
+                            mode = params.mode,
+                            cols = params.cols,
+                            rows = params.rows,
+                            resumeSeq = params.resumeSeq,
+                            label = params.label,
+                        )
+                    }
+                } else {
+                    throw err
+                }
             }
             MeshCallTerminalDuplex(call)
         },
         registerHttpBlob = registerHttpBlob,
+        defaultDeviceId = defaultDeviceId,
+        onActiveTerminalsChanged = onActiveTerminalsChanged,
     )
 
     fun handle(message: WebToNativeMessage): Boolean = when (message) {
@@ -299,84 +330,140 @@ class BridgeTransportDispatcher(
                             payload = mapOf(
                                 "terminal_id" to JsonPrimitive(terminalId),
                                 "fatal" to JsonPrimitive(true),
+                                "error_code" to JsonPrimitive("unimplemented"),
+                                "error_message" to JsonPrimitive("终端桥接未初始化"),
                             ),
                         ),
                     )
                     return
                 }
-                val deviceId = raw["device_id"].str ?: return
+                val deviceId = raw["device_id"].str?.takeIf { it.isNotBlank() } ?: defaultDeviceId()?.takeIf { it.isNotBlank() }
+                if (deviceId == null) {
+                    sendToWeb(
+                        NativeToWebMessage.TermFrame(
+                            type = "term.closed",
+                            payload = mapOf(
+                                "terminal_id" to JsonPrimitive(terminalId),
+                                "fatal" to JsonPrimitive(true),
+                                "error_code" to JsonPrimitive("invalid_argument"),
+                                "error_message" to JsonPrimitive("缺少 device_id"),
+                            ),
+                        ),
+                    )
+                    return
+                }
+                val wasActive = activeTerminals.isNotEmpty()
                 detachTerminal(terminalId)
                 val entry = ActiveTerminal(terminalId = terminalId)
                 activeTerminals[terminalId] = entry
+                if (!wasActive) onActiveTerminalsChanged?.invoke(true)
+
+                val safeCols = TerminalWireFrameMapper.intValue(raw["cols"])?.takeIf { it in 1..1000 }?.toLong()
+                val safeRows = TerminalWireFrameMapper.intValue(raw["rows"])?.takeIf { it in 1..1000 }?.toLong()
+                val safeResume = TerminalWireFrameMapper.intValue(raw["resume_seq"])?.takeIf { it >= 0 }?.toLong()
+                val safeMode = raw["mode"].str?.takeIf { it == "control" || it == "view" }
                 val params = TerminalAttachParams(
                     deviceId = deviceId,
                     terminalId = terminalId,
-                    mode = raw["mode"].str,
-                    cols = raw["cols"].long ?: raw["cols"].int?.toLong(),
-                    rows = raw["rows"].long ?: raw["rows"].int?.toLong(),
-                    resumeSeq = raw["resume_seq"].long ?: raw["resume_seq"].int?.toLong(),
-                    label = raw["label"].str,
+                    mode = safeMode,
+                    cols = safeCols,
+                    rows = safeRows,
+                    resumeSeq = safeResume,
+                    label = raw["label"].str?.takeIf { it.isNotBlank() } ?: "Android",
                 )
                 entry.job = scope.launch {
                     try {
                         val duplex = attacher(params)
-                        entry.duplex = duplex
-                        duplex.output.collect { frame ->
-                            val obj = frame.asObj ?: return@collect
-                            val kind = obj["type"].str ?: return@collect
-                            val payload = LinkedHashMap<String, JsonElement>()
-                            for ((k, v) in obj) {
-                                if (k != "type") payload[k] = v
-                            }
-                            payload["terminal_id"] = JsonPrimitive(terminalId)
-                            sendToWeb(NativeToWebMessage.TermFrame(type = "term.$kind", payload = payload))
+                        if (entry.detachedLocally) {
+                            runCatching { duplex.closeSend() }
+                            duplex.cancel()
+                            return@launch
                         }
-                        sendToWeb(
-                            NativeToWebMessage.TermFrame(
-                                type = "term.closed",
-                                payload = mapOf("terminal_id" to JsonPrimitive(terminalId)),
-                            ),
-                        )
+                        entry.duplex = duplex
+                        // Flush any input/resize/claim frames queued while the duplex stream was opening.
+                        val queued = synchronized(entry.pendingInputs) {
+                            val list = entry.pendingInputs.toList()
+                            entry.pendingInputs.clear()
+                            list
+                        }
+                        for (item in queued) {
+                            runCatching { duplex.send(item) }
+                        }
+
+                        duplex.output.collect { frame ->
+                            if (entry.detachedLocally) return@collect
+                            val translated = TerminalWireFrameMapper.inboundBridgeFrame(frame, terminalId) ?: return@collect
+                            sendToWeb(NativeToWebMessage.TermFrame(type = translated.type, payload = translated.payload))
+                        }
+                        if (!entry.detachedLocally) {
+                            sendToWeb(
+                                NativeToWebMessage.TermFrame(
+                                    type = "term.closed",
+                                    payload = mapOf(
+                                        "terminal_id" to JsonPrimitive(terminalId),
+                                        "fatal" to JsonPrimitive(false),
+                                    ),
+                                ),
+                            )
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (err: Throwable) {
-                        val closedPayload = LinkedHashMap<String, JsonElement>()
-                        closedPayload["terminal_id"] = JsonPrimitive(terminalId)
-                        when (err) {
-                            is PermissionDeniedException, is PairingException -> closedPayload["fatal"] = JsonPrimitive(true)
-                            is ResourceExhaustedException -> closedPayload["snapshot_next"] = JsonPrimitive(true)
+                        if (!entry.detachedLocally) {
+                            val (code, message) = classifyError(err)
+                            val fatal = err is PermissionDeniedException ||
+                                err is PairingException ||
+                                err is UnauthenticatedException ||
+                                code == "not_found"
+                            val snapshotNext = err is ResourceExhaustedException || code == "resource_exhausted"
+                            val closedPayload = LinkedHashMap<String, JsonElement>()
+                            closedPayload["terminal_id"] = JsonPrimitive(terminalId)
+                            closedPayload["fatal"] = JsonPrimitive(fatal)
+                            closedPayload["snapshot_next"] = JsonPrimitive(snapshotNext)
+                            closedPayload["error_code"] = JsonPrimitive(code)
+                            closedPayload["error_message"] = JsonPrimitive(message)
+                            sendToWeb(NativeToWebMessage.TermFrame(type = "term.closed", payload = closedPayload))
                         }
-                        sendToWeb(NativeToWebMessage.TermFrame(type = "term.closed", payload = closedPayload))
                     } finally {
                         if (activeTerminals[terminalId] === entry) {
                             activeTerminals.remove(terminalId)
+                            if (activeTerminals.isEmpty()) onActiveTerminalsChanged?.invoke(false)
                         }
                     }
                 }
             }
             "term.detach" -> detachTerminal(terminalId)
             "term.input", "term.resize", "term.claim", "term.release" -> {
-                val kind = msg.type.removePrefix("term.")
                 val entry = activeTerminals[terminalId] ?: return
-                val frameFields = LinkedHashMap<String, JsonElement>()
-                frameFields["type"] = JsonPrimitive(kind)
-                for ((k, v) in raw) {
-                    if (k != "v" && k != "type" && k != "terminal_id" && k != "device_id") {
-                        frameFields[k] = v
+                if (entry.detachedLocally) return
+                val mapped = TerminalWireFrameMapper.outboundConnectorFrame(msg.type, raw) ?: return
+                val duplex = entry.duplex
+                if (duplex != null) {
+                    scope.launch { runCatching { duplex.send(mapped) } }
+                } else {
+                    synchronized(entry.pendingInputs) {
+                        if (entry.pendingInputs.size < 64) entry.pendingInputs.addLast(mapped)
                     }
-                }
-                val frame = JsonObject(frameFields)
-                scope.launch {
-                    runCatching { entry.duplex?.send(frame) }
                 }
             }
         }
     }
 
     private fun detachTerminal(terminalId: String) {
+        val wasActive = activeTerminals.isNotEmpty()
         val prev = activeTerminals.remove(terminalId) ?: return
-        prev.duplex?.cancel()
+        prev.detachedLocally = true
+        synchronized(prev.pendingInputs) { prev.pendingInputs.clear() }
         prev.job?.cancel()
+        val duplex = prev.duplex
+        prev.duplex = null
+        if (duplex != null) {
+            scope.launch {
+                runCatching { duplex.closeSend() }
+                duplex.cancel()
+            }
+        }
+        if (wasActive && activeTerminals.isEmpty()) onActiveTerminalsChanged?.invoke(false)
     }
 
     fun cancelAllStreams() {
@@ -384,12 +471,16 @@ class BridgeTransportDispatcher(
         activeStreams.clear()
         jobs.forEach { it.cancel() }
 
+        val wasActive = activeTerminals.isNotEmpty()
         val terms = activeTerminals.values.toList()
         activeTerminals.clear()
         terms.forEach {
+            it.detachedLocally = true
+            synchronized(it.pendingInputs) { it.pendingInputs.clear() }
             it.duplex?.cancel()
             it.job?.cancel()
         }
+        if (wasActive) onActiveTerminalsChanged?.invoke(false)
     }
 
     private fun classifyError(err: Throwable): Pair<String, String> = when (err) {

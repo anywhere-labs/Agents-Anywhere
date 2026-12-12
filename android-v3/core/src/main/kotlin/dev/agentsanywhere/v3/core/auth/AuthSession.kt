@@ -2,11 +2,13 @@ package dev.agentsanywhere.v3.core.auth
 
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.security.SecureStore
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
@@ -210,27 +212,29 @@ class AuthSession(
         if (!forceRefresh && !currentToken.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
             return currentToken
         }
-        return refreshMutex.withLock {
-            val rechecked = accessToken
-            if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
-                return@withLock rechecked
-            }
-            if (forceRefresh && !rechecked.isNullOrBlank() && rechecked != currentToken && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
-                return@withLock rechecked
-            }
-            val record = stored
-                ?: throw ControlHttpException(401, "not_signed_in", "Not signed in", retryable = false)
-            val client = httpClient()
-            val refreshed = try {
-                client.refresh(record.refreshToken)
-            } catch (err: ControlHttpException) {
-                if (err.isUnauthorized) {
-                    clearLocalSession()
+        return withContext(NonCancellable) {
+            refreshMutex.withLock {
+                val rechecked = accessToken
+                if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
+                    return@withLock rechecked
                 }
-                throw err
+                if (forceRefresh && !rechecked.isNullOrBlank() && rechecked != currentToken && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
+                    return@withLock rechecked
+                }
+                val record = stored
+                    ?: throw ControlHttpException(401, "not_signed_in", "Not signed in", retryable = false)
+                val client = httpClient()
+                val refreshed = try {
+                    client.refresh(record.refreshToken)
+                } catch (err: ControlHttpException) {
+                    if (err.isUnauthorized) {
+                        clearLocalSession()
+                    }
+                    throw err
+                }
+                commitTokens(record.serverUrl, client, refreshed, record.clientId, activateImmediately = true)
+                refreshed.accessToken
             }
-            commitTokens(record.serverUrl, client, refreshed, record.clientId, activateImmediately = true)
-            refreshed.accessToken
         }
     }
 

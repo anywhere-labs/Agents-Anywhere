@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -38,23 +39,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.ActiveNativeOverlay
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.ComplexWebSheetState
 import dev.agentsanywhere.v3.ToastBanner
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
@@ -63,11 +69,17 @@ import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassKind
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import dev.agentsanywhere.v3.design.MenuItem
+import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.style
+import dev.agentsanywhere.v3.platform.FileIntentLauncher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Renders all native Liquid Glass overlays intercepted from `aa.native/3`:
@@ -89,7 +101,7 @@ fun NativeOverlaysHost(state: AppState) {
         is ActiveNativeOverlay.Confirm -> NativeConfirmDialog(ov, state::resolveConfirmOverlay)
         is ActiveNativeOverlay.Menu -> NativeMenuSheet(ov, state::resolveMenuOverlay)
         is ActiveNativeOverlay.Prompt -> NativePromptDialog(ov, state::resolvePromptOverlay)
-        is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(ov) { state.activeOverlay = null }
+        is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(state, ov) { state.activeOverlay = null }
     }
 
     // 3. Top floating Liquid Glass Toast (supports Undo action for unified hide/recovery)
@@ -98,13 +110,13 @@ fun NativeOverlaysHost(state: AppState) {
 
 @Composable
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
-    AASheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true) {
+    AASheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
         val current = sheet ?: return@AASheet
         val sheetBridge = remember(current.kind) { state.acquireSheetBridge() }
         val dark = LocalDark.current
         val config = LocalConfiguration.current
 
-        LaunchedEffect(dark, config.fontScale) {
+        LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
             sheetBridge.setTheme(
                 dark = dark,
                 topDp = 0f,
@@ -113,6 +125,7 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
                 reduceMotion = false,
                 highContrast = false,
             )
+            if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
         }
 
         SheetHeader(title = current.title) { state.closeComplexWebSheet() }
@@ -182,6 +195,36 @@ private fun NativeMenuSheet(
     ov: ActiveNativeOverlay.Menu,
     onResolve: (String?) -> Unit,
 ) {
+    val anchor = ov.anchor
+    if (anchor != null && anchor.width > 0.0 && anchor.height > 0.0) {
+        val density = LocalDensity.current
+        val pxRect = with(density) {
+            Rect(
+                left = anchor.x.toFloat().dp.toPx(),
+                top = anchor.y.toFloat().dp.toPx(),
+                right = (anchor.x + anchor.width).toFloat().dp.toPx(),
+                bottom = (anchor.y + anchor.height).toFloat().dp.toPx(),
+            )
+        }
+        val req = remember(ov.reqId) {
+            MenuRequest(
+                anchor = pxRect,
+                alignEnd = true,
+                items = ov.options.map { opt ->
+                    MenuItem(
+                        title = opt.label,
+                        symbol = opt.symbol,
+                        destructive = opt.destructive == true,
+                        enabled = opt.disabled != true,
+                        action = { onResolve(opt.id) },
+                    )
+                },
+            )
+        }
+        AAMenuHost(request = req, onDismiss = { onResolve(null) })
+        return
+    }
+
     AASheet(visible = true, onDismiss = { onResolve(null) }, allowsLarge = false) {
         SheetHeader(title = ov.title ?: "操作") { onResolve(null) }
         Column(
@@ -209,6 +252,71 @@ private fun NativeMenuSheet(
                         AASymbol(it, size = 19.dp, tint = if (opt.destructive == true) AA.colors.red else AA.colors.secondaryLabel)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun NativeRenameDialog(
+    title: String,
+    initialValue: String,
+    placeholder: String = "输入新名称",
+    confirmLabel: String = "保存",
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler { onDismiss() }
+    val c = AA.colors
+    var input by remember(title, initialValue) { mutableStateOf(initialValue) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.sheetScrim)
+            .clickable(remember { MutableInteractionSource() }, null) { onDismiss() }
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .glass(continuousRect(28.dp), GlassKind.Sheet)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AAText(title, font = AAFonts.headline, color = c.label)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(14.dp))
+                    .background(c.fillTertiary)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                if (input.isEmpty()) {
+                    AAText(placeholder, font = AAFonts.body, color = c.tertiaryLabel)
+                }
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    textStyle = AAFonts.body.style(color = c.label),
+                    cursorBrush = SolidColor(c.label),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(title = "取消", modifier = Modifier.weight(1f), height = 44.dp, onClick = onDismiss)
+                GlassButton(
+                    title = confirmLabel,
+                    prominent = true,
+                    enabled = input.trim().isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    height = 44.dp,
+                    onClick = { onConfirm(input.trim()) },
+                )
             }
         }
     }
@@ -257,7 +365,7 @@ private fun NativePromptDialog(
                     value = input,
                     onValueChange = { input = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = c.label, fontSize = 16.sp),
+                    textStyle = AAFonts.body.style(color = c.label),
                     cursorBrush = SolidColor(c.label),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -283,51 +391,108 @@ private fun NativePromptDialog(
 
 @Composable
 private fun NativeImageViewer(
+    state: AppState,
     ov: ActiveNativeOverlay.ImageViewer,
     onDismiss: () -> Unit,
 ) {
     BackHandler { onDismiss() }
-    var scale by remember { mutableFloatStateOf(1f) }
-    val bitmap = remember(ov.dataBase64) {
-        ov.dataBase64?.let { raw ->
-            val pure = raw.substringAfter("base64,", raw)
-            runCatching {
-                val bytes = Base64.decode(pure, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+    val context = LocalContext.current
+    var scale by remember(ov) { mutableFloatStateOf(1f) }
+    var offset by remember(ov) { mutableStateOf(Offset.Zero) }
+    var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
+    var loading by remember(ov) { mutableStateOf(false) }
+    var errorMsg by remember(ov) { mutableStateOf<String?>(null) }
+
+    val displayName = ov.title?.takeIf { it.isNotBlank() }
+        ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "图片"
+
+    LaunchedEffect(ov) {
+        errorMsg = null
+        val inlineB64 = ov.dataBase64?.takeIf { it.isNotBlank() }
+        if (inlineB64 != null) {
+            val pure = inlineB64.substringAfter("base64,", inlineB64)
+            rawBytes = withContext(Dispatchers.IO) {
+                runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
+            }
+            if (rawBytes == null) errorMsg = "无法解码图片内容"
+            return@LaunchedEffect
+        }
+        val devId = ov.deviceId
+        val remotePath = ov.path
+        if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
+            errorMsg = "无法加载图片：缺少图片数据或文件路径"
+            return@LaunchedEffect
+        }
+        loading = true
+        try {
+            rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
+        } catch (err: Throwable) {
+            errorMsg = err.message ?: "无法加载远程图片"
+        } finally {
+            loading = false
+        }
+    }
+
+    val bitmap = remember(rawBytes) {
+        rawBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
         }
     }
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.94f))
-            .pointerInput(Unit) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 5f)
+            .background(Color.Black.copy(alpha = 0.96f))
+            .pointerInput(ov) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    },
+                )
+            }
+            .pointerInput(ov) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                    if (nextScale <= 1.02f) {
+                        scale = 1f
+                        offset = Offset.Zero
+                    } else {
+                        scale = nextScale
+                        offset += pan
+                    }
                 }
             },
     ) {
-        if (bitmap != null) {
-            Image(
+        when {
+            loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
+            bitmap != null -> Image(
                 bitmap = bitmap,
-                contentDescription = ov.title ?: "图片预览",
+                contentDescription = displayName,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
                     },
             )
-        } else {
-            AAText(
-                ov.title ?: "无法解码图片",
-                font = AAFonts.subheadline,
-                color = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.align(Alignment.Center),
+            else -> AAText(
+                errorMsg ?: "无法解码图片内容",
+                font = AAFonts.callout,
+                color = Color.White.copy(alpha = 0.72f),
+                align = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
             )
         }
 
+        // Top Liquid Glass Bar: `[×]` | centered title | `[Share]` (1:1 `ImageViewerViewController.swift:89`)
         Row(
             Modifier
                 .align(Alignment.TopCenter)
@@ -335,11 +500,36 @@ private fun NativeImageViewer(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GlassCircleButton(symbol = "xmark", label = "关闭", onClick = onDismiss)
-            ov.title?.let { AAText(it, font = AAFonts.subheadline, color = Color.White, maxLines = 1) }
-            Spacer(Modifier.widthIn(min = 44.dp))
+            GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
+            AAText(
+                displayName,
+                font = AAFonts.subheadline,
+                weight = 600,
+                color = Color.White,
+                maxLines = 1,
+                align = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            GlassCircleButton(
+                symbol = "Share",
+                label = "分享或保存",
+                onClick = {
+                    val bytes = rawBytes ?: return@GlassCircleButton
+                    val ext = displayName.substringAfterLast('.', "png").lowercase()
+                    val mime = when (ext) {
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "webp" -> "image/webp"
+                        "gif" -> "image/gif"
+                        else -> "image/png"
+                    }
+                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
+                    val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+                    val file = java.io.File(dir, safeName).apply { writeBytes(bytes) }
+                    FileIntentLauncher.shareFile(context, file, mime)
+                },
+            )
         }
     }
 }

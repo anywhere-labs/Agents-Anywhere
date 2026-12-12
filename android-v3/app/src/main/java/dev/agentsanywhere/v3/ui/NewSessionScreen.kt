@@ -1,0 +1,1163 @@
+package dev.agentsanywhere.v3.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalDraftAttachment
+import dev.agentsanywhere.v3.SasPairingUiState
+import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
+import dev.agentsanywhere.v3.core.aap.AapCommand
+import dev.agentsanywhere.v3.core.aap.AapSelection
+import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
+import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.generated.FsEntry
+import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
+import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
+import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AAFont
+import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASpinner
+import dev.agentsanywhere.v3.design.AASymbol
+import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AAWordmark
+import dev.agentsanywhere.v3.design.AccountAvatar
+import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.iosSpring
+import dev.agentsanywhere.v3.design.pressable
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+
+private sealed interface NewSessionDirectoryChoice {
+    data object NoProject : NewSessionDirectoryChoice
+    data object Home : NewSessionDirectoryChoice
+    data class Path(val cwd: String) : NewSessionDirectoryChoice
+
+    val rpcCwd: String?
+        get() = when (this) {
+            NoProject -> null
+            Home -> "~"
+            is Path -> cwd.trim().ifEmpty { null }
+        }
+
+    val browseSeedPath: String
+        get() = when (this) {
+            NoProject -> "."
+            Home -> "~"
+            is Path -> cwd.trim().ifEmpty { "." }
+        }
+
+    companion object {
+        fun fromPreset(raw: String?): NewSessionDirectoryChoice {
+            val t = raw?.trim().orEmpty()
+            return when {
+                t.isEmpty() -> NoProject
+                t == "~" -> Home
+                else -> Path(t)
+            }
+        }
+    }
+}
+
+private enum class NewSessionPicker {
+    DEVICE,
+    AGENT,
+    DIRECTORY,
+    DIRECTORY_BROWSER,
+    CUSTOM_PATH,
+}
+
+/**
+ * 1:1 Android counterpart to iOS `NewSessionView.swift` + `NewSessionPickerSheets.swift`:
+ * - Serves as the default signed-in Home page (and `+ 新对话` destination), replacing any static empty screen.
+ * - Top bar: `[TextAlignStart]` glass button (hidden in split layout) + Caveat `Agents Anywhere` wordmark
+ *   + top-right circular `AccountAvatar` button opening `SettingsSheet`.
+ * - Centered `新对话` hero + 3 Web-v3 outlined wireframe capsules (`设备` · `Agent` · `工作目录`)
+ *   + status notices + full 120Hz morphing Liquid Glass `Composer` honoring `composerPlacement` (`auto`/`center`/`bottom`).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun NewSessionScreen(
+    state: AppState,
+    presetDeviceId: String?,
+    presetAgentId: String?,
+    presetCwd: String?,
+    isSplitLayout: Boolean,
+    onOpenDrawer: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+) {
+    val c = AA.colors
+    val config = LocalConfiguration.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val sortedDevices = remember(state.devices) {
+        state.devices.sortedWith(
+            compareBy<ListDevicesResponseDeviceRecord> { if (it.presence == "online") 0 else 1 }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    var selectedDeviceId by remember(presetDeviceId) {
+        mutableStateOf(
+            presetDeviceId
+                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || state.isDevicePaired(it.id)) }?.id
+                ?: sortedDevices.firstOrNull { it.presence == "online" }?.id
+                ?: sortedDevices.firstOrNull()?.id
+                ?: "",
+        )
+    }
+    var selectedAgentId by remember(presetAgentId) { mutableStateOf(presetAgentId.orEmpty()) }
+    var directoryChoice by remember(presetCwd) { mutableStateOf(NewSessionDirectoryChoice.fromPreset(presetCwd)) }
+
+    var inventories by remember { mutableStateOf<Map<String, List<AapAgentDescriptor>>>(emptyMap()) }
+    var loadingDevices by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var inventoryErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    var contextSelections by remember { mutableStateOf<List<AapSelection>>(emptyList()) }
+    var draftSelections by remember { mutableStateOf<Map<String, AapSelectionUpdate>>(emptyMap()) }
+    var contextCommands by remember { mutableStateOf<List<AapCommand>>(emptyList()) }
+    var isCreating by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var activePicker by remember { mutableStateOf<NewSessionPicker?>(null) }
+
+    // Keep selectedDeviceId populated once devices hydrate
+    LaunchedEffect(sortedDevices) {
+        if (selectedDeviceId.isEmpty() || sortedDevices.none { it.id == selectedDeviceId }) {
+            selectedDeviceId = presetDeviceId?.takeIf { id -> sortedDevices.any { it.id == id } }
+                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || state.isDevicePaired(it.id)) }?.id
+                ?: sortedDevices.firstOrNull { it.presence == "online" }?.id
+                ?: sortedDevices.firstOrNull()?.id
+                ?: ""
+        }
+    }
+
+    val selectedDevice = sortedDevices.firstOrNull { it.id == selectedDeviceId }
+    val isDeviceOnline = selectedDevice?.presence == "online"
+    val isDevicePaired = selectedDevice?.let { it.modeHint != "encrypted" || state.isDevicePaired(it.id) } ?: false
+    val isDeviceAccessible = selectedDevice != null && isDeviceOnline && isDevicePaired
+
+    fun loadInventoryFor(devId: String) {
+        if (devId.isEmpty() || devId in loadingDevices) return
+        val dev = state.devices.firstOrNull { it.id == devId } ?: return
+        if (dev.presence != "online" || (dev.modeHint == "encrypted" && !state.isDevicePaired(dev.id))) return
+        scope.launch {
+            loadingDevices = loadingDevices + devId
+            inventoryErrors = inventoryErrors - devId
+            try {
+                val list = state.loadAgentsForDevice(devId)
+                inventories = inventories + (devId to list)
+                if (devId == selectedDeviceId && (selectedAgentId.isEmpty() || list.none { it.id == selectedAgentId })) {
+                    selectedAgentId = list.firstOrNull { it.status == "ready" }?.id ?: list.firstOrNull()?.id.orEmpty()
+                }
+            } catch (err: Throwable) {
+                inventoryErrors = inventoryErrors + (devId to (err.message ?: "无法加载设备 Agent 列表"))
+            } finally {
+                loadingDevices = loadingDevices - devId
+            }
+        }
+    }
+
+    LaunchedEffect(selectedDeviceId, isDeviceAccessible) {
+        if (selectedDeviceId.isNotEmpty() && isDeviceAccessible && inventories[selectedDeviceId] == null) {
+            loadInventoryFor(selectedDeviceId)
+        }
+    }
+
+    // Refresh inspect_context whenever device, agent, or directory changes
+    LaunchedEffect(selectedDeviceId, selectedAgentId, directoryChoice, isDeviceAccessible) {
+        if (!isDeviceAccessible || selectedAgentId.isEmpty()) {
+            contextSelections = emptyList()
+            contextCommands = emptyList()
+            return@LaunchedEffect
+        }
+        val resp = state.inspectContextForDevice(
+            deviceId = selectedDeviceId,
+            agentId = selectedAgentId,
+            cwd = directoryChoice.rpcCwd,
+            draftSelections = draftSelections.takeIf { it.isNotEmpty() },
+        )
+        if (resp != null) {
+            contextSelections = resp.selections
+            contextCommands = resp.commands
+        }
+    }
+
+    val currentAgents = inventories[selectedDeviceId].orEmpty()
+    val selectedAgent = currentAgents.firstOrNull { it.id == selectedAgentId }
+    val selectedAgentLabel = selectedAgent?.let { agentDisplayName(it.id, it.title) }
+        ?: selectedAgentId.takeIf { it.isNotEmpty() }?.let { agentDisplayName(it, null) }
+
+    val availableProjects = remember(state.projectsByDevice, selectedDeviceId) {
+        state.projectsByDevice[selectedDeviceId].orEmpty().filter { !it.archived }
+    }
+
+    val directoryDisplayName = when (val choice = directoryChoice) {
+        NewSessionDirectoryChoice.NoProject -> "不选择项目"
+        NewSessionDirectoryChoice.Home -> "主目录"
+        is NewSessionDirectoryChoice.Path -> {
+            availableProjects.firstOrNull { it.cwd == choice.cwd }?.name
+                ?: choice.cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { choice.cwd }
+        }
+    }
+
+    val resolvedSelections = remember(contextSelections, draftSelections) {
+        if (draftSelections.isEmpty()) contextSelections
+        else contextSelections.map { sel ->
+            val upd = draftSelections[sel.id] ?: return@map sel
+            when (upd) {
+                is AapSelectionUpdate.Text -> sel.copy(value = JsonPrimitive(upd.value))
+                is AapSelectionUpdate.Toggle -> sel.copy(value = JsonPrimitive(upd.value))
+                is AapSelectionUpdate.Multi -> sel.copy(value = JsonPrimitive(upd.values.joinToString(",")))
+            }
+        }
+    }
+
+    val useCenteredComposer = when (state.composerPlacement) {
+        "center" -> true
+        "bottom" -> false
+        else -> config.screenWidthDp >= 600 // "auto": bottom on compact phone, centered on tablet/foldable
+    }
+
+    val canCreate = isDeviceAccessible && selectedAgentId.isNotEmpty() && !isCreating
+    val isDevicesBootstrapping = !state.devicesLoaded && state.devices.isEmpty() && state.devicesError == null
+    val isLoadingAgents = selectedDeviceId in loadingDevices && inventories[selectedDeviceId] == null
+    val noDevices = state.devicesLoaded && state.devices.isEmpty()
+    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+
+    fun submitCreate(text: String, attachments: List<LocalDraftAttachment>) {
+        if (!canCreate) return
+        isCreating = true
+        errorMessage = null
+        scope.launch {
+            try {
+                state.createConversation(
+                    deviceId = selectedDeviceId,
+                    agentId = selectedAgentId.takeIf { it.isNotBlank() },
+                    cwd = directoryChoice.rpcCwd,
+                    initialPrompt = text,
+                    attachments = attachments,
+                    selections = draftSelections,
+                )
+            } catch (err: Throwable) {
+                errorMessage = err.message ?: "创建对话失败，请稍后重试。"
+            } finally {
+                isCreating = false
+            }
+        }
+    }
+
+    @Composable
+    fun renderComposer() {
+        Composer(
+            agentLabel = selectedAgentLabel ?: "Agent",
+            running = false,
+            sending = isCreating,
+            uploading = state.isUploadingAttachment,
+            disabled = !canCreate,
+            canQueue = false,
+            canSteer = false,
+            canCompact = false,
+            selections = resolvedSelections,
+            commands = contextCommands,
+            usage = null,
+            recalledDraft = state.pendingRecalledDraft,
+            onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
+            pickedAttachments = state.pendingPickedAttachments,
+            onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
+            onSend = { text, atts, _ -> submitCreate(text, atts) },
+            onInterrupt = {},
+            onPickPhotos = onPickPhotos,
+            onPickFiles = onPickFiles,
+            onSearchWorkspaceFiles = { q ->
+                val cwd = directoryChoice.rpcCwd.orEmpty()
+                if (cwd.isBlank() || !isDeviceAccessible) emptyList()
+                else state.searchDeviceFiles(selectedDeviceId, cwd, q)
+            },
+            onUpdateSelection = { selId, upd ->
+                draftSelections = draftSelections + (selId to upd)
+            },
+            onExecuteSlashCommand = { _, _ -> },
+            onCompactContext = {},
+            state = state,
+            deviceId = selectedDeviceId.takeIf { it.isNotBlank() && isDeviceAccessible },
+            agentId = selectedAgentId.takeIf { it.isNotBlank() },
+            cwd = directoryChoice.rpcCwd,
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(c.background)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
+            // 1:1 iOS NewSession Top Bar: [☰] + Caveat Wordmark + Trailing Account Avatar
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+            ) {
+                if (!isSplitLayout) {
+                    GlassCircleButton(
+                        symbol = "TextAlignStart",
+                        label = "打开侧栏",
+                        onClick = onOpenDrawer,
+                    )
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    AAWordmark()
+                }
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .pressable(Press.Scale, label = "账号与设置") {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            state.settingsOpen = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AccountAvatar(signedInUser?.label ?: "?", size = 32.dp)
+                }
+            }
+
+            // Main Hero Canvas (centered vertically matching iOS `NewSessionVerticalCenterLayout`)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = if (useCenteredComposer) 24.dp else 112.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Column(
+                        Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth()
+                            .animateContentSize(iosSpring(0.30f, 1.0f)),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        // Header Title + Subtitle
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            AAText(
+                                "新对话",
+                                font = AAFont(28f, 34f, 600),
+                                color = c.label,
+                                letterSpacing = (-0.4).sp,
+                                align = TextAlign.Center,
+                            )
+                            AAText(
+                                "选好设备、Agent 和工作目录，然后写下第一条消息。",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
+                        }
+
+                        // 3 Web-v3 Outlined Wireframe Capsules (`设备` · `Agent` · `工作目录`)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            // 1. Device Capsule
+                            WebCapsuleChip(
+                                title = selectedDevice?.name ?: "选择设备",
+                                disabled = sortedDevices.isEmpty(),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activePicker = NewSessionPicker.DEVICE
+                                },
+                                leading = {
+                                    when {
+                                        isDevicesBootstrapping -> AASpinner(14.dp)
+                                        selectedDevice != null -> DeviceStatusBadge(
+                                            device = selectedDevice,
+                                            isPaired = state.isDevicePaired(selectedDevice.id),
+                                        )
+                                        else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
+                                    }
+                                },
+                            )
+
+                            // 2. Agent Capsule
+                            val agentDisabled = sortedDevices.isEmpty() || (currentAgents.isEmpty() && !isLoadingAgents)
+                            WebCapsuleChip(
+                                title = selectedAgentLabel ?: "选择 Agent",
+                                disabled = agentDisabled,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activePicker = NewSessionPicker.AGENT
+                                },
+                                leading = {
+                                    when {
+                                        isLoadingAgents -> AASpinner(14.dp)
+                                        selectedAgentId.isNotEmpty() -> AASymbol(
+                                            agentSymbolName(selectedAgentId),
+                                            size = 15.dp,
+                                            tint = c.label,
+                                        )
+                                        else -> AASymbol("Bot", size = 15.dp, tint = c.secondaryLabel)
+                                    }
+                                },
+                            )
+
+                            // 3. Directory Capsule
+                            val dirDisabled = noDevices || !isDeviceOnline
+                            WebCapsuleChip(
+                                title = if (noDevices) "选择目录" else directoryDisplayName,
+                                disabled = dirDisabled,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activePicker = NewSessionPicker.DIRECTORY
+                                },
+                                leading = {
+                                    val dirIcon = when {
+                                        noDevices -> "Folder"
+                                        directoryChoice is NewSessionDirectoryChoice.NoProject -> "MessageSquareText"
+                                        directoryChoice is NewSessionDirectoryChoice.Home -> "House"
+                                        else -> "Folder"
+                                    }
+                                    AASymbol(dirIcon, size = 14.dp, tint = c.secondaryLabel)
+                                },
+                            )
+                        }
+
+                        // Status Notices (1:1 `NewSessionView.swift`)
+                        when {
+                            noDevices -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
+                                AAText(
+                                    state.devicesError ?: "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 4.dp)) {
+                                    AAText(
+                                        "刷新设备",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        modifier = Modifier.pressable(Press.Dim) { state.refreshNow() },
+                                    )
+                                    AAText(
+                                        "打开侧边栏",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        modifier = Modifier.pressable(Press.Dim) { onOpenDrawer() },
+                                    )
+                                }
+                            }
+                            selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id) -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AAText(
+                                    "这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(c.primaryControlBackground)
+                                        .pressable(Press.Scale) {
+                                            state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDevice.name)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AASymbol("ShieldCheck", size = 14.dp, tint = c.primaryControlForeground)
+                                    AAText("配对 ${selectedDevice.name}", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
+                                }
+                            }
+                            selectedDevice != null && !isDeviceOnline -> {
+                                AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                            }
+                            selectedDevice != null && inventoryErrors[selectedDevice.id] != null -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                AAText(inventoryErrors[selectedDevice.id]!!, font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                                AAText(
+                                    "重试",
+                                    font = AAFonts.footnote,
+                                    weight = 500,
+                                    color = c.label,
+                                    modifier = Modifier.pressable(Press.Dim) { loadInventoryFor(selectedDevice.id) },
+                                )
+                            }
+                            selectedDevice != null && selectedDevice.id !in loadingDevices && inventories[selectedDevice.id]?.isEmpty() == true -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AAText(
+                                    "这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .border(1.dp, c.secondaryControlStroke, RoundedCornerShape(50))
+                                        .pressable(Press.Dim) { state.openDevice(selectedDevice.id) }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                ) {
+                                    AAText("前往 ${selectedDevice.name} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
+                                }
+                            }
+                        }
+
+                        errorMessage?.let {
+                            AAText(it, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                        }
+
+                        if (useCenteredComposer) {
+                            Spacer(Modifier.height(4.dp))
+                            renderComposer()
+                        }
+                    }
+                }
+
+                if (!useCenteredComposer) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                            .padding(bottom = 10.dp)
+                            .claimTouches(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        renderComposer()
+                    }
+                }
+            }
+        }
+
+        // ── Picker Sheets (1:1 `NewSessionPickerSheets.swift`) ──
+
+        NewSessionDeviceSheet(
+            visible = activePicker == NewSessionPicker.DEVICE,
+            devices = sortedDevices,
+            selectedDeviceId = selectedDeviceId,
+            state = state,
+            onSelect = { devId ->
+                selectedDeviceId = devId
+                selectedAgentId = ""
+                directoryChoice = NewSessionDirectoryChoice.NoProject
+                draftSelections = emptyMap()
+                activePicker = null
+            },
+            onDismiss = { activePicker = null },
+        )
+
+        NewSessionAgentSheet(
+            visible = activePicker == NewSessionPicker.AGENT,
+            agents = currentAgents,
+            selectedAgentId = selectedAgentId,
+            deviceName = selectedDevice?.name,
+            onSelect = { agentId ->
+                selectedAgentId = agentId
+                draftSelections = emptyMap()
+                activePicker = null
+            },
+            onDismiss = { activePicker = null },
+        )
+
+        NewSessionDirectorySheet(
+            visible = activePicker == NewSessionPicker.DIRECTORY,
+            currentChoice = directoryChoice,
+            recentProjects = availableProjects,
+            canBrowse = isDeviceAccessible,
+            onSelect = { choice ->
+                directoryChoice = choice
+                activePicker = null
+            },
+            onBrowse = { activePicker = NewSessionPicker.DIRECTORY_BROWSER },
+            onCustomPath = { activePicker = NewSessionPicker.CUSTOM_PATH },
+            onDismiss = { activePicker = null },
+        )
+
+        DeviceDirectoryBrowserSheet(
+            visible = activePicker == NewSessionPicker.DIRECTORY_BROWSER && selectedDevice != null,
+            deviceId = selectedDeviceId,
+            deviceName = selectedDevice?.name.orEmpty(),
+            initialPath = directoryChoice.browseSeedPath,
+            state = state,
+            onSelectPath = { chosen ->
+                directoryChoice = NewSessionDirectoryChoice.fromPreset(chosen)
+                activePicker = null
+            },
+            onDismiss = { activePicker = null },
+        )
+
+        if (activePicker == NewSessionPicker.CUSTOM_PATH) {
+            NativeRenameDialog(
+                title = "输入工作目录",
+                initialValue = directoryChoice.rpcCwd.orEmpty(),
+                placeholder = "~/code/project",
+                confirmLabel = "确定",
+                onConfirm = { entered ->
+                    directoryChoice = NewSessionDirectoryChoice.fromPreset(entered)
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebCapsuleChip(
+    title: String,
+    disabled: Boolean,
+    onClick: () -> Unit,
+    leading: @Composable () -> Unit,
+) {
+    val c = AA.colors
+    Row(
+        Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(50))
+            .border(1.dp, c.secondaryControlStroke, RoundedCornerShape(50))
+            .graphicsLayer { alpha = if (disabled) 0.45f else 1f }
+            .pressable(Press.Dim, enabled = !disabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        leading()
+        AAText(title, font = AAFont(14f, 18f, 400), color = c.label, maxLines = 1, modifier = Modifier.widthIn(max = 180.dp))
+        AASymbol("ChevronDown", size = 12.dp, tint = c.label.copy(alpha = 0.60f))
+    }
+}
+
+@Composable
+private fun DeviceStatusBadge(device: ListDevicesResponseDeviceRecord, isPaired: Boolean) {
+    val c = AA.colors
+    val online = device.presence == "online"
+    val encrypted = device.modeHint == "encrypted"
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (online) semanticDeviceColor(device.id, device.color) else c.tertiaryLabel),
+        )
+        if (encrypted) {
+            AASymbol(
+                if (isPaired) "Lock" else "LockOpen",
+                size = 12.dp,
+                tint = if (isPaired) c.green else c.orange,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NewSessionDeviceSheet(
+    visible: Boolean,
+    devices: List<ListDevicesResponseDeviceRecord>,
+    selectedDeviceId: String,
+    state: AppState,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = AA.colors
+        val online = devices.filter { it.presence == "online" }
+        val offline = devices.filter { it.presence != "online" }
+
+        SheetHeader(title = "选择设备") { onDismiss() }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (online.isNotEmpty()) {
+                PickerGroupCard(header = if (offline.isNotEmpty()) "在线设备" else null) {
+                    online.forEachIndexed { idx, dev ->
+                        if (idx > 0) PickerDivider()
+                        DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
+                    }
+                }
+            }
+            if (offline.isNotEmpty()) {
+                PickerGroupCard(header = if (online.isEmpty()) "设备" else "离线设备") {
+                    offline.forEachIndexed { idx, dev ->
+                        if (idx > 0) PickerDivider()
+                        DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
+                    }
+                }
+            }
+            if (devices.isEmpty()) {
+                AAText("暂无已连接设备", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(12.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun DevicePickerRow(
+    device: ListDevicesResponseDeviceRecord,
+    selected: Boolean,
+    state: AppState,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    val online = device.presence == "online"
+    val paired = state.isDevicePaired(device.id)
+    val (statusText, isWarning) = when {
+        !online -> "离线" to false
+        device.modeHint == "encrypted" && !paired -> "待配对" to true
+        device.modeHint == "encrypted" -> "已加密" to false
+        else -> "在线" to false
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (online) 1f else 0.6f }
+            .pressable(Press.Dim, enabled = online, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        DeviceStatusBadge(device, paired)
+        AAText(
+            device.name,
+            font = AAFonts.body,
+            weight = if (selected) 600 else 400,
+            color = if (online) c.label else c.secondaryLabel,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        AAText(statusText, font = AAFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)
+        if (selected) {
+            AASymbol("Check", size = 16.dp, tint = c.label)
+        }
+    }
+}
+
+@Composable
+private fun NewSessionAgentSheet(
+    visible: Boolean,
+    agents: List<AapAgentDescriptor>,
+    selectedAgentId: String,
+    deviceName: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = AA.colors
+        SheetHeader(title = "选择 Agent") { onDismiss() }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            PickerGroupCard(header = deviceName?.takeIf { it.isNotBlank() }) {
+                agents.forEachIndexed { idx, agent ->
+                    if (idx > 0) PickerDivider()
+                    val selected = agent.id == selectedAgentId
+                    val (meta, warning) = when {
+                        !agent.errorMessage.isNullOrBlank() -> agent.errorMessage!! to true
+                        agent.status == "ready" -> agent.version?.takeIf { it.isNotBlank() }?.let { "v${it.trimStart('v', 'V')}" to false }
+                        agent.status == "auth_required" -> "需要登录" to true
+                        agent.status == "disabled" -> "已停用" to false
+                        agent.status == "unavailable" || agent.status == "not_installed" -> "未安装" to true
+                        else -> agent.status.takeIf { it.isNotBlank() }?.let { it to false }
+                    } ?: (null to false)
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressable(Press.Dim) { onSelect(agent.id) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AASymbol(agentSymbolName(agent.id), size = 20.dp, tint = c.label)
+                        AAText(
+                            agentDisplayName(agent.id, agent.title),
+                            font = AAFonts.body,
+                            weight = if (selected) 600 else 400,
+                            color = c.label,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (meta != null) {
+                            AAText(meta, font = AAFonts.subheadline, color = if (warning) c.orange else c.secondaryLabel, maxLines = 1)
+                        }
+                        if (selected) {
+                            AASymbol("Check", size = 16.dp, tint = c.label)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun NewSessionDirectorySheet(
+    visible: Boolean,
+    currentChoice: NewSessionDirectoryChoice,
+    recentProjects: List<SidebarProjectInput>,
+    canBrowse: Boolean,
+    onSelect: (NewSessionDirectoryChoice) -> Unit,
+    onBrowse: () -> Unit,
+    onCustomPath: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = AA.colors
+        SheetHeader(title = "选择工作目录") { onDismiss() }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            PickerGroupCard {
+                DirectoryChoiceRow(
+                    symbol = "MessageSquareText",
+                    title = "不选择项目",
+                    trailing = "临时对话",
+                    monoTrailing = false,
+                    selected = currentChoice == NewSessionDirectoryChoice.NoProject,
+                ) { onSelect(NewSessionDirectoryChoice.NoProject) }
+                PickerDivider()
+                DirectoryChoiceRow(
+                    symbol = "House",
+                    title = "主目录",
+                    trailing = "~",
+                    monoTrailing = true,
+                    selected = currentChoice == NewSessionDirectoryChoice.Home,
+                ) { onSelect(NewSessionDirectoryChoice.Home) }
+            }
+
+            if (recentProjects.isNotEmpty()) {
+                PickerGroupCard(header = "最近项目") {
+                    recentProjects.forEachIndexed { idx, proj ->
+                        if (idx > 0) PickerDivider()
+                        val selected = currentChoice == NewSessionDirectoryChoice.Path(proj.cwd)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .pressable(Press.Dim) { onSelect(NewSessionDirectoryChoice.Path(proj.cwd)) }
+                                .padding(vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                AAText(proj.name, font = AAFonts.body, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
+                                AAText(abbreviateHomePath(proj.cwd), font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
+                            }
+                            if (selected) AASymbol("Check", size = 16.dp, tint = c.label)
+                        }
+                    }
+                }
+            }
+
+            PickerGroupCard {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = if (canBrowse) 1f else 0.5f }
+                        .pressable(Press.Dim, enabled = canBrowse, onClick = onBrowse)
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                    AAText("浏览文件夹…", font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    AASymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
+                }
+                PickerDivider()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressable(Press.Dim, onClick = onCustomPath)
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AASymbol("SquareTerminal", size = 18.dp, tint = c.secondaryLabel)
+                    AAText("输入路径…", font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    AASymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun DirectoryChoiceRow(
+    symbol: String,
+    title: String,
+    trailing: String,
+    monoTrailing: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .pressable(Press.Dim, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AASymbol(symbol, size = 18.dp, tint = c.secondaryLabel)
+        AAText(title, font = AAFonts.body, weight = if (selected) 600 else 400, color = c.label, modifier = Modifier.weight(1f))
+        AAText(trailing, font = AAFonts.subheadline, color = c.secondaryLabel, mono = monoTrailing)
+        if (selected) AASymbol("Check", size = 16.dp, tint = c.label)
+    }
+}
+
+@Composable
+private fun DeviceDirectoryBrowserSheet(
+    visible: Boolean,
+    deviceId: String,
+    deviceName: String,
+    initialPath: String,
+    state: AppState,
+    onSelectPath: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
+        val c = AA.colors
+        var currentPath by remember(visible, deviceId, initialPath) { mutableStateOf(initialPath.ifBlank { "~" }) }
+        var resolvedPath by remember(visible, deviceId) { mutableStateOf(initialPath.ifBlank { "~" }) }
+        var entries by remember(visible, deviceId) { mutableStateOf<List<FsEntry>>(emptyList()) }
+        var loading by remember(visible, deviceId) { mutableStateOf(false) }
+        var loadError by remember(visible, deviceId) { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(visible, deviceId, currentPath) {
+            if (!visible || deviceId.isBlank()) return@LaunchedEffect
+            loading = true
+            loadError = null
+            try {
+                val res = state.listDeviceDirectory(deviceId, currentPath)
+                resolvedPath = res.path
+                entries = res.entries.filter { it.kind == "dir" }.sortedBy { it.name.lowercase() }
+            } catch (err: Throwable) {
+                loadError = err.message ?: "无法读取目录"
+            } finally {
+                loading = false
+            }
+        }
+
+        SheetHeader(title = deviceName.ifBlank { "浏览文件夹" }) { onDismiss() }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Current path pill + Up button
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(16.dp))
+                    .background(c.sheetCard)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val parentPath = resolvedPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+                if (resolvedPath != "/" && parentPath != resolvedPath) {
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(c.groupedFill)
+                            .pressable(Press.Scale, label = "上级目录") { currentPath = parentPath },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AASymbol("ArrowLeft", size = 14.dp, tint = c.label)
+                    }
+                }
+                AAText(abbreviateHomePath(resolvedPath), font = AAFonts.caption, color = c.label, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AASpinner(20.dp) }
+                    loadError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        AAText(loadError!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                    }
+                    entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        AAText("此目录下没有子文件夹", font = AAFonts.subheadline, color = c.secondaryLabel)
+                    }
+                    else -> Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        PickerGroupCard {
+                            entries.forEachIndexed { idx, entry ->
+                                if (idx > 0) PickerDivider()
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .pressable(Press.Dim) { currentPath = entry.path }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                                    AAText(entry.name, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
+                                    AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+            }
+
+            GlassButton(
+                title = "选择此目录",
+                symbol = "Check",
+                prominent = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
+                onClick = { onSelectPath(resolvedPath) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PickerGroupCard(header: String? = null, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (header != null) {
+            AAText(header, font = AAFonts.footnote, weight = 600, color = AA.colors.secondaryLabel, modifier = Modifier.padding(horizontal = 8.dp))
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(22.dp))
+                .background(AA.colors.sheetCard)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PickerDivider() {
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.45f)))
+}
+
+internal fun agentSymbolName(agentId: String): String = when (agentId.lowercase()) {
+    "claude", "claude-code", "claude_code" -> "AgentClaudeCode"
+    "codex" -> "AgentCodex"
+    "dsh", "deepseek" -> "AgentDeepSeek"
+    else -> "Bot"
+}
+
+internal fun agentDisplayName(agentId: String, fallback: String?): String = when (agentId.lowercase()) {
+    "claude", "claude-code", "claude_code" -> "Claude Code"
+    "codex" -> "Codex"
+    "dsh", "deepseek" -> "DeepSeek Harness"
+    else -> fallback?.takeIf { it.isNotBlank() } ?: agentId
+}
+
+private val homePrefixRegex = Regex("^/(Users|home)/[^/]+")
+
+internal fun abbreviateHomePath(path: String): String =
+    homePrefixRegex.replace(path, "~")

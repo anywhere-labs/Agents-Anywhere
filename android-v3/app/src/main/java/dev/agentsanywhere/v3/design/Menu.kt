@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,7 +37,14 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /** One row of an iOS menu: title on the left, symbol on the right; `divider` starts a new group above it. */
-data class MenuItem(val title: String, val symbol: String? = null, val destructive: Boolean = false, val divider: Boolean = false, val action: () -> Unit)
+data class MenuItem(
+    val title: String,
+    val symbol: String? = null,
+    val destructive: Boolean = false,
+    val divider: Boolean = false,
+    val enabled: Boolean = true,
+    val action: () -> Unit,
+)
 
 /** A menu request: items and the anchor (root coordinates, px) it opens from. */
 class MenuRequest(val items: List<MenuItem>, val anchor: Rect, val alignEnd: Boolean = false)
@@ -58,9 +68,11 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
         val density = LocalDensity.current
         val screenW = with(density) { maxWidth.toPx() }
         val screenH = with(density) { maxHeight.toPx() }
-        val width = with(density) { AAMetrics.menuWidth.toPx() }
+        val menuWidthDp = maxOf(AAMetrics.menuWidth, 266.dp)
+        val width = with(density) { menuWidthDp.toPx() }
         val rowH = with(density) { AAMetrics.menuRowHeight.toPx() }
-        val height = menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 8.dp.toPx() }
+        val height = (menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 8.dp.toPx() })
+            .coerceAtMost(screenH * 0.72f)
         val margin = with(density) { 12.dp.toPx() }
         val x = (if (menu.alignEnd) menu.anchor.right - width else menu.anchor.left).coerceIn(margin, screenW - width - margin)
         val below = menu.anchor.bottom + with(density) { 8.dp.toPx() }
@@ -71,21 +83,24 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
         Column(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .width(AAMetrics.menuWidth)
+                .width(menuWidthDp)
+                .heightIn(max = with(density) { (screenH * 0.72f).toDp() })
                 .graphicsLayer {
                     val p = appear.value
                     alpha = p.coerceIn(0f, 1f)
                     scaleX = 0.6f + 0.4f * p; scaleY = 0.6f + 0.4f * p
                     transformOrigin = TransformOrigin(if (menu.alignEnd) 1f else 0f, if (opensUp) 1f else 0f)
                 }
-                .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Sheet),
+                .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Sheet)
+                .verticalScroll(rememberScrollState()),
         ) {
             for (item in menu.items) {
                 if (item.divider) Box(Modifier.fillMaxWidth().height(8.dp).background(AA.colors.separator.copy(alpha = 0.12f)))
-                val color = if (item.destructive) AA.colors.red else AA.colors.label
+                val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
+                val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
                 Row(
                     Modifier.fillMaxWidth().height(AAMetrics.menuRowHeight)
-                        .pressable(Press.None) { onDismiss(); item.action() }
+                        .pressable(Press.None, enabled = item.enabled) { onDismiss(); item.action() }
                         .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

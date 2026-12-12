@@ -69,6 +69,7 @@ fun WebViewHost(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         ),
                     )
+                    bridge.onHostAttached()
                 }
             },
         )

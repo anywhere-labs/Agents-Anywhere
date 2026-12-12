@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -37,10 +38,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
@@ -61,10 +72,13 @@ import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import dev.agentsanywhere.v3.design.MenuItem
+import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.delay
@@ -110,16 +124,20 @@ fun ConversationScreen(
     }
 
     // Debounce `chrome.theme` inset updates during rapid IME keyboard motion to keep 120Hz frame pacing smooth.
-    LaunchedEffect(dark, headerHeight, bottomChromeDp, config.fontScale, reduceMotion) {
+    LaunchedEffect(dark, headerHeight, bottomChromeDp, config.fontScale, state.chatFontSize, state.chatDetail, reduceMotion, bridge.isReady) {
         delay(16L)
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
             bottomDp = bottomChromeDp,
-            fontScale = config.fontScale,
+            fontScale = config.fontScale * state.chatFontScaleMultiplier,
             reduceMotion = reduceMotion,
             highContrast = false,
         )
+        if (bridge.isReady) {
+            bridge.setSafeTop(statusTop.value)
+            bridge.send(NativeToWebMessage.ChromePrefs(mapOf("chat_detail" to kotlinx.serialization.json.JsonPrimitive(state.chatDetail))))
+        }
     }
 
     // Watch checklist slot when Todo card expands
@@ -152,7 +170,16 @@ fun ConversationScreen(
     val canInteract = isDeviceOnline && (session?.capabilityAvailable("interact") ?: true)
     val canQueue = session?.capabilityAvailable("queue") ?: true
     val canSteer = session?.capabilityAvailable("steer") ?: false
+    val canRename = session?.capabilityAvailable("rename") ?: true
+    val canFork = session?.capabilityAvailable("fork") ?: false
     val canCompact = session?.actions?.any { it.id == "compact" && it.disabled != true } == true
+    val canReload = !isRunning && isDeviceOnline && (session?.actions?.any { it.id == "reload" && it.disabled != true } == true)
+    val isPinned = summary?.pinned == true
+    val isHidden = summary?.archived == true
+    val canHide = isDeviceOnline && (!isEncrypted || isPaired)
+    val isLivePinned = state.isLiveUpdatePinned(deviceId, sessionId)
+    var moreBtnAnchor by remember { mutableStateOf(Rect.Zero) }
+    val haptics = LocalHapticFeedback.current
 
     LaunchedEffect(blockingInteraction != null) {
         if (blockingInteraction != null) isTodoExpanded = false
@@ -225,18 +252,88 @@ fun ConversationScreen(
                                     AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                 }
                             }
+                            // 1:1 iOS `EmbeddedWebPageViewController`: [PanelBottom (工作区面板) | Ellipsis (对话菜单)]
                             GlassToolbarGroup { interaction ->
                                 GlassToolbarAction(
-                                    symbol = "PanelRight",
-                                    label = "对话侧栏",
+                                    symbol = "PanelBottom",
+                                    label = "工作区面板",
                                     interaction = interaction,
-                                    onClick = { state.openPanelSheet(tab = "files") },
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.openPanelSheet(tab = "restore")
+                                    },
                                 )
                                 GlassToolbarAction(
-                                    symbol = "SquareTerminal",
-                                    label = "终端",
+                                    symbol = "Ellipsis",
+                                    label = "对话菜单",
                                     interaction = interaction,
-                                    onClick = { state.openPanelSheet(tab = "terminal") },
+                                    modifier = Modifier.onGloballyPositioned { moreBtnAnchor = it.boundsInRoot() },
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.activeMenu = MenuRequest(
+                                            anchor = moreBtnAnchor,
+                                            alignEnd = true,
+                                            items = listOf(
+                                                MenuItem("重命名", "Pencil", enabled = canRename) {
+                                                    state.openRenameConversationPrompt(deviceId, sessionId, title)
+                                                },
+                                                MenuItem(if (isPinned) "取消置顶" else "置顶", if (isPinned) "PinOff" else "Pin") {
+                                                    state.togglePinSession(deviceId, sessionId, !isPinned)
+                                                },
+                                                MenuItem(
+                                                    if (isLivePinned) "取消固定实时通知" else "固定到实时通知",
+                                                    if (isLivePinned) "BellOff" else "Bell",
+                                                ) {
+                                                    state.togglePinLiveUpdate(deviceId, sessionId)
+                                                },
+                                                MenuItem("分叉", "GitFork", enabled = canFork) {
+                                                    state.forkActiveSession()
+                                                },
+                                                MenuItem(
+                                                    if (canCompact) "压缩上下文" else "此 Agent 不支持压缩上下文",
+                                                    "Shrink",
+                                                    enabled = canCompact,
+                                                ) {
+                                                    state.compactActiveContext()
+                                                },
+                                                MenuItem(
+                                                    if (isRunning) "停止会话后可重载" else "重载",
+                                                    "RefreshCw",
+                                                    enabled = canReload,
+                                                ) {
+                                                    state.reloadActiveSession()
+                                                },
+                                                MenuItem("详情", "Info", divider = true) {
+                                                    state.sessionDetailsOpen = true
+                                                },
+                                                MenuItem("复制对话 ID", "Copy") {
+                                                    state.copyToClipboard(sessionId)
+                                                    state.showToast("已复制对话 ID", "success")
+                                                },
+                                                MenuItem("导出上下文", "FileOutput") {
+                                                    state.exportContextOpen = true
+                                                },
+                                                MenuItem("导出已加载的消息 (JSON)", "Download") {
+                                                    state.exportLoadedMessagesJson()
+                                                },
+                                                MenuItem("打开设备", "Laptop") {
+                                                    state.openDevice(deviceId)
+                                                },
+                                                MenuItem(
+                                                    if (isHidden) "恢复显示" else "隐藏对话",
+                                                    if (isHidden) "Eye" else "EyeOff",
+                                                    divider = true,
+                                                    enabled = canHide,
+                                                ) {
+                                                    if (isHidden) {
+                                                        state.restoreSession(deviceId, sessionId, restorePinned = isPinned)
+                                                    } else {
+                                                        state.hideSession(deviceId, sessionId)
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -399,6 +496,10 @@ fun ConversationScreen(
                             onUpdateSelection = { selId, upd -> state.updateSelection(selId, upd) },
                             onExecuteSlashCommand = { cmd, args -> state.executeSlashCommand(cmd, args) },
                             onCompactContext = { state.compactActiveContext() },
+                            state = state,
+                            deviceId = deviceId,
+                            agentId = session?.agent?.id,
+                            cwd = session?.cwd,
                         )
                     }
                 }
@@ -408,9 +509,13 @@ fun ConversationScreen(
 }
 
 /**
- * Native Liquid Glass Sheet hosting the on-demand auxiliary `SheetWV`
- * (file tree, code/markdown/image preview, Git Diff, xterm.js terminal + native extra keys bar, Slots).
- * Destroyed immediately on dismiss when no terminal is pinned.
+ * 1:1 Android counterpart to iOS `ConversationPanelSheet.swift`:
+ * - Opaque Web `--background` canvas (`#FFFFFF` / `#000000`) with zero duplicate native title/tab bar.
+ * - Top-right floats a native Liquid Glass `[+  ×]` `GlassToolbarGroup` on the EXACT same horizontal
+ *   row as Web's `<SidePanel>` `[data-slot="panel-tabbar"]`, synchronized via `--aa-inset-top`,
+ *   `--aa-panel-tabbar-height`, and `--aa-panel-controls-clearance`.
+ * - Bottom floats the iOS Liquid Glass capsule `TerminalExtraKeysBar` above `navigationBars + ime`
+ *   whenever the active tab (synced live from `chrome.actions` subtitle) is `"terminal"`.
  */
 @Composable
 fun ConversationPanelSheet(
@@ -418,135 +523,221 @@ fun ConversationPanelSheet(
     panel: PanelSheetState?,
 ) {
     val visible = panel != null
-    AASheet(visible = visible, onDismiss = { state.closePanelSheet() }, allowsLarge = true) {
+    AASheet(
+        visible = visible,
+        onDismiss = { state.closePanelSheet() },
+        allowsLarge = true,
+        opaqueCanvas = true,
+        showGrabberHeader = false,
+        initialLarge = true,
+    ) {
         val current = panel ?: return@AASheet
         val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }
         val dark = LocalDark.current
         val config = LocalConfiguration.current
+        val density = LocalDensity.current
+        val haptics = LocalHapticFeedback.current
+        val panelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
-        LaunchedEffect(dark, config.fontScale) {
+        val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
+        val showTerminalExtraKeys = activeTab == "terminal"
+        val navBottom = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+        var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
+        val panelTopDp = 16f
+        val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
+
+        LaunchedEffect(dark, config.fontScale, navBottom, showTerminalExtraKeys, sheetBridge.isReady) {
+            val extraBarDp = if (showTerminalExtraKeys) 54f else 0f
             sheetBridge.setTheme(
                 dark = dark,
-                topDp = 0f,
-                bottomDp = 0f,
+                topDp = panelTopDp,
+                bottomDp = navBottom.value + extraBarDp,
                 fontScale = config.fontScale,
                 reduceMotion = false,
                 highContrast = false,
             )
-        }
-
-        val tabs = listOf("files" to "文件", "diff" to "Diff", "terminal" to "终端", "subagent" to "任务")
-        SheetHeader(title = tabs.firstOrNull { it.first == current.tab }?.second ?: "侧栏") {
-            state.closePanelSheet()
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for ((key, label) in tabs) {
-                val active = current.tab == key
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (active) AA.colors.primaryControlBackground else AA.colors.groupedFill)
-                        .pressable(Press.Dim) { state.openPanelSheet(tab = key) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AAText(
-                        label,
-                        font = AAFonts.footnote,
-                        color = if (active) AA.colors.primaryControlForeground else AA.colors.label,
-                    )
-                }
+            if (sheetBridge.isReady) {
+                sheetBridge.setPanelHeaderMetrics(
+                    topDp = panelTopDp,
+                    heightDp = panelTabHeightDp,
+                    clearanceDp = controlsClearanceDp,
+                )
             }
         }
-
-        CompositionLocalProvider(LocalWebBackdrop provides null) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                WebViewHost(
-                    bridge = sheetBridge,
-                    owner = "panel:${current.deviceId}:${current.sessionId}",
-                    modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
+        LaunchedEffect(controlsClearanceDp, sheetBridge.isReady) {
+            if (sheetBridge.isReady) {
+                sheetBridge.setPanelHeaderMetrics(
+                    topDp = panelTopDp,
+                    heightDp = panelTabHeightDp,
+                    clearanceDp = controlsClearanceDp,
                 )
             }
         }
 
-        if (current.tab == "terminal") {
-            TerminalExtraKeysBar(
-                onSendKey = { key, ctrl, alt, shift ->
-                    sheetBridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
-                },
-            )
+        CompositionLocalProvider(LocalWebBackdrop provides panelBackdrop) {
+            Box(Modifier.fillMaxSize().background(AA.colors.background)) {
+                WebViewHost(
+                    bridge = sheetBridge,
+                    owner = "panel:${current.deviceId}:${current.sessionId}",
+                    modifier = Modifier.fillMaxSize(),
+                    backdrop = panelBackdrop,
+                )
+
+                // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = panelTopDp.dp, end = 12.dp)
+                        .onGloballyPositioned { coords ->
+                            val wDp = with(density) { coords.size.width.toDp().value }
+                            controlsClearanceDp = (wDp + 24f).coerceAtLeast(108f)
+                        }
+                        .claimTouches(),
+                ) {
+                    GlassToolbarGroup { interaction ->
+                        GlassToolbarAction("Plus", "新建标签页", interaction) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            sheetBridge.triggerAction("panel.new_tab")
+                        }
+                        GlassToolbarAction("xmark", "关闭面板", interaction) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            state.closePanelSheet()
+                        }
+                    }
+                }
+
+                // Bottom floating Liquid Glass capsule TerminalExtraKeysBar (1:1 `TerminalExtraKeysBar.swift`)
+                if (showTerminalExtraKeys) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .claimTouches(),
+                    ) {
+                        TerminalExtraKeysBar(
+                            onSendKey = { key, ctrl, alt, shift ->
+                                sheetBridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
+/**
+ * 1:1 Android counterpart to iOS `TerminalExtraKeysBar.swift`:
+ * Floating Liquid Glass capsule (`glass(RoundedCornerShape(50))`) with horizontal fade mask and
+ * pill-shaped monospace keys (`Ctrl`, `^C`, `Esc`, `Tab`, `↑`, `↓`, `←`, `→`, `Home`, `End`, `PgUp`, `PgDn`).
+ */
 @Composable
 fun TerminalExtraKeysBar(
     onSendKey: (key: String, ctrl: Boolean, alt: Boolean, shift: Boolean) -> Unit,
 ) {
     val c = AA.colors
+    val haptics = LocalHapticFeedback.current
     var ctrlLatched by remember { mutableStateOf(false) }
 
     val keys = listOf(
         "Esc" to "escape",
         "Tab" to "tab",
-        "Ctrl" to "__ctrl_latch__",
-        "^C" to "__ctrl_c__",
         "↑" to "up",
         "↓" to "down",
         "←" to "left",
         "→" to "right",
         "Home" to "home",
         "End" to "end",
+        "PgUp" to "page_up",
+        "PgDn" to "page_down",
     )
 
-    Row(
+    Box(
         Modifier
             .fillMaxWidth()
-            .background(c.sheetBackgroundOpaque)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .glass(RoundedCornerShape(50))
+            .padding(horizontal = 6.dp),
     ) {
-        for ((label, code) in keys) {
-            val isCtrlBtn = code == "__ctrl_latch__"
-            val highlighted = isCtrlBtn && ctrlLatched
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.03f to Color.Black,
+                            0.94f to Color.Black,
+                            1f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Ctrl latch pill
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (highlighted) c.primaryControlBackground else c.groupedFill)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (ctrlLatched) c.primaryControlBackground else c.fillTertiary)
                     .pressable(Press.Scale) {
-                        when (code) {
-                            "__ctrl_latch__" -> {
-                                ctrlLatched = !ctrlLatched
-                                onSendKey("ctrl", false, false, false)
-                            }
-                            "__ctrl_c__" -> {
-                                ctrlLatched = false
-                                onSendKey("c", true, false, false)
-                            }
-                            else -> {
-                                onSendKey(code, ctrlLatched, false, false)
-                                ctrlLatched = false
-                            }
-                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        ctrlLatched = !ctrlLatched
+                        onSendKey("ctrl", false, false, false)
                     }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 AAText(
-                    label,
-                    font = AAFonts.footnote,
-                    color = if (highlighted) c.primaryControlForeground else c.label,
+                    "Ctrl",
+                    font = AAFonts.caption,
+                    weight = 600,
+                    mono = true,
+                    color = if (ctrlLatched) c.primaryControlForeground else c.label,
                 )
+            }
+
+            // ^C shortcut pill
+            Box(
+                Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(c.fillTertiary)
+                    .pressable(Press.Scale) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        ctrlLatched = false
+                        onSendKey("c", true, false, false)
+                    }
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AAText("^C", font = AAFonts.caption, weight = 600, mono = true, color = c.label)
+            }
+
+            for ((label, code) in keys) {
+                Box(
+                    Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(c.fillTertiary)
+                        .pressable(Press.Scale) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendKey(code, ctrlLatched, false, false)
+                            if (ctrlLatched) ctrlLatched = false
+                        }
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AAText(label, font = AAFonts.caption, weight = 500, mono = true, color = c.label)
+                }
             }
         }
     }

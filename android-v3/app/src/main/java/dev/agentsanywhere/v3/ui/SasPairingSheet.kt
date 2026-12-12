@@ -1,17 +1,18 @@
 package dev.agentsanywhere.v3.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.AppState
@@ -26,39 +27,69 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.glass
 
 /**
- * Layer-1 Native Commit-Reveal 8-Digit Crockford Base32 SAS Pairing Sheet (`XXXX-XXXX`).
- * Replaces legacy `aa-pair://v1` QR codes completely.
+ * 1:1 Android counterpart to iOS `SASPairingView.swift`:
+ * Commit-Reveal 8-character Crockford Base32 SAS pairing (`XXXX-XXXX`) with 44dp green ShieldCheck
+ * hero, Liquid Glass 36sp monospace code container, public-key fingerprint, handshake verification,
+ * and `Paired` completion state with direct `进入设备` CTA.
  */
 @Composable
 fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
-    AASheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = false) {
+    AASheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = true) {
         val current = pairing ?: return@AASheet
         val c = AA.colors
 
-        SheetHeader(title = "加密设备配对") { state.dismissSasPairing() }
+        val deviceName = when (current) {
+            is SasPairingUiState.Ready -> current.deviceName
+            is SasPairingUiState.WaitingAllow -> current.deviceName
+            is SasPairingUiState.ConfirmCode -> current.deviceName
+            is SasPairingUiState.Paired -> current.deviceName
+            is SasPairingUiState.Failed -> current.deviceName
+        }
+
+        SheetHeader(title = "端到端加密配对") { state.dismissSasPairing() }
 
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            when (current) {
-                is SasPairingUiState.Ready -> {
-                    AASymbol("Lock", size = 34.dp, tint = c.green)
-                    AAText("与「${current.deviceName}」建立端到端加密", font = AAFonts.headline, align = TextAlign.Center)
+            // Persistent hero block matching `SASPairingView.swift:141-156`
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AASymbol("ShieldCheck", size = 38.dp, tint = c.green)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     AAText(
-                        "配对后所有对话与文件仅在本机与工作电脑之间加密传输，中转服务器无法读取。发起后请在电脑端允许配对并核对 8 位安全码。",
+                        "与「$deviceName」建立端到端加密",
+                        font = AAFonts.title3,
+                        weight = 700,
+                        color = c.label,
+                        align = TextAlign.Center,
+                    )
+                    AAText(
+                        "核对两台屏幕上的 8 位安全校验码，确认一致后再锁定设备公钥。本机私钥始终保存在系统安全硬件中。",
                         font = AAFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(6.dp))
+                }
+            }
+
+            when (current) {
+                is SasPairingUiState.Ready -> {
                     GlassButton(
                         title = "发起配对请求",
+                        symbol = "KeyRound",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
@@ -66,61 +97,141 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                 }
 
                 is SasPairingUiState.WaitingAllow -> {
-                    AASpinner(24.dp)
-                    AAText("等待「${current.deviceName}」允许配对", font = AAFonts.headline, align = TextAlign.Center)
-                    AAText(
-                        "请在工作电脑的 Agents Anywhere 弹窗中点击「允许配对」，之后两端会同时显示 8 位核对码。",
-                        font = AAFonts.subheadline,
-                        color = c.secondaryLabel,
-                        align = TextAlign.Center,
-                    )
+                    Column(
+                        Modifier.padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        AASpinner(20.dp)
+                        AAText(
+                            "已向「${current.deviceName}」发起配对请求，请在电脑桌面端或终端确认响应…",
+                            font = AAFonts.subheadline,
+                            color = c.secondaryLabel,
+                            align = TextAlign.Center,
+                        )
+                    }
                 }
 
                 is SasPairingUiState.ConfirmCode -> {
-                    AAText("请核对两台设备的安全码完全一致", font = AAFonts.headline, align = TextAlign.Center)
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(continuousRect(20.dp))
-                            .background(c.sheetCard)
-                            .padding(vertical = 22.dp, horizontal = 16.dp),
-                        contentAlignment = Alignment.Center,
+                    val formatted = formatSasCode(current.challenge.sasCode)
+                    if (current.confirming) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AAText(
+                                formatted,
+                                font = AAFont(size = 28f, lineHeight = 34f, weight = 600),
+                                color = c.secondaryLabel,
+                                mono = true,
+                            )
+                            AASpinner(20.dp)
+                            AAText(
+                                "正在等待电脑端确认并验证 Noise_IK 端到端加密握手…",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AAText(
+                                "请确认电脑与手机显示的 8 位安全码完全一致",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .glass(continuousRect(22.dp))
+                                    .padding(vertical = 16.dp, horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AAText(
+                                    formatted,
+                                    font = AAFont(size = 36f, lineHeight = 42f, weight = 700),
+                                    color = c.label,
+                                    mono = true,
+                                )
+                            }
+                            AAText(
+                                "公钥指纹：${current.challenge.fingerprint}",
+                                font = AAFonts.caption2,
+                                color = c.secondaryLabel,
+                                mono = true,
+                                align = TextAlign.Center,
+                            )
+                            GlassButton(
+                                title = "安全码一致，确认配对",
+                                symbol = "ShieldCheck",
+                                prominent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { state.confirmSasCodeMatch() },
+                            )
+                        }
+                    }
+                }
+
+                is SasPairingUiState.Paired -> {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        AAText(
-                            current.challenge.sasCode,
-                            font = AAFont(size = 34f, lineHeight = 40f, weight = 700),
-                            color = c.label,
-                            mono = true,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AASymbol("CheckCircle2", size = 20.dp, tint = c.green)
+                            AAText("端到端加密隧道已验证", font = AAFonts.headline, color = c.green)
+                        }
+                        GlassButton(
+                            title = "进入设备",
+                            symbol = "ArrowRight",
+                            prominent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val devId = current.deviceId
+                                state.dismissSasPairing()
+                                state.openDevice(devId)
+                            },
                         )
                     }
-                    AAText(
-                        "设备公钥指纹：${current.challenge.fingerprint}",
-                        font = AAFonts.caption,
-                        color = c.secondaryLabel,
-                        mono = true,
-                        align = TextAlign.Center,
-                    )
-                    GlassButton(
-                        title = if (current.confirming) "正在验证加密隧道…" else "核对一致，确认信任",
-                        prominent = true,
-                        enabled = !current.confirming,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { state.confirmSasCodeMatch() },
-                    )
                 }
 
                 is SasPairingUiState.Failed -> {
-                    AASymbol("TriangleAlert", size = 32.dp, tint = c.orange)
-                    AAText("配对未完成", font = AAFonts.headline)
-                    AAText(current.message, font = AAFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
-                    GlassButton(
-                        title = "重新发起",
-                        prominent = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
-                    )
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        AAText(
+                            current.message,
+                            font = AAFonts.subheadline,
+                            color = c.red,
+                            align = TextAlign.Center,
+                        )
+                        GlassButton(
+                            title = "重新发起配对",
+                            symbol = "RefreshCw",
+                            prominent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(10.dp))
         }
     }
+}
+
+private fun formatSasCode(raw: String): String {
+    val clean = raw.replace("-", "")
+    return if (clean.length == 8) "${clean.substring(0, 4)}-${clean.substring(4)}" else raw
 }

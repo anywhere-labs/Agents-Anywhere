@@ -21,6 +21,7 @@ import dev.agentsanywhere.v3.core.aap.AapCapabilityState
 import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.aap.AapInspectContextResponse
 import dev.agentsanywhere.v3.core.aap.AapInteraction
 import dev.agentsanywhere.v3.core.aap.AapInteractionAction
 import dev.agentsanywhere.v3.core.aap.AapLoadState
@@ -31,6 +32,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
 import dev.agentsanywhere.v3.core.aap.AapUsageSummary
+import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.UserView
@@ -46,6 +48,9 @@ import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
+import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
+import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
+import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
 import dev.agentsanywhere.v3.core.merge.HiddenDeviceItems
@@ -103,7 +108,11 @@ import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface PrimaryDestination {
-    data object Empty : PrimaryDestination
+    data class NewSession(
+        val deviceId: String? = null,
+        val agentId: String? = null,
+        val cwd: String? = null,
+    ) : PrimaryDestination
     data class Conversation(val deviceId: String, val sessionId: String) : PrimaryDestination
     data class Device(val deviceId: String, val initialTab: String? = null) : PrimaryDestination
     data class Drive(val path: String = "/") : PrimaryDestination
@@ -125,7 +134,7 @@ data class ComplexWebSheetState(
 )
 
 enum class DeviceSettingsSection(val wire: String, val title: String, val symbol: String) {
-    GENERAL("general", "通用", "Settings"),
+    GENERAL("general", "通用", "SlidersHorizontal"),
     ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
     PERMISSIONS("permissions", "外部控制", "Zap"),
     HIDDEN("hidden", "已隐藏", "EyeOff");
@@ -204,6 +213,8 @@ sealed interface SasPairingUiState {
         val confirming: Boolean = false,
     ) : SasPairingUiState
 
+    data class Paired(val deviceId: String, val deviceName: String) : SasPairingUiState
+
     data class Failed(val deviceId: String, val deviceName: String, val message: String) : SasPairingUiState
 }
 
@@ -263,11 +274,15 @@ class AppState(
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
-    var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.Empty); private set
+    var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
     var drawerOpen by mutableStateOf(false)
     var sortMode by mutableStateOf(prefs.getString("sort_mode", "recent") ?: "recent")
+    var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
+    var chatFontSize by mutableStateOf(prefs.getString("chat_font_size", "standard") ?: "standard")
+    var chatDetail by mutableStateOf(prefs.getString("chat_detail", "normal") ?: "normal")
     var composerPlacement by mutableStateOf(prefs.getString("composer_placement", "auto") ?: "auto")
     var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
+    var mainHasActiveTerminals by mutableStateOf(false); private set
     var pushEnabled by mutableStateOf(prefs.getBoolean("push_enabled", true))
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
     var pushState by mutableStateOf(PushSyncState()); private set
@@ -303,6 +318,11 @@ class AppState(
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
     var sasPairingSheet by mutableStateOf<SasPairingUiState?>(null)
+    var sessionDetailsOpen by mutableStateOf(false)
+    var exportContextOpen by mutableStateOf(false)
+    var renameSessionPrompt by mutableStateOf<Triple<String, String, String>?>(null) // (deviceId, sessionId, currentTitle)
+    var pinnedLiveUpdateKey by mutableStateOf<String?>(null)
+    var activeMenu by mutableStateOf<MenuRequest?>(null)
     var activeOverlay by mutableStateOf<ActiveNativeOverlay?>(null)
     var toast by mutableStateOf<ToastBanner?>(null)
     var debugDemoActive by mutableStateOf(false); private set
@@ -391,7 +411,7 @@ class AppState(
                 devicesError = null
                 projectsByDevice = emptyMap()
                 mergeState = SessionMerge.createState()
-                destination = PrimaryDestination.Empty
+                destination = PrimaryDestination.NewSession()
                 clearActiveConversation()
                 liveUpdates.dismiss()
                 scope.launch {
@@ -430,7 +450,16 @@ class AppState(
             tunnelPool = tunnelPool,
             authSession = auth,
             registerHttpBlob = { bytes, mime -> webPool.sharedBlobStore.register(bytes, mime) },
+            defaultDeviceId = {
+                when (val d = destination) {
+                    is PrimaryDestination.Conversation -> d.deviceId
+                    is PrimaryDestination.Device -> d.deviceId
+                    else -> null
+                }
+            },
+            onActiveTerminalsChanged = { active -> mainHasActiveTerminals = active },
         )
+        mainHasActiveTerminals = false
         mainDispatcher = dispatcher
         webPool.main.onMessage = { msg -> handleBridgeMessage(webPool.main, dispatcher, msg) }
         webPool.main.onReady = { replayCurrentRouteToMain() }
@@ -445,6 +474,12 @@ class AppState(
             tunnelPool = tunnelPool,
             authSession = auth,
             registerHttpBlob = { bytes, mime -> webPool.sharedBlobStore.register(bytes, mime) },
+            defaultDeviceId = {
+                panelSheet?.deviceId
+                    ?: deviceSettingsRequest?.deviceId
+                    ?: (destination as? PrimaryDestination.Conversation)?.deviceId
+                    ?: (destination as? PrimaryDestination.Device)?.deviceId
+            },
         )
         sheetDispatcher = dispatcher
         bridge.onMessage = { msg -> handleBridgeMessage(bridge, dispatcher, msg) }
@@ -452,12 +487,11 @@ class AppState(
     }
 
     fun closePanelSheet() {
-        val hadTerminal = panelSheet?.tab == "terminal" && panelSheet?.terminalId != null
         panelSheet = null
         if (complexWebSheet == null && deviceSettingsRequest == null) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
-            webPool.releaseSheet(hasActiveTerminal = hadTerminal)
+            webPool.releaseSheet(hasActiveTerminal = false)
         }
     }
 
@@ -711,6 +745,24 @@ class AppState(
         }
     }
 
+    fun refreshNow() {
+        if (debugDemoActive) return
+        scope.launch {
+            runCatching {
+                val list = control.listDevices()
+                devices = list
+                devicesLoaded = true
+                devicesError = null
+                cache.saveDevices(list)
+                syncDeviceWatchers(forceRebuild = false)
+                refreshAllSessions()
+                refreshAllDeviceProjects()
+            }.onFailure { err ->
+                devicesError = err.message ?: "刷新设备失败"
+            }
+        }
+    }
+
     suspend fun refreshAllSessions() {
         val localE2ee = trustStore.localE2eeDeviceIds()
         try {
@@ -871,7 +923,7 @@ class AppState(
                 mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = false, archived = true)
                 scheduleSlicePersist(deviceId)
                 if (destination == PrimaryDestination.Conversation(deviceId, sessionId)) {
-                    destination = PrimaryDestination.Empty
+                    destination = PrimaryDestination.NewSession()
                     clearActiveConversation()
                 }
                 showToast(
@@ -987,14 +1039,109 @@ class AppState(
         }
     }
 
+    fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == currentName) return
+        scope.launch {
+            try {
+                val resolvedId = if (debugDemoActive) {
+                    projectId ?: "demo-proj-${cwd.hashCode()}"
+                } else {
+                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
+                }
+                if (!debugDemoActive) {
+                    tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, name = trimmed) }
+                }
+                projectsByDevice = projectsByDevice + (
+                    deviceId to projectsByDevice[deviceId].orEmpty().let { list ->
+                        if (list.any { it.id == resolvedId }) {
+                            list.map { if (it.id == resolvedId) it.copy(name = trimmed) else it }
+                        } else {
+                            list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
+                        }
+                    }
+                )
+                showToast("已重命名项目", "success")
+            } catch (err: Throwable) {
+                showToast(err.message ?: "重命名项目失败", "danger")
+            }
+        }
+    }
+
+    fun createProject(deviceId: String, cwd: String, name: String? = null) {
+        val trimmedCwd = cwd.trim()
+        if (trimmedCwd.isEmpty()) return
+        scope.launch {
+            try {
+                val record = if (debugDemoActive) {
+                    null
+                } else {
+                    tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null }) }
+                }
+                val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
+                val resolvedName = record?.name ?: name?.trim()?.ifEmpty { null }
+                    ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
+                val entry = SidebarProjectInput(
+                    id = resolvedId,
+                    cwd = record?.cwd ?: trimmedCwd,
+                    name = resolvedName,
+                    pinned = record?.pinned ?: false,
+                    sortKey = record?.sortKey ?: "",
+                    archived = false,
+                    manual = true,
+                )
+                projectsByDevice = projectsByDevice + (
+                    deviceId to (projectsByDevice[deviceId].orEmpty().filterNot { it.id == resolvedId } + entry)
+                )
+                showToast("已添加项目「$resolvedName」", "success")
+            } catch (err: Throwable) {
+                showToast(err.message ?: "添加项目失败", "danger")
+            }
+        }
+    }
+
+    fun markAllSessionsRead() {
+        val unreadList = visibleMergedSessions.filter { it.unread }
+        if (unreadList.isEmpty()) return
+        var nextMerge = mergeState
+        val touchedDevices = LinkedHashSet<String>()
+        for (s in unreadList) {
+            nextMerge = SessionMerge.patchSessionMeta(nextMerge, s.deviceId, s.id, unread = false)
+            touchedDevices += s.deviceId
+        }
+        mergeState = nextMerge
+        for (devId in touchedDevices) scheduleSlicePersist(devId)
+        if (debugDemoActive) return
+        scope.launch {
+            for (s in unreadList) {
+                runCatching {
+                    tunnelPool.withDeviceClient(s.deviceId) { it.markSessionRead(s.id, unread = false) }
+                }
+            }
+        }
+    }
+
     // ── Navigation ──
 
     fun devicesJsonForBridge(): JsonElement =
         AAJson.encodeToJsonElement(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), devices)
 
     fun openConversation(deviceId: String, sessionId: String) {
+        activeMenu = null
         drawerOpen = false
         destination = PrimaryDestination.Conversation(deviceId, sessionId)
+        val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
+        if (wasUnread) {
+            mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, unread = false)
+            scheduleSlicePersist(deviceId)
+            if (!debugDemoActive) {
+                scope.launch {
+                    runCatching {
+                        tunnelPool.withDeviceClient(deviceId) { it.markSessionRead(sessionId, unread = false) }
+                    }
+                }
+            }
+        }
         val isEncrypted = tunnelPool.requiresE2ee(deviceId)
         webPool.main.navigate(
             BridgeRoute(
@@ -1013,6 +1160,7 @@ class AppState(
     }
 
     fun openDevice(deviceId: String, tab: String? = null) {
+        activeMenu = null
         drawerOpen = false
         sessionWatchJob?.cancel()
         todoWatchJob?.cancel()
@@ -1039,6 +1187,7 @@ class AppState(
     }
 
     fun openDrive(path: String = "/") {
+        activeMenu = null
         drawerOpen = false
         sessionWatchJob?.cancel()
         todoWatchJob?.cancel()
@@ -1055,12 +1204,17 @@ class AppState(
     }
 
     fun openNewConversation(deviceId: String? = null, agentId: String? = null, cwd: String? = null) {
+        activeMenu = null
         drawerOpen = false
+        sessionWatchJob?.cancel()
+        todoWatchJob?.cancel()
+        clearActiveConversation()
         newSessionPrefill = NewSessionPrefill(deviceId, agentId, cwd)
-        newConversationOpen = true
+        destination = PrimaryDestination.NewSession(deviceId, agentId, cwd)
     }
 
     fun openDeviceSettings(deviceId: String, section: DeviceSettingsSection? = null) {
+        activeMenu = null
         drawerOpen = false
         deviceSettingsRequest = DeviceSettingsRequest(deviceId = deviceId, initialSection = section)
     }
@@ -1094,7 +1248,7 @@ class AppState(
 
     private fun replayCurrentRouteToMain() {
         when (val d = destination) {
-            PrimaryDestination.Empty -> Unit
+            is PrimaryDestination.NewSession -> Unit
             is PrimaryDestination.Conversation -> {
                 val isEnc = tunnelPool.requiresE2ee(d.deviceId)
                 webPool.main.navigate(
@@ -1340,6 +1494,117 @@ class AppState(
         }
     }
 
+    fun forkActiveSession() {
+        val conv = destination as? PrimaryDestination.Conversation ?: return
+        scope.launch {
+            try {
+                val forked = tunnelPool.withAapSessions(conv.deviceId) { it.fork(sessionId = conv.sessionId) }
+                showToast("已创建分叉对话", "success")
+                openConversation(conv.deviceId, forked.id)
+            } catch (err: Throwable) {
+                showToast(err.message ?: "分叉对话失败", "danger")
+            }
+        }
+    }
+
+    fun reloadActiveSession() {
+        val conv = destination as? PrimaryDestination.Conversation ?: return
+        scope.launch {
+            try {
+                tunnelPool.withAapSessions(conv.deviceId) {
+                    it.runAction(sessionId = conv.sessionId, actionId = "reload")
+                }
+                showToast("已重载会话", "success")
+            } catch (err: Throwable) {
+                showToast(err.message ?: "重载会话失败", "danger")
+            }
+        }
+    }
+
+    fun openRenameConversationPrompt(deviceId: String, sessionId: String, currentTitle: String) {
+        renameSessionPrompt = Triple(deviceId, sessionId, currentTitle)
+    }
+
+    fun isLiveUpdatePinned(deviceId: String, sessionId: String): Boolean =
+        pinnedLiveUpdateKey == "$deviceId:$sessionId"
+
+    fun togglePinLiveUpdate(deviceId: String, sessionId: String) {
+        val key = "$deviceId:$sessionId"
+        if (pinnedLiveUpdateKey == key) {
+            pinnedLiveUpdateKey = null
+            showToast("已取消固定实时通知")
+        } else {
+            pinnedLiveUpdateKey = key
+            showToast("已固定到实时通知")
+        }
+    }
+
+    fun exportLoadedMessagesJson() {
+        val artifact = SessionExportBuilder.buildPrettyJson(activeSnapshotRaw, activeSession)
+        if (artifact == null) {
+            showToast("当前暂无可导出的消息", "warning")
+            return
+        }
+        shareExportArtifact(artifact, mimeType = "application/json")
+    }
+
+    fun shareExportArtifact(artifact: SessionExportArtifact, mimeType: String = "text/markdown") {
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    FileIntentLauncher.writePreviewFile(app, artifact.fileName, artifact.content.toByteArray(Charsets.UTF_8))
+                }
+                if (!FileIntentLauncher.shareFile(app, file, mimeType)) {
+                    showToast("未找到可分享文件的应用", "warning")
+                }
+            } catch (err: Throwable) {
+                showToast(err.message ?: "导出文件失败", "danger")
+            }
+        }
+    }
+
+    fun handoffContextToNewSession(artifact: SessionExportArtifact) {
+        val conv = destination as? PrimaryDestination.Conversation
+        pendingRecalledDraft = RecalledQueuedDraft(
+            text = "以下是上一段对话的上下文摘要，请继续：\n\n${artifact.content}",
+            attachmentParts = emptyList(),
+        )
+        openNewConversation(
+            deviceId = conv?.deviceId,
+            agentId = activeSession?.agent?.id,
+            cwd = activeSession?.cwd,
+        )
+    }
+
+    fun uploadFilesToDrive(files: List<LocalDraftAttachment>, folder: String) {
+        if (files.isEmpty()) return
+        showToast("正在上传 ${files.size} 个文件…")
+        scope.launch {
+            var succeeded = 0
+            var lastError: String? = null
+            for (att in files) {
+                val bytes = att.bytes ?: continue
+                try {
+                    attachmentTransfer.uploadToDriveFolder(
+                        filename = att.filename,
+                        mimeType = att.mimeType,
+                        data = bytes,
+                        folder = folder,
+                    )
+                    succeeded += 1
+                } catch (err: Throwable) {
+                    lastError = err.message
+                }
+            }
+            if (succeeded > 0) {
+                webPool.main.triggerAction("drive.refresh")
+                showToast(if (succeeded == files.size) "已上传 $succeeded 个文件" else "已上传 $succeeded/${files.size} 个文件", "success")
+            } else {
+                showToast(lastError ?: "上传失败", "danger")
+            }
+        }
+    }
+
     fun interruptActiveTurn() {
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
@@ -1436,23 +1701,99 @@ class AppState(
     }
 
     suspend fun searchDeviceFiles(deviceId: String, cwd: String, query: String): List<String> =
+        searchDeviceFileEntries(deviceId, cwd, query, maxResults = 15L).map { it.path }
+
+    suspend fun searchDeviceFileEntries(
+        deviceId: String,
+        cwd: String,
+        query: String,
+        maxResults: Long = 50L,
+    ): List<dev.agentsanywhere.v3.core.generated.FsEntry> =
         runCatching {
-            tunnelPool.withDeviceClient(deviceId) { it.fsSearch(cwd = cwd, query = query, maxResults = 15L) }
-                .entries
-                .map { it.path }
+            tunnelPool.withDeviceClient(deviceId) { it.fsSearch(cwd = cwd, query = query, maxResults = maxResults) }.entries
         }.getOrDefault(emptyList())
+
+    suspend fun fetchSubscriptionUsage(
+        deviceId: String,
+        agentId: String,
+        refresh: Boolean = false,
+    ): dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse =
+        tunnelPool.withAgentsClient(deviceId) {
+            it.subscriptionUsage(agentId = agentId, refresh = if (refresh) true else null)
+        }
 
     suspend fun loadAgentsForDevice(deviceId: String): List<AapAgentDescriptor> =
         tunnelPool.withAapAgents(deviceId) { it.getAgents() }
 
-    suspend fun createConversation(deviceId: String, agentId: String?, cwd: String?, initialPrompt: String?) {
-        val parts = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(AapContentPart.text(it)) }
+    suspend fun inspectContextForDevice(
+        deviceId: String,
+        agentId: String?,
+        cwd: String?,
+        draftSelections: Map<String, AapSelectionUpdate>? = null,
+    ): AapInspectContextResponse? = runCatching {
+        tunnelPool.withAapAgents(deviceId) {
+            it.inspectContext(agent = agentId, cwd = cwd, draftSelections = draftSelections)
+        }
+    }.getOrNull()
+
+    suspend fun listDeviceDirectory(deviceId: String, dirPath: String): FsListResponse =
+        tunnelPool.withDeviceClient(deviceId) { it.fsList(dirPath = dirPath) }
+
+    suspend fun readRemoteDeviceFileBytes(deviceId: String, path: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var offset = 0L
+        for (chunkIdx in 0 until 64) {
+            val chunk = tunnelPool.withDeviceClient(deviceId) {
+                it.fsRead(filePath = path, maxBytes = 512L * 1024L, offsetBytes = offset)
+            }
+            val bytes = if (chunk.encoding == "base64") {
+                android.util.Base64.decode(chunk.content, android.util.Base64.DEFAULT)
+            } else {
+                chunk.content.toByteArray(Charsets.UTF_8)
+            }
+            out.write(bytes)
+            offset += chunk.bytesRead
+            if (chunk.eof || chunk.bytesRead <= 0L) break
+        }
+        return out.toByteArray()
+    }
+
+    suspend fun createConversation(
+        deviceId: String,
+        agentId: String?,
+        cwd: String?,
+        initialPrompt: String?,
+        attachments: List<LocalDraftAttachment> = emptyList(),
+        selections: Map<String, AapSelectionUpdate> = emptyMap(),
+    ) {
+        val parts = mutableListOf<AapContentPart>()
+        initialPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(AapContentPart.text(it)) }
+        if (attachments.isNotEmpty()) {
+            isUploadingAttachment = true
+            try {
+                for (att in attachments) {
+                    if (att.workspacePath != null) {
+                        parts.add(AapContentPart.attachment(att.workspacePath, att.mimeType, att.filename, att.sizeBytes))
+                    } else if (att.bytes != null) {
+                        val uploaded = attachmentTransfer.upload(
+                            AttachmentUploadInput(att.filename, att.mimeType, att.bytes),
+                            deviceId = deviceId,
+                            cwd = cwd,
+                        )
+                        parts.add(uploaded.toAapContentPart())
+                    }
+                }
+            } finally {
+                isUploadingAttachment = false
+            }
+        }
         // Non-idempotent `sessions.create`: strictly `preDispatchOnly = true` (`a46cf8752`)!
         val created = tunnelPool.withAapSessions(deviceId, preDispatchOnly = true) {
             it.create(
                 agent = agentId,
                 cwd = cwd?.trim()?.takeIf { c -> c.isNotEmpty() },
-                initialParts = parts,
+                selections = selections.takeIf { s -> s.isNotEmpty() },
+                initialParts = parts.takeIf { p -> p.isNotEmpty() },
             )
         }
         val summary = SessionMerge.fromAapSession(deviceId, created.session)
@@ -1598,8 +1939,7 @@ class AppState(
                 ) {
                     tunnelPool.verifyPairedConnection(current.deviceId)
                 }
-                sasPairingSheet = null
-                showToast("已完成端到端加密配对（绿锁已激活）", "success")
+                sasPairingSheet = SasPairingUiState.Paired(current.deviceId, current.deviceName)
                 syncDeviceWatchers(forceRebuild = true)
                 refreshDeviceProjects(current.deviceId)
             } catch (err: Throwable) {
@@ -1716,7 +2056,13 @@ class AppState(
             }
             is WebToNativeMessage.AapInteract -> respondInteraction(msg.interactionId, msg.actionId, msg.input)
             is WebToNativeMessage.AapOpenSlot -> openPanelSheet(tab = "subagent", slotId = msg.slotId)
-            is WebToNativeMessage.NavOpenPanel -> openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
+            is WebToNativeMessage.NavOpenPanel -> {
+                if (msg.tab == "close") {
+                    closePanelSheet()
+                } else {
+                    openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
+                }
+            }
             is WebToNativeMessage.NavOpenFile -> {
                 val lower = msg.path.lowercase()
                 if (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx")) {
@@ -1830,6 +2176,62 @@ class AppState(
         prefs.edit().putString("sort_mode", mode).apply()
     }
 
+    val chatFontScaleMultiplier: Float
+        get() = when (chatFontSize) {
+            "small" -> 0.88f
+            "large" -> 1.12f
+            "xl" -> 1.25f
+            else -> 1.0f
+        }
+
+    fun updateAppearance(mode: String) {
+        appearance = mode
+        prefs.edit().putString("appearance", mode).apply()
+    }
+
+    fun updateChatFontSize(value: String) {
+        chatFontSize = value
+        prefs.edit().putString("chat_font_size", value).apply()
+    }
+
+    fun updateChatDetail(value: String) {
+        chatDetail = value
+        prefs.edit().putString("chat_detail", value).apply()
+        val payload = mapOf("chat_detail" to JsonPrimitive(value))
+        webPool.main.send(NativeToWebMessage.ChromePrefs(payload))
+        webPool.sheetIfCreated?.send(NativeToWebMessage.ChromePrefs(payload))
+    }
+
+    suspend fun fetchDriveQuota(): dev.agentsanywhere.v3.core.auth.DriveQuotaResponse {
+        val client = auth.httpClient()
+        return try {
+            client.driveQuota(auth.validAccessToken(false))
+        } catch (err: dev.agentsanywhere.v3.core.auth.ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            client.driveQuota(auth.validAccessToken(true))
+        }
+    }
+
+    suspend fun listMcpGrants(): List<dev.agentsanywhere.v3.core.auth.McpGrantItem> {
+        val client = auth.httpClient()
+        return try {
+            client.listMcpGrants(auth.validAccessToken(false))
+        } catch (err: dev.agentsanywhere.v3.core.auth.ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            client.listMcpGrants(auth.validAccessToken(true))
+        }
+    }
+
+    suspend fun revokeMcpGrant(grantId: String) {
+        val client = auth.httpClient()
+        try {
+            client.revokeMcpGrant(auth.validAccessToken(false), grantId)
+        } catch (err: dev.agentsanywhere.v3.core.auth.ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            client.revokeMcpGrant(auth.validAccessToken(true), grantId)
+        }
+    }
+
     fun updateComposerPlacement(mode: String) {
         composerPlacement = mode
         prefs.edit().putString("composer_placement", mode).apply()
@@ -1895,9 +2297,11 @@ class AppState(
         debugDemoActive = true
         debugForceScrollToBottom = false
         debugTodoExpanded = false
+        activeMenu = null
         drawerOpen = false
         settingsOpen = false
         deviceSettingsRequest = null
+        sasPairingSheet = null
         newConversationOpen = false
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
@@ -2147,9 +2551,24 @@ class AppState(
         }
 
         when (screen) {
-            "drawer" -> drawerOpen = true
+            "drawer", "sidebar" -> drawerOpen = true
+            "new_session" -> destination = PrimaryDestination.NewSession("dev-mac")
             "settings" -> settingsOpen = true
+            "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
+            "sas" -> sasPairingSheet = SasPairingUiState.ConfirmCode(
+                deviceId = "dev-studio",
+                deviceName = "Mac Studio · 加密",
+                challenge = SasPairingChallenge(
+                    pairingId = "pair-demo",
+                    deviceId = "dev-studio",
+                    devicePub = "demoPub",
+                    sasCode = "7K4M-9P2Q",
+                    fingerprint = "A3F9:1C0E:88B2:44D1",
+                    expiresAt = "2026-12-13T03:00:00Z",
+                ),
+                remoteStatus = "pending",
+            )
             "composer_expanded" -> {
                 pendingRecalledDraft = RecalledQueuedDraft(
                     text = "请对比 iOS 与 Android 的展开态输入框、模型与权限胶囊以及上下文占用环",

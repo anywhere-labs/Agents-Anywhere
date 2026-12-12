@@ -235,8 +235,8 @@ class BridgeProtocolTest {
         )
         advanceUntilIdle()
 
-        // Device emits snapshot -> forwarded to Web as term.snapshot with terminal_id
-        outgoingFromDevice.emit(buildJsonObject { put("type", "snapshot"); put("data", "aGVsbG8="); put("seq", 7) })
+        // Connector emits raw UTF-8 PTY snapshot -> Base64-encoded for Web `TerminalSession` (`term.snapshot`)
+        outgoingFromDevice.emit(buildJsonObject { put("type", "snapshot"); put("data", "hello"); put("seq", 7); put("cols", 120); put("rows", 40) })
         advanceUntilIdle()
         val snap = assertIs<NativeToWebMessage.TermFrame>(sentToWeb.single())
         assertEquals("term.snapshot", snap.type)
@@ -245,17 +245,35 @@ class BridgeProtocolTest {
         assertEquals("aGVsbG8=", snapObj["data"].str)
         assertEquals(7, snapObj["seq"].int)
 
-        // Web sends input -> forwarded to duplex with type="input" and stripped bridge metadata
+        // Connector emits flat `control` frame -> translated to structured `controller` object
+        outgoingFromDevice.emit(
+            buildJsonObject {
+                put("type", "control")
+                put("controller_id", "cid-1")
+                put("controller_label", "Android")
+                put("controller_connected", true)
+                put("generation", 3)
+                put("you", true)
+            },
+        )
+        advanceUntilIdle()
+        val ctrl = assertIs<NativeToWebMessage.TermFrame>(sentToWeb.last()).toJsonObject()
+        assertEquals("term.control", ctrl["type"].str)
+        assertEquals("cid-1", ctrl["controller"].asObj?.get("client_id").str)
+        assertEquals(3, ctrl["generation"].int)
+
+        // Web sends Base64 `term.input` ("bHM=" = "ls") -> decoded to raw UTF-8 for Connector `TerminalInputFrame`
         dispatcher.handle(
             WebToNativeMessage.parseJson(
-                """{"v":3,"type":"term.input","device_id":"dev-1","terminal_id":"term-42","data":"bHM="}""",
+                """{"v":3,"type":"term.input","device_id":"dev-1","terminal_id":"term-42","data":"bHM=","generation":3}""",
             )!!,
         )
         advanceUntilIdle()
         assertEquals(1, receivedFromWeb.size)
         val inputObj = receivedFromWeb.single().asObj!!
         assertEquals("input", inputObj["type"].str)
-        assertEquals("bHM=", inputObj["data"].str)
+        assertEquals("ls", inputObj["data"].str)
+        assertEquals(3, inputObj["generation"].int)
         assertNull(inputObj["terminal_id"])
 
         // Web detaches -> cancels duplex

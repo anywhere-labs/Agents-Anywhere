@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
@@ -62,6 +65,7 @@ fun EmbeddedWebPage(
     showGreenLock: Boolean = false,
     isSplitLayout: Boolean,
     onOpenDrawer: () -> Unit,
+    trailingToolbar: (@Composable () -> Unit)? = null,
 ) {
     val c = AA.colors
     val dark = LocalDark.current
@@ -78,7 +82,7 @@ fun EmbeddedWebPage(
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    LaunchedEffect(dark, headerHeight, navBottom, config.fontScale, reduceMotion) {
+    LaunchedEffect(dark, headerHeight, navBottom, config.fontScale, reduceMotion, bridge.isReady) {
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
@@ -87,6 +91,9 @@ fun EmbeddedWebPage(
             reduceMotion = reduceMotion,
             highContrast = false,
         )
+        if (bridge.isReady) {
+            bridge.setSafeTop(statusTop.value)
+        }
     }
 
     // Consume system Back when embedded page has inner history (e.g. Drive subfolder)
@@ -151,7 +158,9 @@ fun EmbeddedWebPage(
                             }
                         }
 
-                        if (actions.size == 1) {
+                        if (trailingToolbar != null) {
+                            trailingToolbar()
+                        } else if (actions.size == 1) {
                             val act = actions[0]
                             GlassCircleButton(
                                 symbol = act.symbol,
@@ -171,6 +180,23 @@ fun EmbeddedWebPage(
                             }
                         }
                     }
+                }
+            }
+            // Floating Liquid Glass Terminal Extra-Keys bar when viewing a live terminal on Device Detail
+            if (ownerKey.startsWith("device:") && state.mainHasActiveTerminals) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .claimTouches(),
+                ) {
+                    TerminalExtraKeysBar(
+                        onSendKey = { key, ctrl, alt, shift ->
+                            bridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
+                        },
+                    )
                 }
             }
         }

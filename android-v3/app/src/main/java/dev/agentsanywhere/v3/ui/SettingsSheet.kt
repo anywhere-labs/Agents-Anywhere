@@ -2,117 +2,842 @@ package dev.agentsanywhere.v3.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
+import dev.agentsanywhere.v3.core.auth.McpGrantItem
+import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AADarkColors
+import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AALightColors
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassSettings
+import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
+import kotlinx.coroutines.launch
+import java.net.URI
+import kotlin.math.roundToInt
+
+private sealed interface SettingsPage {
+    val title: String
+
+    data object Root : SettingsPage { override val title = "设置" }
+    data object Account : SettingsPage { override val title = "账号" }
+    data object Providers : SettingsPage { override val title = "模型凭据" }
+    data object SyncPin : SettingsPage { override val title = "同步加密（PIN）" }
+    data object Drive : SettingsPage { override val title = "云端服务" }
+    data object Apps : SettingsPage { override val title = "授权应用" }
+    data object General : SettingsPage { override val title = "通用" }
+    data object Appearance : SettingsPage { override val title = "显示与亮度" }
+    data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
+    data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
+    data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
+    data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
+    data object Notifications : SettingsPage { override val title = "通知" }
+    data object Encryption : SettingsPage { override val title = "高级" }
+    data object About : SettingsPage { override val title = "关于" }
+}
+
+private const val APP_VERSION_LABEL = "3.0.0"
 
 /**
- * Layer-1 Native Settings Sheet aligned with iOS `AccountSettingsSheet` + POC Liquid Glass controls:
- * - Account summary card
- * - Liquid Glass (`液态玻璃效果`, `模糊程度` slider, `面板和菜单的玻璃`, `省电模式下保持玻璃`)
- * - New-session Composer placement (`自动` / `居中` / `底部`)
- * - Honest Push Notification status (`PushAvailability` from `GET /push/config` + `/readyz` fallback,
- *   never falsely claiming "已开启" when server JPush is disabled!)
- * - Paired E2EE Devices trust store + Privacy Policy + Clear Cache + Sign Out.
+ * 1:1 Android counterpart to iOS `AccountSettingsSheet.swift`:
+ * - Hierarchical Liquid Glass Settings sheet with smooth iOS push/pop stack navigation:
+ *   Account Hero (`账号`), Group 1 `账号与云端` (`模型凭据` WebView / `云端服务` / `授权应用` /
+ *   `同步加密（PIN）` WebView), Group 2 `此应用` (`通用` -> `显示与亮度` + `聊天字体大小` +
+ *   `新对话输入框位置` + `步骤展开程度` + `运行中发送方式`, `通知`, `高级`, `关于`), and centered
+ *   `Agents Anywhere · 3.0.0` footer.
+ * - Preserves full Android Liquid Glass controls inside `通用 -> 显示与亮度`.
  */
 @Composable
 fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
     var privacyOpen by remember { mutableStateOf(false) }
 
-    AASheet(visible = visible, onDismiss = { state.settingsOpen = false }, allowsLarge = true) {
+    AASheet(
+        visible = visible,
+        onDismiss = { state.settingsOpen = false },
+        allowsLarge = true,
+        initialLarge = true,
+    ) {
         val c = AA.colors
+        val dark = LocalDark.current
+        val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val trusted = state.trustStore.all()
-        var notifPermissionGranted by remember(visible) { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
-        val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            notifPermissionGranted = granted
-            if (granted) state.updatePushEnabled(true)
+        val stack = remember(visible) { mutableStateListOf<SettingsPage>(SettingsPage.Root) }
+        val currentPage = stack.lastOrNull() ?: SettingsPage.Root
+
+        var driveQuota by remember(visible) { mutableStateOf<DriveQuotaResponse?>(null) }
+        var driveQuotaSummary by remember(visible) { mutableStateOf<String?>(null) }
+
+        fun push(page: SettingsPage) {
+            if (stack.lastOrNull() != page) stack.add(page)
         }
 
-        SheetHeader(title = "设置") { state.settingsOpen = false }
+        fun pop() {
+            if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        }
 
-        Column(
+        LaunchedEffect(visible, signedIn) {
+            if (!visible || signedIn == null) return@LaunchedEffect
+            runCatching { state.fetchDriveQuota() }.onSuccess { q ->
+                driveQuota = q
+                if (q.enabled) {
+                    val used = formatFileSize(q.usedBytes)
+                    driveQuotaSummary = if (q.quotaBytes > 0L) "$used / ${formatFileSize(q.quotaBytes)}" else used
+                }
+            }
+        }
+
+        BackHandler(enabled = stack.size > 1) { pop() }
+
+        // Inline Sheet Navigation Bar (`[<]` + centered title + `[×]`)
+        Row(
             Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 1. Account card
-            if (signedIn != null) {
-                SettingsCard {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AccountAvatar(signedIn.user.label, size = 44.dp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AAText(signedIn.user.label, font = AAFonts.headline, color = c.label, maxLines = 1)
-                            signedIn.user.email?.takeIf { it != signedIn.user.label }?.let {
-                                AAText(it, font = AAFonts.footnote, color = c.secondaryLabel, maxLines = 1)
+            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
+                if (stack.size > 1) {
+                    GlassCircleButton(
+                        symbol = "ChevronLeft",
+                        label = "返回",
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        onClick = { pop() },
+                    )
+                }
+            }
+            AAText(
+                currentPage.title,
+                font = AAFonts.headline,
+                color = c.label,
+                align = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterEnd) {
+                GlassCircleButton(
+                    symbol = "X",
+                    label = "关闭",
+                    size = 38.dp,
+                    iconSize = 16.dp,
+                    onClick = { state.settingsOpen = false },
+                )
+            }
+        }
+
+        AnimatedContent(
+            targetState = currentPage,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            transitionSpec = {
+                val isRoot = targetState == SettingsPage.Root
+                if (!isRoot) {
+                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
+                } else {
+                    (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
+                }
+            },
+            label = "settingsNav",
+        ) { page ->
+            when (page) {
+                SettingsPage.Root -> SettingsRootPage(
+                    state = state,
+                    signedIn = signedIn,
+                    driveQuotaSummary = driveQuotaSummary,
+                    hairline = hairline,
+                    onNavigate = ::push,
+                )
+
+                SettingsPage.Account -> SettingsAccountPage(
+                    state = state,
+                    signedIn = signedIn,
+                    hairline = hairline,
+                    onSignedOut = { state.settingsOpen = false },
+                )
+
+                SettingsPage.Providers -> SettingsProvidersWebPage(
+                    state = state,
+                    tab = "providers",
+                )
+
+                SettingsPage.SyncPin -> SettingsProvidersWebPage(
+                    state = state,
+                    tab = "syncPin",
+                )
+
+                SettingsPage.Drive -> SettingsDrivePage(
+                    state = state,
+                    initialQuota = driveQuota,
+                    onOpenDrive = {
+                        state.settingsOpen = false
+                        state.openDrive("/")
+                    },
+                )
+
+                SettingsPage.Apps -> SettingsAuthorizedAppsPage(
+                    state = state,
+                    hairline = hairline,
+                )
+
+                SettingsPage.General -> SettingsGeneralPage(
+                    state = state,
+                    hairline = hairline,
+                    onNavigate = ::push,
+                )
+
+                SettingsPage.Appearance -> SettingsAppearancePage(
+                    state = state,
+                    glass = glass,
+                    hairline = hairline,
+                )
+
+                SettingsPage.ChatFontSize -> SettingsChatFontSizePage(state = state)
+
+                SettingsPage.NewSessionComposer -> SettingsChoiceListPage(
+                    options = listOf(
+                        Triple("auto", "自动", "手机窄屏沉底，平板/折叠屏展开态居中，与 iOS 保持一致。"),
+                        Triple("center", "居中", "输入框始终居中显示在「新对话」标题下方。"),
+                        Triple("bottom", "底部", "输入框始终停靠在屏幕底部，便于单手拇指操作。"),
+                    ),
+                    selected = state.composerPlacement,
+                    hairline = hairline,
+                    onSelect = { state.updateComposerPlacement(it) },
+                )
+
+                SettingsPage.ChatDetail -> SettingsChoiceListPage(
+                    options = listOf(
+                        Triple("minimal", "极简", "仅保留最终回复，折叠全部工具与思考步骤。"),
+                        Triple("compact", "紧凑", "已完成轮次单行紧凑展示，点按展开工具详情。"),
+                        Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
+                        Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
+                    ),
+                    selected = state.chatDetail,
+                    hairline = hairline,
+                    onSelect = { state.updateChatDetail(it) },
+                )
+
+                SettingsPage.SendWhileRunning -> SettingsChoiceListPage(
+                    options = listOf(
+                        Triple("queue", "排队等待", "Agent 正在回复时发送的消息先进入队列，按顺序执行。"),
+                        Triple("steer", "立即引导", "若 Agent 支持插话，发送后立即引导当前轮次调整方向。"),
+                    ),
+                    selected = state.sendWhileRunning,
+                    hairline = hairline,
+                    onSelect = { state.updateSendWhileRunning(it) },
+                )
+
+                SettingsPage.Notifications -> SettingsNotificationsPage(
+                    state = state,
+                    hairline = hairline,
+                )
+
+                SettingsPage.Encryption -> SettingsEncryptionPage(
+                    state = state,
+                    hairline = hairline,
+                )
+
+                SettingsPage.About -> SettingsAboutPage(
+                    hairline = hairline,
+                    onOpenPrivacy = { privacyOpen = true },
+                )
+            }
+        }
+    }
+
+    PrivacyPolicySheet(visible = privacyOpen, onDismiss = { privacyOpen = false })
+}
+
+// ── Root Page (`AccountSettingsSheet.swift:166-260`) ──
+
+@Composable
+private fun SettingsRootPage(
+    state: AppState,
+    signedIn: AuthState.SignedIn?,
+    driveQuotaSummary: String?,
+    hairline: Color,
+    onNavigate: (SettingsPage) -> Unit,
+) {
+    val c = AA.colors
+    val trustedCount = state.trustStore.all().size
+    val notifGranted = state.liveUpdates.hasNotificationPermission()
+    val availability = state.pushState.availability(
+        userEnabled = state.pushEnabled && state.privacyConsented,
+        osPermissionGranted = notifGranted,
+    )
+    val pushShort = when (availability) {
+        PushAvailability.ENABLED -> "已开启"
+        PushAvailability.USER_DISABLED -> "已关闭"
+        PushAvailability.SERVER_DISABLED, PushAvailability.SDK_NOT_CONFIGURED -> "仅前台"
+        PushAvailability.PERMISSION_REQUIRED, PushAvailability.ERROR -> "需检查"
+        PushAvailability.PENDING_TOKEN -> "连接中"
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Standalone Account Hero Card
+        if (signedIn != null) {
+            val host = remember(signedIn.serverUrl) {
+                runCatching { URI(signedIn.serverUrl).host }.getOrNull().orEmpty()
+            }
+            val heroSubtitle = listOfNotNull(
+                host.takeIf { it.isNotBlank() } ?: if (signedIn.user.isAdmin == true) "管理员" else "成员",
+                signedIn.user.plan?.takeIf { it.isNotBlank() }?.uppercase(),
+            ).joinToString(" · ")
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(20.dp))
+                    .background(c.sheetCard)
+                    .pressable(Press.Dim) { onNavigate(SettingsPage.Account) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                AccountAvatar(signedIn.user.label, size = 52.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AAText(signedIn.user.label, font = AAFonts.title3, weight = 600, color = c.label, maxLines = 1)
+                    signedIn.user.email?.takeIf { it.isNotBlank() }?.let { email ->
+                        AAText(email, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+                    }
+                    if (heroSubtitle.isNotBlank()) {
+                        AAText(heroSubtitle, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                    }
+                }
+                AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+            }
+
+            // Group 1: 账号与云端
+            SettingsSection(title = "账号与云端") {
+                SettingsNavRow("模型凭据", "SlidersHorizontal", onClick = { onNavigate(SettingsPage.Providers) })
+                SettingsDivider(hairline)
+                SettingsNavRow("云端服务", "Cloud", value = driveQuotaSummary, onClick = { onNavigate(SettingsPage.Drive) })
+                SettingsDivider(hairline)
+                SettingsNavRow("授权应用", "KeyRound", onClick = { onNavigate(SettingsPage.Apps) })
+                SettingsDivider(hairline)
+                SettingsNavRow("同步加密（PIN）", "Lock", onClick = { onNavigate(SettingsPage.SyncPin) })
+            }
+        }
+
+        // Group 2: 此应用
+        SettingsSection(title = "此应用") {
+            SettingsNavRow("通用", "SlidersHorizontal", onClick = { onNavigate(SettingsPage.General) })
+            SettingsDivider(hairline)
+            SettingsNavRow("通知", "Bell", value = pushShort, onClick = { onNavigate(SettingsPage.Notifications) })
+            SettingsDivider(hairline)
+            SettingsNavRow(
+                "高级",
+                "Settings",
+                value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
+                onClick = { onNavigate(SettingsPage.Encryption) },
+            )
+            SettingsDivider(hairline)
+            SettingsNavRow("关于", "Info", value = APP_VERSION_LABEL, onClick = { onNavigate(SettingsPage.About) })
+        }
+
+        AAText(
+            "Agents Anywhere · $APP_VERSION_LABEL",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            align = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
+        )
+    }
+}
+
+// ── Account Subpage ──
+
+@Composable
+private fun SettingsAccountPage(
+    state: AppState,
+    signedIn: AuthState.SignedIn?,
+    hairline: Color,
+    onSignedOut: () -> Unit,
+) {
+    val c = AA.colors
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        if (signedIn != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(20.dp))
+                    .background(c.sheetCard)
+                    .padding(vertical = 22.dp, horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AccountAvatar(signedIn.user.label, size = 60.dp)
+                AAText(signedIn.user.label, font = AAFonts.title3, weight = 600, color = c.label, maxLines = 1)
+                signedIn.user.email?.takeIf { it.isNotBlank() }?.let {
+                    AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+                }
+            }
+
+            SettingsSection(title = "账号信息") {
+                SettingsValueRow("服务器", signedIn.serverUrl, mono = true)
+                SettingsDivider(hairline, indent = 16.dp)
+                SettingsValueRow("角色", if (signedIn.user.isAdmin == true) "管理员" else "成员")
+                signedIn.user.plan?.takeIf { it.isNotBlank() }?.let { plan ->
+                    SettingsDivider(hairline, indent = 16.dp)
+                    SettingsValueRow("订阅套餐", plan.uppercase())
+                }
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(20.dp))
+                    .background(c.sheetCard),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressable(Press.Dim, enabled = !refreshing) {
+                            refreshing = true
+                            scope.launch {
+                                runCatching { state.auth.refreshProfile(force = true) }
+                                    .onSuccess { state.showToast("已刷新账号信息", "success") }
+                                    .onFailure { state.showToast(it.message ?: "刷新失败", "danger") }
+                                refreshing = false
                             }
-                            AAText(signedIn.serverUrl, font = AAFonts.caption, color = c.tertiaryLabel, mono = true, maxLines = 1)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                        if (refreshing) AASpinner(16.dp) else AASymbol("RefreshCw", size = 18.dp, tint = c.secondaryLabel)
+                    }
+                    AAText("刷新账号信息", font = AAFonts.body, color = c.label)
+                }
+                SettingsDivider(hairline)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressable(Press.Dim) {
+                            onSignedOut()
+                            state.signOut()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                        AASymbol("LogOut", size = 18.dp, tint = c.red)
+                    }
+                    AAText("退出登录", font = AAFonts.body, color = c.red)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+// ── Embedded Providers & Sync PIN WebView Subpage (`chrome.route.kind == "providers"`) ──
+
+@Composable
+private fun SettingsProvidersWebPage(state: AppState, tab: String) {
+    val sheetBridge = remember(tab) { state.acquireSheetBridge() }
+    val dark = LocalDark.current
+    val config = LocalConfiguration.current
+
+    LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
+        sheetBridge.setTheme(
+            dark = dark,
+            topDp = 0f,
+            bottomDp = 0f,
+            fontScale = config.fontScale,
+            reduceMotion = false,
+            highContrast = false,
+        )
+        if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
+    }
+
+    LaunchedEffect(tab) {
+        sheetBridge.navigate(
+            BridgeRoute(
+                kind = "providers",
+                tab = tab,
+                userId = state.auth.currentUser?.id,
+                devices = state.devicesJsonForBridge(),
+            ),
+        )
+    }
+
+    CompositionLocalProvider(LocalWebBackdrop provides null) {
+        WebViewHost(
+            bridge = sheetBridge,
+            owner = "settings_providers:$tab",
+            modifier = Modifier.fillMaxSize(),
+            backdrop = null,
+        )
+    }
+}
+
+// ── Drive Quota Subpage ──
+
+@Composable
+private fun SettingsDrivePage(
+    state: AppState,
+    initialQuota: DriveQuotaResponse?,
+    onOpenDrive: () -> Unit,
+) {
+    val c = AA.colors
+    var quota by remember { mutableStateOf(initialQuota) }
+    var loading by remember { mutableStateOf(initialQuota == null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (quota == null) {
+            loading = true
+            runCatching { state.fetchDriveQuota() }
+                .onSuccess { quota = it; error = null }
+                .onFailure { error = it.message ?: "无法获取云盘配额" }
+            loading = false
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SettingsSection(title = "云盘存储") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when {
+                    loading -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AASpinner(16.dp)
+                        AAText("正在获取云盘用量…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                    }
+                    error != null -> AAText(error.orEmpty(), font = AAFonts.subheadline, color = c.red)
+                    quota != null && !quota!!.enabled -> AAText("当前服务器未启用云盘服务。", font = AAFonts.subheadline, color = c.secondaryLabel)
+                    quota != null -> {
+                        val q = quota!!
+                        val frac = if (q.quotaBytes > 0L) (q.usedBytes.toDouble() / q.quotaBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            AAText("已使用空间", font = AAFonts.body, color = c.label)
+                            AAText(
+                                if (q.quotaBytes > 0L) "${formatFileSize(q.usedBytes)} / ${formatFileSize(q.quotaBytes)}" else formatFileSize(q.usedBytes),
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                                mono = true,
+                            )
+                        }
+                        if (q.quotaBytes > 0L) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(c.groupedFill),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(frac.coerceAtLeast(0.02f))
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (frac >= 0.9f) c.red else c.label.copy(alpha = 0.78f)),
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
 
-            // 2. Liquid Glass controls (POC full parity)
-            SettingsCard {
-                AAText("外观与液态玻璃", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
+        GlassButton(
+            title = "打开云盘",
+            symbol = "Cloud",
+            prominent = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onOpenDrive,
+        )
+    }
+}
+
+// ── Authorized MCP Apps Subpage ──
+
+@Composable
+private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
+    val c = AA.colors
+    val scope = rememberCoroutineScope()
+    var grants by remember { mutableStateOf<List<McpGrantItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        runCatching { state.listMcpGrants() }
+            .onSuccess { grants = it; error = null }
+            .onFailure { error = it.message ?: "无法读取授权应用" }
+        loading = false
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SettingsSection(title = "已授权的外部应用") {
+            when {
+                loading -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AASpinner(16.dp)
+                    AAText("正在加载授权列表…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                }
+                error != null -> AAText(error.orEmpty(), font = AAFonts.subheadline, color = c.red, modifier = Modifier.padding(16.dp))
+                grants.isEmpty() -> AAText("暂无已授权的外部应用。", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
+                else -> grants.forEachIndexed { idx, g ->
+                    if (idx > 0) SettingsDivider(hairline, indent = 16.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AAText(g.clientName.ifBlank { g.clientId }, font = AAFonts.body, color = c.label, maxLines = 1)
+                            val scopeLabel = g.scopes.joinToString(", ").takeIf { it.isNotBlank() }
+                            val dateLabel = g.createdAt.take(10).takeIf { it.isNotBlank() }
+                            val sub = listOfNotNull(scopeLabel, dateLabel).joinToString(" · ")
+                            if (sub.isNotBlank()) AAText(sub, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                        }
+                        AAText(
+                            "撤销",
+                            font = AAFonts.subheadline,
+                            color = c.red,
+                            modifier = Modifier.pressable(Press.Dim) {
+                                scope.launch {
+                                    runCatching { state.revokeMcpGrant(g.id) }
+                                        .onSuccess {
+                                            grants = grants.filterNot { it.id == g.id }
+                                            state.showToast("已撤销授权", "success")
+                                        }
+                                        .onFailure { state.showToast(it.message ?: "撤销失败", "danger") }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── General Subpage (`AccountSettingsSheet.swift:447`) ──
+
+@Composable
+private fun SettingsGeneralPage(
+    state: AppState,
+    hairline: Color,
+    onNavigate: (SettingsPage) -> Unit,
+) {
+    val appearanceLabel = when (state.appearance) {
+        "light" -> "浅色"
+        "dark" -> "深色"
+        else -> "自动"
+    }
+    val fontSizeLabel = when (state.chatFontSize) {
+        "small" -> "小 · 88%"
+        "large" -> "大 · 112%"
+        "xl" -> "特大 · 125%"
+        else -> "标准 · 100%"
+    }
+    val placementLabel = when (state.composerPlacement) {
+        "center" -> "居中"
+        "bottom" -> "底部"
+        else -> "自动"
+    }
+    val detailLabel = when (state.chatDetail) {
+        "minimal" -> "极简"
+        "compact" -> "紧凑"
+        "verbose" -> "详细"
+        else -> "标准"
+    }
+    val sendRunningLabel = if (state.sendWhileRunning == "steer") "立即引导" else "排队等待"
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        SettingsSection(title = "显示与外观") {
+            SettingsNavRow("显示与亮度", "Settings2", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
+            SettingsDivider(hairline)
+            SettingsNavRow("聊天字体大小", "SlidersHorizontal", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
+        }
+
+        SettingsSection(title = "对话与工作台") {
+            SettingsNavRow("新对话输入框位置", "MessageSquareText", value = placementLabel, onClick = { onNavigate(SettingsPage.NewSessionComposer) })
+            SettingsDivider(hairline)
+            SettingsNavRow("步骤展开程度", "SlidersHorizontal", value = detailLabel, onClick = { onNavigate(SettingsPage.ChatDetail) })
+            SettingsDivider(hairline)
+            SettingsNavRow("运行中发送方式", "Zap", value = sendRunningLabel, onClick = { onNavigate(SettingsPage.SendWhileRunning) })
+        }
+    }
+}
+
+// ── Appearance + Liquid Glass Subpage (`AccountSettingsSheet.swift:529` + Android Glass Controls) ──
+
+@Composable
+private fun SettingsAppearancePage(
+    state: AppState,
+    glass: GlassSettings,
+    hairline: Color,
+) {
+    val c = AA.colors
+    val systemDark = isSystemInDarkTheme()
+    val haptics = LocalHapticFeedback.current
+    val isAutomatic = state.appearance == "system"
+    val effectiveDark = when (state.appearance) {
+        "dark" -> true
+        "light" -> false
+        else -> systemDark
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        SettingsSection(title = "外观") {
+            // Side-by-side miniature device preview tiles matching `AppearanceDevicePreviewTile`
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                AppearancePreviewTile(
+                    title = "浅色",
+                    isDarkPreview = false,
+                    selected = !effectiveDark,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.updateAppearance("light")
+                    },
+                )
+                AppearancePreviewTile(
+                    title = "深色",
+                    isDarkPreview = true,
+                    selected = effectiveDark,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.updateAppearance("dark")
+                    },
+                )
+            }
+            SettingsDivider(hairline, indent = 16.dp)
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "自动跟随系统",
+                    subtitle = if (isAutomatic) "随系统浅色/深色外观自动切换" else "已锁定为${if (effectiveDark) "深色" else "浅色"}外观",
+                    checked = isAutomatic,
+                    enabled = true,
+                    onCheckedChange = { auto ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.updateAppearance(if (auto) "system" else if (systemDark) "dark" else "light")
+                    },
+                )
+            }
+        }
+
+        // Android Liquid Glass controls
+        SettingsSection(title = "液态玻璃质感") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsToggleRow(
                     title = "液态玻璃效果",
                     subtitle = if (glass.supported) "Android 12+ 实时模糊与边缘折射" else "当前系统低于 Android 12，已自动使用实色表面",
@@ -121,18 +846,15 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     onCheckedChange = { glass.updateEnabled(it) },
                 )
                 if (glass.supported && glass.enabled) {
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             AAText("模糊程度", font = AAFonts.subheadline, color = c.label)
                             AAText("${(glass.frost * 100).toInt()}%", font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
                         }
-                        AASlider(
-                            value = glass.frost,
-                            onValueChange = { glass.updateFrost(it) },
-                        )
+                        AASlider(value = glass.frost, onValueChange = { glass.updateFrost(it) })
                     }
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                     SettingsToggleRow(
                         title = "面板和菜单的玻璃",
                         subtitle = "关闭可省电；顶栏与输入框仍保留液态玻璃",
@@ -141,7 +863,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         onCheckedChange = { glass.updateSheetGlass(it) },
                     )
                     if (glass.powerSave) {
-                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                         SettingsToggleRow(
                             title = "省电模式下保持玻璃",
                             subtitle = "系统已开启省电模式，默认自动降级实色",
@@ -152,49 +874,290 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     }
                 }
             }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
 
-            // 3. New Conversation Composer placement (`自动` / `居中` / `底部`)
-            SettingsCard {
-                AAText("新建对话输入框位置", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((key, label) in listOf("auto" to "自动", "center" to "居中", "bottom" to "底部")) {
-                        val active = state.composerPlacement == key
+@Composable
+private fun AppearancePreviewTile(
+    title: String,
+    isDarkPreview: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val host = AA.colors
+    val p = if (isDarkPreview) AADarkColors else AALightColors
+    Column(
+        Modifier.pressable(Press.Dim, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier
+                .size(width = 96.dp, height = 152.dp)
+                .scale(if (selected) 1.03f else 0.98f)
+                .clip(continuousRect(18.dp))
+                .background(p.background)
+                .border(if (selected) 2.dp else 1.dp, if (selected) host.label else p.separator, continuousRect(18.dp))
+                .padding(8.dp),
+        ) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 26.dp, height = 5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isDarkPreview) Color(0xFF292929) else Color(0xFF1F1F1F)),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(p.groupedFill))
+                        Box(Modifier.size(width = 30.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.label.copy(alpha = 0.8f)))
+                    }
+                    Box(Modifier.size(width = 20.dp, height = 10.dp).clip(RoundedCornerShape(50)).background(p.groupedFill))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Box(Modifier.size(width = 48.dp, height = 15.dp).clip(continuousRect(6.dp)).background(p.sheetCard))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(width = 62.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.label.copy(alpha = 0.85f)))
+                    Box(Modifier.size(width = 48.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.secondaryLabel.copy(alpha = 0.65f)))
+                    Box(Modifier.fillMaxWidth().height(16.dp).clip(continuousRect(5.dp)).background(p.sheetCard))
+                }
+                Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(17.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(p.groupedFill)
+                        .padding(horizontal = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(p.secondaryLabel.copy(alpha = 0.45f)))
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(p.primaryControlBackground))
+                }
+            }
+        }
+
+        AAText(
+            title,
+            font = AAFonts.subheadline,
+            weight = if (selected) 600 else 400,
+            color = if (selected) host.label else host.secondaryLabel,
+        )
+
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) host.primaryControlBackground else Color.Transparent)
+                .border(1.5.dp, if (selected) host.primaryControlBackground else host.secondaryLabel.copy(alpha = 0.45f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) AASymbol("Check", size = 12.dp, tint = host.primaryControlForeground)
+        }
+    }
+}
+
+// ── Chat Font Size Subpage (`AccountSettingsSheet.swift:735`) ──
+
+@Composable
+private fun SettingsChatFontSizePage(state: AppState) {
+    val c = AA.colors
+    val haptics = LocalHapticFeedback.current
+    val mult = state.chatFontScaleMultiplier
+    val bodySize = 16f * mult
+    val codeSize = 13.5f * mult
+
+    val options = listOf(
+        Triple("small", "小", "88%"),
+        Triple("standard", "标准", "100%"),
+        Triple("large", "大", "112%"),
+        Triple("xl", "特大", "125%"),
+    )
+    val currentMeta = options.firstOrNull { it.first == state.chatFontSize } ?: options[1]
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        SettingsSection(title = "效果预览") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Box(
+                        Modifier
+                            .padding(start = 32.dp)
+                            .clip(continuousRect(18.dp))
+                            .background(c.groupedFill)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        AAText(
+                            "帮我检查今天的代码改动，并运行单元测试。",
+                            font = AAFont(bodySize, bodySize * 1.4f, 400),
+                            color = c.label,
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AAText("已完成检查，主要变化如下：", font = AAFont(bodySize, bodySize * 1.4f, 500), color = c.label)
+                    AAText("1. 所有测试全部通过，可以安全合并到主分支。", font = AAFont(bodySize, bodySize * 1.4f, 400), color = c.label.copy(alpha = 0.92f))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(continuousRect(10.dp))
+                            .background(c.background)
+                            .border(0.75.dp, c.separator, continuousRect(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        AAText("./gradlew :core:test :app:assembleDebug", font = AAFont(codeSize, codeSize * 1.4f, 400), color = c.label, mono = true)
+                    }
+                }
+            }
+        }
+
+        SettingsSection(title = "聊天字号") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    AAText("当前大小", font = AAFonts.subheadline, color = c.secondaryLabel)
+                    AAText("${currentMeta.second}（${currentMeta.third}）", font = AAFonts.subheadline, weight = 600, color = c.label)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((key, label, _) in options) {
+                        val selected = state.chatFontSize == key
                         Box(
                             Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(50))
-                                .background(if (active) c.primaryControlBackground else c.groupedFill)
-                                .pressable(Press.Dim) { state.updateComposerPlacement(key) }
+                                .background(if (selected) c.primaryControlBackground else c.groupedFill)
+                                .pressable(Press.Dim) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.updateChatFontSize(key)
+                                }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             AAText(
                                 label,
-                                font = AAFonts.footnote,
-                                weight = 500,
-                                color = if (active) c.primaryControlForeground else c.label,
+                                font = AAFonts.caption,
+                                weight = if (selected) 600 else 400,
+                                color = if (selected) c.primaryControlForeground else c.secondaryLabel,
                             )
                         }
                     }
                 }
-                AAText("「自动」在手机窄屏沉底、平板/折叠屏展开态居中，与 iOS 保持一致。", font = AAFonts.caption, color = c.secondaryLabel)
-            }
-
-            // 4. Honest Push Notification Status (`PushAvailability` from `GET /push/config` + `/readyz`)
-            SettingsCard {
-                val availability = state.pushState.availability(
-                    userEnabled = state.pushEnabled && state.privacyConsented,
-                    osPermissionGranted = notifPermissionGranted,
-                )
-                val statusSummary = when (availability) {
-                    PushAvailability.ENABLED -> "已开启极光推送（加密设备严格无正文提醒）"
-                    PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "尚未同意推送隐私协议（SDK 未启动）" else "已关闭消息推送"
-                    PushAvailability.PERMISSION_REQUIRED -> "系统尚未授予通知权限，点击下方按钮开启"
-                    PushAvailability.SERVER_DISABLED -> "当前服务器未配置 Android 推送通道，暂不可用"
-                    PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未配置极光推送 AppKey，暂不可用"
-                    PushAvailability.PENDING_TOKEN -> "正在等待极光推送注册设备标识…"
-                    PushAvailability.ERROR -> "推送注册失败：${state.pushState.lastError ?: "未知错误"}"
+                if (state.chatFontSize != "standard") {
+                    AAText(
+                        "恢复标准大小（100%）",
+                        font = AAFonts.subheadline,
+                        weight = 500,
+                        color = c.label,
+                        align = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pressable(Press.Dim) { state.updateChatFontSize("standard") }
+                            .padding(vertical = 4.dp),
+                    )
                 }
+            }
+        }
+
+        AAText(
+            "仅调节聊天对话内容的字号比例，并与系统「字体大小」动态叠加生效。",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+    }
+}
+
+// ── Choice List Subpage ──
+
+@Composable
+private fun SettingsChoiceListPage(
+    options: List<Triple<String, String, String>>,
+    selected: String,
+    hairline: Color,
+    onSelect: (String) -> Unit,
+) {
+    val c = AA.colors
+    val haptics = LocalHapticFeedback.current
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(20.dp))
+                .background(c.sheetCard),
+        ) {
+            options.forEachIndexed { idx, (key, title, desc) ->
+                if (idx > 0) SettingsDivider(hairline, indent = 16.dp)
+                val active = key == selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressable(Press.Dim) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(key)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AAText(title, font = AAFonts.body, weight = if (active) 600 else 400, color = c.label)
+                        AAText(desc, font = AAFonts.caption, color = c.secondaryLabel)
+                    }
+                    if (active) AASymbol("Check", size = 16.dp, tint = c.label)
+                }
+            }
+        }
+    }
+}
+
+// ── Notifications Subpage ──
+
+@Composable
+private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
+    val c = AA.colors
+    var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notifPermissionGranted = granted
+        if (granted) state.updatePushEnabled(true)
+    }
+
+    val availability = state.pushState.availability(
+        userEnabled = state.pushEnabled && state.privacyConsented,
+        osPermissionGranted = notifPermissionGranted,
+    )
+    val statusSummary = when (availability) {
+        PushAvailability.ENABLED -> "已开启极光推送（加密设备严格无正文提醒）"
+        PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "尚未同意推送隐私协议（SDK 未启动）" else "已关闭消息推送"
+        PushAvailability.PERMISSION_REQUIRED -> "系统尚未授予通知权限，点击下方按钮开启"
+        PushAvailability.SERVER_DISABLED -> "当前服务器未配置 Android 推送通道，暂不可用"
+        PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未配置极光推送 AppKey，暂不可用"
+        PushAvailability.PENDING_TOKEN -> "正在等待极光推送注册设备标识…"
+        PushAvailability.ERROR -> "推送注册失败：${state.pushState.lastError ?: "未知错误"}"
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SettingsSection(title = "推送通道") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsToggleRow(
                     title = "消息推送通知",
                     subtitle = statusSummary,
@@ -206,89 +1169,202 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     },
                 )
                 if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                     GlassButton(
                         title = "授予系统通知权限",
-                        height = 40.dp,
+                        height = 42.dp,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                     )
                 }
             }
+        }
+        AAText(
+            "对开启端到端加密的设备，推送通知仅发送不含正文的通用提醒，确保对话内容不会经过推送服务商。",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+    }
+}
 
-            // 5. Paired E2EE Devices (TrustStore)
-            SettingsCard {
-                AAText("已配对加密设备 (${trusted.size})", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
-                if (trusted.isEmpty()) {
-                    AAText("暂无本地钉扎的端到端加密设备", font = AAFonts.subheadline, color = c.tertiaryLabel)
-                } else {
-                    for (rec in trusted) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AASymbol("Lock", size = 16.dp, tint = c.green)
-                            Column(Modifier.weight(1f)) {
-                                AAText(rec.deviceNameHint ?: rec.deviceId, font = AAFonts.subheadline, color = c.label, maxLines = 1)
-                                AAText(
-                                    runCatching { SasCrypto.formatKeyFingerprint(rec.devicePub) }.getOrDefault(rec.devicePub),
-                                    font = AAFonts.caption2,
-                                    color = c.secondaryLabel,
-                                    mono = true,
-                                    maxLines = 1,
-                                )
-                            }
+// ── Encryption & Advanced Subpage ──
+
+@Composable
+private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
+    val c = AA.colors
+    val trusted = state.trustStore.all()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        SettingsSection(title = "已配对加密设备（${trusted.size}）") {
+            if (trusted.isEmpty()) {
+                AAText("暂无本地钉扎的端到端加密设备。", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
+            } else {
+                trusted.forEachIndexed { idx, rec ->
+                    if (idx > 0) SettingsDivider(hairline)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AASymbol("Lock", size = 17.dp, tint = c.green)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            AAText(rec.deviceNameHint ?: rec.deviceId, font = AAFonts.body, color = c.label, maxLines = 1)
                             AAText(
-                                "移除",
-                                font = AAFonts.footnote,
-                                color = c.red,
-                                modifier = Modifier.pressable(Press.Dim) { state.removeDeviceTrust(rec.deviceId) },
+                                runCatching { SasCrypto.formatKeyFingerprint(rec.devicePub) }.getOrDefault(rec.devicePub),
+                                font = AAFonts.caption2,
+                                color = c.secondaryLabel,
+                                mono = true,
+                                maxLines = 1,
                             )
                         }
+                        AAText(
+                            "移除",
+                            font = AAFonts.subheadline,
+                            color = c.red,
+                            modifier = Modifier.pressable(Press.Dim) { state.removeDeviceTrust(rec.deviceId) },
+                        )
                     }
                 }
             }
+        }
 
-            // 6. Privacy, Cache & Sign Out
-            GlassButton(
-                title = "隐私政策与加密说明",
-                symbol = "ShieldCheck",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { privacyOpen = true },
-            )
-            GlassButton(
-                title = "清空本地列表缓存",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { state.clearOfflineCache() },
-            )
-            GlassButton(
-                title = "退出登录",
-                destructive = true,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    state.settingsOpen = false
-                    state.signOut()
-                },
-            )
-            Spacer(Modifier.height(16.dp))
+        SettingsSection(title = "本地存储") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .pressable(Press.Dim) { state.clearOfflineCache() }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                    AASymbol("Trash2", size = 18.dp, tint = c.secondaryLabel)
+                }
+                AAText("清空本地列表缓存", font = AAFonts.body, color = c.label)
+            }
         }
     }
+}
 
-    PrivacyPolicySheet(visible = privacyOpen, onDismiss = { privacyOpen = false })
+// ── About Subpage ──
+
+@Composable
+private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
+    val c = AA.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(20.dp))
+                .background(c.sheetCard)
+                .padding(vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AAWordmark(fontSize = 30f)
+            AAText("版本 $APP_VERSION_LABEL · Android v3", font = AAFonts.footnote, color = c.secondaryLabel)
+        }
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(20.dp))
+                .background(c.sheetCard),
+        ) {
+            SettingsNavRow("隐私政策与加密说明", "ShieldCheck", onClick = onOpenPrivacy)
+            SettingsDivider(hairline)
+            SettingsValueRow("共享协议", "AAP v0.1 · aa.native/3", mono = true)
+        }
+    }
+}
+
+// ── Reusable iOS-Style Settings Primitives ──
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    val c = AA.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        AAText(
+            title,
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(20.dp))
+                .background(c.sheetCard),
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
-    Column(
+private fun SettingsNavRow(
+    title: String,
+    symbol: String,
+    value: String? = null,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    Row(
         Modifier
             .fillMaxWidth()
-            .clip(continuousRect(22.dp))
-            .background(AA.colors.sheetCard)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .pressable(Press.Dim, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        content()
+        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+            AASymbol(symbol, size = 18.dp, tint = c.secondaryLabel)
+        }
+        AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
+        if (!value.isNullOrBlank()) {
+            AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+        }
+        AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
     }
+}
+
+@Composable
+private fun SettingsValueRow(title: String, value: String, mono: Boolean = false) {
+    val c = AA.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AAText(title, font = AAFonts.body, color = c.label)
+        Spacer(Modifier.weight(1f))
+        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SettingsDivider(color: Color, indent: androidx.compose.ui.unit.Dp = 50.dp) {
+    Box(Modifier.fillMaxWidth().padding(start = indent).height(0.5.dp).background(color))
 }
 
 @Composable
@@ -313,10 +1389,6 @@ private fun SettingsToggleRow(
     }
 }
 
-/**
- * Crisp iOS-style UISlider (4dp thin pill track + 24dp circular elevated white thumb),
- * keeping Material 3 widget styling completely out of the Liquid Glass Settings sheet.
- */
 @Composable
 private fun AASlider(
     value: Float,
@@ -331,26 +1403,21 @@ private fun AASlider(
     val thumbPx = with(density) { thumbSize.toPx() }
 
     BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(32.dp),
+        modifier = modifier.fillMaxWidth().height(32.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         val totalPx = with(density) { maxWidth.toPx() }.coerceAtLeast(thumbPx + 1f)
         val travelPx = (totalPx - thumbPx).coerceAtLeast(1f)
 
         fun updateFromX(x: Float) {
-            val next = ((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
-            currentOnChange(next)
+            currentOnChange(((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f))
         }
 
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(32.dp)
-                .pointerInput(travelPx) {
-                    detectTapGestures { offset -> updateFromX(offset.x) }
-                }
+                .pointerInput(travelPx) { detectTapGestures { updateFromX(it.x) } }
                 .pointerInput(travelPx) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
@@ -359,15 +1426,7 @@ private fun AASlider(
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            // Inactive track
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(c.separator.copy(alpha = 0.55f)),
-            )
-            // Active track
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(c.separator.copy(alpha = 0.55f)))
             Box(
                 Modifier
                     .fillMaxWidth(fraction = ((clamped * travelPx + thumbPx / 2f) / totalPx).coerceIn(0f, 1f))
@@ -375,7 +1434,6 @@ private fun AASlider(
                     .clip(RoundedCornerShape(50))
                     .background(c.label),
             )
-            // iOS-style circular thumb
             Box(
                 Modifier
                     .offset { IntOffset((clamped * travelPx).roundToInt(), 0) }

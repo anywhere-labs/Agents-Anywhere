@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -71,6 +73,9 @@ fun AASheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     allowsLarge: Boolean = true,
+    opaqueCanvas: Boolean = false,
+    showGrabberHeader: Boolean = true,
+    initialLarge: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var shown by remember { mutableStateOf(false) }
@@ -87,7 +92,8 @@ fun AASheet(
         val scope = rememberCoroutineScope()
         val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
         LaunchedEffect(visible) {
-            if (visible) height.animateTo(medium, spec) else { height.animateTo(0f, spec); shown = false }
+            if (visible) height.animateTo(if (initialLarge && allowsLarge) large else medium, spec)
+            else { height.animateTo(0f, spec); shown = false }
         }
         fun settle(velocity: Float) {
             val projected = height.value - velocity * 0.2f
@@ -148,39 +154,91 @@ fun AASheet(
                 .height(panelHDp - inset)
                 // The blur follows the part of the sheet on screen: it grows as the sheet is pulled up, and shrinks
                 // as it slides away below the medium detent (there the panel keeps its size and moves down).
-                .glass(shape, GlassKind.Sheet, exportTo = sheetBackdrop, blurSize = {
-                    val insetPx = with(density) { inset.toPx() }
-                    androidx.compose.ui.geometry.Size(panelWidthPx - 2 * insetPx, (height.value - insetPx).coerceAtLeast(0f))
-                })
-                // Medium: glass. Towards large: an opaque surface fades in over it (fully opaque at large).
-                .background(c.sheetBackgroundOpaque.copy(alpha = toLarge), shape)
+                .then(
+                    if (opaqueCanvas) {
+                        Modifier.background(c.background, shape)
+                    } else {
+                        Modifier
+                            .glass(shape, GlassKind.Sheet, exportTo = sheetBackdrop, blurSize = {
+                                val insetPx = with(density) { inset.toPx() }
+                                androidx.compose.ui.geometry.Size(panelWidthPx - 2 * insetPx, (height.value - insetPx).coerceAtLeast(0f))
+                            })
+                            // Medium: glass. Towards large: an opaque surface fades in over it (fully opaque at large).
+                            .background(c.sheetBackgroundOpaque.copy(alpha = toLarge), shape)
+                    },
+                )
                 // Everything inside stays within the card (pages moving in from the side, scrolled rows).
                 .clip(shape)
                 .nestedScroll(nested),
         ) {
-            // Grabber + header area drag the sheet itself.
-            Box(
-                Modifier.fillMaxWidth().height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
-                    .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Box(Modifier.padding(top = AAMetrics.sheetGrabberTop).width(AAMetrics.sheetGrabberWidth).height(AAMetrics.sheetGrabberHeight)
-                    .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)))
-            }
-            Column(Modifier.fillMaxWidth().weight(1f).draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) })) {
-                OnGlass(sheetBackdrop) { Column { content() } }
+            if (showGrabberHeader) {
+                // Grabber + header area drag the sheet itself.
+                Box(
+                    Modifier.fillMaxWidth().height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
+                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(Modifier.padding(top = AAMetrics.sheetGrabberTop).width(AAMetrics.sheetGrabberWidth).height(AAMetrics.sheetGrabberHeight)
+                        .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)))
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                ) {
+                    OnGlass(sheetBackdrop) { Column { content() } }
+                }
+            } else {
+                // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
+                // over the opaque Web canvas without eating vertical height above Web's tab strip.
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    Column(Modifier.fillMaxSize()) { content() }
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(20.dp)
+                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        Box(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .width(AAMetrics.sheetGrabberWidth)
+                                .height(AAMetrics.sheetGrabberHeight)
+                                .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** The sheet's navigation bar (iOS): leading close (X) or back (‹) glass circle, centered headline title. */
+/** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`‹`), centered headline title. */
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
     // The grabber strip above is 15 dp; the button sits 14 dp below the sheet's top edge, as on iOS.
     Box(Modifier.fillMaxWidth().height(AAMetrics.sheetHeaderHeight - 15.dp)) {
-        GlassCircleButton(if (back) "ChevronLeft" else "xmark", if (back) "返回" else "关闭", iconSize = 20.dp,
-            modifier = Modifier.align(Alignment.TopStart).offset(x = AAMetrics.sheetHeaderButtonInset), onClick = onLeading)
+        if (back) {
+            GlassCircleButton(
+                "ChevronLeft",
+                "返回",
+                iconSize = 20.dp,
+                modifier = Modifier.align(Alignment.TopStart).offset(x = AAMetrics.sheetHeaderButtonInset),
+                onClick = onLeading,
+            )
+        } else {
+            GlassCircleButton(
+                "xmark",
+                "关闭",
+                iconSize = 18.dp,
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = -AAMetrics.sheetHeaderButtonInset),
+                onClick = onLeading,
+            )
+        }
         Box(Modifier.align(Alignment.TopCenter).height(AAMetrics.toolbarButtonDiameter).padding(horizontal = 72.dp), contentAlignment = Alignment.Center) {
             AAText(title, font = AAFonts.headline, maxLines = 1)
         }

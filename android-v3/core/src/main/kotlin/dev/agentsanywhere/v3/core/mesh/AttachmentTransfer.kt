@@ -202,6 +202,57 @@ class AttachmentTransferService(
         )
     }
 
+    /** Uploads a local file directly into a Cloud Drive folder (1:1 iOS `uploadToDriveFolder`). */
+    suspend fun uploadToDriveFolder(
+        filename: String,
+        mimeType: String?,
+        data: ByteArray,
+        folder: String,
+    ): String {
+        val cleanFolder = folder.trim().ifEmpty { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+        val sha = AttachmentCrypto.sha256Hex(data)
+        val createPayload = buildJsonObject {
+            put("purpose", "drive")
+            put("size_bytes", data.size)
+            put("sha256", sha)
+            put("filename", filename)
+            put("mime_type", mimeType ?: "application/octet-stream")
+            put("folder", cleanFolder)
+            put("on_conflict", "rename")
+            put("encryption_mode", "none")
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val createResp = auth.proxyAuthenticatedHttp(
+            method = "POST",
+            relativePath = "/drive/uploads",
+            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+            body = createPayload,
+        )
+        if (createResp.status !in 200..299) {
+            throw ControlHttpException(createResp.status, "drive_upload_init", "申请云盘上传地址失败")
+        }
+        val createdObj = AAJson.parseToJsonElement(createResp.body.toString(Charsets.UTF_8)).asObj
+        val fileId = createdObj?.get("file").asObj?.get("id").str
+            ?: throw ControlHttpException(500, "invalid_json", "缺少云盘文件 ID")
+        val uploadObj = createdObj?.get("upload").asObj
+        val putUrl = uploadObj?.get("url").str
+            ?: throw ControlHttpException(500, "invalid_json", "缺少上传 URL")
+        val putHeaders = uploadObj?.get("headers").asObj?.mapNotNull { (k, v) -> v.str?.let { k to it } }?.toMap().orEmpty()
+
+        val etag = presignedPut(putUrl, putHeaders, data)
+        val completeBody = buildJsonObject { etag?.let { put("etag", it) } }.toString().toByteArray(Charsets.UTF_8)
+        val completeResp = auth.proxyAuthenticatedHttp(
+            method = "POST",
+            relativePath = "/drive/files/$fileId/complete",
+            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+            body = completeBody,
+        )
+        if (completeResp.status !in 200..299) {
+            throw ControlHttpException(completeResp.status, "drive_upload_complete", "确认云盘上传失败")
+        }
+        return fileId
+    }
+
     private suspend fun presignedPut(url: String, headers: Map<String, String>, bytes: ByteArray): String? =
         withContext(Dispatchers.IO) {
             val reqBuilder = Request.Builder().url(url)

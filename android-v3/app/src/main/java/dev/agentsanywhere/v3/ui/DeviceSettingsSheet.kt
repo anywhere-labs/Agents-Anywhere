@@ -67,7 +67,15 @@ fun DeviceSettingsSheet(
     state: AppState,
     request: DeviceSettingsRequest?,
 ) {
-    AASheet(visible = request != null, onDismiss = { state.closeDeviceSettingsSheet() }, allowsLarge = true) {
+    AASheet(
+        visible = request != null,
+        onDismiss = {
+            state.closeDeviceSettingsSheet()
+            state.refreshNow()
+        },
+        allowsLarge = true,
+        initialLarge = true,
+    ) {
         val current = request ?: return@AASheet
         val c = AA.colors
         val device = state.devices.firstOrNull { it.id == current.deviceId }
@@ -339,7 +347,7 @@ fun DeviceSettingsSheet(
                     val dark = LocalDark.current
                     val config = LocalConfiguration.current
 
-                    LaunchedEffect(dark, config.fontScale) {
+                    LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
                         sheetBridge.setTheme(
                             dark = dark,
                             topDp = 0f,
@@ -348,6 +356,9 @@ fun DeviceSettingsSheet(
                             reduceMotion = false,
                             highContrast = false,
                         )
+                        if (sheetBridge.isReady) {
+                            sheetBridge.setSafeTop(0f)
+                        }
                     }
                     LaunchedEffect(current.deviceId, section) {
                         sheetBridge.navigate(
