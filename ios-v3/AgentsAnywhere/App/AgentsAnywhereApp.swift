@@ -27,8 +27,18 @@ struct AgentsAnywhereApp: App {
                             appDelegate.requestPushPermissionsAndRegister()
                         }
                     }
+                    #if DEBUG
+                    if let demoMode = ProcessInfo.processInfo.environment["AA_DEBUG_LIVE_ACTIVITY"],
+                       !demoMode.isEmpty {
+                        _ = model.liveActivity.startDemoPreview(mode: demoMode)
+                    }
+                    #endif
+                }
+                .onOpenURL { url in
+                    model.handleDeepLinkURL(url)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
+                    model.liveActivity.setAppForeground(newPhase == .active, destination: model.destination)
                     if newPhase == .active {
                         Task { await model.handleForegroundWake() }
                     }

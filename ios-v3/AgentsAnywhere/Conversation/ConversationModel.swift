@@ -146,7 +146,9 @@ final class ConversationModel {
     var todoError: String? = nil
     /// Live index of AAP v0.1 `tool` items keyed by `item.id`, so `ApprovalDock` renders the
     /// real `$ command`, `cwd`, and structured arguments for tool permission requests.
-    private(set) var toolItemsByID: [String: JSONValue] = [:]
+    /// Marked `@ObservationIgnored` because `ApprovalDock` is already driven by `interactions`;
+    /// observing every streaming tool event would needlessly re-render `ChatComposer` 60+ times/sec.
+    @ObservationIgnored private(set) var toolItemsByID: [String: JSONValue] = [:]
 
     var isStaleOffline = false
     var isReconnecting = false
@@ -158,7 +160,10 @@ final class ConversationModel {
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
+    private var commandsFetchTask: Task<Void, Never>?
+    private var fetchedCommands: [AAPCommand]?
     var onNotice: ((String, String) -> Void)?
+    var onLiveActivityRelevantChange: (() -> Void)?
 
     let draft = ComposerDraft()
 
@@ -297,7 +302,8 @@ final class ConversationModel {
     }
 
     var availableCommands: [AAPCommand] {
-        session?.commands ?? []
+        if let cmds = session?.commands, !cmds.isEmpty { return cmds }
+        return fetchedCommands ?? []
     }
 
     init(deviceID: String, sessionID: String, appModel: AppModel, webHost: NativeWebViewHost) {
@@ -347,6 +353,8 @@ final class ConversationModel {
         flushDraftPersist()
         watchTask?.cancel()
         watchTask = nil
+        commandsFetchTask?.cancel()
+        commandsFetchTask = nil
         stopWatchingTodo()
         isStreamLive = false
         isReconnecting = false
@@ -464,38 +472,84 @@ final class ConversationModel {
         }
     }
 
-    private func runWatchLoop() async {
-        // 1. Immediately hydrate offline cache so returning to a conversation paints in <16ms.
-        if lastRawSnapshot == nil,
-           let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID) {
-            if let meta = cached.metadata {
-                applyMetadata(meta)
+    private func hydrateFromOfflineCacheIfAvailable(markStale: Bool) async -> Bool {
+        guard lastRawSnapshot == nil,
+              let cached = await appModel.loadCachedSnapshot(deviceID: deviceID, sessionID: sessionID)
+        else { return false }
+        if let meta = cached.metadata {
+            applyMetadata(meta)
+        }
+        if isStaleOffline != markStale { isStaleOffline = markStale }
+        lastRawSnapshot = cached.snapshot
+        toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: cached.snapshot)
+        webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
+        return true
+    }
+
+    private func fetchCommandsLazilyIfNeeded() {
+        guard fetchedCommands == nil, commandsFetchTask == nil else { return }
+        if let cmds = session?.commands, !cmds.isEmpty {
+            fetchedCommands = cmds
+            return
+        }
+        commandsFetchTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.commandsFetchTask = nil }
+            do {
+                let raw = try await self.withFreshTunnelRetry { sessions in
+                    try await sessions.getSnapshotRaw(
+                        sessionID: self.sessionID,
+                        maxTurns: 0,
+                        includeCommands: true,
+                        slotKinds: []
+                    )
+                }
+                if Task.isCancelled { return }
+                if let data = try? raw.jsonData(),
+                   let meta = try? JSONDecoder().decode(AAPSnapshotMetadata.self, from: data),
+                   !meta.session.commands.isEmpty {
+                    self.fetchedCommands = meta.session.commands
+                }
+            } catch {
+                // Non-fatal: slash command catalog stays empty if unavailable.
             }
-            let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
-            isStaleOffline = knownOffline
-            lastRawSnapshot = cached.snapshot
-            toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: cached.snapshot)
-            webHost.send(.aapCached(deviceID: deviceID, sessionID: sessionID, snapshot: cached.snapshot))
+        }
+    }
+
+    private func runWatchLoop() async {
+        // Align 1:1 with Web v3 loading & cache policy:
+        // - When the device is OFFLINE, immediately hydrate from local disk cache (`aap.cached`).
+        // - When the device is ONLINE, stream the live AAP snapshot directly with `include_commands: false`
+        //   and `slot_kinds: ["timeline", "checklist"]` so there is ZERO stale-cache-to-live double flash,
+        //   falling back to local disk cache only if the initial live connection fails.
+        let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
+        if knownOffline {
+            _ = await hydrateFromOfflineCacheIfAvailable(markStale: true)
         }
 
-        // 2. Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
+        // Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
         var backoffSeconds: Double = 1.0
         var consecutiveFailures = 0
 
         while !Task.isCancelled {
             do {
                 let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-                let stream = try await sessions.watchRaw(sessionID: sessionID, maxTurns: 30, includeCommands: true)
+                let stream = try await sessions.watchRaw(
+                    sessionID: sessionID,
+                    maxTurns: 16,
+                    includeCommands: false,
+                    slotKinds: ["timeline", "checklist"]
+                )
                 isStreamLive = true
-                isReconnecting = false
-                errorBanner = nil
+                if isReconnecting { isReconnecting = false }
+                if errorBanner != nil { errorBanner = nil }
 
                 for try await rawEvent in stream {
                     if Task.isCancelled { break }
                     backoffSeconds = 1.0
                     consecutiveFailures = 0
-                    isStaleOffline = false
-                    isReconnecting = false
+                    if isStaleOffline { isStaleOffline = false }
+                    if isReconnecting { isReconnecting = false }
                     let envelope = AAPRawWatchEnvelope(raw: rawEvent)
                     applyEnvelope(envelope)
 
@@ -503,15 +557,23 @@ final class ConversationModel {
                         lastRawSnapshot = snapshotJSON
                         toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
-                        await appModel.saveCachedSnapshot(CachedAAPSnapshot(
-                            deviceID: deviceID,
-                            sessionID: sessionID,
-                            snapshot: snapshotJSON
-                        ))
+                        // Save offline fallback snapshot off the watch hot path so disk I/O never stalls streaming.
+                        let modelRef = appModel
+                        let devID = deviceID
+                        let sessID = sessionID
+                        Task(priority: .utility) {
+                            await modelRef.saveCachedSnapshot(CachedAAPSnapshot(
+                                deviceID: devID,
+                                sessionID: sessID,
+                                snapshot: snapshotJSON
+                            ))
+                        }
+                        fetchCommandsLazilyIfNeeded()
                     } else {
                         indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
                     }
+                    onLiveActivityRelevantChange?()
                 }
                 isStreamLive = false
                 if Task.isCancelled { break }
@@ -526,12 +588,15 @@ final class ConversationModel {
                     await appModel.tunnels.invalidate(deviceID: deviceID)
                 }
                 let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                if lastRawSnapshot == nil {
+                    _ = await hydrateFromOfflineCacheIfAvailable(markStale: !deviceOnline)
+                }
                 if lastRawSnapshot != nil {
-                    isStaleOffline = !deviceOnline
-                    isReconnecting = deviceOnline
-                    errorBanner = nil
+                    if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
+                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if errorBanner != nil { errorBanner = nil }
                 } else {
-                    isReconnecting = deviceOnline
+                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
                     if !deviceOnline || consecutiveFailures >= 2 {
                         errorBanner = error.localizedDescription
                         if session == nil {
@@ -565,14 +630,15 @@ final class ConversationModel {
     }
 
     private func applyMetadata(_ meta: AAPSnapshotMetadata) {
-        session = meta.session
-        onSessionTitleChanged?(meta.session.title)
-        loadState = meta.load
-        epoch = meta.epoch
-        hasMore = meta.hasMore
-        queued = meta.queued
-        interactions = meta.interactions
-        slots = meta.slots
+        let titleChanged = session?.title != meta.session.title
+        if session != meta.session { session = meta.session }
+        if titleChanged { onSessionTitleChanged?(meta.session.title) }
+        if loadState != meta.load { loadState = meta.load }
+        if epoch != meta.epoch { epoch = meta.epoch }
+        if hasMore != meta.hasMore { hasMore = meta.hasMore }
+        if queued != meta.queued { queued = meta.queued }
+        if interactions != meta.interactions { interactions = meta.interactions }
+        if slots != meta.slots { slots = meta.slots }
     }
 
     private func applyEnvelope(_ env: AAPRawWatchEnvelope) {
@@ -580,21 +646,22 @@ final class ConversationModel {
             applyMetadata(meta)
             return
         }
-        if let s = env.session {
+        if let s = env.session, session != s {
+            let titleChanged = session?.title != s.title
             session = s
-            onSessionTitleChanged?(s.title)
+            if titleChanged { onSessionTitleChanged?(s.title) }
         }
-        if let l = env.load { loadState = l }
-        if let q = env.queued { queued = q }
-        if let i = env.interactions { interactions = i }
+        if let l = env.load, loadState != l { loadState = l }
+        if let q = env.queued, queued != q { queued = q }
+        if let i = env.interactions, interactions != i { interactions = i }
         if let slot = env.slotSummary {
             if let idx = slots.firstIndex(where: { $0.id == slot.id }) {
-                slots[idx] = slot
+                if slots[idx] != slot { slots[idx] = slot }
             } else {
                 slots.append(slot)
             }
         }
-        if let deletedID = env.deletedSlotID {
+        if let deletedID = env.deletedSlotID, slots.contains(where: { $0.id == deletedID }) {
             slots.removeAll { $0.id == deletedID }
         }
     }
@@ -800,15 +867,23 @@ final class ConversationModel {
 
     func loadOlder(beforeTurnSeq: Int?, requestedEpoch: String?) async {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let slice = try await sessions.getTimelineRaw(
-                sessionID: sessionID,
-                epoch: requestedEpoch ?? (epoch.isEmpty ? nil : epoch),
-                beforeTurnSeq: beforeTurnSeq,
-                maxTurns: 20
-            )
+            let slice = try await withFreshTunnelRetry { sessions in
+                try await sessions.getTimelineRaw(
+                    sessionID: sessionID,
+                    epoch: requestedEpoch ?? (epoch.isEmpty ? nil : epoch),
+                    beforeTurnSeq: beforeTurnSeq,
+                    maxTurns: 10
+                )
+            }
             webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: slice))
         } catch {
+            // Always release WebView's `loadingOlder` spinner on error / epoch_mismatch while keeping `has_more`.
+            let fallback: JSONValue = .object([
+                "epoch": .string(requestedEpoch ?? epoch),
+                "turns": .array([]),
+                "has_more": .bool(hasMore),
+            ])
+            webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: fallback))
             errorBanner = error.localizedDescription
         }
     }

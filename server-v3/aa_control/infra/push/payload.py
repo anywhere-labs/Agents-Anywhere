@@ -116,6 +116,102 @@ def build_apns_payload(notice: PushNotice) -> dict[str, Any]:
     return {"aps": aps, "aa": _custom_data(notice)}
 
 
+LIVE_ACTIVITY_DISMISS_AFTER_SECONDS = 300
+
+
+def _truncate_live_activity_text(raw: str, limit: int) -> str:
+    cleaned = " ".join(raw.replace("\r\n", "\n").splitlines()).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)] + "…"
+
+
+def build_apns_live_activity_payload(
+    envelope: PushDeliveryEnvelope,
+    *,
+    now_unix: float,
+) -> dict[str, Any]:
+    """Build an APNs `apns-push-type: liveactivity` payload matching iOS `SessionActivityState` 1:1.
+
+    Hard privacy invariant: when `envelope.encrypted_device` is True, never reads session title,
+    body, agent info, or todo progress — emits generic content-free constants only.
+    """
+    ts = int(now_unix)
+    la = envelope.live_activity or {}
+    event_type = envelope.event_type
+    is_encrypted = envelope.encrypted_device or bool(la.get("encrypted"))
+
+    if event_type == "approval":
+        phase = "waiting_approval"
+        apns_event = "update"
+    elif event_type == "error":
+        phase = "error"
+        apns_event = "end"
+    else:
+        phase = "completed"
+        apns_event = "end"
+
+    raw_device_name = str(la.get("device_name") or "").strip() or "工作设备"
+    safe_device_name = _truncate_live_activity_text(raw_device_name, 40)
+    started_at = float(la.get("started_at_epoch") or 0.0)
+
+    if is_encrypted:
+        detail_by_phase = {
+            "waiting_approval": "有待处理的确认请求，轻点打开查看",
+            "completed": "对话已完成，轻点打开查看",
+            "error": "对话运行遇到异常，轻点打开查看",
+        }
+        content_state: dict[str, Any] = {
+            "phase": phase,
+            "title": f"加密设备 · {safe_device_name}",
+            "detail": detail_by_phase[phase],
+            "todo_done": 0,
+            "todo_total": 0,
+            "started_at_epoch": started_at,
+            "updated_at_epoch": float(ts),
+            "encrypted": True,
+        }
+    else:
+        stored_title = str(la.get("title") or "").strip()
+        fallback_title = envelope.title.strip() or DEFAULT_NORMAL_TITLES.get(event_type, FALLBACK_TITLE)
+        display_title = _truncate_live_activity_text(stored_title or fallback_title, 80)
+        todo_done = max(0, int(la.get("todo_done") or 0))
+        todo_total = max(0, int(la.get("todo_total") or 0))
+        if phase == "completed" and todo_total > 0:
+            todo_done = todo_total
+        raw_body = (envelope.body or "").strip()
+        if raw_body:
+            detail_text = _truncate_live_activity_text(raw_body, 100)
+        elif phase == "waiting_approval":
+            detail_text = "Agent 等待你的确认 · 轻点前往审批"
+        elif phase == "error":
+            detail_text = "执行出错 · 轻点查看详情"
+        elif todo_total > 0:
+            detail_text = f"全部 {todo_total} 项步骤已完成 · 轻点查看回复"
+        else:
+            detail_text = "回复已完成 · 轻点查看结果"
+
+        content_state = {
+            "phase": phase,
+            "title": display_title,
+            "detail": detail_text,
+            "todo_done": todo_done,
+            "todo_total": todo_total,
+            "started_at_epoch": started_at,
+            "updated_at_epoch": float(ts),
+            "encrypted": False,
+        }
+
+    aps: dict[str, Any] = {
+        "timestamp": ts,
+        "event": apns_event,
+        "content-state": content_state,
+    }
+    if apns_event == "end":
+        aps["dismissal-date"] = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
+    return {"aps": aps}
+
+
 JPUSH_MAX_TTL_SECONDS = 864_000
 
 

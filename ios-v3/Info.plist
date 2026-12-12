@@ -4,6 +4,8 @@
 <dict>
 	<key>AADisplayVersion</key>
 	<string>3.0.0-beta.5</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSUserActivityTypes</key>

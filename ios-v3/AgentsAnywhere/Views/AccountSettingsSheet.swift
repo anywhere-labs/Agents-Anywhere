@@ -1409,6 +1409,27 @@ private struct NotificationsSettingsPage: View {
                 Text("端到端加密设备仅推送不含对话标题与正文的通知提醒。")
             }
 
+            Section {
+                Toggle(isOn: $model.liveActivitiesEnabled) {
+                    SettingsRow(title: "灵动岛与实时活动", symbol: "bolt")
+                }
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+
+                if !model.liveActivity.isSupportedBySystem {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    } label: {
+                        SettingsRow(title: "在系统设置中开启实时活动", symbol: "arrow.up.right.square")
+                    }
+                }
+            } header: {
+                Text("灵动岛")
+            } footer: {
+                Text("在灵动岛和锁屏上实时查看任务进度与待确认提醒。端到端加密设备仅显示通用状态，不显示对话标题。")
+            }
+
             Section("通知事件") {
                 Toggle(isOn: $model.notifyOnApproval) {
                     SettingsRow(title: "等待审批时", symbol: "hand.raised")
@@ -1439,8 +1460,22 @@ private struct NotificationsSettingsPage: View {
                     SettingsRow(title: "发送测试通知", symbol: "bell")
                 }
                 .disabled(!model.pushEnabledByUser)
+
+                Button {
+                    if model.liveActivity.isDemoActivity {
+                        model.liveActivity.endAll()
+                    } else {
+                        _ = model.liveActivity.startDemoPreview(mode: "running")
+                    }
+                } label: {
+                    SettingsRow(
+                        title: model.liveActivity.isDemoActivity ? "关闭灵动岛预览" : "预览灵动岛效果",
+                        symbol: "sparkles"
+                    )
+                }
+                .disabled(!model.liveActivitiesEnabled)
             } footer: {
-                Text("将发送一条带 Agent 标志与设备颜色圆点的本地通知横幅。")
+                Text("可分别测试带 Agent 标志的本地通知横幅，以及灵动岛与锁屏实时活动卡片。")
             }
         }
         .settingsPage("通知")

@@ -85,17 +85,13 @@ final class ComposerEditorController {
 
     func synchronize() {
         guard let textView, let draft, draft.isValid else { return }
-        if draft.text != textView.text { draft.text = textView.text ?? "" }
-        draft.isComposing = textView.markedTextRange != nil
+        let currentText = textView.text ?? ""
+        if draft.text != currentText { draft.text = currentText }
+        let nextComposing = textView.markedTextRange != nil
+        if draft.isComposing != nextComposing { draft.isComposing = nextComposing }
         let nextFocused = textView.isFirstResponder
         if draft.isFocused != nextFocused {
-            if UIAccessibility.isReduceMotionEnabled {
-                draft.isFocused = nextFocused
-            } else {
-                withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.88)) {
-                    draft.isFocused = nextFocused
-                }
-            }
+            draft.isFocused = nextFocused
         }
     }
 }
@@ -211,16 +207,18 @@ struct NativeComposerEditor: UIViewRepresentable {
         init(_ parent: NativeComposerEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
-            synchronize()
-            textView.invalidateIntrinsicContentSize()
-        }
-        func textViewDidChangeSelection(_ textView: UITextView) { synchronize() }
-        func textViewDidBeginEditing(_ textView: UITextView) { synchronize() }
-        func textViewDidEndEditing(_ textView: UITextView) { synchronize() }
-
-        private func synchronize() {
             parent.controller.synchronize()
+            textView.invalidateIntrinsicContentSize()
             parent.onTextChange?(parent.draft.text, parent.draft.isComposing)
+        }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            parent.controller.synchronize()
+        }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.controller.synchronize()
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            parent.controller.synchronize()
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {

@@ -417,6 +417,39 @@ class DeleteMobilePushTokenResponse(BaseModel):
     removed: bool
 
 
+LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+
+
+class PutLiveActivityTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    activity_id: str = Field(min_length=1, max_length=128)
+    push_token: str = Field(min_length=1, max_length=512)
+    device_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=256)
+    encrypted: bool = False
+    device_name: str = Field(default="", max_length=128)
+    device_color: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=160)
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    started_at_epoch: float = 0.0
+    todo_done: int = Field(default=0, ge=0, le=10000)
+    todo_total: int = Field(default=0, ge=0, le=10000)
+    apns_environment: LiveActivityApnsEnvironment = "production"
+
+
+class PutLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    ttl_seconds: int
+
+
+class DeleteLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    removed: bool
+
+
 class PushConfigResponse(BaseModel):
     ios_route: IosPushRoute
     android_route: AndroidPushRoute

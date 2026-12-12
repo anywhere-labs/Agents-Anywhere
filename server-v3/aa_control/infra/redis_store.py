@@ -40,6 +40,9 @@ PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
 PUSH_DEDUP_PREFIX = "aa:v3:push:dedup:"
+LIVE_ACTIVITY_ITEM_PREFIX = "aa:v3:push:la:item:"
+LIVE_ACTIVITY_INDEX_PREFIX = "aa:v3:push:la:idx:"
+LIVE_ACTIVITY_DEFAULT_TTL_SECONDS = 8 * 3600
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
@@ -1313,6 +1316,111 @@ class RedisControlStore:
             ex=ttl_seconds,
         )
         return bool(claimed)
+
+    # ------------------------------------------------------------------
+    # Ephemeral iOS Live Activity APNs update tokens (Redis 8h TTL, zero DB schema)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _live_activity_item_key(user_id: str, activity_id: str) -> str:
+        return f"{LIVE_ACTIVITY_ITEM_PREFIX}{user_id}:{activity_id}"
+
+    @staticmethod
+    def _live_activity_index_key(user_id: str, device_id: str, session_key: str) -> str:
+        return f"{LIVE_ACTIVITY_INDEX_PREFIX}{user_id}:{device_id}:{session_key}"
+
+    async def upsert_live_activity(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        record: dict[str, Any],
+        ttl_seconds: int = LIVE_ACTIVITY_DEFAULT_TTL_SECONDS,
+    ) -> int:
+        ttl = max(60, min(ttl_seconds, 12 * 3600))
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        existing_raw = await self._redis.get(item_key)
+        if existing_raw is not None:
+            if isinstance(existing_raw, bytes):
+                existing_raw = existing_raw.decode("utf-8")
+            try:
+                prev = json.loads(existing_raw)
+                prev_dev = str(prev.get("device_id") or "")
+                prev_sess_key = "*" if (prev.get("encrypted") or not prev.get("session_id")) else str(prev["session_id"])
+                new_dev = str(record.get("device_id") or "")
+                new_sess_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
+                if prev_dev and (prev_dev != new_dev or prev_sess_key != new_sess_key):
+                    await self._redis.srem(self._live_activity_index_key(user_id, prev_dev, prev_sess_key), activity_id)
+            except (ValueError, TypeError):
+                pass
+
+        device_id = str(record["device_id"])
+        session_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
+        idx_key = self._live_activity_index_key(user_id, device_id, session_key)
+
+        pipe = self._redis.pipeline()
+        pipe.set(item_key, json.dumps(record), ex=ttl)
+        pipe.sadd(idx_key, activity_id)
+        pipe.expire(idx_key, ttl)
+        await pipe.execute()
+        return ttl
+
+    async def delete_live_activity(self, *, user_id: str, activity_id: str) -> bool:
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        raw = await self._redis.get(item_key)
+        if raw is None:
+            return False
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        try:
+            rec = json.loads(raw)
+            device_id = str(rec.get("device_id") or "")
+            session_key = "*" if (rec.get("encrypted") or not rec.get("session_id")) else str(rec["session_id"])
+            if device_id:
+                await self._redis.srem(self._live_activity_index_key(user_id, device_id, session_key), activity_id)
+        except (ValueError, TypeError):
+            pass
+        deleted = await self._redis.delete(item_key)
+        return bool(deleted)
+
+    async def list_live_activities(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        session_id: str | None,
+    ) -> list[dict[str, Any]]:
+        index_keys = [self._live_activity_index_key(user_id, device_id, "*")]
+        if session_id:
+            index_keys.append(self._live_activity_index_key(user_id, device_id, session_id))
+
+        seen_ids: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for idx_key in index_keys:
+            members = await self._redis.smembers(idx_key)
+            if not members:
+                continue
+            stale_ids: list[str] = []
+            for raw_member in members:
+                aid = raw_member.decode("utf-8") if isinstance(raw_member, bytes) else str(raw_member)
+                if aid in seen_ids:
+                    continue
+                seen_ids.add(aid)
+                raw_item = await self._redis.get(self._live_activity_item_key(user_id, aid))
+                if raw_item is None:
+                    stale_ids.append(aid)
+                    continue
+                if isinstance(raw_item, bytes):
+                    raw_item = raw_item.decode("utf-8")
+                try:
+                    parsed = json.loads(raw_item)
+                    if isinstance(parsed, dict):
+                        results.append(parsed)
+                except ValueError:
+                    stale_ids.append(aid)
+            if stale_ids:
+                await self._redis.srem(idx_key, *stale_ids)
+        return results
 
     # ------------------------------------------------------------------
     # Multi-instance assistant cross-device Pub/Sub & distributed locks

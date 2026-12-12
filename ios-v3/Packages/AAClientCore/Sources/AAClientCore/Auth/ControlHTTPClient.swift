@@ -377,6 +377,34 @@ public struct ControlHTTPClient: Sendable {
         )
     }
 
+    public func putLiveActivityToken(
+        accessToken: String,
+        payload: PutLiveActivityTokenRequest
+    ) async throws -> PutLiveActivityTokenResponse {
+        try await requestJSON(
+            method: "PUT",
+            path: "/push/live-activity",
+            accessToken: accessToken,
+            body: payload,
+            as: PutLiveActivityTokenResponse.self
+        )
+    }
+
+    public func deleteLiveActivityToken(
+        accessToken: String,
+        activityID: String
+    ) async throws -> DeleteLiveActivityTokenResponse {
+        var components = URLComponents()
+        components.path = "/push/live-activity"
+        components.queryItems = [URLQueryItem(name: "activity_id", value: activityID)]
+        return try await requestJSON(
+            method: "DELETE",
+            path: components.string ?? "/push/live-activity",
+            accessToken: accessToken,
+            as: DeleteLiveActivityTokenResponse.self
+        )
+    }
+
     // MARK: - Generic Relative-Path Proxy (for aa.native/3 bridge)
 
     /// Executes an authenticated relative-path request against `baseURL` without exposing the token to WebView.

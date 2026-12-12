@@ -142,9 +142,16 @@ extension View {
     func chromeRegion(_ name: String) -> some View {
         background {
             GeometryReader { proxy in
+                let raw = proxy.frame(in: .named(ChromeRegion.space))
+                let rounded = CGRect(
+                    x: raw.origin.x.rounded(),
+                    y: raw.origin.y.rounded(),
+                    width: raw.size.width.rounded(),
+                    height: raw.size.height.rounded()
+                )
                 Color.clear.preference(
                     key: ChromeRegion.Key.self,
-                    value: [name: proxy.frame(in: .named(ChromeRegion.space))]
+                    value: [name: rounded]
                 )
             }
         }
@@ -163,6 +170,7 @@ struct ConversationChromeOverlay: View {
     @Bindable var presentation: ConversationChromePresentation
     let webHost: NativeWebViewHost
     let editor: ComposerEditorController
+    let fallbackAgentID: String
     let onSend: (_ delivery: String) -> Void
     let onStop: () -> Void
     let onScrollToBottom: () -> Void
@@ -218,10 +226,7 @@ struct ConversationChromeOverlay: View {
     }
 
     private var agentID: String {
-        let summary = appModel.mergedSessions.first {
-            $0.deviceID == conversation.deviceID && $0.sessionID == conversation.sessionID
-        }
-        return conversation.session?.agent.id ?? summary?.agent ?? ""
+        conversation.session?.agent.id ?? fallbackAgentID
     }
 
     private var agentLabel: String {
@@ -516,45 +521,23 @@ struct ConversationChromeOverlay: View {
 
     @ViewBuilder
     private var endButton: some View {
-        let previewEntries: [AAPChecklistEntry]? = {
-            #if DEBUG
-            return debugPreviewTodoEntries
-            #else
-            return nil
-            #endif
-        }()
-        let forceEnd: Bool = {
-            #if DEBUG
-            return debugForceEndButton
-            #else
-            return false
-            #endif
-        }()
-        let effectiveProgress: AAPChecklistProgress? = {
-            if let previewEntries {
-                let fakeSlot = AAPSlotSummary(id: "todos", kind: "checklist", status: "running")
-                return AAPChecklistLogic.readProgress(slot: fakeSlot, entries: previewEntries)
-            }
-            return conversation.checklistProgress
-        }()
-        let showsTodo = (previewEntries != nil) || conversation.showsTodoPill
-        let showsEnd = forceEnd || webHost.showsEndButton
-
-        ConversationFloatingPillRow(
-            showsTodo: showsTodo,
-            progress: effectiveProgress,
-            entries: previewEntries ?? conversation.todoEntries,
-            isLoadingTodo: previewEntries == nil && conversation.isLoadingTodo,
-            todoError: previewEntries == nil ? conversation.todoError : nil,
-            showsScrollToBottom: showsEnd,
+        #if DEBUG
+        ConversationEndPillHost(
+            conversation: conversation,
+            webHost: webHost,
             isTodoExpanded: $isTodoExpanded,
-            onRetryTodo: {
-                if let slot = conversation.primaryChecklistSlot {
-                    conversation.startWatchingTodo(slotID: slot.id, forceRestart: true)
-                }
-            },
+            onScrollToBottom: onScrollToBottom,
+            debugPreviewTodoEntries: debugPreviewTodoEntries,
+            debugForceEndButton: debugForceEndButton
+        )
+        #else
+        ConversationEndPillHost(
+            conversation: conversation,
+            webHost: webHost,
+            isTodoExpanded: $isTodoExpanded,
             onScrollToBottom: onScrollToBottom
         )
+        #endif
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
@@ -875,4 +858,59 @@ struct ConversationChromeOverlay: View {
         isTodoExpanded = (mode == "expanded")
     }
     #endif
+}
+
+/// Isolated subview owning observation of `webHost.showsEndButton` so scrolling the thread
+/// (showing/hiding `↓ 到底部`) never invalidates `ChatComposer` or `ApprovalDock`.
+private struct ConversationEndPillHost: View {
+    @Bindable var conversation: ConversationModel
+    let webHost: NativeWebViewHost
+    @Binding var isTodoExpanded: Bool
+    let onScrollToBottom: () -> Void
+    #if DEBUG
+    var debugPreviewTodoEntries: [AAPChecklistEntry]? = nil
+    var debugForceEndButton: Bool = false
+    #endif
+
+    var body: some View {
+        let previewEntries: [AAPChecklistEntry]? = {
+            #if DEBUG
+            return debugPreviewTodoEntries
+            #else
+            return nil
+            #endif
+        }()
+        let forceEnd: Bool = {
+            #if DEBUG
+            return debugForceEndButton
+            #else
+            return false
+            #endif
+        }()
+        let effectiveProgress: AAPChecklistProgress? = {
+            if let previewEntries {
+                let fakeSlot = AAPSlotSummary(id: "todos", kind: "checklist", status: "running")
+                return AAPChecklistLogic.readProgress(slot: fakeSlot, entries: previewEntries)
+            }
+            return conversation.checklistProgress
+        }()
+        let showsTodo = (previewEntries != nil) || conversation.showsTodoPill
+        let showsEnd = forceEnd || webHost.showsEndButton
+
+        ConversationFloatingPillRow(
+            showsTodo: showsTodo,
+            progress: effectiveProgress,
+            entries: previewEntries ?? conversation.todoEntries,
+            isLoadingTodo: previewEntries == nil && conversation.isLoadingTodo,
+            todoError: previewEntries == nil ? conversation.todoError : nil,
+            showsScrollToBottom: showsEnd,
+            isTodoExpanded: $isTodoExpanded,
+            onRetryTodo: {
+                if let slot = conversation.primaryChecklistSlot {
+                    conversation.startWatchingTodo(slotID: slot.id, forceRestart: true)
+                }
+            },
+            onScrollToBottom: onScrollToBottom
+        )
+    }
 }

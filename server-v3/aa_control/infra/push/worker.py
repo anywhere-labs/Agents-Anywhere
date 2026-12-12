@@ -70,6 +70,7 @@ class PushRetryWorker:
             body=job.get("body"),
             session_id=job.get("session_id"),
             attempt=attempt,
+            live_activity=job.get("live_activity") if isinstance(job.get("live_activity"), dict) else None,
         )
         try:
             await self._provider.send(envelope)
@@ -91,7 +92,13 @@ class PushRetryWorker:
 
     async def _remove_dead_token(self, envelope: PushDeliveryEnvelope, exc: PushTokenInvalidError) -> None:
         removed = False
-        if self._token_store is not None:
+        if envelope.platform == "ios_live_activity":
+            la = envelope.live_activity or {}
+            user_id = str(la.get("user_id") or "")
+            activity_id = str(la.get("activity_id") or "")
+            if user_id and activity_id:
+                removed = await self._redis.delete_live_activity(user_id=user_id, activity_id=activity_id)
+        elif self._token_store is not None:
             removed = await self._token_store.clear_client_push_token(
                 client_id=envelope.client_id,
                 push_token=envelope.push_token,

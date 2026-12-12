@@ -9,7 +9,7 @@ struct ShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var isSidebarOpen = false
-    @State private var webHost = NativeWebViewHost()
+    @State private var webHost = NativeWebViewHost(opaqueBackground: true)
     #if DEBUG
     @State private var didApplyDebugSidebar = false
     #endif

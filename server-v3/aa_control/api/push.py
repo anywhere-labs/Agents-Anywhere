@@ -6,9 +6,12 @@ from fastapi import APIRouter, Depends, Query
 
 from aa_control.api.deps import current_user, get_push_service
 from aa_control.core.models import (
+    DeleteLiveActivityTokenResponse,
     DeleteMobilePushTokenResponse,
     DeleteWebPushSubscriptionResponse,
     PushConfigResponse,
+    PutLiveActivityTokenRequest,
+    PutLiveActivityTokenResponse,
     PutMobilePushTokenRequest,
     PutMobilePushTokenResponse,
     PutWebPushSubscriptionRequest,
@@ -85,3 +88,25 @@ async def delete_mobile_push_token(
     """Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out)."""
     removed = await push.unregister_mobile_push_token(user_id=user.id, client_id=client_id)
     return DeleteMobilePushTokenResponse(removed=removed)
+
+
+@router.put("/live-activity", response_model=PutLiveActivityTokenResponse)
+async def put_live_activity_token(
+    body: PutLiveActivityTokenRequest,
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PutLiveActivityTokenResponse:
+    """Register or refresh an ephemeral iOS Live Activity APNs update token (Redis 8h TTL, zero DB migration)."""
+    ttl_seconds = await push.register_live_activity_token(user_id=user.id, req=body)
+    return PutLiveActivityTokenResponse(ttl_seconds=ttl_seconds)
+
+
+@router.delete("/live-activity", response_model=DeleteLiveActivityTokenResponse)
+async def delete_live_activity_token(
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+    activity_id: str = Query(..., min_length=1, max_length=128),
+) -> DeleteLiveActivityTokenResponse:
+    """Remove an ephemeral iOS Live Activity APNs update token when the activity ends."""
+    removed = await push.unregister_live_activity_token(user_id=user.id, activity_id=activity_id)
+    return DeleteLiveActivityTokenResponse(removed=removed)

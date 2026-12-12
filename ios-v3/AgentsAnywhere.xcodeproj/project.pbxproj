@@ -10,6 +10,8 @@
 		A30000000000000000000011 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000041 /* AAClientCore */; };
 		A30000000000000000000051 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000052 /* AAClientCore */; };
 		A30000000000000000000053 /* AgentsAnywhereNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A30000000000000000000071 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000072 /* AAClientCore */; };
+		A30000000000000000000073 /* AgentsAnywhereLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -19,6 +21,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = A30000000000000000000060;
 			remoteInfo = AgentsAnywhereNotificationService;
+		};
+		A30000000000000000000074 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A30000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000000000000000000080;
+			remoteInfo = AgentsAnywhereLiveActivity;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -30,6 +39,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A30000000000000000000053 /* AgentsAnywhereNotificationService.appex in Embed Foundation Extensions */,
+				A30000000000000000000073 /* AgentsAnywhereLiveActivity.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -42,6 +52,7 @@
 		A30000000000000000000004 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		A30000000000000000000007 /* AgentsAnywhere.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AgentsAnywhere.entitlements; sourceTree = "<group>"; };
 		A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentsAnywhereNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentsAnywhereLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -52,6 +63,14 @@
 				Info.plist,
 			);
 			target = A30000000000000000000060 /* AgentsAnywhereNotificationService */;
+		};
+		A30000000000000000000077 /* Exceptions for "LiveActivityExtension" folder in "AgentsAnywhereLiveActivity" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				AgentsAnywhereLiveActivity.entitlements,
+				Info.plist,
+			);
+			target = A30000000000000000000080 /* AgentsAnywhereLiveActivity */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -67,6 +86,14 @@
 				A30000000000000000000057 /* Exceptions for "NotificationServiceExtension" folder in "AgentsAnywhereNotificationService" target */,
 			);
 			path = NotificationServiceExtension;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000076 /* LiveActivityExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A30000000000000000000077 /* Exceptions for "LiveActivityExtension" folder in "AgentsAnywhereLiveActivity" target */,
+			);
+			path = LiveActivityExtension;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -88,6 +115,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000082 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A30000000000000000000071 /* AAClientCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -96,6 +131,7 @@
 			children = (
 				A30000000000000000000005 /* AgentsAnywhere */,
 				A30000000000000000000056 /* NotificationServiceExtension */,
+				A30000000000000000000076 /* LiveActivityExtension */,
 				A30000000000000000000003 /* Info.plist */,
 				A30000000000000000000007 /* AgentsAnywhere.entitlements */,
 				A30000000000000000000004 /* README.md */,
@@ -108,6 +144,7 @@
 			children = (
 				A30000000000000000000002 /* AgentsAnywhere.app */,
 				A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */,
+				A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -129,6 +166,7 @@
 			);
 			dependencies = (
 				A30000000000000000000058 /* PBXTargetDependency */,
+				A30000000000000000000078 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A30000000000000000000005 /* AgentsAnywhere */,
@@ -164,6 +202,29 @@
 			productReference = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A30000000000000000000080 /* AgentsAnywhereLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A30000000000000000000085 /* Build configuration list for PBXNativeTarget "AgentsAnywhereLiveActivity" */;
+			buildPhases = (
+				A30000000000000000000081 /* Sources */,
+				A30000000000000000000082 /* Frameworks */,
+				A30000000000000000000083 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A30000000000000000000076 /* LiveActivityExtension */,
+			);
+			name = AgentsAnywhereLiveActivity;
+			packageProductDependencies = (
+				A30000000000000000000072 /* AAClientCore */,
+			);
+			productName = AgentsAnywhereLiveActivity;
+			productReference = A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -178,6 +239,9 @@
 						CreatedOnToolsVersion = 27.0;
 					};
 					A30000000000000000000060 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					A30000000000000000000080 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -202,6 +266,7 @@
 			targets = (
 				A30000000000000000000020 /* AgentsAnywhere */,
 				A30000000000000000000060 /* AgentsAnywhereNotificationService */,
+				A30000000000000000000080 /* AgentsAnywhereLiveActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -215,6 +280,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A30000000000000000000063 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000083 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -261,6 +333,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000081 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -268,6 +347,11 @@
 			isa = PBXTargetDependency;
 			target = A30000000000000000000060 /* AgentsAnywhereNotificationService */;
 			targetProxy = A30000000000000000000054 /* PBXContainerItemProxy */;
+		};
+		A30000000000000000000078 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000000000000000000080 /* AgentsAnywhereLiveActivity */;
+			targetProxy = A30000000000000000000074 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -446,6 +530,68 @@
 			};
 			name = Release;
 		};
+		A30000000000000000000086 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LiveActivityExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Agents Anywhere Live Activity";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.live-activity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A30000000000000000000087 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				ENABLE_DEBUG_DYLIB = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LiveActivityExtension/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Agents Anywhere Live Activity";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 3.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agentsanywhere.v3.live-activity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -476,6 +622,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A30000000000000000000085 /* Build configuration list for PBXNativeTarget "AgentsAnywhereLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A30000000000000000000086 /* Debug */,
+				A30000000000000000000087 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -492,6 +647,11 @@
 			productName = AAClientCore;
 		};
 		A30000000000000000000052 /* AAClientCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
+			productName = AAClientCore;
+		};
+		A30000000000000000000072 /* AAClientCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
 			productName = AAClientCore;

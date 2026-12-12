@@ -335,14 +335,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #if DEBUG
             NSLog("[WebViewBridge] Received READY!")
             #endif
-            isReady = true
+            if !isReady { isReady = true }
             inFlight = false
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
             }
             onReady?()
         case .scrollState(let atBottom, _):
-            webReportedAtBottom = atBottom
+            if webReportedAtBottom != atBottom {
+                webReportedAtBottom = atBottom
+            }
             updateEndButton()
         default:
             break

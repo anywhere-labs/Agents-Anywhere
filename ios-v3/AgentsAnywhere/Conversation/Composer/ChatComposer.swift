@@ -166,7 +166,7 @@ struct ChatComposer: View {
         }
         .padding(.top, topPadding)
         .padding(.bottom, bottomPadding)
-        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.30, dampingFraction: 0.88), value: expanded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: expanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
         .onChange(of: draft.text) { _, _ in

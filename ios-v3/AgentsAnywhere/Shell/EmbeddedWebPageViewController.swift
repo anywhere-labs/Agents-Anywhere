@@ -72,6 +72,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
     private var bottomBarFrame: CGRect?
     private var insetSyncTask: Task<Void, Never>?
+    private var isKeyboardAnimating = false
     private var lastSyncedInsets: BridgeInsets?
     private var lastPushedTheme: BridgeTheme?
     private var lastPushedLocale: String?
@@ -326,6 +327,19 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.releaseWarmPanelHost() }
             },
+            nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isKeyboardAnimating = true
+                    self?.insetSyncTask?.cancel()
+                }
+            },
+            nc.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isKeyboardAnimating = false
+                    self.scheduleInsetOnlySync(delayNanoseconds: 40_000_000)
+                }
+            },
         ]
     }
 
@@ -357,7 +371,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         view.bringSubviewToFront(floatingNavBar)
-        pushThemeAndInsets()
+        pushThemeAndInsets(deferBottomInset: true)
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -572,14 +586,22 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         conv.onNotice = { [weak self] message, tone in
             self?.overlays.presentToast(message: message, tone: tone)
         }
+        conv.onLiveActivityRelevantChange = { [weak self] in
+            self?.model.syncLiveActivity()
+        }
         self.conversationModel = conv
+        self.model.observedConversation = conv
 
+        let fallbackAgentID = model.mergedSessions.first {
+            $0.deviceID == deviceID && $0.sessionID == sessionID
+        }?.agent ?? ""
         let overlay = ConversationChromeOverlay(
             conversation: conv,
             appModel: model,
             presentation: conversationPresentation,
             webHost: webHost,
             editor: editorController,
+            fallbackAgentID: fallbackAgentID,
             onSend: { [weak self] delivery in
                 self?.triggerSend(delivery: delivery)
             },
@@ -674,6 +696,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func teardownConversationChrome() {
+        if model.observedConversation === conversationModel {
+            model.observedConversation = nil
+        }
         conversationModel?.stopWatching()
         conversationModel = nil
         if let host = chromeHosting {
@@ -977,9 +1002,34 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             Task { await conv.reloadSession() }
         }
 
+        let isLivePinned = model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+        let liveActivityAction = UIAction(
+            title: isLivePinned ? "取消固定灵动岛" : "固定到灵动岛",
+            image: AppSymbolImage.named(isLivePinned ? "bell.slash" : "bell", pointSize: 18),
+            attributes: model.liveActivitiesEnabled ? [] : .disabled
+        ) { [weak self] _ in
+            guard let self else { return }
+            let device = self.model.devices.first(where: { $0.id == deviceID })
+            let summary = self.model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
+            self.model.liveActivity.togglePin(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                device: device,
+                conversation: self.conversationModel,
+                summary: summary,
+                enabled: self.model.liveActivitiesEnabled
+            )
+            let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+            self.overlays.presentToast(
+                message: nowPinned ? "已固定到灵动岛" : "已取消固定灵动岛",
+                tone: "info"
+            )
+        }
+
         let primaryGroup = UIMenu(options: .displayInline, children: [
             renameAction,
             pinAction,
+            liveActivityAction,
             forkAction,
             compactAction,
             reloadAction,
@@ -1317,12 +1367,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     /// Debounces bottom-bar inset updates into `WKWebView` during keyboard / Liquid Glass composer animations
-    /// so we never stall the 120Hz animation with per-frame `evaluateJavaScript` + React reflows.
-    private func scheduleInsetOnlySync() {
+    /// so we never stall the 120Hz animation with per-frame `callAsyncJavaScript` + React reflows.
+    private func scheduleInsetOnlySync(delayNanoseconds: UInt64 = 160_000_000) {
         insetSyncTask?.cancel()
+        guard !isKeyboardAnimating else { return }
         insetSyncTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 140_000_000)
-            guard !Task.isCancelled, let self, self.isViewLoaded else { return }
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled, let self, self.isViewLoaded, !self.isKeyboardAnimating else { return }
             let insets = self.currentInsets()
             if let prev = self.lastSyncedInsets,
                abs(prev.top - insets.top) < 1,
@@ -1357,11 +1408,25 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
     }
 
-    private func pushThemeAndInsets(force: Bool = false) {
+    private func pushThemeAndInsets(force: Bool = false, deferBottomInset: Bool = false) {
         guard isViewLoaded else { return }
-        insetSyncTask?.cancel()
-        let insets = currentInsets()
-        lastSyncedInsets = insets
+        let liveInsets = currentInsets()
+        let effectiveInsets: BridgeInsets
+        let bottomChanged: Bool
+        if deferBottomInset, !force, let prev = lastPushedTheme {
+            bottomChanged = abs(prev.insets.bottom - liveInsets.bottom) >= 1
+            effectiveInsets = BridgeInsets(
+                top: liveInsets.top,
+                bottom: prev.insets.bottom,
+                left: liveInsets.left,
+                right: liveInsets.right
+            )
+        } else {
+            insetSyncTask?.cancel()
+            lastSyncedInsets = liveInsets
+            effectiveInsets = liveInsets
+            bottomChanged = false
+        }
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
         let fontMultiplier: Double = {
             if case .conversation = currentDestination {
@@ -1375,14 +1440,18 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         )
         let theme = BridgeTheme(
             scheme: scheme,
-            insets: insets,
+            insets: effectiveInsets,
             fontScale: scale,
             reduceMotion: UIAccessibility.isReduceMotionEnabled,
             highContrast: UIAccessibility.isDarkerSystemColorsEnabled
         )
         if force || lastPushedTheme != theme {
             lastPushedTheme = theme
+            lastSyncedInsets = effectiveInsets
             webHost.send(.chromeTheme(theme))
+        }
+        if bottomChanged {
+            scheduleInsetOnlySync()
         }
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         if force || lastPushedLocale != lang {
@@ -1437,7 +1506,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             break
 
         case .scrollState(let atBottom, _):
-            conversationModel?.isAtBottom = atBottom
+            if conversationModel?.isAtBottom != atBottom {
+                conversationModel?.isAtBottom = atBottom
+            }
 
         case .haptic(let kind):
             overlays.triggerHaptic(kind)

@@ -165,6 +165,8 @@ final class AppModel {
     let tunnels: DeviceTunnelPool
     let pairing: SASPairingCoordinator
     let push: PushCoordinator
+    let liveActivity: LiveActivityCoordinator
+    @ObservationIgnored weak var observedConversation: ConversationModel?
 
     private var cache: LocalCache?
     private var merger = SessionMerger()
@@ -214,7 +216,12 @@ final class AppModel {
     var deviceSortModes: [String: SessionSortMode] = [:]
     var deviceScratchRoots: [String: String] = [:]
 
-    var destination: MainDestination = .newSession()
+    var destination: MainDestination = .newSession() {
+        didSet {
+            liveActivity.handleEnteredDestination(destination)
+            syncLiveActivity()
+        }
+    }
     var showingSettings = false
     var showingAddDevice = false
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
@@ -307,6 +314,13 @@ final class AppModel {
         }
     }
 
+    var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
+            syncLiveActivity()
+        }
+    }
+
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
 
     func chromePrefsPayload() -> [String: JSONValue] {
@@ -341,6 +355,7 @@ final class AppModel {
             fallbackRoute: .apns,
             deviceLabel: UIDevice.current.name
         )
+        let liveActivity = LiveActivityCoordinator(auth: auth)
 
         self.identity = identity
         self.trust = trust
@@ -349,6 +364,7 @@ final class AppModel {
         self.tunnels = tunnels
         self.pairing = pairing
         self.push = push
+        self.liveActivity = liveActivity
         startNetworkMonitor()
     }
 
@@ -531,6 +547,7 @@ final class AppModel {
         if let cid = try? await auth.clientID() {
             await push.unregister(clientID: cid)
         }
+        liveActivity.endAll()
         await tunnels.closeAll()
         await control.close()
         await auth.signOut()
@@ -599,6 +616,27 @@ final class AppModel {
         } else {
             destination = .device(deviceID: dest.deviceID)
         }
+    }
+
+    func handleDeepLinkURL(_ url: URL) {
+        guard let target = LiveActivityDeepLink.parse(url) else { return }
+        switch target {
+        case .session(let deviceID, let sessionID):
+            destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+        case .device(let deviceID):
+            destination = .device(deviceID: deviceID)
+        }
+    }
+
+    func syncLiveActivity() {
+        guard isSignedIn else { return }
+        liveActivity.sync(
+            enabled: liveActivitiesEnabled,
+            devices: devices,
+            mergedSessions: mergedSessions,
+            currentDestination: destination,
+            observedConversation: observedConversation
+        )
     }
 
     func lockBadge(for device: ListDevicesResponseDeviceRecord) -> LockBadge {
@@ -988,12 +1026,12 @@ final class AppModel {
     }
 
     private func applyDeviceWatchEvent(_ event: WatchDevicesEvent) async {
-        devicesError = nil
+        if devicesError != nil { devicesError = nil }
         switch event.type {
         case "snapshot":
             if let list = event.devices {
-                devices = list
-                devicesLoaded = true
+                if devices != list { devices = list }
+                if !devicesLoaded { devicesLoaded = true }
                 await tunnels.updateModeHints(list)
                 await cache?.saveDevices(list)
                 refreshSessionLists()
@@ -1006,7 +1044,7 @@ final class AppModel {
             if let updated = event.device {
                 let wasOnline = devices.first(where: { $0.id == updated.id })?.presence == "online"
                 if let idx = devices.firstIndex(where: { $0.id == updated.id }) {
-                    devices[idx] = updated
+                    if devices[idx] != updated { devices[idx] = updated }
                 } else {
                     devices.append(updated)
                 }
@@ -1058,7 +1096,11 @@ final class AppModel {
                     if result.status == "ok", let slice {
                         await cache?.saveSessionSlice(slice, deviceID: result.deviceID)
                     }
-                    mergedSessions = merger.mergedSessions(sortMode: sortMode)
+                    let nextMerged = merger.mergedSessions(sortMode: sortMode)
+                    if mergedSessions != nextMerged {
+                        mergedSessions = nextMerged
+                        syncLiveActivity()
+                    }
                 }
             } catch {
                 // Keep cached slices intact on transient control-plane failures.
@@ -1079,7 +1121,11 @@ final class AppModel {
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
             await cache?.saveSessionSlice(slice, deviceID: deviceID)
-            mergedSessions = merger.mergedSessions(sortMode: sortMode)
+            let nextMerged = merger.mergedSessions(sortMode: sortMode)
+            if mergedSessions != nextMerged {
+                mergedSessions = nextMerged
+                syncLiveActivity()
+            }
         } catch {
             // Preserve offline cached slice if handshake/network fails.
         }
