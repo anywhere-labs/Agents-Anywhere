@@ -389,6 +389,12 @@ export class MobileBridge {
       return
     }
 
+    if (msg.type === "chrome.route") {
+      // Native resets or re-evaluates its scroll-to-bottom button across route transitions;
+      // clear the dedupe cache so the active view always re-emits its true `scroll_state`.
+      this.lastScrollSent = null
+    }
+
     // Correlate Channel 2 responses first.
     if (msg.type === "rpc.unary.result") {
       const entry = this.pendingRpc.get(msg.req_id)

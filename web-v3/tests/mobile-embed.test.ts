@@ -310,6 +310,30 @@ describe("AapChatController (raw AAP v0.1 → timeline-adapter → TimelineStore
     unbind()
     bridge.dispose()
   })
+
+  it("resets scroll_state deduplication on chrome.route so returning to a scrolled-up chat re-syncs native's scroll-to-bottom pill", () => {
+    const { bridge, sent } = makeTestBridge()
+
+    bridge.reportScrollState(false, 640)
+    expect(sent.filter((m) => m.type === "scroll_state")).toHaveLength(1)
+
+    // Duplicate far-from-bottom scroll state is deduplicated within the same route.
+    bridge.reportScrollState(false, 720)
+    expect(sent.filter((m) => m.type === "scroll_state")).toHaveLength(1)
+
+    // Returning to the same chat via chrome.route (e.g. Chat -> NewSession -> Chat) clears the cache.
+    bridge.receive({
+      v: 3,
+      type: "chrome.route",
+      kind: "chat",
+      device_id: "dev_mock_mac",
+      session_id: "ses_1",
+    })
+
+    bridge.reportScrollState(false, 720)
+    expect(sent.filter((m) => m.type === "scroll_state")).toHaveLength(2)
+    bridge.dispose()
+  })
 })
 
 describe("MobileTunnelAdapter (whitelisted RPC proxy + streams + term.* duplex)", () => {

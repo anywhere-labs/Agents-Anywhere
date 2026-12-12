@@ -975,6 +975,16 @@ function useDocumentChatScroller({
 
   useEffect(
     () =>
+      bridge.on("chrome.route", (msg) => {
+        if (msg.kind === "chat") {
+          report()
+        }
+      }),
+    [bridge, report]
+  )
+
+  useEffect(
+    () =>
       bridge.on("scroll", (msg) => {
         if (msg.to === "bottom") {
           scrollToEnd(true)
