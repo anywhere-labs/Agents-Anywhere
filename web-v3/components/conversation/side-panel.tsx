@@ -325,6 +325,7 @@ export const SidePanel = memo(function SidePanel({
             hideTopControls
               ? "scroll-pl-4 scroll-pr-[var(--aa-panel-controls-clearance,116px)] pl-4 pr-[var(--aa-panel-controls-clearance,116px)]"
               : "scroll-pl-3 scroll-pr-24 pl-3 pr-24",
+            tabsOverflow && "desktop-no-drag",
             clearWinTitlebar && "desktop-win-tablist-end"
           )}
         >

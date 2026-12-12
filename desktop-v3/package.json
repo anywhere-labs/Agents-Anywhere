@@ -69,6 +69,8 @@
       "resources/icon.png",
       "resources/trayTemplate.png",
       "resources/trayTemplate@2x.png",
+      "resources/tray-dark.png",
+      "resources/tray-light.png",
       "config.json",
       "package.json"
     ],
@@ -95,6 +97,14 @@
       {
         "from": "resources/trayTemplate@2x.png",
         "to": "resources/trayTemplate@2x.png"
+      },
+      {
+        "from": "resources/tray-dark.png",
+        "to": "resources/tray-dark.png"
+      },
+      {
+        "from": "resources/tray-light.png",
+        "to": "resources/tray-light.png"
       }
     ],
     "protocols": [

@@ -608,6 +608,8 @@ export interface PresenceSessionDigest {
   agent_id?: string;
   cwd?: string;
   title?: string;
+  pinned?: boolean;
+  archived?: boolean;
   updated_at?: string;
 }
 

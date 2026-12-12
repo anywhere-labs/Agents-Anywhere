@@ -33,6 +33,8 @@ const ICON_MAP = {
   trash: "trash-2",
   archive: "archive",
   "archive-restore": "archive-restore",
+  eye: "eye",
+  "eye-off": "eye-off",
   plus: "plus",
   "square-pen": "square-pen",
   folder: "folder",

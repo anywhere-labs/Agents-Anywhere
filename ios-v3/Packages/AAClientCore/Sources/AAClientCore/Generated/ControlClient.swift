@@ -434,9 +434,11 @@ public struct SessionSummary: Codable, Sendable, Hashable {
     public var state: String
     public var unread: Bool?
     public var pinned: Bool?
+    public var archived: Bool?
+    public var hidden: Bool?
     public var updatedAt: String
 
-    public init(id: String, title: String, agent: String, deviceID: String, cwd: String, state: String, unread: Bool? = nil, pinned: Bool? = nil, updatedAt: String) {
+    public init(id: String, title: String, agent: String, deviceID: String, cwd: String, state: String, unread: Bool? = nil, pinned: Bool? = nil, archived: Bool? = nil, hidden: Bool? = nil, updatedAt: String) {
         self.id = id
         self.title = title
         self.agent = agent
@@ -445,6 +447,8 @@ public struct SessionSummary: Codable, Sendable, Hashable {
         self.state = state
         self.unread = unread
         self.pinned = pinned
+        self.archived = archived
+        self.hidden = hidden
         self.updatedAt = updatedAt
     }
 
@@ -457,6 +461,8 @@ public struct SessionSummary: Codable, Sendable, Hashable {
         case state
         case unread
         case pinned
+        case archived
+        case hidden
         case updatedAt = "updated_at"
     }
 }
@@ -647,9 +653,10 @@ public struct PresenceSessionDigest: Codable, Sendable, Hashable {
     public var state: String?
     public var unread: Bool?
     public var pinned: Bool?
+    public var archived: Bool?
     public var updatedAt: String?
 
-    public init(id: String, agentID: String? = nil, cwd: String? = nil, title: String? = nil, state: String? = nil, unread: Bool? = nil, pinned: Bool? = nil, updatedAt: String? = nil) {
+    public init(id: String, agentID: String? = nil, cwd: String? = nil, title: String? = nil, state: String? = nil, unread: Bool? = nil, pinned: Bool? = nil, archived: Bool? = nil, updatedAt: String? = nil) {
         self.id = id
         self.agentID = agentID
         self.cwd = cwd
@@ -657,6 +664,7 @@ public struct PresenceSessionDigest: Codable, Sendable, Hashable {
         self.state = state
         self.unread = unread
         self.pinned = pinned
+        self.archived = archived
         self.updatedAt = updatedAt
     }
 
@@ -668,6 +676,7 @@ public struct PresenceSessionDigest: Codable, Sendable, Hashable {
         case state
         case unread
         case pinned
+        case archived
         case updatedAt = "updated_at"
     }
 }
@@ -715,13 +724,15 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
     public var deviceID: String
     public var eventType: String
     public var sessionID: String?
+    public var agentID: String?
     public var title: String?
     public var body: String?
 
-    public init(deviceID: String, eventType: String, sessionID: String? = nil, title: String? = nil, body: String? = nil) {
+    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil) {
         self.deviceID = deviceID
         self.eventType = eventType
         self.sessionID = sessionID
+        self.agentID = agentID
         self.title = title
         self.body = body
     }
@@ -730,6 +741,7 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         case deviceID = "device_id"
         case eventType = "event_type"
         case sessionID = "session_id"
+        case agentID = "agent_id"
         case title
         case body
     }
@@ -853,7 +865,7 @@ public struct ControlClient: Sendable {
     }
 
     /// Enqueue a push notification for the device owner (strips content for encrypted devices).
-    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, title: String? = nil, body: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
-        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, title: title, body: body), as: PushNotificationAck.self, options: options)
+    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
+        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body), as: PushNotificationAck.self, options: options)
     }
 }

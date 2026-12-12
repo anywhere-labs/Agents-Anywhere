@@ -42,6 +42,8 @@ class PushNotice:
     ttl_seconds: int
     collapse_key: str | None
     thread_id: str
+    agent_id: str | None = None
+    device_color: str | None = None
 
 
 def _short_hash(value: str) -> str:
@@ -53,6 +55,7 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
     high_priority = event_type in HIGH_PRIORITY_EVENTS
     ttl_seconds = PUSH_TTL_SECONDS.get(event_type, DEFAULT_TTL_SECONDS)
 
+    device_color = (envelope.device_color or "").strip() or None
     if envelope.encrypted_device:
         body = GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT)
         return PushNotice(
@@ -67,12 +70,15 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
             # Generic notices are interchangeable: keep only the latest per device + event type.
             collapse_key=f"aa-{event_type}-{_short_hash(envelope.device_id)}",
             thread_id=f"device:{envelope.device_id}",
+            agent_id=None,
+            device_color=device_color,
         )
 
     default_title = DEFAULT_NORMAL_TITLES.get(event_type, FALLBACK_TITLE)
     title = envelope.title.strip() or default_title
     body = (envelope.body or "").strip() or None
     session_id = envelope.session_id or None
+    agent_id = (envelope.agent_id or "").strip() or None
     collapse_key: str | None = None
     if event_type == "activity":
         # Progress updates for the same session replace each other; approvals and errors stack.
@@ -89,6 +95,8 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
         ttl_seconds=ttl_seconds,
         collapse_key=collapse_key,
         thread_id=thread_id,
+        agent_id=agent_id,
+        device_color=device_color,
     )
 
 
@@ -101,6 +109,10 @@ def _custom_data(notice: PushNotice) -> dict[str, Any]:
     }
     if notice.session_id is not None:
         data["session_id"] = notice.session_id
+    if not notice.encrypted_device and notice.agent_id is not None:
+        data["agent_id"] = notice.agent_id
+    if notice.device_color is not None:
+        data["device_color"] = notice.device_color
     return data
 
 
@@ -113,6 +125,9 @@ def build_apns_payload(notice: PushNotice) -> dict[str, Any]:
         "sound": "default",
         "thread-id": notice.thread_id,
     }
+    if notice.agent_id is not None or notice.device_color is not None:
+        # Allows iOS UNNotificationServiceExtension to attach the sidebar-matching Agent + device color icon.
+        aps["mutable-content"] = 1
     return {"aps": aps, "aa": _custom_data(notice)}
 
 
@@ -269,6 +284,8 @@ def build_jpush_payload(
             "interruption-level": "time-sensitive" if notice.high_priority else "active",
             "extras": extras,
         }
+        if notice.agent_id is not None or notice.device_color is not None:
+            ios_notification["mutable-content"] = True
         options["apns_production"] = apns_production
         notification = {"ios": ios_notification}
 
@@ -303,4 +320,8 @@ def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
         payload["body"] = notice.body
     if notice.session_id is not None:
         payload["session_id"] = notice.session_id
+    if not notice.encrypted_device and notice.agent_id is not None:
+        payload["agent_id"] = notice.agent_id
+    if notice.device_color is not None:
+        payload["device_color"] = notice.device_color
     return payload

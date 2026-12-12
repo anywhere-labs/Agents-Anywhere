@@ -43,6 +43,28 @@ HIGH_PRIORITY_EVENTS: frozenset[PushEventType] = frozenset({"approval", "error"}
 
 PUSH_PAYLOAD_VERSION = 1
 
+# Exact 8-swatch categorical palette shared with web-v3's `DEVICE_COLOR_PALETTE` / `resolveDeviceColor`.
+DEVICE_COLOR_PALETTE: tuple[str, ...] = (
+    "emerald",
+    "blue",
+    "violet",
+    "amber",
+    "rose",
+    "orange",
+    "green",
+    "crimson",
+)
+
+
+def resolve_device_color_id(device_id: str, custom_color: str | None = None) -> str:
+    """Resolve a device's palette ID identically to web-v3's `resolveDeviceColor`."""
+    if custom_color and custom_color in DEVICE_COLOR_PALETTE:
+        return custom_color
+    h = 0
+    for ch in device_id:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return DEVICE_COLOR_PALETTE[h % len(DEVICE_COLOR_PALETTE)]
+
 MAX_WEB_PUSH_ENDPOINT_LEN = 1500
 MAX_WEB_PUSH_TOKEN_LEN = 2048
 MAX_MOBILE_PUSH_TOKEN_LEN = 512

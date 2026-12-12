@@ -33,6 +33,7 @@ import {
 } from "electron";
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import fsPromises from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,7 +63,13 @@ import {
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
-import { resolveWindowChromeColors } from "./window-chrome.js";
+import { resolveNativeMenuIcon } from "./menu-icons.js";
+import {
+  applyWindowBackdrop,
+  resolveWindowBackdrop,
+  supportsNativeSidebarTranslucency,
+} from "./window-chrome.js";
+import { lockWindowZoom } from "./window-zoom.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -332,8 +339,13 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
   return allowedWsHosts.has(target);
 }
 
-function resolvedCanvasColors() {
-  return resolveWindowChromeColors(nativeTheme.shouldUseDarkColors);
+function resolvedWindowBackdrop() {
+  return resolveWindowBackdrop({
+    platform: process.platform,
+    osRelease: os.release(),
+    isDark: nativeTheme.shouldUseDarkColors,
+    sidebarTranslucency: settings?.get().sidebarTranslucency !== false,
+  });
 }
 
 function applyTheme(themeMode?: DesktopThemeMode): void {
@@ -343,17 +355,10 @@ function applyTheme(themeMode?: DesktopThemeMode): void {
 }
 
 function syncWindowChromeTheme(): void {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+  const backdrop = resolvedWindowBackdrop();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
-    win.setBackgroundColor(bg);
-    if (process.platform === "win32") {
-      try {
-        win.setTitleBarOverlay(titleBarOverlay);
-      } catch {
-        // Not supported on older Windows builds
-      }
-    }
+    applyWindowBackdrop(win, process.platform, backdrop);
   }
 }
 
@@ -441,7 +446,7 @@ function appIconPath(): string {
 }
 
 function createWindow(): BrowserWindow {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+  const backdrop = resolvedWindowBackdrop();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
@@ -456,17 +461,24 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    backgroundColor: bg,
+    backgroundColor: backdrop.backgroundColor,
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
           // 14pt native traffic lights on macOS Tahoe centered inside the 56px (h-14) topbar: 21 + 7 = 28pt.
           trafficLightPosition: { x: 20, y: 21 },
+          ...(backdrop.macVibrancy
+            ? {
+                vibrancy: backdrop.macVibrancy,
+                visualEffectState: backdrop.macVisualEffectState,
+              }
+            : {}),
         }
       : isWin
         ? {
             titleBarStyle: "hidden" as const,
-            titleBarOverlay,
+            titleBarOverlay: backdrop.titleBarOverlay,
+            ...(backdrop.supported ? { backgroundMaterial: backdrop.winBackgroundMaterial } : {}),
             icon: appIconPath(),
           }
         : {
@@ -481,8 +493,11 @@ function createWindow(): BrowserWindow {
       spellcheck: true,
       // Enable native macOS elastic rubber-band overscroll matching Chrome/Safari defaults.
       scrollBounce: true,
+      zoomFactor: 1,
     },
   });
+
+  lockWindowZoom(win.webContents);
 
   win.once("ready-to-show", () => {
     if (initialBounds.maximized) win.maximize();
@@ -564,6 +579,9 @@ function effectiveSettingsForRenderer(): DesktopSettings {
   });
   return {
     ...stored,
+    sidebarTranslucency: stored.sidebarTranslucency !== false,
+    sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
+    sidebarTranslucencySupported: supportsNativeSidebarTranslucency(process.platform, os.release()),
     openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
     silentLaunch: stored.silentLaunch !== false,
     loginItemSupported: osLogin.supported,
@@ -594,6 +612,26 @@ function showWindow(route?: string): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+function openMainWindowDevTools(): void {
+  showWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const open = (): void => {
+    if (win.isDestroyed()) return;
+    const wc = win.webContents;
+    if (wc.isDevToolsOpened()) {
+      wc.devToolsWebContents?.focus();
+    } else {
+      wc.openDevTools();
+    }
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", open);
+  } else {
+    open();
+  }
 }
 
 function openSettingsInWindow(): void {
@@ -722,10 +760,25 @@ function ownershipLabel(state: DesktopStateSnapshot): string {
   }
 }
 
-function updateMenuItem(): MenuItemConstructorOptions {
+function systemDarkMode(): boolean {
+  return nativeTheme.shouldUseDarkColorsForSystemIntegratedUI ?? nativeTheme.shouldUseDarkColors;
+}
+
+function trayMenuIcon(
+  name: Parameters<typeof resolveNativeMenuIcon>[0],
+  opts?: { destructive?: boolean; enabled?: boolean },
+): { icon?: Electron.NativeImage } {
+  const icon = resolveNativeMenuIcon(name, { ...opts, systemTheme: true });
+  return icon ? { icon } : {};
+}
+
+function updateMenuItem(opts?: { withIcon?: boolean }): MenuItemConstructorOptions {
   const u = updates?.getState();
+  const icon = (name: Parameters<typeof resolveNativeMenuIcon>[0]) =>
+    opts?.withIcon ? trayMenuIcon(name) : {};
   if (u?.status === "ready" && u.latestVersion) {
     return {
+      ...icon("download"),
       label:
         u.mode === "auto"
           ? tr(`重启以更新至 v${u.latestVersion}…`, `Restart to Update to v${u.latestVersion}…`)
@@ -738,6 +791,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   if (u?.status === "downloading") {
     const pct = u.progressPercent !== null ? ` (${u.progressPercent}%)` : "";
     return {
+      ...icon("download"),
       label: tr(`正在下载更新${pct}…`, `Downloading Update${pct}…`),
       click: () => {
         showWindow();
@@ -747,6 +801,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   }
   if (u?.status === "available" && u.latestVersion) {
     return {
+      ...icon("download"),
       label: tr(`发现新版本 v${u.latestVersion}…`, `Update Available (v${u.latestVersion})…`),
       click: () => {
         showWindow();
@@ -755,12 +810,32 @@ function updateMenuItem(): MenuItemConstructorOptions {
     };
   }
   return {
+    ...icon("refresh"),
     label: tr("检查更新…", "Check for Updates…"),
     click: () => {
       showWindow();
       void updates?.check({ manual: true }).then((next) => {
-        if (next && (next.status === "available" || next.status === "ready" || next.status === "error")) {
+        if (!next) return;
+        if (next.status === "available" || next.status === "ready" || next.status === "error") {
           updates?.openDialog();
+          return;
+        }
+        if (next.status === "upToDate") {
+          const opts = {
+            type: "info" as const,
+            title: tr("检查更新", "Check for Updates"),
+            message: tr("已是最新版本", "You’re Up to Date"),
+            detail: tr(
+              `Agents Anywhere v${next.currentVersion} 已是当前最新版本。`,
+              `Agents Anywhere v${next.currentVersion} is currently the newest version available.`,
+            ),
+            buttons: [tr("好", "OK")],
+          };
+          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            void dialog.showMessageBox(mainWindow, opts);
+          } else {
+            void dialog.showMessageBox(opts);
+          }
         }
       });
     },
@@ -771,8 +846,12 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   if (!tray) return;
   const s = state ?? supervisor.getState();
   const u = updates?.getState();
+  const allowDevTools = Boolean(settings.get().allowDevTools);
+  const sysDark = systemDarkMode();
   const signature = JSON.stringify([
     currentLocale(),
+    sysDark,
+    allowDevTools,
     s.ownership,
     s.status?.online ?? false,
     s.status?.mode ?? null,
@@ -793,16 +872,31 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   tray.setToolTip(`${APP_NAME} — ${ownershipLabel(s)}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`), click: () => showWindow() },
-      updateMenuItem(),
+      {
+        ...trayMenuIcon("laptop"),
+        label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`),
+        click: () => showWindow(),
+      },
+      updateMenuItem({ withIcon: true }),
       { type: "separator" },
-      { label: ownershipLabel(s), enabled: false },
+      {
+        ...trayMenuIcon(active ? "check-circle" : "info", { enabled: false }),
+        label: ownershipLabel(s),
+        enabled: false,
+      },
       ...(s.localConnection
-        ? [{ label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`, enabled: false }]
+        ? [
+            {
+              ...trayMenuIcon("link", { enabled: false }),
+              label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`,
+              enabled: false,
+            },
+          ]
         : []),
       ...(s.pendingPairings.length > 0
         ? [
             {
+              ...trayMenuIcon("shield"),
               label: tr(`待审批配对：${s.pendingPairings.length} 个`, `Pending pairings: ${s.pendingPairings.length}`),
               click: () => showWindow(),
             },
@@ -810,37 +904,68 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
         : []),
       active
         ? {
+            ...trayMenuIcon("refresh"),
             label:
               s.ownership === "attached"
                 ? tr("重连外部 Connector", "Reconnect external Connector")
                 : tr("重启 Connector", "Restart Connector"),
             click: () => void supervisor.restart(),
           }
-        : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
-      { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
+        : {
+            ...trayMenuIcon("power"),
+            label: tr("启动 / 连接 Connector", "Start / Connect Connector"),
+            click: () => void supervisor.start(),
+          },
+      {
+        ...trayMenuIcon("folder-open"),
+        label: tr("打开日志目录", "Open logs folder"),
+        click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)),
+      },
+      ...(allowDevTools
+        ? [
+            {
+              ...trayMenuIcon("code"),
+              label: tr("打开浏览器调试工具", "Open DevTools"),
+              click: () => openMainWindowDevTools(),
+            },
+          ]
+        : []),
       { type: "separator" },
-      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => void quitFlow.requestQuit({ confirm: true }) },
+      {
+        ...trayMenuIcon("power"),
+        label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`),
+        click: () => void quitFlow.requestQuit({ confirm: true }),
+      },
     ]),
   );
 }
 
-function createTray(): void {
+function buildTrayIconImage(): Electron.NativeImage {
   const iconPath = resolveTrayIconPath(app.getAppPath(), {
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
+    dark: systemDarkMode(),
   });
-  let image: Electron.NativeImage | string;
-  if (process.platform === "win32") {
-    image = iconPath;
-  } else if (process.platform === "darwin") {
-    const raw = nativeImage.createFromPath(iconPath);
+  const raw = nativeImage.createFromPath(iconPath);
+  if (process.platform === "darwin") {
     const sized = raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
     sized.setTemplateImage(true);
-    image = sized;
-  } else {
-    image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+    return sized;
   }
-  tray = new Tray(image);
+  if (process.platform === "win32") {
+    // 64x64 crisp favicon PNG; Electron downscales cleanly for 100%-200% Windows taskbar DPI.
+    return raw;
+  }
+  return raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
+}
+
+function refreshTrayIcon(): void {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(buildTrayIconImage());
+}
+
+function createTray(): void {
+  tray = new Tray(buildTrayIconImage());
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
   });
@@ -892,11 +1017,9 @@ function createMenu(): void {
       submenu: [
         { role: "reload" },
         { role: "forceReload" },
-        ...(!app.isPackaged || process.env.AA_DEBUG === "1" ? [{ role: "toggleDevTools" as const }] : []),
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        ...(!app.isPackaged || process.env.AA_DEBUG === "1" || Boolean(settings.get().allowDevTools)
+          ? [{ role: "toggleDevTools" as const }]
+          : []),
         { type: "separator" },
         { role: "togglefullscreen" },
       ],
@@ -1047,10 +1170,23 @@ function installIpc(): void {
     const updated = settings.update(typedPatch);
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
+    } else if (Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false)) {
+      syncWindowChromeTheme();
     }
-    if (updated.locale !== prev.locale) {
+    if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
       createMenu();
       refreshTray(undefined, true);
+    }
+    if (
+      Boolean(prev.allowDevTools) &&
+      !updated.allowDevTools &&
+      app.isPackaged &&
+      process.env.AA_DEBUG !== "1" &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.webContents.isDevToolsOpened()
+    ) {
+      mainWindow.webContents.closeDevTools();
     }
     if (typedPatch.openAtLogin !== undefined || typedPatch.silentLaunch !== undefined) {
       const targetOpenAtLogin =
@@ -1331,11 +1467,24 @@ function installIpc(): void {
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
+    let customIcon: Electron.NativeImage | undefined;
+    if (payload.iconDataUrl) {
+      try {
+        const decoded = nativeImage.createFromDataURL(payload.iconDataUrl);
+        if (!decoded.isEmpty()) customIcon = decoded;
+      } catch {
+        // Fall back to app icon if decoding fails.
+      }
+    }
     const note = new Notification({
       title: payload.title,
       ...(payload.body ? { body: payload.body } : {}),
       silent: payload.silent ?? false,
-      ...(process.platform === "darwin" ? {} : { icon: appIconPath() }),
+      ...(customIcon
+        ? { icon: customIcon }
+        : process.platform === "darwin"
+          ? {}
+          : { icon: appIconPath() }),
     });
     note.on("click", () => {
       showWindow(payload.route);
@@ -1449,6 +1598,8 @@ if (!app.requestSingleInstanceLock()) {
       locale: "zh-CN",
       openAtLogin: false,
       silentLaunch: true,
+      sidebarTranslucency: true,
+      sidebarTranslucencyLevel: 20,
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
@@ -1466,7 +1617,11 @@ if (!app.requestSingleInstanceLock()) {
       app.dock?.hide();
     }
     applyTheme(settings.get().theme);
-    nativeTheme.on("updated", () => syncWindowChromeTheme());
+    nativeTheme.on("updated", () => {
+      syncWindowChromeTheme();
+      refreshTrayIcon();
+      refreshTray(undefined, true);
+    });
 
     keychainNoticeGate = new MacKeychainNoticeGate({
       platform: process.platform,

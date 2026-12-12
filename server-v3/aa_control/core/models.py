@@ -88,6 +88,7 @@ class PresenceSessionDigest(BaseModel):
     state: SessionState | None = None
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
     updated_at: str | None = None
 
 
@@ -186,6 +187,8 @@ class SessionSummary(BaseModel):
     state: SessionState
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
+    hidden: bool = False
     updated_at: str
 
 
@@ -340,6 +343,7 @@ class PushNotificationRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
 

@@ -30,7 +30,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import { clientLabel } from "@/lib/terminal/label"
 import type { SessionState } from "@/lib/types/v3"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
-import { sessionHref, sessionKey } from "@/lib/workbench/tree"
+import { agentLabel, sessionHref, sessionKey } from "@/lib/workbench/tree"
 
 const CLIENT_DEDUP_WINDOW_MS = 4_000
 
@@ -56,6 +56,7 @@ export function NotificationMonitor() {
     activeAccount,
     clientIdentity,
     devices,
+    preferences,
     sessions,
     getFreshAccessToken,
   } = useWorkbench()
@@ -72,13 +73,16 @@ export function NotificationMonitor() {
     pathnameRef.current = pathname
   }, [pathname])
 
-  const deviceNamesById = useMemo(() => {
-    const map = new Map<string, string>()
+  const deviceMetaById = useMemo(() => {
+    const map = new Map<string, { name: string; color?: string | null }>()
     for (const dev of devices) {
-      map.set(dev.id, dev.name)
+      map.set(dev.id, {
+        name: dev.name,
+        color: dev.color ?? preferences.deviceColors?.[dev.id] ?? null,
+      })
     }
     return map
-  }, [devices])
+  }, [devices, preferences.deviceColors])
 
   // Track last observed session states per account so initial hydration never floods notifications.
   const prevAccountRef = useRef<string | null | undefined>(undefined)
@@ -120,6 +124,10 @@ export function NotificationMonitor() {
       title: string
       body: string
       route: string
+      agent: string
+      agentName: string
+      deviceId: string
+      deviceColor: string | null
     }> = []
 
     for (const session of sessions) {
@@ -135,9 +143,11 @@ export function NotificationMonitor() {
       const kind = detectSessionTransition(prevState, session.state)
       if (!kind) continue
 
-      const sessionTitle = session.title.trim() || session.agent || "Session"
-      const deviceName = deviceNamesById.get(session.device_id) ?? ""
-      const bodyParts = [session.agent, deviceName].filter(Boolean)
+      const resolvedAgentName = agentLabel(session.agent)
+      const sessionTitle = session.title.trim() || resolvedAgentName || session.agent || "Session"
+      const devMeta = deviceMetaById.get(session.device_id)
+      const deviceName = devMeta?.name ?? ""
+      const bodyParts = [resolvedAgentName || session.agent, deviceName].filter(Boolean)
       const titleKey =
         kind === "approval"
           ? "notifications.event.approvalTitle"
@@ -151,6 +161,10 @@ export function NotificationMonitor() {
         title: t(titleKey, { title: sessionTitle }),
         body: bodyParts.join(" · "),
         route: sessionHref(session.device_id, session.id),
+        agent: session.agent,
+        agentName: resolvedAgentName,
+        deviceId: session.device_id,
+        deviceColor: devMeta?.color ?? null,
       })
     }
 
@@ -183,10 +197,14 @@ export function NotificationMonitor() {
         route: ev.route,
         kind: ev.kind,
         playSound: prefs.sound,
+        agent: ev.agent,
+        agentName: ev.agentName,
+        deviceId: ev.deviceId,
+        deviceColor: ev.deviceColor,
         onNavigate: (route) => router.push(route),
       })
     }
-  }, [accountId, deviceNamesById, prefs, ready, router, sessions, t])
+  }, [accountId, deviceMetaById, prefs, ready, router, sessions, t])
 
   // 2) Observe Orches assistant run transitions (pending tool confirm, completion, error).
   const prevOrchesRunsRef = useRef<
@@ -246,6 +264,7 @@ export function NotificationMonitor() {
         route,
         kind,
         playSound: prefs.sound,
+        isOrches: true,
         onNavigate: (dest) => router.push(dest),
       })
     }

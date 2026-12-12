@@ -114,11 +114,28 @@ describe("WorkbenchSidebar active project actions & smooth section disclosure", 
     expect(sidebarSrc).toContain('keepActionsVisible && "pointer-events-auto opacity-100"')
   })
 
-  it("rotates a single chevron in SectionHeader next to section actions and uses ListFilterIcon for project filters", () => {
+  it("rotates a single chevron in SectionHeader next to section actions and uses EllipsisIcon for project filters", () => {
     expect(sidebarSrc).not.toContain("ChevronDownIcon")
+    expect(sidebarSrc).not.toContain("<ListFilterIcon")
     expect(sidebarSrc).toContain('open && "rotate-90"')
     expect(sidebarSrc).toContain('data-slot="section-collapse-toggle"')
     expect(sidebarSrc).toContain('data-slot="sidebar-projects-filter"')
-    expect(sidebarSrc).toContain("<ListFilterIcon")
+    expect(sidebarSrc).toContain("<EllipsisIcon")
+  })
+
+  it("eliminates all two-line project/session rows in favor of colored device dots (including pinned sessions)", () => {
+    expect(sidebarSrc).toContain("(duplicateProjectNames.has(displayName) || Boolean(project.pinned))")
+    expect(sidebarSrc).toContain('data-slot="project-device-dot"')
+    expect(sidebarSrc).toContain('data-slot="session-device-dot"')
+    expect(sidebarSrc).not.toContain("identityLine")
+    expect(sidebarSrc).not.toContain("identityParts")
+  })
+
+  it("shows the matching running spinner on collapsed project rows that contain a running session", () => {
+    expect(sidebarSrc).toContain(
+      'const showCollapsedRunningSpinner = !isExpanded && project.sessions.some((s) => s.state === "running")'
+    )
+    expect(sidebarSrc).toContain('data-slot="project-running-indicator"')
+    expect(sidebarSrc).toContain('<SessionStatus state="running" unread={false} />')
   })
 })

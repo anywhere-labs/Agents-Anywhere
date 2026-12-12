@@ -411,7 +411,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         presence: "online" as const,
       }
       try {
-        const res = await tunnelManager.listProjects(dev, false)
+        const res = await tunnelManager.listProjects(dev, true)
         setDeviceProjectsMap((prev) => ({ ...prev, [targetId]: res.projects }))
       } catch {
         // Keep last known project list on transient errors.
@@ -559,6 +559,15 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
           presence: "online" as const,
         }
         await tunnelManager.reorderSession(dev, sessionId, prevId, nextId)
+      },
+      setDeviceSessionHidden: async (deviceId, sessionId, hidden, opts) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        await tunnelManager.setSessionHidden(dev, sessionId, hidden, { unpin: hidden && opts?.unpin })
+        return {}
       },
       startSasPairing: () => unsupportedMobileAction("startSasPairing"),
       pollSasPairingStatus: () => unsupportedMobileAction("pollSasPairingStatus"),

@@ -2,6 +2,7 @@
 
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import type { SessionState } from "@/lib/types/v3"
+import { renderNotificationIconDataUrl } from "./notification-icon"
 import type { NotificationPrefs } from "./prefs"
 import { playNotificationChime } from "./sound"
 
@@ -82,13 +83,26 @@ export async function deliverClientNotification(params: {
   route?: string
   kind: NotificationEventKind
   playSound: boolean
+  agent?: string | null
+  agentName?: string | null
+  deviceId?: string | null
+  deviceColor?: string | null
+  isOrches?: boolean
   onNavigate?: (route: string) => void
 }): Promise<{ shown: boolean; sounded: boolean }> {
-  const { title, body, route, kind, playSound, onNavigate } = params
+  const { title, body, route, kind, playSound, agent, agentName, deviceId, deviceColor, isOrches, onNavigate } = params
   let sounded = false
   if (playSound) {
     sounded = await playNotificationChime(kind)
   }
+
+  const iconDataUrl = await renderNotificationIconDataUrl({
+    agent,
+    agentName,
+    deviceId,
+    deviceColor,
+    isOrches,
+  })
 
   const bridge = getDesktopBridge()
   if (bridge?.notifications?.show) {
@@ -97,6 +111,7 @@ export async function deliverClientNotification(params: {
         title,
         ...(body ? { body } : {}),
         ...(route ? { route } : {}),
+        ...(iconDataUrl ? { iconDataUrl } : {}),
         // Avoid double sound when our custom Web Audio chime already played.
         silent: sounded || !playSound,
         urgent: kind === "approval" || kind === "error",
@@ -109,7 +124,7 @@ export async function deliverClientNotification(params: {
     try {
       const note = new Notification(title, {
         body: body ?? "",
-        icon: "/icon-192.png",
+        icon: iconDataUrl ?? "/icon-192.png",
         tag: route ? `aa:${kind}:${route}` : `aa:${kind}`,
         silent: sounded || !playSound,
       })

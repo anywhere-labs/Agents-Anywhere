@@ -15,12 +15,18 @@ import type {
   DesktopUpdateState,
 } from "../shared/bridge.js";
 import { downloadDesktopInstaller, isValidUpdateUrl } from "./update-download.js";
-import { compareUpdateVersions, isPrereleaseVersion } from "./update-version.js";
+import {
+  compareUpdateVersions,
+  isPrereleaseVersion,
+  prereleaseChannelOf,
+} from "./update-version.js";
 
 export interface AutoUpdaterUpdateInfo {
   version: string;
   releaseNotes?: string | Array<{ version?: string; note?: string | null }> | null;
   releaseDate?: string | null;
+  tag?: string | null;
+  files?: Array<{ url?: string }>;
 }
 
 export interface AutoUpdaterProgressInfo {
@@ -30,12 +36,22 @@ export interface AutoUpdaterProgressInfo {
   bytesPerSecond: number;
 }
 
+export type AutoUpdaterFeedConfig =
+  | {
+      provider?: "generic";
+      feedUrl: string;
+      allowPrerelease: boolean;
+      channel?: string;
+    }
+  | {
+      provider: "github";
+      owner: string;
+      repo: string;
+      allowPrerelease: boolean;
+    };
+
 export interface AutoUpdaterAdapter {
-  configure(options: {
-    feedUrl: string;
-    allowPrerelease: boolean;
-    channel?: string;
-  }): void;
+  configure(options: AutoUpdaterFeedConfig): void;
   checkForUpdates(): Promise<AutoUpdaterUpdateInfo | null>;
   downloadUpdate(): Promise<void>;
   quitAndInstall(): void;
@@ -45,9 +61,15 @@ export interface AutoUpdaterAdapter {
   dispose?(): void;
 }
 
+export interface DesktopUpdateGitHubConfig {
+  owner: string;
+  repo: string;
+}
+
 export interface DesktopUpdateConfig {
   feedUrl?: string;
   prereleaseFeedUrl?: string;
+  github?: DesktopUpdateGitHubConfig;
   downloadUrls?: Partial<Record<string, string>>;
   healthTimeoutMs?: number;
   downloadTimeoutMs?: number;
@@ -61,6 +83,8 @@ export interface DesktopUpdateServiceOptions {
   /** Built-in sibling `server-v3` version recorded at build time (v2-compatible `/healthz` comparison). */
   serverVersion: string;
   platform: NodeJS.Platform;
+  /** CPU architecture override (defaults to `process.arch`, used for Linux arm64 YAML selection). */
+  arch?: string;
   isPackaged: boolean;
   config: DesktopUpdateConfig;
   initialAutoDownload?: boolean;
@@ -114,11 +138,19 @@ function formatReleaseNotes(
   return null;
 }
 
-function feedYamlFilename(platform: NodeJS.Platform, allowPrerelease: boolean): string {
-  const prefix = allowPrerelease ? "alpha" : "latest";
-  if (platform === "darwin") return `${prefix}-mac.yml`;
-  if (platform === "linux") return `${prefix}-linux.yml`;
-  return `${prefix}.yml`;
+function feedYamlCandidates(
+  platform: NodeJS.Platform,
+  arch: string,
+  channel: string,
+): string[] {
+  const prefix = channel.trim() || "latest";
+  if (platform === "darwin") return [`${prefix}-mac.yml`];
+  if (platform === "linux") {
+    return arch === "arm64"
+      ? [`${prefix}-linux-arm64.yml`, `${prefix}-linux.yml`]
+      : [`${prefix}-linux.yml`];
+  }
+  return [`${prefix}.yml`];
 }
 
 export function parseGenericFeedYaml(content: string): ParsedGenericFeedYaml | null {
@@ -131,6 +163,107 @@ export function parseGenericFeedYaml(content: string): ParsedGenericFeedYaml | n
     ...(pathMatch?.[1] ? { path: pathMatch[1].trim() } : {}),
     ...(dateMatch?.[1] ? { releaseDate: dateMatch[1].trim() } : {}),
   };
+}
+
+function pickInstallerAssetFromYaml(
+  content: string,
+  platform: NodeJS.Platform,
+  fallbackPath?: string,
+): string | null {
+  const urls: string[] = [];
+  const fileUrlRe = /^\s*-\s*url:\s*['"]?([^\r\n'"]+)['"]?\s*$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = fileUrlRe.exec(content)) !== null) {
+    if (m[1]?.trim()) urls.push(m[1].trim());
+  }
+  if (platform === "darwin") {
+    const dmg = urls.find((u) => /\.dmg$/i.test(u));
+    if (dmg) return dmg;
+  } else if (platform === "win32") {
+    const exe = urls.find((u) => /\.exe$/i.test(u));
+    if (exe) return exe;
+  } else if (platform === "linux") {
+    const appImage = urls.find((u) => /\.AppImage$/i.test(u));
+    if (appImage) return appImage;
+  }
+  return fallbackPath?.trim() || urls[0] || null;
+}
+
+export interface ParsedGitHubAtomEntry {
+  tag: string;
+  version: string;
+  releaseNotes: string | null;
+  releaseDate: string | null;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function stripHtmlToPlainText(html: string): string | null {
+  const unescapedHtml = decodeXmlEntities(html);
+  const stripped = unescapedHtml
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<[^>]+>/g, "");
+  const decoded = decodeXmlEntities(stripped)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!decoded || decoded === "No content.") return null;
+  return decoded;
+}
+
+export function parseGitHubReleasesAtom(xml: string): ParsedGitHubAtomEntry[] {
+  const entries: ParsedGitHubAtomEntry[] = [];
+  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRe.exec(xml)) !== null) {
+    const block = match[1] ?? "";
+    const hrefMatch = /<link\b[^>]*\bhref=["']([^"']*\/releases\/tag\/([^/"']+))["']/i.exec(block);
+    const rawTag = hrefMatch?.[2]?.trim();
+    if (!rawTag) continue;
+    let tag: string;
+    try {
+      tag = decodeURIComponent(rawTag);
+    } catch {
+      tag = rawTag;
+    }
+    const version = tag.replace(/^v/i, "");
+    if (compareUpdateVersions(version, "0.0.0") === null) continue;
+    const updatedMatch = /<updated>([^<]+)<\/updated>/i.exec(block);
+    const contentMatch = /<content\b[^>]*>([\s\S]*?)<\/content>/i.exec(block);
+    entries.push({
+      tag,
+      version,
+      releaseDate: updatedMatch?.[1]?.trim() || null,
+      releaseNotes: contentMatch?.[1] ? stripHtmlToPlainText(contentMatch[1]) : null,
+    });
+  }
+  return entries;
+}
+
+function extractTagFromChannelNotFoundError(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (
+    code !== "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" &&
+    !/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|Cannot find .* in the latest release artifacts/i.test(message)
+  ) {
+    return null;
+  }
+  const m = /\/releases\/download\/([^/\s)]+)\//i.exec(message);
+  if (!m?.[1]) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
 }
 
 function isSignatureOrUnsupportedAutoUpdateError(err: unknown): boolean {
@@ -157,24 +290,35 @@ export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAda
   updater.logger = null;
 
   return {
-    configure({ feedUrl, allowPrerelease, channel }) {
+    configure(options) {
       updater.autoDownload = false;
       updater.autoInstallOnAppQuit = true;
-      updater.allowPrerelease = allowPrerelease;
+      updater.allowPrerelease = options.allowPrerelease;
       updater.allowDowngrade = false;
-      updater.setFeedURL({
-        provider: "generic",
-        url: feedUrl,
-        ...(channel ? { channel } : {}),
-      });
+      if (options.provider === "github") {
+        updater.setFeedURL({
+          provider: "github",
+          owner: options.owner,
+          repo: options.repo,
+        });
+      } else {
+        updater.setFeedURL({
+          provider: "generic",
+          url: options.feedUrl,
+          ...(options.channel ? { channel: options.channel } : {}),
+        });
+      }
     },
     async checkForUpdates() {
       const result = await updater.checkForUpdates();
       if (!result?.updateInfo?.version) return null;
+      const info = result.updateInfo as AutoUpdaterUpdateInfo;
       return {
-        version: result.updateInfo.version,
-        releaseNotes: result.updateInfo.releaseNotes,
-        releaseDate: result.updateInfo.releaseDate,
+        version: info.version,
+        releaseNotes: info.releaseNotes,
+        releaseDate: info.releaseDate,
+        ...(typeof info.tag === "string" ? { tag: info.tag } : {}),
+        ...(Array.isArray(info.files) ? { files: info.files } : {}),
       };
     },
     async downloadUpdate() {
@@ -206,6 +350,7 @@ export class DesktopUpdateService {
   private serverUrl: string | null = null;
   private generation = 0;
   private checkPromise: Promise<DesktopUpdateState> | null = null;
+  private checkManualRequested = false;
   private downloadPromise: Promise<DesktopUpdateState> | null = null;
   private checkAbort: AbortController | null = null;
   private downloadAbort: AbortController | null = null;
@@ -408,7 +553,7 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
     if (this.checkPromise) {
-      if (manual) return this.checkPromise;
+      if (manual) this.checkManualRequested = true;
       return this.checkPromise;
     }
 
@@ -416,6 +561,8 @@ export class DesktopUpdateService {
     const generation = ++this.generation;
     const controller = new AbortController();
     this.checkAbort = controller;
+    this.checkManualRequested = manual;
+    const prevReadyState = this.state.status === "ready" ? { ...this.state } : null;
 
     this.publish({
       status: "checking",
@@ -427,6 +574,8 @@ export class DesktopUpdateService {
     const promise = (async () => {
       let feedError: unknown = null;
       let serverError: unknown = null;
+      let serverAnnouncedDesktop = false;
+      let feedSucceeded = false;
       let found: {
         version: string;
         source: "feed" | "server";
@@ -448,18 +597,22 @@ export class DesktopUpdateService {
         } | null = null;
         if (this.serverUrl) {
           try {
-            serverResult = await this.checkServerHealth(this.serverUrl, controller.signal);
+            const health = await this.checkServerHealth(this.serverUrl, controller.signal);
+            serverAnnouncedDesktop = health.announcedDesktop;
+            serverResult = health.update;
           } catch (err) {
             serverError = err;
           }
         }
 
-        // Track 1: Generic HTTPS Feed (electron-updater when packaged, YAML probe otherwise).
-        // Preferred over `/healthz` version fallback whenever it reports a newer update.
+        // Track 1: Primary Generic HTTPS Feed (`www.agents-anywhere.com/api/download/v3/update*`
+        // or server-advertised mirror). Preferred over `/healthz` version fallback whenever it
+        // reports a newer update.
         const feedUrl = this.effectiveFeedUrl();
         if (feedUrl) {
           try {
             const feedResult = await this.checkFeed(feedUrl, controller.signal);
+            feedSucceeded = true;
             if (feedResult && compareUpdateVersions(feedResult.version, this.options.currentVersion) === 1) {
               if (this.state.allowPrerelease || !isPrereleaseVersion(feedResult.version)) {
                 found = feedResult;
@@ -467,6 +620,32 @@ export class DesktopUpdateService {
             }
           } catch (err) {
             feedError = err;
+            if (isSignatureOrUnsupportedAutoUpdateError(err)) {
+              this.autoInstallDisabled = true;
+            }
+          }
+        }
+
+        // Track 1b: Built-in GitHub Releases fallback when the primary Generic HTTPS Feed is
+        // unconfigured or unreachable (e.g. 404 / transient mirror outage).
+        const githubCfg = this.effectiveGithubConfig();
+        if (!found && !feedSucceeded && githubCfg) {
+          try {
+            const ghResult = await this.checkGitHubReleases(githubCfg, controller.signal);
+            feedSucceeded = true;
+            feedError = null;
+            if (ghResult && compareUpdateVersions(ghResult.version, this.options.currentVersion) === 1) {
+              if (this.state.allowPrerelease || !isPrereleaseVersion(ghResult.version)) {
+                found = ghResult;
+              }
+            }
+          } catch (err) {
+            if (!feedError) feedError = err;
+            else {
+              const primaryMsg = feedError instanceof Error ? feedError.message : String(feedError);
+              const ghMsg = err instanceof Error ? err.message : String(err);
+              feedError = new Error(`${primaryMsg}; GitHub fallback failed: ${ghMsg}`);
+            }
             if (isSignatureOrUnsupportedAutoUpdateError(err)) {
               this.autoInstallDisabled = true;
             }
@@ -482,14 +661,42 @@ export class DesktopUpdateService {
           return this.getState();
         }
 
+        const effectiveManual = manual || this.checkManualRequested;
         const checkedAt = new Date().toISOString();
         if (found) {
+          // If the exact same version is already downloaded and ready, preserve `ready` state
+          // instead of resetting back to `available` and re-downloading.
+          if (
+            prevReadyState?.latestVersion &&
+            compareUpdateVersions(found.version, prevReadyState.latestVersion) === 0
+          ) {
+            this.publish({
+              status: "ready",
+              latestVersion: prevReadyState.latestVersion,
+              releaseNotes: found.releaseNotes ?? prevReadyState.releaseNotes,
+              releaseDate: found.releaseDate ?? prevReadyState.releaseDate,
+              source: prevReadyState.source ?? found.source,
+              mode: prevReadyState.mode,
+              canAutoInstall: prevReadyState.canAutoInstall,
+              ignored: false,
+              dialogOpen: effectiveManual ? true : prevReadyState.dialogOpen,
+              progressPercent: 100,
+              downloadedBytes: prevReadyState.downloadedBytes,
+              totalBytes: prevReadyState.totalBytes,
+              bytesPerSecond: null,
+              lastCheckedAt: checkedAt,
+              error: null,
+              errorDetail: null,
+            });
+            return this.getState();
+          }
+
           if (this.installerVersion !== found.version) {
             this.cleanupDownloadsDir(null);
             this.installerPath = null;
             this.installerVersion = null;
           }
-          const ignored = !manual && this.isVersionIgnored(found.version);
+          const ignored = !effectiveManual && this.isVersionIgnored(found.version);
           const canAutoInstall = found.mode === "auto" && this.canUseAutoUpdater();
           const mode: "auto" | "installer" = canAutoInstall ? "auto" : "installer";
           this.publish({
@@ -503,7 +710,7 @@ export class DesktopUpdateService {
             ignored,
             // Seamless UX: auto-download silently without interrupting active work; when auto-download
             // is disabled or manual check triggered, open dialog on manual check only.
-            dialogOpen: manual && !ignored ? true : false,
+            dialogOpen: effectiveManual && !ignored ? true : false,
             progressPercent: null,
             downloadedBytes: 0,
             totalBytes: null,
@@ -514,20 +721,19 @@ export class DesktopUpdateService {
           });
 
           if (this.state.autoDownload && !ignored && mode === "auto") {
-            void this.download({ silent: !manual });
+            void this.download({ silent: !effectiveManual });
           }
           return this.getState();
         }
 
-        // No newer version found; distinguish genuine up-to-date from all sources failing.
-        const hadFeed = Boolean(feedUrl);
+        // No newer version found; never silently swallow feed failures as fake "upToDate" just
+        // because `/healthz` responded 200 without an explicit `desktop_latest_version`.
+        const hadAnyFeed = Boolean(feedUrl || githubCfg);
         const hadServer = Boolean(this.serverUrl);
-        const allAttemptedFailed =
-          (hadFeed || hadServer) &&
-          (!hadFeed || feedError !== null) &&
-          (!hadServer || serverError !== null);
+        const allFeedsFailed = hadAnyFeed && !feedSucceeded && feedError !== null;
+        const serverOnlyFailed = !hadAnyFeed && hadServer && serverError !== null;
 
-        if (allAttemptedFailed) {
+        if ((allFeedsFailed && !serverAnnouncedDesktop) || serverOnlyFailed) {
           const err = feedError ?? serverError;
           const detail = err instanceof Error ? err.message : String(err ?? "Update check failed");
           this.publish({
@@ -553,6 +759,7 @@ export class DesktopUpdateService {
         if (this.checkAbort === controller) {
           this.checkAbort = null;
           this.checkPromise = null;
+          this.checkManualRequested = false;
         }
         this.scheduleNextPeriodicCheck();
       }
@@ -914,7 +1121,24 @@ export class DesktopUpdateService {
   private canUseAutoUpdater(allowPrerelease = this.state.allowPrerelease): boolean {
     if (this.autoInstallDisabled) return false;
     if (!this.options.autoUpdater || !this.options.isPackaged) return false;
-    return Boolean(this.effectiveFeedUrl(allowPrerelease));
+    return Boolean(this.effectiveFeedUrl(allowPrerelease) || this.effectiveGithubConfig());
+  }
+
+  private effectiveGithubConfig(): DesktopUpdateGitHubConfig | null {
+    const gh = this.options.config.github;
+    const owner = gh?.owner?.trim();
+    const repo = gh?.repo?.trim();
+    if (!owner || !repo) return null;
+    if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+    return { owner, repo };
+  }
+
+  private effectiveArch(): string {
+    return this.options.arch ?? process.arch;
+  }
+
+  private preferredPrereleaseChannel(): string {
+    return prereleaseChannelOf(this.options.currentVersion) ?? "beta";
   }
 
   private effectiveFeedUrl(allowPrerelease = this.state.allowPrerelease): string | null {
@@ -952,15 +1176,23 @@ export class DesktopUpdateService {
     releaseDate: string | null;
   } | null> {
     this.feedInstallerUrl = null;
+    const usingDedicatedPrereleaseUrl =
+      this.state.allowPrerelease &&
+      Boolean(this.options.config.prereleaseFeedUrl) &&
+      this.options.config.prereleaseFeedUrl !== this.options.config.feedUrl &&
+      feedUrl === this.options.config.prereleaseFeedUrl!.trim().replace(/\/+$/u, "");
+    const channel = usingDedicatedPrereleaseUrl
+      ? "latest"
+      : this.state.allowPrerelease
+        ? this.preferredPrereleaseChannel()
+        : "latest";
+
     if (this.options.autoUpdater && this.canUseAutoUpdater()) {
-      const usingDedicatedPrereleaseUrl =
-        this.state.allowPrerelease &&
-        Boolean(this.options.config.prereleaseFeedUrl) &&
-        this.options.config.prereleaseFeedUrl !== this.options.config.feedUrl;
       this.options.autoUpdater.configure({
+        provider: "generic",
         feedUrl,
         allowPrerelease: this.state.allowPrerelease,
-        channel: usingDedicatedPrereleaseUrl ? "latest" : this.state.allowPrerelease ? "alpha" : "latest",
+        channel,
       });
       const info = await this.options.autoUpdater.checkForUpdates();
       if (!info?.version) return null;
@@ -973,15 +1205,131 @@ export class DesktopUpdateService {
       };
     }
 
-    // Unpackaged / unsigned fallback: fetch the Generic Feed YAML directly (`latest-*.yml` / `alpha-*.yml`).
-    const usingDedicatedPrereleaseUrl =
-      this.state.allowPrerelease &&
-      Boolean(this.options.config.prereleaseFeedUrl) &&
-      this.options.config.prereleaseFeedUrl !== this.options.config.feedUrl;
-    const yamlName = feedYamlFilename(
-      this.options.platform,
-      this.state.allowPrerelease && !usingDedicatedPrereleaseUrl,
+    // Unpackaged / unsigned fallback: fetch the Generic Feed YAML directly.
+    const candidates = feedYamlCandidates(this.options.platform, this.effectiveArch(), channel);
+    let lastError: Error | null = null;
+    for (const yamlName of candidates) {
+      const result = await this.fetchFeedYaml(`${feedUrl}/${yamlName}`, `${feedUrl}/`, signal);
+      if (result.kind === "no-release") return null;
+      if (result.kind === "ok") {
+        if (result.installerUrl) this.feedInstallerUrl = result.installerUrl;
+        return {
+          version: result.parsed.version,
+          source: "feed",
+          mode: "installer",
+          releaseNotes: null,
+          releaseDate: result.parsed.releaseDate ?? null,
+        };
+      }
+      lastError = result.error;
+    }
+    throw lastError ?? new Error("Update feed returned no valid metadata");
+  }
+
+  private async checkGitHubReleases(
+    github: DesktopUpdateGitHubConfig,
+    signal: AbortSignal,
+  ): Promise<{
+    version: string;
+    source: "feed";
+    mode: "auto" | "installer";
+    releaseNotes: string | null;
+    releaseDate: string | null;
+  } | null> {
+    this.feedInstallerUrl = null;
+    if (this.options.autoUpdater && this.canUseAutoUpdater()) {
+      this.options.autoUpdater.configure({
+        provider: "github",
+        owner: github.owner,
+        repo: github.repo,
+        allowPrerelease: this.state.allowPrerelease,
+      });
+      try {
+        const info = await this.options.autoUpdater.checkForUpdates();
+        if (!info?.version) return null;
+        if (info.tag && Array.isArray(info.files) && info.files.length > 0) {
+          const assetName = pickInstallerAssetFromYaml(
+            info.files.map((f) => (f?.url ? `  - url: ${f.url}` : "")).join("\n"),
+            this.options.platform,
+          );
+          if (assetName) {
+            const candidate = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(info.tag)}/${encodeURIComponent(assetName)}`;
+            if (isValidUpdateUrl(candidate, this.options.allowInsecureLocalhost)) {
+              this.feedInstallerUrl = candidate;
+            }
+          }
+        }
+        return {
+          version: info.version.trim(),
+          source: "feed",
+          mode: "auto",
+          releaseNotes: formatReleaseNotes(info.releaseNotes),
+          releaseDate: info.releaseDate ?? null,
+        };
+      } catch (err) {
+        // Legacy stable releases (e.g. v2.x) lack v3 `latest-*.yml` assets; if GitHub's latest
+        // stable tag is older than or equal to the installed version, treat as up-to-date.
+        const missingTag = extractTagFromChannelNotFoundError(err);
+        if (missingTag && !this.state.allowPrerelease) {
+          const cmp = compareUpdateVersions(missingTag, this.options.currentVersion);
+          if (cmp !== null && cmp <= 0) {
+            return null;
+          }
+        }
+        throw err;
+      }
+    }
+
+    // Unpackaged / unsigned fallback: read GitHub's zero-rate-limit `releases.atom` feed,
+    // pick the newest eligible release, and inspect its platform YAML asset.
+    const atomUrl = `https://github.com/${github.owner}/${github.repo}/releases.atom`;
+    const xml = await this.fetchTextWithTimeout(
+      atomUrl,
+      "application/atom+xml, application/xml, text/xml, */*",
+      signal,
+      524_288,
     );
+    const entries = parseGitHubReleasesAtom(xml).filter(
+      (entry) => this.state.allowPrerelease || !isPrereleaseVersion(entry.version),
+    );
+    entries.sort((a, b) => compareUpdateVersions(b.version, a.version) ?? 0);
+    const newest = entries[0];
+    if (!newest || compareUpdateVersions(newest.version, this.options.currentVersion) !== 1) {
+      return null;
+    }
+
+    const baseDownload = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(newest.tag)}/`;
+    const tagChannel = prereleaseChannelOf(newest.version);
+    const channels = tagChannel ? [tagChannel, "latest"] : ["latest"];
+    const tried = new Set<string>();
+    let lastError: Error | null = null;
+    for (const ch of channels) {
+      for (const yamlName of feedYamlCandidates(this.options.platform, this.effectiveArch(), ch)) {
+        if (tried.has(yamlName)) continue;
+        tried.add(yamlName);
+        const result = await this.fetchFeedYaml(`${baseDownload}${yamlName}`, baseDownload, signal);
+        if (result.kind === "ok") {
+          if (result.installerUrl) this.feedInstallerUrl = result.installerUrl;
+          return {
+            version: result.parsed.version,
+            source: "feed",
+            mode: "installer",
+            releaseNotes: newest.releaseNotes,
+            releaseDate: result.parsed.releaseDate ?? newest.releaseDate,
+          };
+        }
+        if (result.kind === "error") lastError = result.error;
+      }
+    }
+    throw lastError ?? new Error(`Release ${newest.tag} has no matching update metadata`);
+  }
+
+  private async fetchTextWithTimeout(
+    url: string,
+    accept: string,
+    signal: AbortSignal,
+    maxBytes: number,
+  ): Promise<string> {
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     signal.addEventListener("abort", onParentAbort, { once: true });
@@ -991,9 +1339,8 @@ export class DesktopUpdateService {
     );
     timeout.unref();
     try {
-      const yamlUrl = `${feedUrl}/${yamlName}`;
-      const res = await this.options.fetcher(yamlUrl, {
-        headers: { accept: "text/yaml, text/plain, */*" },
+      const res = await this.options.fetcher(url, {
+        headers: { accept },
         credentials: "omit",
         cache: "no-store",
         signal: controller.signal,
@@ -1001,27 +1348,68 @@ export class DesktopUpdateService {
       if (!res.ok) {
         throw new Error(`Update feed returned HTTP ${res.status}`);
       }
+      return await readBoundedText(res, controller.signal, maxBytes);
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", onParentAbort);
+    }
+  }
+
+  private async fetchFeedYaml(
+    yamlUrl: string,
+    assetBaseUrl: string,
+    signal: AbortSignal,
+  ): Promise<
+    | { kind: "ok"; parsed: ParsedGenericFeedYaml; installerUrl: string | null }
+    | { kind: "no-release" }
+    | { kind: "error"; error: Error }
+  > {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    signal.addEventListener("abort", onParentAbort, { once: true });
+    const timeout = setTimeout(
+      () => controller.abort(),
+      this.options.config.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS,
+    );
+    timeout.unref();
+    try {
+      const res = await this.options.fetcher(yamlUrl, {
+        headers: { accept: "text/yaml, text/plain, */*" },
+        credentials: "omit",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (
+        res.status === 404 &&
+        res.headers.get("x-aa-update-status")?.trim().toLowerCase() === "no-release"
+      ) {
+        return { kind: "no-release" };
+      }
+      if (!res.ok) {
+        return { kind: "error", error: new Error(`Update feed returned HTTP ${res.status}`) };
+      }
       const text = await readBoundedText(res, controller.signal, 131_072);
       const parsed = parseGenericFeedYaml(text);
       if (!parsed) {
-        throw new Error("Invalid update feed YAML");
+        return { kind: "error", error: new Error("Invalid update feed YAML") };
       }
-      if (parsed.path) {
+      let installerUrl: string | null = null;
+      const assetPath = pickInstallerAssetFromYaml(text, this.options.platform, parsed.path);
+      if (assetPath) {
         try {
-          const resolved = new URL(parsed.path, `${feedUrl}/`).href;
+          const resolved = new URL(assetPath, assetBaseUrl).href;
           if (isValidUpdateUrl(resolved, this.options.allowInsecureLocalhost)) {
-            this.feedInstallerUrl = resolved;
+            installerUrl = resolved;
           }
         } catch {
-          this.feedInstallerUrl = null;
+          installerUrl = null;
         }
       }
+      return { kind: "ok", parsed, installerUrl };
+    } catch (err) {
       return {
-        version: parsed.version,
-        source: "feed",
-        mode: "installer",
-        releaseNotes: null,
-        releaseDate: parsed.releaseDate ?? null,
+        kind: "error",
+        error: err instanceof Error ? err : new Error(String(err)),
       };
     } finally {
       clearTimeout(timeout);
@@ -1033,12 +1421,15 @@ export class DesktopUpdateService {
     serverUrl: string,
     signal: AbortSignal,
   ): Promise<{
-    version: string;
-    source: "server";
-    mode: "auto" | "installer";
-    releaseNotes: string | null;
-    releaseDate: string | null;
-  } | null> {
+    announcedDesktop: boolean;
+    update: {
+      version: string;
+      source: "server";
+      mode: "auto" | "installer";
+      releaseNotes: string | null;
+      releaseDate: string | null;
+    } | null;
+  }> {
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     signal.addEventListener("abort", onParentAbort, { once: true });
@@ -1077,33 +1468,39 @@ export class DesktopUpdateService {
         const cmp = compareUpdateVersions(explicitDesktopVersion, this.options.currentVersion);
         if (cmp === 1 && (this.state.allowPrerelease || !isPrereleaseVersion(explicitDesktopVersion))) {
           return {
-            version: explicitDesktopVersion,
-            source: "server",
-            mode: "installer",
-            releaseNotes:
-              typeof payload.desktop_release_notes === "string" ? payload.desktop_release_notes : null,
-            releaseDate: null,
+            announcedDesktop: true,
+            update: {
+              version: explicitDesktopVersion,
+              source: "server",
+              mode: "installer",
+              releaseNotes:
+                typeof payload.desktop_release_notes === "string" ? payload.desktop_release_notes : null,
+              releaseDate: null,
+            },
           };
         }
-        return null;
+        return { announcedDesktop: true, update: null };
       }
 
       const serverVersion = typeof payload.version === "string" ? payload.version.trim() : "";
-      if (!serverVersion) return null;
+      if (!serverVersion) return { announcedDesktop: false, update: null };
       const cmp = compareUpdateVersions(serverVersion, this.options.serverVersion);
       if (cmp === null) {
         throw new Error("Unsupported server version format.");
       }
       if (cmp > 0) {
         return {
-          version: serverVersion,
-          source: "server",
-          mode: "installer",
-          releaseNotes: null,
-          releaseDate: null,
+          announcedDesktop: false,
+          update: {
+            version: serverVersion,
+            source: "server",
+            mode: "installer",
+            releaseNotes: null,
+            releaseDate: null,
+          },
         };
       }
-      return null;
+      return { announcedDesktop: false, update: null };
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener("abort", onParentAbort);

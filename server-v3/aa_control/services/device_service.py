@@ -87,6 +87,7 @@ def _presence_to_digest(device_id: str, report: PresenceReport) -> SessionListPa
                 state=item.state or "idle",
                 unread=bool(item.unread),
                 pinned=bool(item.pinned),
+                archived=bool(item.archived),
                 updated_at=item.updated_at or report.sent_at or utc_now_iso(),
             )
         )

@@ -92,6 +92,12 @@ export interface WorkbenchContextValue {
     prevId?: string | null,
     nextId?: string | null
   ) => Promise<void>
+  setDeviceSessionHidden: (
+    deviceId: string,
+    sessionId: string,
+    hidden: boolean,
+    opts?: { unpin?: boolean }
+  ) => Promise<{ unhidParentProject?: ProjectRecordView }>
   startSasPairing: (deviceId: string, clientLabel?: string) => Promise<SasPairingRequest>
   pollSasPairingStatus: (deviceId: string, pairingId: string) => Promise<SasPairingPollResult>
   completeSasPairing: (params: {

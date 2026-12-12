@@ -1794,6 +1794,22 @@ export class DeviceTunnelManager {
     )
   }
 
+  /** Hide or restore a conversation in AA metadata without touching the underlying agent session. */
+  setSessionHidden(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    hidden: boolean,
+    opts?: { unpin?: boolean }
+  ): Promise<WorkbenchSessionMeta> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new DeviceClient(mesh, device.id)
+      if (hidden && opts?.unpin) {
+        await client.set_session_pinned(sessionId, false).catch(() => undefined)
+      }
+      return client.set_session_archived(sessionId, hidden, false)
+    })
+  }
+
   /** Save the conversation's side panel tabs on the device (legacy whole-layout fallback; active focus stays client-local). */
   setSessionLayout(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,

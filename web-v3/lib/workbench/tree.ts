@@ -430,6 +430,28 @@ export function explicitProjectCwdSet(records: readonly ProjectRecordView[] | un
   return out
 }
 
+function allManualProjectCwdSet(records: readonly ProjectRecordView[] | undefined): Set<string> {
+  const out = new Set<string>()
+  if (!records) return out
+  for (const rec of records) {
+    if (!rec.cwd) continue
+    if (rec.pinned || rec.manual !== false) {
+      const trimmed = rec.cwd.trim()
+      if (trimmed) {
+        out.add(trimmed)
+        const canonical = projectCwdOf(trimmed)
+        if (canonical) out.add(canonical)
+      }
+    }
+  }
+  return out
+}
+
+/** True when a conversation itself is hidden by the user (`archived`) or suppressed internally (`hidden`). */
+export function isSessionHiddenByMeta(s: Pick<SessionSummary, "archived" | "hidden">): boolean {
+  return Boolean(s.hidden || s.archived)
+}
+
 interface CanonicalProjectRecord {
   id: string
   cwd: string
@@ -450,19 +472,33 @@ function collectCanonicalProjectRecords(
   byCwd: Map<string, CanonicalProjectRecord>
   archivedCwds: Set<string>
   explicitManualCwds: Set<string>
+  allManualCwds: Set<string>
+  archivedRecordsByCwd: Map<string, ProjectRecordView>
 } {
   const explicitManualCwds = explicitProjectCwdSet(records)
+  const allManualCwds = allManualProjectCwdSet(records)
   const archivedCwds = new Set<string>()
+  const archivedRecordsByCwd = new Map<string, ProjectRecordView>()
   const byCwd = new Map<string, CanonicalProjectRecord>()
 
   for (const rec of records) {
     if (!rec.cwd) continue
     const worktree = isWorktreePath(rec.cwd)
-    const cwd = resolveProjectCwd(rec.cwd, { deviceId, tempContext, explicitManualCwds })
     if (rec.archived) {
-      if (!worktree && cwd) archivedCwds.add(cwd)
+      const archivedCwd = resolveProjectCwd(rec.cwd, {
+        deviceId,
+        tempContext,
+        explicitManualCwds: allManualCwds,
+      })
+      if (!worktree && archivedCwd) {
+        archivedCwds.add(archivedCwd)
+        if (!archivedRecordsByCwd.has(archivedCwd)) {
+          archivedRecordsByCwd.set(archivedCwd, rec)
+        }
+      }
       continue
     }
+    const cwd = resolveProjectCwd(rec.cwd, { deviceId, tempContext, explicitManualCwds })
     if (!cwd) continue
     if (!rec.pinned && rec.manual === false && worktree) continue
 
@@ -510,7 +546,167 @@ function collectCanonicalProjectRecords(
     }
   }
 
-  return { byCwd, archivedCwds, explicitManualCwds }
+  for (const cwd of archivedCwds) {
+    byCwd.delete(cwd)
+  }
+
+  return { byCwd, archivedCwds, explicitManualCwds, allManualCwds, archivedRecordsByCwd }
+}
+
+/**
+ * Filter out conversations that should not appear in normal lists:
+ * - internally suppressed (`s.hidden`) or explicitly hidden (`s.archived`)
+ * - non-pinned conversations under a hidden project
+ *
+ * Pinned conversations whose parent project is hidden intentionally STAY visible.
+ */
+export function filterVisibleSessions(
+  sessions: readonly SessionSummary[],
+  deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>,
+  opts?: {
+    tempContext?: TemporarySessionContext
+    localPins?: ReadonlySet<string>
+  }
+): SessionSummary[] {
+  const localPins = opts?.localPins
+  const cache = new Map<
+    string,
+    { archivedCwds: Set<string>; allManualCwds: Set<string> }
+  >()
+  const getDeviceHidden = (deviceId: string) => {
+    let entry = cache.get(deviceId)
+    if (!entry) {
+      const collected = collectCanonicalProjectRecords(
+        deviceId,
+        deviceProjectsMap[deviceId] ?? [],
+        opts?.tempContext
+      )
+      entry = { archivedCwds: collected.archivedCwds, allManualCwds: collected.allManualCwds }
+      cache.set(deviceId, entry)
+    }
+    return entry
+  }
+
+  return sessions.filter((s) => {
+    if (isSessionHiddenByMeta(s)) return false
+    if (s.pinned || localPins?.has(sessionKey(s))) return true
+    const { archivedCwds, allManualCwds } = getDeviceHidden(s.device_id)
+    if (archivedCwds.size === 0) return true
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id,
+      agent: s.agent,
+      tempContext: opts?.tempContext,
+      explicitManualCwds: allManualCwds,
+    })
+    return !(cwd && archivedCwds.has(cwd))
+  })
+}
+
+/** Find the hidden parent project record for a session, if its canonical project is currently hidden. */
+export function findHiddenParentProject(
+  deviceId: string,
+  session: Pick<SessionSummary, "device_id" | "agent" | "cwd">,
+  records: readonly ProjectRecordView[] = [],
+  tempContext?: TemporarySessionContext
+): ProjectRecordView | null {
+  const { archivedRecordsByCwd, allManualCwds } = collectCanonicalProjectRecords(deviceId, records, tempContext)
+  if (archivedRecordsByCwd.size === 0) return null
+  const cwd = resolveProjectCwd(session.cwd, {
+    deviceId: session.device_id || deviceId,
+    agent: session.agent,
+    tempContext,
+    explicitManualCwds: allManualCwds,
+  })
+  return (cwd ? archivedRecordsByCwd.get(cwd) : undefined) ?? null
+}
+
+export interface HiddenProjectEntry {
+  record: ProjectRecordView
+  canonicalCwd: string
+  /** Number of non-pinned, non-individually-hidden conversations currently hidden along with this project. */
+  hiddenSessionCount: number
+}
+
+export interface HiddenSessionEntry {
+  session: SessionSummary
+  projectCwd: string | null
+  parentProjectId: string | null
+  parentProjectName: string | null
+}
+
+/** Collect hidden projects and individually hidden conversations for one device's restore view. */
+export function collectHiddenItemsForDevice(
+  deviceId: string,
+  sessions: readonly SessionSummary[],
+  records: readonly ProjectRecordView[] = [],
+  opts?: {
+    tempContext?: TemporarySessionContext
+    localPins?: ReadonlySet<string>
+  }
+): {
+  hiddenProjects: HiddenProjectEntry[]
+  hiddenSessions: HiddenSessionEntry[]
+} {
+  const localPins = opts?.localPins
+  const { archivedRecordsByCwd, allManualCwds } = collectCanonicalProjectRecords(
+    deviceId,
+    records,
+    opts?.tempContext
+  )
+
+  const deviceSessions = sessions.filter((s) => s.device_id === deviceId)
+  const countsByCwd = new Map<string, number>()
+  const hiddenSessions: HiddenSessionEntry[] = []
+
+  for (const s of deviceSessions) {
+    if (s.hidden) continue
+    const projectCwd = resolveProjectCwd(s.cwd, {
+      deviceId,
+      agent: s.agent,
+      tempContext: opts?.tempContext,
+      explicitManualCwds: allManualCwds,
+    })
+    if (s.archived) {
+      const parent = projectCwd ? archivedRecordsByCwd.get(projectCwd) : undefined
+      hiddenSessions.push({
+        session: s,
+        projectCwd,
+        parentProjectId: parent?.id ?? null,
+        parentProjectName: parent?.name ?? null,
+      })
+      continue
+    }
+    const pinned = s.pinned || Boolean(localPins?.has(sessionKey(s)))
+    if (!pinned && projectCwd && archivedRecordsByCwd.has(projectCwd)) {
+      countsByCwd.set(projectCwd, (countsByCwd.get(projectCwd) ?? 0) + 1)
+    }
+  }
+
+  hiddenSessions.sort(
+    (a, b) => b.session.updated_at.localeCompare(a.session.updated_at) || a.session.id.localeCompare(b.session.id)
+  )
+
+  const hiddenProjects: HiddenProjectEntry[] = records
+    .filter((rec) => rec.archived)
+    .map((rec) => {
+      const canonicalCwd =
+        resolveProjectCwd(rec.cwd, {
+          deviceId,
+          tempContext: opts?.tempContext,
+          explicitManualCwds: allManualCwds,
+        }) ?? projectCwdOf(rec.cwd)
+      return {
+        record: rec,
+        canonicalCwd,
+        hiddenSessionCount: countsByCwd.get(canonicalCwd) ?? 0,
+      }
+    })
+    .toSorted(
+      (a, b) =>
+        b.record.updated_at.localeCompare(a.record.updated_at) || a.record.name.localeCompare(b.record.name)
+    )
+
+  return { hiddenProjects, hiddenSessions }
 }
 
 const newer = (a: string, b: string) => (a > b ? a : b)
@@ -592,7 +788,7 @@ export function buildProjectGroups(
   localPins?: ReadonlySet<string>,
   tempContext?: TemporarySessionContext
 ): DeviceProjectGroup[] {
-  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds, allManualCwds } = collectCanonicalProjectRecords(
     deviceId,
     records,
     tempContext
@@ -615,6 +811,14 @@ export function buildProjectGroups(
   }
 
   for (const s of sessions) {
+    if (isSessionHiddenByMeta(s)) continue
+    const hiddenCheckCwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds: allManualCwds,
+    })
+    if (hiddenCheckCwd && archivedCwds.has(hiddenCheckCwd)) continue
     const cwd = resolveProjectCwd(s.cwd, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
@@ -624,7 +828,7 @@ export function buildProjectGroups(
     if (!cwd) continue
     let group = byCwd.get(cwd)
     if (!group) {
-      if (archivedCwds.has(cwd) && !sessionIsActiveWork(s)) continue
+      if (archivedCwds.has(cwd)) continue
       group = {
         key: `${deviceId}:${cwd}`,
         cwd,
@@ -714,7 +918,7 @@ export function deviceProjects(
 ): { cwd: string; name: string; pinned?: boolean }[] {
   const deviceId = options?.deviceId ?? sessions[0]?.device_id ?? ""
   const sortMode = options?.sortMode ?? "recent"
-  const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+  const { byCwd: recordMap, archivedCwds, explicitManualCwds, allManualCwds } = collectCanonicalProjectRecords(
     deviceId,
     records,
     tempContext
@@ -746,6 +950,14 @@ export function deviceProjects(
   }
 
   for (const s of sessions) {
+    if (isSessionHiddenByMeta(s)) continue
+    const hiddenCheckCwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id || deviceId,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds: allManualCwds,
+    })
+    if (hiddenCheckCwd && archivedCwds.has(hiddenCheckCwd)) continue
     const cwd = resolveProjectCwd(s.cwd, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
@@ -756,7 +968,7 @@ export function deviceProjects(
     const active = sessionIsActiveWork(s)
     let entry = byCwd.get(cwd)
     if (!entry) {
-      if (archivedCwds.has(cwd) && !active) continue
+      if (archivedCwds.has(cwd)) continue
       entry = {
         cwd,
         name: projectName(cwd),
@@ -939,6 +1151,7 @@ function buildFilteredProjectGroups(args: {
   const deviceById = new Map(devices.map((d) => [d.id, d]))
   const isPinnedSession = (s: SessionSummary) => s.pinned || localPins.has(sessionKey(s))
   const explicitManualByDevice = new Map<string, Set<string>>()
+  const allManualByDevice = new Map<string, Set<string>>()
 
   type DraftGroup = {
     deviceId: string
@@ -961,12 +1174,13 @@ function buildFilteredProjectGroups(args: {
   for (const dev of devices) {
     if (excludedDeviceIds.has(dev.id)) continue
     const records = deviceProjectsMap[dev.id] ?? []
-    const { byCwd: recordMap, archivedCwds, explicitManualCwds } = collectCanonicalProjectRecords(
+    const { byCwd: recordMap, archivedCwds, explicitManualCwds, allManualCwds } = collectCanonicalProjectRecords(
       dev.id,
       records,
       tempContext
     )
     explicitManualByDevice.set(dev.id, explicitManualCwds)
+    allManualByDevice.set(dev.id, allManualCwds)
     for (const cwd of archivedCwds) {
       archivedKeys.add(`${dev.id}:${cwd}`)
     }
@@ -990,9 +1204,17 @@ function buildFilteredProjectGroups(args: {
   }
 
   for (const s of sessions) {
+    if (isSessionHiddenByMeta(s)) continue
     if (excludedDeviceIds.has(s.device_id)) continue
     const dev = deviceById.get(s.device_id)
     if (!dev) continue
+    const hiddenCheckProject = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id,
+      agent: s.agent,
+      tempContext,
+      explicitManualCwds: allManualByDevice.get(s.device_id),
+    })
+    if (hiddenCheckProject && archivedKeys.has(`${s.device_id}:${hiddenCheckProject}`)) continue
     const project = resolveProjectCwd(s.cwd, {
       deviceId: s.device_id,
       agent: s.agent,
@@ -1003,7 +1225,7 @@ function buildFilteredProjectGroups(args: {
     const key = `${s.device_id}:${project}`
     let group = byKey.get(key)
     if (!group) {
-      if (archivedKeys.has(key) && !sessionIsActiveWork(s)) continue
+      if (archivedKeys.has(key)) continue
       group = {
         deviceId: s.device_id,
         deviceName: dev.name,
@@ -1144,15 +1366,37 @@ export function buildSidebarSections(args: {
 
   const knownDeviceIds = new Set(args.devices.map((d) => d.id))
   const explicitManualByDevice = new Map<string, Set<string>>()
+  const allManualByDevice = new Map<string, Set<string>>()
+  const archivedByDevice = new Map<string, Set<string>>()
   for (const dev of args.devices) {
-    explicitManualByDevice.set(dev.id, explicitProjectCwdSet(args.deviceProjectsMap[dev.id]))
+    const collected = collectCanonicalProjectRecords(
+      dev.id,
+      args.deviceProjectsMap[dev.id] ?? [],
+      args.tempContext
+    )
+    explicitManualByDevice.set(dev.id, collected.explicitManualCwds)
+    allManualByDevice.set(dev.id, collected.allManualCwds)
+    archivedByDevice.set(dev.id, collected.archivedCwds)
   }
   const matchesFilter = (s: SessionSummary) =>
+    !isSessionHiddenByMeta(s) &&
     knownDeviceIds.has(s.device_id) &&
     !excludedDeviceIds.has(s.device_id) &&
     (filter.deviceId === "all" || s.device_id === filter.deviceId) &&
     (filter.agent === "all" || s.agent === filter.agent)
+  const isHiddenByProject = (s: SessionSummary) => {
+    const archivedCwds = archivedByDevice.get(s.device_id)
+    if (!archivedCwds || archivedCwds.size === 0) return false
+    const cwd = resolveProjectCwd(s.cwd, {
+      deviceId: s.device_id,
+      agent: s.agent,
+      tempContext: args.tempContext,
+      explicitManualCwds: allManualByDevice.get(s.device_id),
+    })
+    return Boolean(cwd && archivedCwds.has(cwd))
+  }
 
+  // Pinned sessions stay visible even when their parent project is hidden (explicitly hidden sessions are excluded above).
   const pinnedSessions = sortSessionsByActivity(
     args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s))
   )
@@ -1161,6 +1405,7 @@ export function buildSidebarSections(args: {
       (s) =>
         matchesFilter(s) &&
         !isPinnedSession(s) &&
+        !isHiddenByProject(s) &&
         isTemporarySession(s, args.tempContext, explicitManualByDevice.get(s.device_id))
     )
   )

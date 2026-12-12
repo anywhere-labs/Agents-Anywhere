@@ -3,6 +3,10 @@
   "updates": {
     "feedUrl": "https://www.agents-anywhere.com/api/download/v3/update",
     "prereleaseFeedUrl": "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+    "github": {
+      "owner": "anywhere-labs",
+      "repo": "Agents-Anywhere"
+    },
     "downloadUrls": {
       "darwin": "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update",
       "win32": "https://www.agents-anywhere.com/api/download/v3/windows/latest?from=update",

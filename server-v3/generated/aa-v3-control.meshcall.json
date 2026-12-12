@@ -1688,6 +1688,16 @@
                       "title": "Pinned",
                       "type": "boolean"
                     },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "title": "Updated At",
                       "type": "string"
@@ -1957,6 +1967,16 @@
                     "pinned": {
                       "default": false,
                       "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
                       "type": "boolean"
                     },
                     "updated_at": {
@@ -2471,6 +2491,11 @@
                       "title": "Pinned",
                       "type": "boolean"
                     },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "anyOf": [
                         {
@@ -2652,6 +2677,18 @@
                   "default": null,
                   "title": "Session Id"
                 },
+                "agent_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Agent Id"
+                },
                 "title": {
                   "anyOf": [
                     {
@@ -2689,6 +2726,7 @@
             "device_id",
             "event_type",
             "session_id",
+            "agent_id",
             "title",
             "body"
           ],

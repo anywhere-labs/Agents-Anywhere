@@ -406,3 +406,65 @@ async def test_delete_device_pushes_force_logout_and_revokes_presence(app, http_
     assert len(admin_force_calls) == 1
     assert admin_force_calls[0].payload == {"reason": "admin_remote_logout"}
     assert await device_svc.list_devices(uid) == []
+
+
+def test_fanout_and_presence_preserve_archived_and_hidden_session_flags() -> None:
+    from aa_control.core.models import PresenceSessionDigest
+    from aa_control.services.device_service import _presence_to_digest
+    from aa_control.services.fanout_service import _normalize_aap_sessions
+
+    normalized = _normalize_aap_sessions(
+        device_id="dev_1",
+        raw_sessions={
+            "sessions": [
+                {
+                    "id": "codex:s1",
+                    "title": "Hidden by user",
+                    "agent": {"id": "codex"},
+                    "cwd": "/work/alpha",
+                    "status": "idle",
+                    "updated_at": "2026-12-12T00:00:00Z",
+                    "ext": {"aa/archived": True, "aa/pinned": False},
+                },
+                {
+                    "id": "codex:s2",
+                    "title": "System hidden",
+                    "agent": {"id": "codex"},
+                    "cwd": "/work/beta",
+                    "status": "idle",
+                    "updated_at": "2026-12-12T00:00:00Z",
+                    "ext": {"aa/hidden": True},
+                },
+            ]
+        },
+        raw_projects=None,
+    )
+    assert normalized.sessions[0].archived is True
+    assert normalized.sessions[0].hidden is False
+    assert normalized.sessions[1].hidden is True
+    assert normalized.projects == []
+
+    digest = _presence_to_digest(
+        "dev_1",
+        PresenceReport(
+            device_id="dev_1",
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at="2026-12-12T00:00:00Z",
+            sessions=[
+                PresenceSessionDigest(
+                    id="codex:s1",
+                    agent_id="codex",
+                    cwd="/work/alpha",
+                    title="Hidden by user",
+                    archived=True,
+                    pinned=False,
+                    updated_at="2026-12-12T00:00:00Z",
+                )
+            ],
+        ),
+    )
+    assert digest is not None
+    assert digest.sessions[0].archived is True
+

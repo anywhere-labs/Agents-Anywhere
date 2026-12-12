@@ -196,6 +196,8 @@ export interface DesktopWindowBounds {
   maximized?: boolean;
 }
 
+export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30;
+
 export interface DesktopSettings {
   controlUrl: string;
   theme?: DesktopThemeMode;
@@ -210,6 +212,14 @@ export interface DesktopSettings {
   silentLaunch?: boolean;
   /** macOS only: persisted once the user acknowledges the pre-Keychain notice and access succeeds. */
   keychainNoticeAcknowledged?: boolean;
+  /** Developer option: expose launching browser DevTools from the system tray and View menu. */
+  allowDevTools?: boolean;
+  /** Desktop appearance: native translucent sidebar (Windows 11 Mica / macOS under-window vibrancy). Default true. */
+  sidebarTranslucency?: boolean;
+  /** Sidebar transparency percentage (10 = Subtle, 20 = Balanced, 30 = Airy). Default 20. */
+  sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel;
+  /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
+  sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
   loginItemSupported?: boolean;
   /** Runtime-computed (not persisted): macOS Login Items awaits user approval in System Settings. */
@@ -445,6 +455,8 @@ export interface DesktopNotificationPayload {
   route?: string;
   silent?: boolean;
   urgent?: boolean;
+  /** Optional PNG data URL (`data:image/png;base64,...`) rendering the sidebar-matching Agent + device color icon. */
+  iconDataUrl?: string;
 }
 
 export interface DesktopBridge {

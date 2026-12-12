@@ -236,6 +236,10 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  /** True when hidden by the user (unified Hide; recoverable in Device Settings). */
+  archived?: boolean
+  /** True when internally suppressed by the connector (never shown in lists or restore views). */
+  hidden?: boolean
   /** The side panel layout saved with this conversation on the device (null when none was saved). */
   layout?: SessionLayout | null
   sort_key?: string

@@ -85,6 +85,7 @@ export interface DesktopStateSnapshot {
 export type DesktopThemeMode = "dark" | "light" | "system"
 export type DesktopLocale = "zh-CN" | "en"
 export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
+export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30
 
 export interface DesktopWindowBounds {
   x?: number
@@ -105,6 +106,10 @@ export interface DesktopSettings {
   openAtLogin?: boolean
   silentLaunch?: boolean
   keychainNoticeAcknowledged?: boolean
+  allowDevTools?: boolean
+  sidebarTranslucency?: boolean
+  sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel
+  sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
 }
@@ -245,6 +250,8 @@ export type NativeContextMenuIcon =
   | "trash"
   | "archive"
   | "archive-restore"
+  | "eye"
+  | "eye-off"
   | "plus"
   | "square-pen"
   | "folder"
@@ -384,6 +391,7 @@ export interface DesktopNotificationPayload {
   route?: string
   silent?: boolean
   urgent?: boolean
+  iconDataUrl?: string
 }
 
 export interface DesktopBridge {

@@ -548,6 +548,7 @@ class ControlRpcService:
         event_type: PushEventType,
         ctx: RpcContext,
         session_id: str | None = None,
+        agent_id: str | None = None,
         title: str | None = None,
         body: str | None = None,
     ) -> PushNotificationAck:
@@ -558,6 +559,7 @@ class ControlRpcService:
                 device_id=device_id,
                 event_type=event_type,
                 session_id=session_id,
+                agent_id=agent_id,
                 title=title,
                 body=body,
             )

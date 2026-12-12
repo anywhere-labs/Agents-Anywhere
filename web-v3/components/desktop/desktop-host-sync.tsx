@@ -16,6 +16,10 @@ import { KeychainAccessDialog } from "@/components/desktop/keychain-access-dialo
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
 import {
+  applySidebarTranslucencyToDocument,
+  normalizeSidebarTranslucencyLevel,
+} from "@/lib/platform/sidebar-translucency"
+import {
   applyPwaWcoToDocument,
   computePwaWcoMetrics,
   getWindowControlsOverlay,
@@ -32,8 +36,30 @@ export function DesktopHostSync() {
     const bridge = getDesktopBridge()
     if (!bridge) return
     document.documentElement.dataset.desktopPlatform = bridge.platform
+    let alive = true
+    void bridge.settings
+      .get()
+      .then((s) => {
+        if (!alive) return
+        const supported =
+          typeof s.sidebarTranslucencySupported === "boolean"
+            ? s.sidebarTranslucencySupported
+            : bridge.platform === "darwin"
+        applySidebarTranslucencyToDocument(
+          document,
+          {
+            enabled: supported && s.sidebarTranslucency !== false,
+            level: normalizeSidebarTranslucencyLevel(s.sidebarTranslucencyLevel),
+          },
+          { notify: false }
+        )
+      })
+      .catch(() => undefined)
     return () => {
+      alive = false
       delete document.documentElement.dataset.desktopPlatform
+      delete document.documentElement.dataset.desktopSidebarTranslucent
+      delete document.documentElement.dataset.desktopSidebarTranslucency
     }
   }, [])
 

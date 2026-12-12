@@ -49,8 +49,10 @@ import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
+import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
@@ -92,6 +94,9 @@ function NewConversationInner() {
     retryMesh,
     isLocalDevice,
   } = useWorkbench()
+  const desktopMode = isDesktopApp()
+  const isDesktopSingleDevice = Boolean(getDesktopSingleDevice({ desktopMode, devicesLoaded, devices }))
+
   const { openRegisterDevice } = useWorkbenchUi()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const last = prefs.lastStart
@@ -537,54 +542,58 @@ function NewConversationInner() {
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] sm:px-6">
         <div className="space-y-1.5 text-center">
           <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("newConv.title")}</h1>
-          <p className="text-sm text-muted-foreground">{t("newConv.subtitle")}</p>
+          <p className="text-sm text-muted-foreground">
+            {isDesktopSingleDevice ? t("newConv.subtitleSingleDevice") : t("newConv.subtitle")}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-center gap-2">
-          {/* Device */}
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="outline"
-                  className={CHIP}
-                  disabled={devices.length === 0}
-                  aria-busy={devicesLoading || undefined}
-                  aria-label={t("newConv.device")}
-                />
-              }
-            >
-              {devicesLoading ? (
-                <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
-              ) : device ? (
-                <DeviceStatusIcon device={device} />
-              ) : (
-                <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
-              )}
-              <span className="truncate">{device?.name ?? t("newConv.chooseDevice")}</span>
-              {device && <DeviceProblemIcon device={device} withTooltip={false} />}
-              <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="center" className="w-72">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t("newConv.device")}</DropdownMenuLabel>
-                <DropdownMenuRadioGroup value={deviceId ?? ""} onValueChange={(v) => setPickedDevice(String(v))}>
-                  {devices.map((d) => (
-                    <DropdownMenuRadioItem key={d.id} value={d.id} disabled={d.presence !== "online"} closeOnClick>
-                      <DeviceStatusIcon device={d} />
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <span className="min-w-0 truncate">{d.name}</span>
-                        <DeviceProblemIcon device={d} withTooltip={false} />
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {d.presence === "online" ? t("devices.online") : t("devices.offline")}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {/* Device (hidden on Desktop when strictly one device exists — elevated to the top-left header) */}
+          {!isDesktopSingleDevice && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    className={CHIP}
+                    disabled={devices.length === 0}
+                    aria-busy={devicesLoading || undefined}
+                    aria-label={t("newConv.device")}
+                  />
+                }
+              >
+                {devicesLoading ? (
+                  <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
+                ) : device ? (
+                  <DeviceStatusIcon device={device} />
+                ) : (
+                  <LaptopIcon className="size-4 shrink-0 text-muted-foreground" />
+                )}
+                <span className="truncate">{device?.name ?? t("newConv.chooseDevice")}</span>
+                {device && <DeviceProblemIcon device={device} withTooltip={false} />}
+                <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="center" className="w-72">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t("newConv.device")}</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup value={deviceId ?? ""} onValueChange={(v) => setPickedDevice(String(v))}>
+                    {devices.map((d) => (
+                      <DropdownMenuRadioItem key={d.id} value={d.id} disabled={d.presence !== "online"} closeOnClick>
+                        <DeviceStatusIcon device={d} />
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span className="min-w-0 truncate">{d.name}</span>
+                          <DeviceProblemIcon device={d} withTooltip={false} />
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {d.presence === "online" ? t("devices.online") : t("devices.offline")}
+                        </span>
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           {/* Agent */}
           <DropdownMenu>
@@ -751,6 +760,7 @@ function NewConversationInner() {
           draftKey="new"
           inject={inject}
           onAttachDeviceFile={ready ? () => setDeviceFileOpen(true) : undefined}
+          mentionContext={{ deviceId, cwd }}
           onSubmit={(text) => start(text)}
         />
       </div>

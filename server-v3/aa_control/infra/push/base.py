@@ -22,6 +22,8 @@ class PushDeliveryEnvelope:
     session_id: str | None
     attempt: int
     live_activity: dict[str, Any] | None = None
+    agent_id: str | None = None
+    device_color: str | None = None
 
 
 class PushProvider(Protocol):
