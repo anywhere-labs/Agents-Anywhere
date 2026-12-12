@@ -294,7 +294,9 @@ final class NewSessionController {
         defer { loadingDevices.remove(deviceID) }
 
         do {
-            async let agentsCall = appModel.tunnels.aapAgents(for: deviceID).getAgents()
+            async let agentsCall = appModel.tunnels.withAAPAgents(for: deviceID) { client in
+                try await client.getAgents()
+            }
             async let projectsRefresh: Void = appModel.refreshDeviceProjects(deviceID: deviceID)
             let (agents, _) = try await (agentsCall, projectsRefresh)
             inventories[deviceID] = agents
@@ -314,8 +316,15 @@ final class NewSessionController {
                 await refreshInspectContext()
             }
         } catch {
-            inventoryErrors[deviceID] = error.localizedDescription
+            inventoryErrors[deviceID] = Self.friendlyTransportError(error)
         }
+    }
+
+    private static func friendlyTransportError(_ error: Error) -> String {
+        if let mc = error as? MeshCallError, mc.code == .unavailable {
+            return "与设备的连接暂时中断，请重试。"
+        }
+        return error.localizedDescription
     }
 
     func selectDevice(_ deviceID: String) async {
@@ -395,29 +404,36 @@ final class NewSessionController {
         isInspecting = true
         defer { isInspecting = false }
         do {
-            let client = try await appModel.tunnels.aapAgents(for: selectedDeviceID)
-            let inspectKey = "\(selectedDeviceID):\(selectedAgentID):\(directoryChoice.rpcCwd ?? "")"
-            if baselineKey != inspectKey {
+            let agentID = selectedAgentID
+            let rpcCwd = directoryChoice.rpcCwd
+            let draftValues = draftSelectionValues
+            let needsBaseline = (baselineKey != "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")")
+            let inspectKey = "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")"
+            if needsBaseline {
                 // Capture clean baseline (without draft overrides) first when device/agent/cwd changes, 1:1 with Web v3.
-                if let baseResp = try? await client.inspectContext(
-                    agent: selectedAgentID,
-                    cwd: directoryChoice.rpcCwd,
-                    draftSelections: nil
-                ) {
+                if let baseResp = try? await appModel.tunnels.withAAPAgents(for: selectedDeviceID, operation: { client in
+                    try await client.inspectContext(
+                        agent: agentID,
+                        cwd: rpcCwd,
+                        draftSelections: nil
+                    )
+                }) {
                     baselineSelections = baseResp.selections
                     baselineKey = inspectKey
-                    if draftSelectionValues.isEmpty {
+                    if draftValues.isEmpty {
                         contextSelections = baseResp.selections
                         contextCommands = baseResp.commands
                         return
                     }
                 }
             }
-            let resp = try await client.inspectContext(
-                agent: selectedAgentID,
-                cwd: directoryChoice.rpcCwd,
-                draftSelections: draftSelectionValues.isEmpty ? nil : draftSelectionValues
-            )
+            let resp = try await appModel.tunnels.withAAPAgents(for: selectedDeviceID) { client in
+                try await client.inspectContext(
+                    agent: agentID,
+                    cwd: rpcCwd,
+                    draftSelections: draftValues.isEmpty ? nil : draftValues
+                )
+            }
             contextSelections = resp.selections
             contextCommands = resp.commands
             // Drop any stale persisted override whose value is no longer offered after a model/agent switch.
@@ -478,18 +494,21 @@ final class NewSessionController {
                 parts.append(.text(trimmed))
             }
 
-            let sessions = try await appModel.tunnels.aapSessions(for: selectedDeviceID)
             let effectiveConfig = ComposerSelectionDiff.changedPicks(
                 baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
                 shown: resolvedSelections,
                 explicitPicks: draftSelectionValues
             )
-            let created = try await sessions.create(
-                agent: selectedAgentID,
-                cwd: targetCwd,
-                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
-                initialSendParts: parts.isEmpty ? nil : parts
-            )
+            let agentID = selectedAgentID
+            let finalParts = parts
+            let created = try await appModel.tunnels.withAAPSessions(for: selectedDeviceID, preDispatchOnly: true) { sessions in
+                try await sessions.create(
+                    agent: agentID,
+                    cwd: targetCwd,
+                    selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
+                    initialSendParts: finalParts.isEmpty ? nil : finalParts
+                )
+            }
             rememberCurrentSelection()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
@@ -570,6 +589,15 @@ struct NewSessionView: View {
             }
             .task(id: controller.appModel.devices.map(\.id)) {
                 await bootstrapSelectionIfNeeded()
+            }
+            .onChange(of: controller.appModel.connectivityEpoch) { _, _ in
+                let devID = controller.selectedDeviceID
+                guard !devID.isEmpty else { return }
+                let needsReload = controller.inventoryErrors[devID] != nil
+                    || (controller.inventories[devID]?.isEmpty ?? true)
+                if needsReload {
+                    Task { await controller.loadInventory(deviceID: devID) }
+                }
             }
             .sheet(item: $controller.activeSheet) { sheet in
                 activeSheetContent(for: sheet)
@@ -1462,8 +1490,9 @@ struct DeviceDirectoryBrowserSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let client = try await model.tunnels.deviceClient(for: device.id)
-            let res = try await client.fsList(dirPath: path, showHidden: false)
+            let res = try await model.tunnels.withDeviceClient(for: device.id) { client in
+                try await client.fsList(dirPath: path, showHidden: false)
+            }
             currentPath = res.path
             parentPath = res.parent
             entries = res.entries

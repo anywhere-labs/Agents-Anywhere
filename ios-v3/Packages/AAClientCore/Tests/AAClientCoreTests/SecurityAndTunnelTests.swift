@@ -93,6 +93,91 @@ private struct FakeTunnelIssuer: TunnelIssuer {
     }
 }
 
+private actor CountingTunnelIssuer: TunnelIssuer {
+    private var counter = 0
+    private let delay: Duration?
+
+    init(delay: Duration? = nil) {
+        self.delay = delay
+    }
+
+    var issuedCount: Int { counter }
+
+    func openTunnel(deviceID: String, e2eKey: String?) async throws -> OpenTunnelResponse {
+        if let delay {
+            try? await Task.sleep(for: delay)
+        }
+        counter += 1
+        let id = "tun_\(counter)"
+        return OpenTunnelResponse(
+            routerURL: "wss://router.example",
+            credential: "mtun_plain_\(counter)",
+            tunnelID: id,
+            expiresAt: "2099-01-01T00:00:00Z",
+            mode: "normal"
+        )
+    }
+}
+
+@Test func deviceTunnelPoolIdentitySafeInvalidationAndConcurrentRetry() async throws {
+    let secrets = MemorySecretStore()
+    let identity = ClientIdentityStore(store: secrets)
+    let trust = TrustStore(store: secrets)
+    let issuer = CountingTunnelIssuer(delay: .milliseconds(15))
+    let pool = DeviceTunnelPool(issuer: issuer, trust: trust, identity: identity)
+
+    // 1. Open initial tunnel T1.
+    let t1 = try await pool.tunnel(for: "dev-1")
+    #expect(t1.info.tunnelID == "tun_1")
+
+    // 2. Stale UUID invalidation must NOT evict T1.
+    let staleEvicted = await pool.invalidate(deviceID: "dev-1", ifMatching: UUID())
+    #expect(!staleEvicted)
+    #expect(await pool.tunnelInfo("dev-1")?.tunnelID == "tun_1")
+
+    // 3. Matching invalidation evicts T1 and allows opening T2.
+    let matchedEvicted = await pool.invalidate(deviceID: "dev-1", ifMatching: t1.id)
+    #expect(matchedEvicted)
+    let t2 = try await pool.tunnel(for: "dev-1")
+    #expect(t2.info.tunnelID == "tun_2")
+    #expect(t2.id != t1.id)
+
+    // 4. Stale invalidation referencing T1 must NOT evict T2!
+    let lateT1Evicted = await pool.invalidate(deviceID: "dev-1", ifMatching: t1.id)
+    #expect(!lateT1Evicted)
+    #expect(await pool.tunnelInfo("dev-1")?.tunnelID == "tun_2")
+
+    // 5. Concurrent callers failing on T2 with `unavailable: Client is closed` coalesce onto ONE replacement T3
+    //    without closing each other's newly opened tunnel.
+    let failedID = t2.id
+    let results = try await withThrowingTaskGroup(of: String.self) { group in
+        for _ in 0..<4 {
+            group.addTask {
+                try await pool.withTunnel(for: "dev-1") { pooled in
+                    if pooled.id == failedID {
+                        throw MeshCallError(.unavailable, "Client is closed")
+                    }
+                    return pooled.info.tunnelID
+                }
+            }
+        }
+        var out: [String] = []
+        for try await value in group {
+            out.append(value)
+        }
+        return out
+    }
+    #expect(results == ["tun_3", "tun_3", "tun_3", "tun_3"])
+    #expect(await issuer.issuedCount == 3)
+
+    // 6. preDispatchOnly retries on `Client is closed` and `.unauthenticated`, NOT on generic `.unavailable`.
+    #expect(DeviceTunnelPool.isPreDispatchTunnelError(MeshCallError(.unavailable, "Client is closed")))
+    #expect(DeviceTunnelPool.isPreDispatchTunnelError(MeshCallError(.unauthenticated, "expired")))
+    #expect(!DeviceTunnelPool.isPreDispatchTunnelError(MeshCallError(.unavailable, "upstream timeout")))
+
+    await pool.closeAll()
+}
+
 @Test func attachmentCryptoRoundTripMatchesConnectorLayout() throws {
     let plaintext = Data("Hello Agents Anywhere E2EE attachment payload 🚀".utf8)
     let sealed = try AttachmentCrypto.sealOneTime(plaintext)
