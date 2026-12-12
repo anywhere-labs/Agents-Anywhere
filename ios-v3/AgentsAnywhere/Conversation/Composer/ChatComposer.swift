@@ -55,6 +55,7 @@ struct ChatComposer: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var ownGlass
     @State private var slashMenuForced = false
 
@@ -115,9 +116,20 @@ struct ChatComposer: View {
         max(6, (controls.diameter - controls.actionCircleDiameter) / 2)
     }
 
-    private var collapsedVerticalPad: CGFloat {
-        // Reserve exact vertical centering for single-line 22pt body text inside the 48pt capsule pill.
-        max(10, (controls.diameter - max(22, controls.diameter - 26)) / 2)
+    private var unifiedSingleLineHeight: CGFloat {
+        _ = dynamicTypeSize
+        return ComposerTextView.singleLineBaselineHeight(for: .preferredFont(forTextStyle: .body))
+    }
+
+    private var collapsedTopPad: CGFloat {
+        // Visually center body glyphs inside the 48pt capsule pill while keeping total height = exact `controls.diameter`.
+        let remaining = max(16, controls.diameter - unifiedSingleLineHeight)
+        return ceil(remaining / 2) + (remaining >= 22 ? 1 : 0)
+    }
+
+    private var collapsedBottomPad: CGFloat {
+        let remaining = max(16, controls.diameter - unifiedSingleLineHeight)
+        return max(8, remaining - collapsedTopPad)
     }
 
     private var collapsedTrailingReserved: CGFloat {
@@ -204,6 +216,7 @@ struct ChatComposer: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                            .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
                             .allowsHitTesting(false)
                     }
                     NativeComposerEditor(
@@ -222,9 +235,9 @@ struct ChatComposer: View {
                     .top,
                     expanded
                         ? (draft.attachments.isEmpty ? controls.textTopInset : controls.textTopInsetWithAttachments)
-                        : collapsedVerticalPad
+                        : collapsedTopPad
                 )
-                .padding(.bottom, expanded ? controls.textToActions : collapsedVerticalPad)
+                .padding(.bottom, expanded ? controls.textToActions : collapsedBottomPad)
 
                 // Row 2: Expanded bottom toolbar (`+` + `[ (🛡️) Model ⌄ ]` + ContextRing).
                 // Stays persistently mounted (zero Menu rebuild stall on keyboard open) and reveals

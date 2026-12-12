@@ -99,6 +99,48 @@ final class ComposerEditorController {
 final class ComposerTextView: UITextView {
     var commandSend: (() -> Void)?
 
+    private static var cachedSingleLineHeightByFontKey: [String: CGFloat] = [:]
+
+    /// Exact single-line height measured by TextKit 2 on a mixed Latin + CJK probe (`"Hg中"`)
+    /// at the active Dynamic Type `.body` size. Guarantees zero height jump in the expanded
+    /// composer between empty state (placeholder), 1 line of English, 1 line of Chinese, and IME input.
+    static func singleLineBaselineHeight(
+        for font: UIFont = .preferredFont(forTextStyle: .body),
+        contentSizeCategory: UIContentSizeCategory? = nil,
+        textContainerInset: UIEdgeInsets = .zero,
+        lineFragmentPadding: CGFloat = 0
+    ) -> CGFloat {
+        let catKey = contentSizeCategory?.rawValue ?? "default"
+        let key = "\(font.fontName)|\(font.pointSize)|\(catKey)|\(textContainerInset.top)|\(textContainerInset.bottom)|\(lineFragmentPadding)"
+        if let cached = cachedSingleLineHeightByFontKey[key] {
+            return cached
+        }
+        let probe = UITextView()
+        probe.font = font
+        probe.textContainerInset = textContainerInset
+        probe.textContainer.lineFragmentPadding = lineFragmentPadding
+        probe.contentInset = .zero
+        probe.isScrollEnabled = false
+        probe.text = "Hg中"
+        let measuredProbe = probe.sizeThatFits(CGSize(width: 1000, height: CGFloat.greatestFiniteMagnitude)).height
+        var fallback = font.lineHeight
+        if let cjk = UIFont(name: "PingFangSC-Regular", size: font.pointSize) {
+            fallback = max(fallback, cjk.lineHeight)
+        }
+        let result = ceil(max(measuredProbe, fallback))
+        cachedSingleLineHeightByFontKey[key] = result
+        return result
+    }
+
+    var singleLineBaselineHeight: CGFloat {
+        Self.singleLineBaselineHeight(
+            for: font ?? .preferredFont(forTextStyle: .body),
+            contentSizeCategory: traitCollection.preferredContentSizeCategory,
+            textContainerInset: textContainerInset,
+            lineFragmentPadding: textContainer.lineFragmentPadding
+        )
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(
             title: "发送",
@@ -177,6 +219,7 @@ struct NativeComposerEditor: UIViewRepresentable {
             view.text = text
             let end = (text as NSString).length
             view.selectedRange = NSRange(location: min(selection.location, end), length: 0)
+            view.invalidateIntrinsicContentSize()
         }
         if isFocused, !view.isFirstResponder, view.window != nil {
             _ = view.becomeFirstResponder()
@@ -187,7 +230,7 @@ struct NativeComposerEditor: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let minimum = ceil(uiView.font?.lineHeight ?? 22)
+        let minimum = uiView.singleLineBaselineHeight
         // Fast path during collapsed ↔ expanded morph when empty: avoid TextKit 2 layout every frame.
         if (uiView.text ?? "").isEmpty && uiView.markedTextRange == nil {
             if uiView.isScrollEnabled { uiView.isScrollEnabled = false }
