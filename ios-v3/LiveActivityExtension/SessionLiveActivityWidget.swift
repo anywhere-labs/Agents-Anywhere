@@ -22,24 +22,16 @@ struct SessionLiveActivityWidget: Widget {
             let phase = context.state.phase
 
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.trailing) {
-                    ExpandedStatusPill(
-                        state: context.state,
-                        encrypted: isEncrypted,
-                        startedAtEpoch: effectiveStartEpoch(attributes: context.attributes, state: context.state)
-                    )
-                    .padding(.trailing, 8)
-                }
-
                 DynamicIslandExpandedRegion(.bottom) {
                     ExpandedBottomContent(
                         attributes: context.attributes,
                         state: context.state,
-                        encrypted: isEncrypted
+                        encrypted: isEncrypted,
+                        startedAtEpoch: effectiveStartEpoch(attributes: context.attributes, state: context.state)
                     )
                     .padding(.horizontal, 12)
                     .padding(.top, 2)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 8)
                 }
             } compactLeading: {
                 LiveActivityBadgeView(
@@ -220,6 +212,7 @@ private struct ExpandedBottomContent: View {
     let attributes: SessionActivityAttributes
     let state: SessionActivityState
     let encrypted: Bool
+    let startedAtEpoch: Double
 
     private var subtitleText: String {
         if encrypted {
@@ -232,24 +225,34 @@ private struct ExpandedBottomContent: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
             LiveActivityBadgeView(
                 agentID: encrypted ? nil : attributes.agentID,
                 deviceID: attributes.deviceID,
                 deviceColor: attributes.deviceColor,
                 encrypted: encrypted,
-                size: 34,
+                size: 36,
                 showTileBackground: false,
                 dotCutoutColor: .black
             )
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(encrypted ? "加密设备 · \(attributes.deviceName)" : (state.title.isEmpty ? "正在处理对话" : state.title))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(encrypted ? "加密设备 · \(attributes.deviceName)" : (state.title.isEmpty ? "正在处理对话" : state.title))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        ExpandedStatusPill(
+                            state: state,
+                            encrypted: encrypted,
+                            startedAtEpoch: startedAtEpoch
+                        )
+                        .fixedSize()
+                    }
 
                     if !subtitleText.isEmpty {
                         HStack(spacing: 4) {
@@ -285,13 +288,11 @@ private struct ExpandedBottomContent: View {
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                     )
                 } else if state.hasTodoProgress {
-                    HStack(spacing: 6) {
-                        Text(state.detail ?? "正在执行任务…")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.78))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    Text(state.detail ?? "正在执行任务…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 } else if let detail = state.detail, !detail.isEmpty {
                     Text(detail)
                         .font(.caption)
