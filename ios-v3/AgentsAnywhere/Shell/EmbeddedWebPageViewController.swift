@@ -1517,7 +1517,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     /// Debounces bottom-bar inset updates into `WKWebView` during keyboard / Liquid Glass composer animations
     /// so we never stall the 120Hz animation with per-frame `callAsyncJavaScript` + React reflows.
-    private func scheduleInsetOnlySync(delayNanoseconds: UInt64 = 160_000_000) {
+    private func scheduleInsetOnlySync(delayNanoseconds: UInt64 = 360_000_000) {
         insetSyncTask?.cancel()
         guard !isKeyboardAnimating else { return }
         insetSyncTask = Task { [weak self] in

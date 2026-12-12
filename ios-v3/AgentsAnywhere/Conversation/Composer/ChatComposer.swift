@@ -195,94 +195,88 @@ struct ChatComposer: View {
 
     private func composerRow(expanded: Bool) -> some View {
         ZStack(alignment: .bottomLeading) {
-            HStack(alignment: .bottom, spacing: expanded ? 0 : controls.splitGap) {
-                if !expanded {
-                    // Reserves exact 48pt footprint for the standalone `+` glass button overlaid at bottom-leading.
-                    Color.clear
-                        .frame(width: controls.diameter, height: controls.diameter)
-                        .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 0) {
+                if expanded && !draft.attachments.isEmpty {
+                    attachmentTray
                 }
 
-                VStack(alignment: .leading, spacing: 0) {
-                    if expanded && !draft.attachments.isEmpty {
-                        attachmentTray
-                    }
-
-                    // Row 1: Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
-                    // Pure standard SwiftUI padding + VStack layout ensures true 120Hz frame-by-frame
-                    // interpolation alongside the rising/falling iOS keyboard.
-                    ZStack(alignment: .topLeading) {
-                        if draft.text.isEmpty {
-                            Text(placeholder)
-                                .font(.body)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                                .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
-                                .allowsHitTesting(false)
-                        }
-                        NativeComposerEditor(
-                            draft: draft,
-                            controller: editor,
-                            maximumHeight: maximumEditorHeight,
-                            onCommandSend: { onSend("auto") },
-                            onTextChange: { newText, _ in
-                                onDraftTextChanged?(newText)
-                            }
-                        )
-                    }
-                    .padding(.leading, controls.textInset)
-                    .padding(.trailing, expanded ? controls.textInset : collapsedTrailingReserved)
-                    .padding(
-                        .top,
-                        expanded
-                            ? (draft.attachments.isEmpty ? controls.textTopInset : controls.textTopInsetWithAttachments)
-                            : collapsedTopPad
-                    )
-                    .padding(.bottom, expanded ? controls.textToActions : collapsedBottomPad)
-
-                    // Row 2: Expanded bottom toolbar (`+` slot + `[ (🛡️) Model ⌄ ]` + ContextRing).
-                    // Stays persistently mounted (zero Menu rebuild stall on keyboard open) and reveals
-                    // smoothly from height 0 → 44pt at 120Hz.
-                    HStack(spacing: 8) {
-                        // Exact footprint reserved for the single persistent `+` Menu button overlaid above.
-                        Color.clear
-                            .frame(width: controls.expandedPlusDiameter, height: controls.toolbarRowHeight)
+                // Row 1: Persistent NativeComposerEditor (`UITextView` never unmounts across morph!).
+                // Pure standard SwiftUI padding + VStack layout with zero structural view insertion/removal
+                // ensures true 120Hz frame-by-frame interpolation alongside the rising/falling iOS keyboard.
+                ZStack(alignment: .topLeading) {
+                    if draft.text.isEmpty {
+                        Text(placeholder)
+                            .font(.body)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                            .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
                             .allowsHitTesting(false)
-
-                        expandedMiddleControls
-                            .frame(height: controls.toolbarRowHeight)
-                            .clipped()
                     }
-                    .padding(.leading, controls.expandedSideInset)
-                    .padding(.trailing, expandedTrailingReserved)
-                    .padding(.bottom, controls.expandedBottomInset)
-                    .frame(
-                        height: expanded ? (controls.toolbarRowHeight + controls.expandedBottomInset) : 0,
-                        alignment: .bottom
+                    NativeComposerEditor(
+                        draft: draft,
+                        controller: editor,
+                        maximumHeight: maximumEditorHeight,
+                        onCommandSend: { onSend("auto") },
+                        onTextChange: { newText, _ in
+                            onDraftTextChanged?(newText)
+                        }
                     )
-                    .opacity(expanded ? 1 : 0)
-                    .clipped()
-                    .allowsHitTesting(expanded)
-                    .accessibilityHidden(!expanded)
                 }
-                .frame(minHeight: controls.diameter)
-                .overlay(alignment: .bottomTrailing) {
-                    trailingActionCluster
-                        .frame(height: controls.actionCircleDiameter)
-                        .padding(.trailing, expanded ? controls.expandedSideInset : collapsedTrailingInset)
-                        .padding(.bottom, expanded ? controls.expandedBottomInset : collapsedTrailingInset)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    editor.focus()
-                }
-                .glassEffect(
-                    .regular,
-                    in: .rect(cornerRadius: controls.collapsedCornerRadius)
+                .padding(.leading, controls.textInset)
+                .padding(.trailing, expanded ? controls.textInset : collapsedTrailingReserved)
+                .padding(
+                    .top,
+                    expanded
+                        ? (draft.attachments.isEmpty ? controls.textTopInset : controls.textTopInsetWithAttachments)
+                        : collapsedTopPad
                 )
-                .glassEffectID("bottom.dock", in: activeGlass)
+                .padding(.bottom, expanded ? controls.textToActions : collapsedBottomPad)
+
+                // Row 2: Expanded bottom toolbar (`+` slot + `[ (🛡️) Model ⌄ ]` + ContextRing).
+                // Stays persistently mounted (zero Menu rebuild stall on keyboard open) and reveals
+                // smoothly from height 0 → 44pt at 120Hz.
+                HStack(spacing: 8) {
+                    // Exact footprint reserved for the single persistent `+` Menu button overlaid above.
+                    Color.clear
+                        .frame(width: controls.expandedPlusDiameter, height: controls.toolbarRowHeight)
+                        .allowsHitTesting(false)
+
+                    expandedMiddleControls
+                        .frame(height: controls.toolbarRowHeight)
+                        .clipped()
+                }
+                .padding(.leading, controls.expandedSideInset)
+                .padding(.trailing, expandedTrailingReserved)
+                .padding(.bottom, controls.expandedBottomInset)
+                .frame(
+                    height: expanded ? (controls.toolbarRowHeight + controls.expandedBottomInset) : 0,
+                    alignment: .bottom
+                )
+                .opacity(expanded ? 1 : 0)
+                .clipped()
+                .allowsHitTesting(expanded)
+                .accessibilityHidden(!expanded)
             }
+            .frame(maxWidth: .infinity, minHeight: controls.diameter, alignment: .leading)
+            .overlay(alignment: .bottomTrailing) {
+                trailingActionCluster
+                    .frame(height: controls.actionCircleDiameter)
+                    .padding(.trailing, expanded ? controls.expandedSideInset : collapsedTrailingInset)
+                    .padding(.bottom, expanded ? controls.expandedBottomInset : collapsedTrailingInset)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                editor.focus()
+            }
+            .glassEffect(
+                .regular,
+                in: .rect(cornerRadius: controls.collapsedCornerRadius)
+            )
+            .glassEffectID("bottom.dock", in: activeGlass)
+            // Pure animatable leading inset leaves exact 48pt + 9pt room for the standalone `+` glass circle
+            // when collapsed and glides smoothly to 0pt without destroying/inserting a placeholder view.
+            .padding(.leading, expanded ? 0 : (controls.diameter + controls.splitGap))
 
             // Single persistent `+` Menu button:
             // - Collapsed: renders as its own interactive 48pt Liquid Glass circle (`.regular.interactive()`).
@@ -626,9 +620,16 @@ struct ChatComposer: View {
     // Kept persistently mounted (hidden via width/opacity when expanded) so focusing the keyboard
     // never pays a SwiftUI view-teardown or UIMenu rebuild stall on frame 0.
 
+    private var collapsedBadgesWidth: CGFloat {
+        let modeWidth: CGFloat = partition.mode != nil ? 30 : 0
+        let ringWidth: CGFloat = contextFraction != nil ? 30 : 0
+        let gap: CGFloat = (partition.mode != nil && contextFraction != nil) ? 2 : 0
+        return modeWidth + ringWidth + gap
+    }
+
     private var trailingActionCluster: some View {
         let expanded = draft.isExpanded
-        let hasCollapsedBadges = (partition.mode != nil) || (contextFraction != nil)
+        let hasCollapsedBadges = collapsedBadgesWidth > 0
         return HStack(spacing: expanded ? 0 : 6) {
             if hasCollapsedBadges {
                 HStack(spacing: 2) {
@@ -639,7 +640,7 @@ struct ChatComposer: View {
                         collapsedContextIndicator(fraction: fraction)
                     }
                 }
-                .frame(width: expanded ? 0 : nil)
+                .frame(width: expanded ? 0 : collapsedBadgesWidth, alignment: .trailing)
                 .opacity(expanded ? 0 : 1)
                 .clipped()
                 .allowsHitTesting(!expanded)

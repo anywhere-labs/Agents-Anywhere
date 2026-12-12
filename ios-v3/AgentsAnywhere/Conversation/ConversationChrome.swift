@@ -345,12 +345,16 @@ struct ConversationChromeOverlay: View {
 
     var body: some View {
         let maxEditorHeight: CGFloat = verticalSizeClass == .compact ? 72 : 140
+        let isComposerExpanded = conversation.draft.isExpanded
+        let composerMorphAnimation: Animation? = reduceMotion
+            ? nil
+            : .spring(response: 0.30, dampingFraction: 1.0)
         VStack(spacing: 0) {
-            Spacer(minLength: 0)
             endButton
             bottomBar(maximumEditorHeight: maxEditorHeight)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(composerMorphAnimation, value: isComposerExpanded)
         .coordinateSpace(.named(ChromeRegion.space))
         .onPreferenceChange(ChromeRegion.Key.self) { map in
             let barFrame = map[ChromeRegion.bottomBar]

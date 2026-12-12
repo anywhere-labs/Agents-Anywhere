@@ -688,6 +688,10 @@ struct NewSessionView: View {
         .padding(.bottom, 16)
         .frame(maxWidth: 680)
         .frame(maxWidth: .infinity)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 1.0),
+            value: controller.draft.isExpanded
+        )
     }
 
     @ViewBuilder
