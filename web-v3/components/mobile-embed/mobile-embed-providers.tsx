@@ -51,6 +51,7 @@ import {
   type UserPreferences,
 } from "@/lib/storage/idb"
 import type { DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { updateLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
@@ -427,10 +428,12 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
         presence: "online" as const,
       }
-      await tunnelManager.updateDeviceSettings(dev, {
+      const updated = await tunnelManager.updateDeviceSettings(dev, {
         ...(patch.name !== undefined ? { device_name: patch.name } : {}),
         ...(patch.color !== undefined ? { device_color: patch.color } : {}),
       })
+      deviceInfoCache.patchSettings(tunnelManager, deviceId, updated)
+      deviceInfoCache.patchAppearance(tunnelManager, deviceId, patch)
       setDeviceMap((prev) => {
         const cur = prev[deviceId]
         if (!cur) return prev

@@ -56,6 +56,7 @@ import {
 import {
   DeviceClient,
   type DeviceInfo,
+  type DeviceWatchEvent,
   type FsListResponse,
   type FsReadResponse,
   type FsWriteResponse,
@@ -138,6 +139,7 @@ const SLOT_WATCH_MAX_TURNS = 10
 export type {
   AgentDescriptor,
   DeviceInfo,
+  DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,
   FsWriteResponse,
@@ -1664,6 +1666,21 @@ export class DeviceTunnelManager {
 
   getDeviceInfo(device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">): Promise<DeviceInfo> {
     return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).info())
+  }
+
+  async *watchDevice(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    signal?: AbortSignal
+  ): AsyncGenerator<DeviceWatchEvent, void, void> {
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => new DeviceClient(mesh, device.id).watch(signal ? { signal } : undefined),
+      signal
+    )
+    for await (const ev of stream) {
+      if (signal?.aborted) break
+      yield ev
+    }
   }
 
   async getDeviceStatus(

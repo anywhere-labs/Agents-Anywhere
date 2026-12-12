@@ -277,6 +277,7 @@ class DeviceService:
             e2e_public_key_hint=sanitized_e2e_hint,
             last_seen_at=last_seen,
             color=report.color,
+            clear_color=report.clear_color,
         )
         row = updated_row or existing
         record = _merge_device(row, snapshot)

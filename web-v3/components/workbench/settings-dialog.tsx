@@ -73,6 +73,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
+import { resolveTrustedDeviceLabel } from "@/lib/workbench/device-sync"
 import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { formatSize } from "@/lib/workbench/time"
@@ -720,7 +721,7 @@ function SettingsBody({
                 trusts.map((trust) => (
                   <Row
                     key={trust.device_id}
-                    label={trust.device_name_hint || trust.device_id}
+                    label={resolveTrustedDeviceLabel(trust, devices)}
                     hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
                   >
                     <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpairTarget(trust)}>

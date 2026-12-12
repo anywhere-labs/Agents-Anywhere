@@ -57,6 +57,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
@@ -257,7 +258,13 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     const now = new Date().toISOString()
     return {
       id: deviceId,
-      name: settings?.device_name || status?.hostname || device?.name || deviceId,
+      name: resolveEmbedDeviceName({
+        settingsName: settings?.device_name,
+        deviceName: device?.name,
+        statusName: status?.device_name,
+        hostname: status?.hostname,
+        deviceId,
+      }),
       platform: status?.platform ?? device?.platform ?? "macos",
       mode_hint: encrypted ? "encrypted" : "normal",
       presence: device?.presence ?? "online",

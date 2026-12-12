@@ -16,6 +16,7 @@ import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
+import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 
 function parseDeviceSection(raw?: string): DeviceSection | null {
   if (raw === "general" || raw === "encryption" || raw === "permissions") return raw
@@ -72,7 +73,13 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
     const now = new Date().toISOString()
     return {
       id: deviceId,
-      name: settings?.device_name || status?.hostname || device?.name || deviceId,
+      name: resolveEmbedDeviceName({
+        settingsName: settings?.device_name,
+        deviceName: device?.name,
+        statusName: status?.device_name,
+        hostname: status?.hostname,
+        deviceId,
+      }),
       platform: status?.platform ?? device?.platform ?? "macos",
       mode_hint: encrypted ? "encrypted" : "normal",
       presence: device?.presence ?? "online",

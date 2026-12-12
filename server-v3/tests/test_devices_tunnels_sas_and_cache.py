@@ -320,6 +320,52 @@ async def test_device_color_persists_across_register_patch_presence_and_control_
     )
     assert cleared.color is None
 
+    # Presence report with clear_color=True clears persisted color
+    await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color="emerald",
+        actor=f"user:{uid}/client:c1",
+    )
+    cleared_via_presence = await device_svc.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+            clear_color=True,
+        ),
+    )
+    assert cleared_via_presence.color is None
+
+    # GET /devices/{id} and POST /devices/router-token both return authoritative name & color after rename
+    await device_svc.rename_device(
+        user_id=uid,
+        device_id=dev["id"],
+        name="Renamed Studio Mac",
+        actor=f"user:{uid}/client:c1",
+    )
+    await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color="violet",
+        actor=f"user:{uid}/client:c1",
+    )
+    fetched = await http_client.get(f"/devices/{dev['id']}", headers=hdr)
+    assert fetched.status_code == 200
+    assert fetched.json()["device"]["name"] == "Renamed Studio Mac"
+    assert fetched.json()["device"]["color"] == "violet"
+
+    rtok = await http_client.post(
+        "/devices/router-token",
+        json={"device_id": dev["id"], "device_secret": reg.json()["device_secret"]},
+    )
+    assert rtok.status_code == 200
+    assert rtok.json()["device_name"] == "Renamed Studio Mac"
+    assert rtok.json()["device_color"] == "violet"
+
 
 async def test_delete_device_pushes_force_logout_and_revokes_presence(app, http_client, router_pool) -> None:
     u = await _register_user(http_client, "forcelogout@example.test")

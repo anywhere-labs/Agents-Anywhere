@@ -1177,6 +1177,7 @@ class ControlRepository:
         e2e_public_key_hint: str | None,
         last_seen_at: str,
         color: str | None = None,
+        clear_color: bool = False,
     ) -> DeviceRow | None:
         async with self._engine.begin() as conn:
             values: dict[str, Any] = {
@@ -1185,7 +1186,9 @@ class ControlRepository:
                 "mode_hint": mode_hint,
                 "last_seen_at": last_seen_at,
             }
-            if color is not None:
+            if clear_color:
+                values["color"] = None
+            elif color is not None:
                 values["color"] = color
             if mode_hint == "encrypted" and e2e_public_key_hint is not None:
                 values["e2e_public_key_hint"] = e2e_public_key_hint
