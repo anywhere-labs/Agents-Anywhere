@@ -2835,6 +2835,25 @@
         "title": "DeleteAssistantTokensResponse",
         "type": "object"
       },
+      "DeleteLiveActivityTokenResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "title": "DeleteLiveActivityTokenResponse",
+        "type": "object"
+      },
       "DeleteMobilePushTokenResponse": {
         "properties": {
           "ok": {
@@ -5322,6 +5341,161 @@
           "key"
         ],
         "title": "PutAssistantTokensRequest",
+        "type": "object"
+      },
+      "PutLiveActivityTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "apns_environment": {
+            "default": "production",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "title": "Apns Environment",
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "device_color": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Color"
+          },
+          "device_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "encrypted": {
+            "default": false,
+            "title": "Encrypted",
+            "type": "boolean"
+          },
+          "push_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Push Token",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at_epoch": {
+            "default": 0.0,
+            "title": "Started At Epoch",
+            "type": "number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "todo_done": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Done",
+            "type": "integer"
+          },
+          "todo_total": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "client_id",
+          "activity_id",
+          "push_token",
+          "device_id"
+        ],
+        "title": "PutLiveActivityTokenRequest",
+        "type": "object"
+      },
+      "PutLiveActivityTokenResponse": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ttl_seconds"
+        ],
+        "title": "PutLiveActivityTokenResponse",
         "type": "object"
       },
       "PutMobilePushTokenRequest": {
@@ -13074,6 +13248,125 @@
           }
         },
         "summary": "Get Push Config",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/live-activity": {
+      "delete": {
+        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends.",
+        "operationId": "delete_live_activity_token_push_live_activity_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "activity_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Activity Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Live Activity Token",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or refresh an ephemeral iOS Live Activity APNs update token (Redis 8h TTL, zero DB migration).",
+        "operationId": "put_live_activity_token_push_live_activity_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLiveActivityTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Live Activity Token",
         "tags": [
           "push"
         ]
