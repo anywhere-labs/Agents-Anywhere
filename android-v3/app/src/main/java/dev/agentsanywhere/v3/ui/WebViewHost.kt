@@ -42,21 +42,24 @@ fun WebViewHost(
 ) {
     DisposableEffect(bridge, owner) {
         bridge.host = owner
-        onDispose { if (bridge.host === owner) bridge.host = null }
+        onDispose { if (bridge.host == owner) bridge.host = null }
     }
 
-    val recordedModifier = if (backdrop != null) modifier.layerBackdrop(backdrop) else modifier
+    val webModifier = Modifier
+        .fillMaxSize()
+        .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
 
-    Box(recordedModifier) {
+    // IMPORTANT: `layerBackdrop(backdrop)` MUST wrap ONLY the AndroidView layer — never wrap
+    // `Phase.Failed`'s `.glass()` overlay, or Kyant's backdrop creates a cyclic RenderNode graph
+    // that overflows HWUI's `RenderNode::prepareTreeImpl` stack.
+    Box(modifier) {
         AndroidView(
             factory = { context -> FrameLayout(context) },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
+            modifier = webModifier.graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
             update = { frame ->
                 val view = bridge.webView
                 @Suppress("UNUSED_VARIABLE") val gen = bridge.generation
-                if (bridge.host === owner && view != null && view.parent !== frame) {
+                if (bridge.host == owner && view != null && view.parent !== frame) {
                     (view.parent as? ViewGroup)?.removeView(view)
                     frame.removeAllViews()
                     frame.addView(

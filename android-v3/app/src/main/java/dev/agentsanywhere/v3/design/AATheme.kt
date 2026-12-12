@@ -44,6 +44,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.withStyle
+import android.content.Context
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
@@ -56,17 +60,42 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.R
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** The AA design system on Compose foundation (no Material): tokens from v3poc/design/tokens.json, iOS look. */
 val LocalAAColors = staticCompositionLocalOf { AALightColors }
 val LocalDark = staticCompositionLocalOf { false }
 val LocalContentColor = staticCompositionLocalOf { Color.Black }
+/** Set to `false` inside offscreen / closed drawers to pause all Lucide `Loader2` rings (zero GPU wakeups). */
+val LocalSpinnersActive = staticCompositionLocalOf { true }
+
+/**
+ * Shared HarmonyOS Sans SC CJK font family loaded ONCE from `assets/fonts/` (also served directly to
+ * WebView via `WebViewAssetLoader` at `/fonts/...` — zero duplicate APK footprint).
+ * Because these TTFs hold CJK glyphs only, Android automatically falls back to native Roboto for Latin/ASCII.
+ */
+@Volatile
+var AAHarmonyFontFamily: FontFamily = FontFamily.Default
+    private set
+
+fun initHarmonyFonts(context: Context) {
+    if (AAHarmonyFontFamily !== FontFamily.Default) return
+    val am = context.applicationContext.assets
+    runCatching {
+        AAHarmonyFontFamily = FontFamily(
+            Font(path = "fonts/HarmonyOS_SansSC_CJK_Regular.ttf", assetManager = am, weight = FontWeight.Normal),
+            Font(path = "fonts/HarmonyOS_SansSC_CJK_Medium.ttf", assetManager = am, weight = FontWeight.Medium),
+            Font(path = "fonts/HarmonyOS_SansSC_CJK_Medium.ttf", assetManager = am, weight = FontWeight.SemiBold),
+            Font(path = "fonts/HarmonyOS_SansSC_CJK_Bold.ttf", assetManager = am, weight = FontWeight.Bold),
+        )
+    }
+}
 
 @Composable
 fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    if (AAHarmonyFontFamily === FontFamily.Default) {
+        initHarmonyFonts(context)
+    }
     val colors = if (dark) AADarkColors else AALightColors
     CompositionLocalProvider(LocalAAColors provides colors, LocalDark provides dark, LocalContentColor provides colors.label, content = content)
 }
@@ -85,7 +114,7 @@ fun AAFont.style(weight: Int? = null, mono: Boolean = false, color: Color = Colo
     fontSize = size.sp,
     lineHeight = lineHeight.sp,
     fontWeight = FontWeight(weight ?: this.weight),
-    fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+    fontFamily = if (mono) FontFamily.Monospace else AAHarmonyFontFamily,
     color = color,
     platformStyle = PlatformTextStyle(includeFontPadding = false),
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
@@ -186,23 +215,53 @@ fun AAWordmark(fontSize: Float = AAFonts.wordmark.size, modifier: Modifier = Mod
         platformStyle = PlatformTextStyle(includeFontPadding = false)), maxLines = 1, softWrap = false)
 }
 
-/** iOS `ProgressView()`: eight spokes fading around, stepping 1/8 turn. */
+/**
+ * Global Web/iOS-aligned Lucide `Loader2` thin arc spinner (`mobile-v3-lessons-and-android-playbook.md` §5.2).
+ *
+ * When [active] (or [LocalSpinnersActive]) is `false`, renders a static arc without creating an
+ * `InfiniteTransition` so offscreen drawers or hidden badges never cause continuous GPU wakeups.
+ */
 @Composable
-fun AASpinner(size: Dp = AAMetrics.spinner, color: Color = AA.colors.secondaryLabel) {
-    val transition = rememberInfiniteTransition(label = "spinner")
-    val step by transition.animateFloat(0f, 8f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "step")
+fun AASpinner(
+    size: Dp = AAMetrics.spinner,
+    color: Color = AA.colors.secondaryLabel,
+    active: Boolean = true,
+) {
+    val running = active && LocalSpinnersActive.current
+    val angle = if (running) {
+        val transition = rememberInfiniteTransition(label = "lucideLoader2")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing), RepeatMode.Restart),
+            label = "angle",
+        )
+        anim
+    } else {
+        0f
+    }
     Canvas(Modifier.size(size)) {
-        val r = this.size.minDimension / 2
-        val head = step.toInt()
-        for (i in 0 until 8) {
-            val angle = (i / 8.0) * 2 * PI - PI / 2
-            val alpha = 1f - (((head - i) % 8 + 8) % 8) / 8f * 0.85f
-            val inner = r * 0.45f
-            drawLine(color.copy(alpha = color.alpha * alpha),
-                Offset(center.x + (inner * cos(angle)).toFloat(), center.y + (inner * sin(angle)).toFloat()),
-                Offset(center.x + (r * 0.92f * cos(angle)).toFloat(), center.y + (r * 0.92f * sin(angle)).toFloat()),
-                strokeWidth = r * 0.22f, cap = StrokeCap.Round)
-        }
+        val stroke = (this.size.minDimension * 0.115f).coerceIn(1.4.dp.toPx(), 2.4.dp.toPx())
+        val inset = stroke / 2f
+        val diameter = (this.size.minDimension - stroke).coerceAtLeast(1f)
+        drawArc(
+            color = color.copy(alpha = color.alpha * 0.18f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(diameter, diameter),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = color,
+            startAngle = angle - 90f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(diameter, diameter),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
     }
 }
 

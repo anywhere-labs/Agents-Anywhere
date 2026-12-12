@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Android 13+ runtime notification permission for JPush approval / activity alerts. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optional camera permission requested lazily ONLY when the user taps QR Code Login. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
     <application
         android:name=".App"
@@ -21,6 +26,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|fontScale|fontWeightAdjustment|density|keyboard|keyboardHidden|navigation|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTask"
+            android:theme="@style/Theme.AAv3.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -13,19 +13,25 @@ import dev.agentsanywhere.v3.core.generated.PairingStatusResponse
 import dev.agentsanywhere.v3.core.generated.RevokeTunnelResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.security.SasPairingRelay
+import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.Mesh
 import io.github.t4wefan.meshcall.MeshOptions
 import io.github.t4wefan.meshcall.Router
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 
 /** Abstraction for opening device tunnels via `aa.v3.Control/open_tunnel` (mockable in tests). */
 interface TunnelIssuer {
@@ -35,9 +41,11 @@ interface TunnelIssuer {
 /**
  * Control-plane MeshCall client (`aa.v3.Control`).
  *
- * Because `meshcall-jvm` v0.5.1 takes a static `MeshOptions.token`, this client manages
- * single-flight router token acquisition (`POST /auth/router-token`) and transparent `Mesh`
- * rebuild when the Router restarts (4401 `UnauthenticatedException`) or rejects an expiring token.
+ * Hardened against concurrent close / stale-probe races (aligned with iOS `a46cf8752`):
+ * - Every active connection carries a unique [ActiveControlMesh.id].
+ * - [invalidate] only evicts & closes if the currently pooled instance matches `ifMatching`.
+ * - Concurrent connects coalesce behind a single-flight [CompletableDeferred] guarded by [lifecycleGeneration].
+ * - Expiring connections detach & close asynchronously after replacement without interrupting in-flight RPCs.
  */
 class ControlPlaneClient(
     private val auth: AuthSession,
@@ -48,59 +56,146 @@ class ControlPlaneClient(
 ) : TunnelIssuer, SasPairingRelay {
 
     private data class ActiveControlMesh(
+        val id: String,
         val mesh: Mesh,
         val client: ControlClient,
         val token: String,
         val expiresAtMs: Long,
-    )
+    ) {
+        fun isFresh(now: Long, marginMs: Long = TOKEN_FRESH_MARGIN_MS): Boolean =
+            expiresAtMs - now > marginMs
+    }
 
-    private val connectMutex = Mutex()
+    private val stateMutex = Mutex()
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var active: ActiveControlMesh? = null
-    private val unavailableRefreshedTokens = ConcurrentHashMap.newKeySet<String>()
+    private var opening: Pair<String, CompletableDeferred<ActiveControlMesh>>? = null
+    private var lifecycleGeneration: Long = 0L
 
-    private suspend fun ensureClient(forceRefresh: Boolean = false, failedMesh: Mesh? = null): ActiveControlMesh {
-        val current = active
-        if (!forceRefresh && current != null) return current
-
-        return connectMutex.withLock {
-            val rechecked = active
-            if (!forceRefresh && rechecked != null) return@withLock rechecked
-            if (forceRefresh && failedMesh != null && rechecked != null && rechecked.mesh !== failedMesh) {
-                return@withLock rechecked
-            }
-
-            rechecked?.mesh?.close()
-            active = null
-
-            val entries = fetchRouterTokens()
-            require(entries.isNotEmpty()) { "Control plane returned no configured MeshCall routers" }
-            val primary = entries.first()
-            val urls = entries.map { toWebSocketUrl(it.routerUrl) }.distinct()
-            val mesh = meshFactory?.invoke(urls, primary.token)
-                ?: Mesh(
-                    Router(urls),
-                    MeshOptions(
-                        token = primary.token,
-                        httpClient = okHttpClient,
-                    ),
-                )
-            try {
-                mesh.connect()
-            } catch (err: Throwable) {
-                runCatching { mesh.close() }
-                throw err
-            }
-            val expiresAtMs = runCatching { Instant.parse(primary.expiresAt).toEpochMilli() }
-                .getOrElse { nowMs() + 3_600_000L }
-            val next = ActiveControlMesh(
-                mesh = mesh,
-                client = ControlClient(mesh),
-                token = primary.token,
-                expiresAtMs = expiresAtMs,
-            )
-            active = next
-            next
+    private suspend fun acquireConnection(): ActiveControlMesh {
+        // Fast path
+        active?.let { current ->
+            if (current.isFresh(nowMs())) return current
         }
+
+        var deferredToAwait: CompletableDeferred<ActiveControlMesh>? = null
+        var shouldOpen = false
+        var opId = ""
+        var startGen = 0L
+
+        stateMutex.withLock {
+            val current = active
+            if (current != null && current.isFresh(nowMs())) {
+                return current
+            }
+            if (current != null && !current.isFresh(nowMs())) {
+                // Detach expiring connection; close asynchronously so in-flight RPCs can finish or retry cleanly.
+                active = null
+                retireAsync(current.mesh)
+            }
+            val inFlight = opening
+            if (inFlight != null) {
+                deferredToAwait = inFlight.second
+            } else {
+                opId = UUID.randomUUID().toString()
+                startGen = lifecycleGeneration
+                val created = CompletableDeferred<ActiveControlMesh>()
+                opening = opId to created
+                deferredToAwait = created
+                shouldOpen = true
+            }
+        }
+
+        if (!shouldOpen) {
+            return deferredToAwait!!.await()
+        }
+
+        val deferred = deferredToAwait!!
+        return try {
+            val opened = openConnection()
+            var rejectedByGeneration = false
+            stateMutex.withLock {
+                if (opening?.first == opId) {
+                    opening = null
+                }
+                if (lifecycleGeneration != startGen) {
+                    rejectedByGeneration = true
+                } else {
+                    val previous = active
+                    if (previous != null && previous.id != opened.id) {
+                        retireAsync(previous.mesh)
+                    }
+                    active = opened
+                }
+            }
+            if (rejectedByGeneration) {
+                retireAsync(opened.mesh)
+                val closedErr = UnavailableException("Client is closed")
+                deferred.completeExceptionally(closedErr)
+                throw closedErr
+            }
+            deferred.complete(opened)
+            opened
+        } catch (err: Throwable) {
+            stateMutex.withLock {
+                if (opening?.first == opId) {
+                    opening = null
+                }
+            }
+            deferred.completeExceptionally(err)
+            throw err
+        }
+    }
+
+    private suspend fun openConnection(): ActiveControlMesh {
+        val entries = fetchRouterTokens()
+        require(entries.isNotEmpty()) { "Control plane returned no configured MeshCall routers" }
+        val primary = entries.first()
+        val urls = entries.map { toWebSocketUrl(it.routerUrl) }.distinct()
+        val mesh = meshFactory?.invoke(urls, primary.token)
+            ?: Mesh(
+                Router(urls),
+                MeshOptions(
+                    token = primary.token,
+                    httpClient = okHttpClient,
+                ),
+            )
+        try {
+            mesh.connect()
+        } catch (err: Throwable) {
+            runCatching { mesh.close() }
+            throw err
+        }
+        val expiresAtMs = runCatching { Instant.parse(primary.expiresAt).toEpochMilli() }
+            .getOrElse { nowMs() + 3_600_000L }
+        return ActiveControlMesh(
+            id = UUID.randomUUID().toString(),
+            mesh = mesh,
+            client = ControlClient(mesh),
+            token = primary.token,
+            expiresAtMs = expiresAtMs,
+        )
+    }
+
+    private suspend fun invalidate(ifMatching: String): Boolean {
+        val evicted: ActiveControlMesh? = stateMutex.withLock {
+            val current = active
+            if (current != null && current.id == ifMatching) {
+                active = null
+                current
+            } else {
+                null
+            }
+        }
+        if (evicted != null) {
+            runCatching { evicted.mesh.close() }
+            return true
+        }
+        return false
+    }
+
+    private fun retireAsync(mesh: Mesh) {
+        closeScope.launch { runCatching { mesh.close() } }
     }
 
     private suspend fun fetchRouterTokens(): List<RouterTokenEntry> {
@@ -118,43 +213,35 @@ class ControlPlaneClient(
         }
     }
 
-    private fun shouldRefreshOnError(err: Throwable, holder: ActiveControlMesh): Boolean {
-        if (err is UnauthenticatedException) return true
-        if (err is UnavailableException) {
-            val nearExpiry = holder.expiresAtMs - nowMs() <= TOKEN_FRESH_MARGIN_MS
-            if (nearExpiry) return true
-            if (unavailableRefreshedTokens.add(holder.token)) {
-                if (unavailableRefreshedTokens.size > 32) unavailableRefreshedTokens.clear()
-                return true
-            }
-        }
-        return false
-    }
+    private fun shouldRefreshOnError(err: Throwable): Boolean =
+        err is UnauthenticatedException || err is UnavailableException || err is DeadlineExceededException
 
     private suspend fun <T> callUnary(block: suspend (ControlClient) -> T): T {
-        val holder = ensureClient(forceRefresh = false)
+        val first = acquireConnection()
         return try {
-            block(holder.client)
+            block(first.client)
         } catch (err: Throwable) {
-            if (!shouldRefreshOnError(err, holder)) throw err
-            val fresh = ensureClient(forceRefresh = true, failedMesh = holder.mesh)
+            if (!shouldRefreshOnError(err)) throw err
+            invalidate(ifMatching = first.id)
+            val fresh = acquireConnection()
             block(fresh.client)
         }
     }
 
     private fun <T> streamWithRefresh(open: (ControlClient) -> Flow<T>): Flow<T> = flow {
-        val holder = ensureClient(forceRefresh = false)
+        val first = acquireConnection()
         var yielded = false
         try {
-            open(holder.client).collect { item ->
+            open(first.client).collect { item ->
                 yielded = true
                 emit(item)
             }
             return@flow
         } catch (err: Throwable) {
-            if (yielded || !shouldRefreshOnError(err, holder)) throw err
+            if (yielded || !shouldRefreshOnError(err)) throw err
         }
-        val fresh = ensureClient(forceRefresh = true, failedMesh = holder.mesh)
+        invalidate(ifMatching = first.id)
+        val fresh = acquireConnection()
         emitAll(open(fresh.client))
     }
 
@@ -217,16 +304,28 @@ class ControlPlaneClient(
     override suspend fun pairingReveal(deviceId: String, pairingId: String, nonceC: String): PairingStatusResponse =
         callUnary { it.pairingReveal(deviceId = deviceId, pairingId = pairingId, nonceC = nonceC) }
 
-    suspend fun checkConnection(timeoutMs: Long = 3_000L): Boolean =
-        active?.mesh?.checkConnection(timeoutMs) ?: false
+    suspend fun checkConnection(timeoutMs: Long = 3_000L): Boolean {
+        val current = active ?: return false
+        if (!current.isFresh(nowMs())) {
+            invalidate(ifMatching = current.id)
+            return false
+        }
+        val alive = runCatching { current.mesh.checkConnection(timeoutMs) }.getOrDefault(false)
+        if (!alive) {
+            invalidate(ifMatching = current.id)
+        }
+        return alive
+    }
 
     suspend fun close() {
-        connectMutex.withLock {
-            val prev = active
+        val prev: ActiveControlMesh?
+        stateMutex.withLock {
+            lifecycleGeneration += 1L
+            prev = active
             active = null
-            unavailableRefreshedTokens.clear()
-            prev?.mesh?.close()
+            opening = null
         }
+        prev?.let { runCatching { it.mesh.close() } }
     }
 
     companion object {

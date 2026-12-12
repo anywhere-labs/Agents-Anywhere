@@ -3,12 +3,16 @@ package dev.agentsanywhere.v3.core.auth
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.asObj
+import dev.agentsanywhere.v3.core.int
 import dev.agentsanywhere.v3.core.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -56,8 +60,9 @@ object RelativePathValidator {
 }
 
 /**
- * HTTP client for `server-v3` authentication, router token issuance, push config/token APIs,
- * and authenticated relative-path proxying for the embedded WebView (`aa.native/3` `http.request`).
+ * HTTP client for `server-v3` authentication (local, OIDC, QR mobile login, RFC 8628 device flow),
+ * router token issuance, push config/token APIs, Cloud Drive quota, MCP grants, and authenticated
+ * relative-path proxying for the embedded WebView (`aa.native/3` `http.request`).
  */
 class ControlHttpClient(
     rawServerUrl: String,
@@ -109,6 +114,101 @@ class ControlHttpClient(
         accessToken = null,
         responseSerializer = serializer(),
     )
+
+    // ── Mobile QR Code Login & RFC 8628 Device Flow ──
+
+    suspend fun requestMobileLogin(
+        userId: String,
+        loginToken: String,
+        deviceName: String,
+        clientId: String,
+        clientPlatform: String = "android",
+    ): MobileLoginRequestResponse = requestJson(
+        method = "POST",
+        path = "/auth/mobile-login/request",
+        bodyJson = AAJsonWithDefaults.encodeToString(
+            MobileLoginRequestBody.serializer(),
+            MobileLoginRequestBody(
+                userId = userId,
+                loginToken = loginToken,
+                deviceName = deviceName,
+                clientId = clientId,
+                clientPlatform = clientPlatform,
+            ),
+        ),
+        accessToken = null,
+        responseSerializer = serializer(),
+    )
+
+    suspend fun mobileLoginStatus(
+        loginToken: String,
+        requestSecret: String,
+    ): MobileLoginStatusResponse = requestJson(
+        method = "POST",
+        path = "/auth/mobile-login/status",
+        bodyJson = AAJsonWithDefaults.encodeToString(
+            MobileLoginStatusRequest.serializer(),
+            MobileLoginStatusRequest(loginToken = loginToken, requestSecret = requestSecret),
+        ),
+        accessToken = null,
+        responseSerializer = serializer(),
+    )
+
+    suspend fun exchangeMobileLogin(
+        userId: String,
+        loginToken: String,
+        requestSecret: String,
+    ): AuthTokenResponse = requestJson(
+        method = "POST",
+        path = "/auth/mobile-login/exchange",
+        bodyJson = AAJsonWithDefaults.encodeToString(
+            MobileLoginExchangeRequest.serializer(),
+            MobileLoginExchangeRequest(userId = userId, loginToken = loginToken, requestSecret = requestSecret),
+        ),
+        accessToken = null,
+        responseSerializer = serializer(),
+    )
+
+    suspend fun startDeviceFlow(
+        clientName: String,
+        accessLevel: String = "full",
+        platform: String = "android",
+    ): DeviceAuthStartResponse = requestJson(
+        method = "POST",
+        path = "/auth/device/start",
+        bodyJson = AAJsonWithDefaults.encodeToString(
+            DeviceAuthStartRequest.serializer(),
+            DeviceAuthStartRequest(accessLevel = accessLevel, clientName = clientName, platform = platform),
+        ),
+        accessToken = null,
+        responseSerializer = serializer(),
+    )
+
+    suspend fun pollDeviceFlow(deviceCode: String): DeviceFlowPollOutcome {
+        val body = buildJsonObject { put("device_code", deviceCode) }.toString().toByteArray(Charsets.UTF_8)
+        val raw = executeRaw(
+            method = "POST",
+            path = "/auth/device/poll",
+            headers = mapOf("Content-Type" to JSON_MEDIA_TYPE_STR),
+            body = body,
+            accessToken = null,
+            throwOnHttpError = false,
+        )
+        return when (raw.status) {
+            200 -> DeviceFlowPollOutcome.Approved(
+                json.decodeFromString(AuthTokenResponse.serializer(), raw.body.toString(Charsets.UTF_8)),
+            )
+            202, 400 -> {
+                val interval = runCatching {
+                    json.parseToJsonElement(raw.body.toString(Charsets.UTF_8)).asObj?.get("interval").int
+                }.getOrNull() ?: 2
+                DeviceFlowPollOutcome.Pending(intervalSeconds = interval.coerceAtLeast(1))
+            }
+            403 -> DeviceFlowPollOutcome.Denied
+            410 -> DeviceFlowPollOutcome.Expired
+            else -> throw parseError(raw.status, raw.body)
+        }
+    }
 
     suspend fun refresh(refreshToken: String): AuthTokenResponse = requestJson(
         method = "POST",
@@ -180,8 +280,49 @@ class ControlHttpClient(
         responseSerializer = serializer(),
     )
 
+    // ── Cloud Drive Quota & MCP Grants ──
+
+    suspend fun driveQuota(accessToken: String): DriveQuotaResponse =
+        requestJson("GET", "/drive/quota", null, accessToken, serializer())
+
+    suspend fun listMcpGrants(accessToken: String): List<McpGrantItem> =
+        requestJson<McpGrantListResponse>("GET", "/mcp/grants", null, accessToken, serializer()).grants
+
+    suspend fun revokeMcpGrant(accessToken: String, grantId: String) {
+        val encoded = URLEncoder.encode(grantId, Charsets.UTF_8.name())
+        executeRaw("DELETE", "/mcp/grants/$encoded", emptyMap(), null, accessToken, throwOnHttpError = true)
+    }
+
+    // ── Push ──
+
     suspend fun pushConfig(): PushConfigResponse =
         requestJson("GET", "/push/config", null, null, serializer())
+
+    /**
+     * Fallback for servers that have not deployed `GET /push/config` yet: inspects public
+     * `push` capability summary from `GET /readyz` so Android accurately shows disabled JPush.
+     */
+    suspend fun readyzPushConfig(): PushConfigResponse {
+        @Serializable
+        data class ReadyzPush(
+            val ios_route: String? = null,
+            val apns: String? = null,
+            val jpush: String? = null,
+            val web_push: String? = null,
+        )
+        @Serializable
+        data class ReadyzResponse(val push: ReadyzPush? = null)
+
+        val resp = requestJson<ReadyzResponse>("GET", "/readyz", null, null, serializer())
+        val androidRoute = if (resp.push?.jpush == "configured") "jpush" else "disabled"
+        return PushConfigResponse(
+            iosRoute = resp.push?.ios_route ?: "disabled",
+            androidRoute = androidRoute,
+            webPushEnabled = resp.push?.web_push == "configured",
+            vapidPublicKey = null,
+            apnsLiveActivityEnabled = resp.push?.apns == "configured",
+        )
+    }
 
     suspend fun putMobilePushToken(
         accessToken: String,

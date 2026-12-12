@@ -49,7 +49,7 @@ data class BridgeTheme(
 
 @Serializable
 data class BridgeRoute(
-    val kind: String, // "chat" | "device" | "drive" | "panel" | "sheet"
+    val kind: String, // "chat" | "device" | "drive" | "panel" | "providers" | "sheet"
     @SerialName("device_id") val deviceId: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
     val tab: String? = null,
@@ -58,7 +58,18 @@ data class BridgeRoute(
     @SerialName("terminal_id") val terminalId: String? = null,
     val readonly: Boolean? = null,
     val encrypted: Boolean? = null,
+    val paired: Boolean? = null,
     val me: String? = null,
+    @SerialName("user_id") val userId: String? = null,
+    val devices: JsonElement? = null,
+)
+
+@Serializable
+data class BridgeAnchorRect(
+    val x: Double,
+    val y: Double,
+    val width: Double,
+    val height: Double,
 )
 
 /** Top-right Liquid Glass navigation bar action declared by an embedded WebView page (`chrome.actions`). */
@@ -113,6 +124,14 @@ sealed interface NativeToWebMessage {
         }
     }
 
+    data class ChromePrefs(val prefs: Map<String, JsonElement>) : NativeToWebMessage {
+        override fun toJsonObject(): JsonObject = buildJsonObject {
+            prefs.forEach { (k, v) -> put(k, v) }
+            put("v", NativeBridgeProtocol.VERSION)
+            put("type", "chrome.prefs")
+        }
+    }
+
     data class ChromeRoute(val route: BridgeRoute) : NativeToWebMessage {
         override fun toJsonObject(): JsonObject = buildJsonObject {
             put("v", NativeBridgeProtocol.VERSION)
@@ -126,7 +145,10 @@ sealed interface NativeToWebMessage {
             route.terminalId?.let { put("terminal_id", it) }
             route.readonly?.let { put("readonly", it) }
             route.encrypted?.let { put("encrypted", it) }
+            route.paired?.let { put("paired", it) }
             route.me?.let { put("me", it) }
+            route.userId?.let { put("user_id", it) }
+            route.devices?.let { put("devices", it) }
         }
     }
 
@@ -257,6 +279,7 @@ sealed interface NativeToWebMessage {
         val status: Int,
         val headers: Map<String, String> = emptyMap(),
         val bodyBase64: String = "",
+        val bodyBlobUrl: String? = null,
         val error: String? = null,
     ) : NativeToWebMessage {
         override fun toJsonObject(): JsonObject = buildJsonObject {
@@ -266,6 +289,7 @@ sealed interface NativeToWebMessage {
             put("status", status)
             put("headers", JsonObject(headers.mapValues { (_, v) -> JsonPrimitive(v) }))
             put("body_base64", bodyBase64)
+            bodyBlobUrl?.takeIf { it.isNotBlank() }?.let { put("body_blob_url", it) }
             error?.let { put("error", it) }
         }
     }
@@ -293,6 +317,8 @@ sealed interface WebToNativeMessage {
         val actions: List<NativeBarAction> = emptyList(),
         val canGoBack: Boolean? = null,
     ) : WebToNativeMessage
+
+    data class ChromeModal(val open: Boolean) : WebToNativeMessage
 
     data class ChromeNavState(
         val canGoBack: Boolean,
@@ -338,6 +364,15 @@ sealed interface WebToNativeMessage {
     data class NavOpenPreview(val url: String) : WebToNativeMessage
     data class NavOpenLink(val url: String) : WebToNativeMessage
     data class NavOpenDrive(val refOrPath: String) : WebToNativeMessage
+    data class NavOpenSession(val deviceId: String, val sessionId: String) : WebToNativeMessage
+    data class NavOpenNewSession(
+        val deviceId: String? = null,
+        val agentId: String? = null,
+        val cwd: String? = null,
+    ) : WebToNativeMessage
+
+    data class NavOpenDeviceSettings(val deviceId: String, val section: String? = null) : WebToNativeMessage
+    data class NavPairDevice(val deviceId: String) : WebToNativeMessage
 
     data class UiConfirm(
         val reqId: String,
@@ -346,12 +381,14 @@ sealed interface WebToNativeMessage {
         val confirmLabel: String = "确认",
         val cancelLabel: String? = null,
         val destructive: Boolean = false,
+        val anchor: BridgeAnchorRect? = null,
     ) : WebToNativeMessage
 
     data class UiMenu(
         val reqId: String,
         val title: String? = null,
         val options: List<NativeMenuOption> = emptyList(),
+        val anchor: BridgeAnchorRect? = null,
     ) : WebToNativeMessage
 
     data class UiPrompt(
@@ -433,6 +470,7 @@ sealed interface WebToNativeMessage {
                         canGoBack = raw["can_go_back"].bool,
                     )
                 }
+                "chrome.modal" -> ChromeModal(open = raw["open"].bool ?: false)
                 "chrome.nav_state" -> ChromeNavState(
                     canGoBack = raw["can_go_back"].bool ?: false,
                     title = raw["title"].str,
@@ -493,6 +531,24 @@ sealed interface WebToNativeMessage {
                     NavOpenLink(url)
                 }
                 "nav.open_drive" -> NavOpenDrive(refOrPath = raw["ref"].str ?: raw["path"].str ?: "/")
+                "nav.open_session" -> {
+                    val deviceId = raw["device_id"].str ?: return null
+                    val sessionId = raw["session_id"].str ?: return null
+                    NavOpenSession(deviceId, sessionId)
+                }
+                "nav.open_new_session" -> NavOpenNewSession(
+                    deviceId = raw["device_id"].str,
+                    agentId = raw["agent_id"].str,
+                    cwd = raw["cwd"].str,
+                )
+                "nav.open_device_settings" -> {
+                    val deviceId = raw["device_id"].str ?: return null
+                    NavOpenDeviceSettings(deviceId, raw["section"].str)
+                }
+                "nav.pair_device" -> {
+                    val deviceId = raw["device_id"].str ?: return null
+                    NavPairDevice(deviceId)
+                }
                 "ui.confirm" -> {
                     val reqId = raw["req_id"].str ?: return null
                     val title = raw["title"].str ?: return null
@@ -503,6 +559,7 @@ sealed interface WebToNativeMessage {
                         confirmLabel = raw["confirm_label"].str ?: "确认",
                         cancelLabel = raw["cancel_label"].str,
                         destructive = raw["destructive"].bool ?: false,
+                        anchor = parseAnchorRect(raw["anchor"]),
                     )
                 }
                 "ui.menu" -> {
@@ -510,7 +567,12 @@ sealed interface WebToNativeMessage {
                     val options = raw["options"]?.let {
                         runCatching { AAJson.decodeFromJsonElement(ListSerializer(NativeMenuOption.serializer()), it) }.getOrNull()
                     }.orEmpty()
-                    UiMenu(reqId = reqId, title = raw["title"].str, options = options)
+                    UiMenu(
+                        reqId = reqId,
+                        title = raw["title"].str,
+                        options = options,
+                        anchor = parseAnchorRect(raw["anchor"]),
+                    )
                 }
                 "ui.prompt" -> {
                     val reqId = raw["req_id"].str ?: return null
@@ -564,14 +626,26 @@ sealed interface WebToNativeMessage {
                 else -> if (type.startsWith("term.")) TermRaw(type, raw) else Unknown(type, raw)
             }
         }
+
+        private fun parseAnchorRect(raw: JsonElement?): BridgeAnchorRect? {
+            val obj = raw.asObj ?: return null
+            val x = obj["x"].double ?: return null
+            val y = obj["y"].double ?: return null
+            val w = obj["width"].double ?: return null
+            val h = obj["height"].double ?: return null
+            if (w <= 0.0 || h <= 0.0) return null
+            return BridgeAnchorRect(x = x, y = y, width = w, height = h)
+        }
     }
 }
 
-// ── Frame Batching Queue (Pre-ready buffering + ~16ms coalescing) ──────────────────────────────────────────────
+// ── Frame Batching Queue (Pre-ready buffering + ~16ms coalescing + LWW chrome state merge) ────────────────────
 
 /**
  * Thread-safe outbound queue for `aa.native/3`:
  * - Buffers outbound messages until the page sends `ready`.
+ * - Deduplicates overwrite-only chrome messages (`chrome.theme` / `chrome.locale` / `chrome.prefs`)
+ *   with last-write-wins semantics to protect 120Hz IME animations from redundant style passes.
  * - Coalesces multiple messages queued within one frame (~16ms) into a single `batch` envelope.
  * - Produces safe `window.aa && window.aa.receive(<json>);` JS dispatch strings escaping U+2028/U+2029.
  */
@@ -581,10 +655,22 @@ class BridgeOutboundQueue {
     private val pending = mutableListOf<JsonObject>()
 
     val isReady: Boolean get() = synchronized(lock) { ready }
+    val hasPending: Boolean get() = synchronized(lock) { pending.isNotEmpty() }
 
     /** Enqueues [message]. Returns true when the page is already ready and a flush should be scheduled. */
     fun enqueue(message: NativeToWebMessage): Boolean = synchronized(lock) {
-        pending.add(message.toJsonObject())
+        val json = message.toJsonObject()
+        val type = json["type"].str
+        if (type != null && type in COALESCABLE_STATE_TYPES) {
+            val existingIdx = pending.indexOfLast { it["type"].str == type }
+            if (existingIdx >= 0) {
+                pending[existingIdx] = json
+            } else {
+                pending.add(json)
+            }
+        } else {
+            pending.add(json)
+        }
         ready
     }
 
@@ -619,8 +705,36 @@ class BridgeOutboundQueue {
     }
 
     companion object {
+        private val COALESCABLE_STATE_TYPES = setOf(
+            "chrome.theme",
+            "chrome.locale",
+            "chrome.prefs",
+        )
+        private val HEAVY_MESSAGE_TYPES = setOf(
+            "aap.snapshot",
+            "aap.cached",
+            "aap.older",
+            "http.response",
+            "rpc.unary.result",
+        )
+
+        /** True when serializing [envelope] should move off the main UI thread to preserve 120Hz frame timing. */
+        fun isHeavyEnvelope(envelope: JsonObject): Boolean {
+            val type = envelope["type"].str ?: return false
+            if (type in HEAVY_MESSAGE_TYPES) return true
+            if (type == "batch") {
+                val items = envelope["messages"].asArr ?: return false
+                if (items.size >= 6) return true
+                return items.any { item -> item.asObj?.get("type").str in HEAVY_MESSAGE_TYPES }
+            }
+            return false
+        }
+
+        fun jsonString(envelope: JsonObject): String =
+            AAJson.encodeToString(JsonObject.serializer(), envelope)
+
         fun javaScriptDispatchCall(envelope: JsonObject): String {
-            val raw = AAJson.encodeToString(JsonObject.serializer(), envelope)
+            val raw = jsonString(envelope)
             val safe = raw.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
             return "window.aa && window.aa.receive($safe);"
         }

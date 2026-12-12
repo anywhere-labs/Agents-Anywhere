@@ -9,30 +9,68 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.lifecycleScope
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.ui.Root
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val appInstance: App get() = application as App
+    private var isUnfoldedPosture by mutableStateOf(false)
+    private var debugOptions by mutableStateOf(DebugLaunchOptions())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+
+        // Hold native SplashScreen until stored auth state resolves — zero SignInScreen flash on cold start.
+        splash.setKeepOnScreenCondition { !appInstance.state.authResolved }
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+        appInstance.glass.refreshAccessibility()
         appInstance.webPool.attachActivity(this)
         appInstance.webPool.startMain()
         handleIncomingIntent(intent)
 
+        // Observe foldable hinge posture (capability-driven adaptive shell, zero hardcoded device models).
+        lifecycleScope.launch {
+            WindowInfoTracker.getOrCreate(this@MainActivity)
+                .windowLayoutInfo(this@MainActivity)
+                .collect { info ->
+                    val fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+                    isUnfoldedPosture = fold != null &&
+                        (fold.state == FoldingFeature.State.FLAT || fold.state == FoldingFeature.State.HALF_OPENED) &&
+                        fold.orientation == FoldingFeature.Orientation.VERTICAL
+                }
+        }
+
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = debugOptions.darkOverride ?: isSystemInDarkTheme()
             LaunchedEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            Root(appInstance)
+            Root(
+                app = appInstance,
+                darkOverride = debugOptions.darkOverride,
+                isUnfoldedPosture = isUnfoldedPosture,
+                debugDemoScreen = debugOptions.demoScreen,
+            )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appInstance.glass.refreshAccessibility()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -47,6 +85,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val parsedDebug = DebugLaunchOptions.parse(intent)
+        if (parsedDebug.darkOverride != null || parsedDebug.demoScreen != null) {
+            debugOptions = parsedDebug
+            appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
+        }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
         AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
             appInstance.state.handlePushDestination(dest)

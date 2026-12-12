@@ -336,6 +336,72 @@ class AapSessionsClient(
         return raw.asObj?.get("notice")?.let { (it as? JsonPrimitive)?.content }
     }
 
+    suspend fun runAction(
+        sessionId: String,
+        actionId: String,
+        input: String? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): JsonElement {
+        val req = buildJsonObject {
+            put("session_id", sessionId)
+            put("action_id", actionId)
+            input?.let { put("input", it) }
+        }
+        return rpc.unary(SERVICE_NAME, "run_action", req, opts(options))
+    }
+
+    suspend fun fork(
+        sessionId: String,
+        uptoTurnId: String? = null,
+        title: String? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): AapSession {
+        val req = buildJsonObject {
+            put("session_id", sessionId)
+            uptoTurnId?.let { put("upto_turn_id", it) }
+            title?.let { put("title", it) }
+        }
+        val raw = rpc.unary(SERVICE_NAME, "fork", req, opts(options))
+        return AAJson.decodeFromJsonElement<SessionEnvelope>(raw).session
+    }
+
+    suspend fun getCommands(
+        sessionId: String,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): List<AapCommand> {
+        val req = buildJsonObject { put("session_id", sessionId) }
+        val raw = rpc.unary(SERVICE_NAME, "get_commands", req, opts(options, idempotent = true))
+        return AAJson.decodeFromJsonElement<CommandsEnvelope>(raw).commands
+    }
+
+    suspend fun getSlotRaw(
+        sessionId: String,
+        slotId: String,
+        maxTurns: Int? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): JsonElement {
+        val req = buildJsonObject {
+            put("session_id", sessionId)
+            put("slot_id", slotId)
+            maxTurns?.let { put("max_turns", it) }
+        }
+        return rpc.unary(SERVICE_NAME, "get_slot", req, opts(options, idempotent = true))
+    }
+
+    fun watchSlotRaw(
+        sessionId: String,
+        slotId: String,
+        maxTurns: Int? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): Flow<JsonElement> {
+        val req = buildJsonObject {
+            put("session_id", sessionId)
+            put("slot_id", slotId)
+            maxTurns?.let { put("max_turns", it) }
+        }
+        return rpc.serverStream(SERVICE_NAME, "watch_slot", req, opts(options))
+    }
+
     @Serializable
     data class GetSessionsResponse(
         val sessions: List<AapSession> = emptyList(),
@@ -347,6 +413,9 @@ class AapSessionsClient(
 
     @Serializable
     private data class SelectionsEnvelope(val selections: List<AapSelection> = emptyList())
+
+    @Serializable
+    private data class CommandsEnvelope(val commands: List<AapCommand> = emptyList())
 
     companion object {
         const val SERVICE_NAME = "aap.v1.Sessions"

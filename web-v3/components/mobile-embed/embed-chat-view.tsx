@@ -148,18 +148,32 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       // while scrolling and sweep/positional animations still honor `theme.reduce_motion`.
       reduceMotion: false,
       imageSrc: (path, mime) => {
-        if (bridge.transport === "ios" && deviceId && path) {
-          const query = new URLSearchParams({ path })
-          if (mime) query.set("mime", mime)
-          return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+        if (deviceId && path) {
+          if (bridge.transport === "ios") {
+            const query = new URLSearchParams({ path })
+            if (mime) query.set("mime", mime)
+            return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
+          if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
+            const query = new URLSearchParams({ path })
+            if (mime) query.set("mime", mime)
+            return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
         }
         return imageCacheRef.current.get(path) ?? ""
       },
       loadImage: async (path, mime) => {
-        if (bridge.transport === "ios" && deviceId && path) {
-          const query = new URLSearchParams({ path })
-          if (mime) query.set("mime", mime)
-          return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+        if (deviceId && path) {
+          if (bridge.transport === "ios") {
+            const query = new URLSearchParams({ path })
+            if (mime) query.set("mime", mime)
+            return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
+          if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
+            const query = new URLSearchParams({ path })
+            if (mime) query.set("mime", mime)
+            return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
         }
         const cached = imageCacheRef.current.get(path)
         if (cached) return cached
@@ -300,7 +314,9 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
                 {t("conv.emptyTitle")}
               </p>
             ) : (
-              <Thread state={state} Item={DocumentItem} showQueued detail={localPrefs.detail} />
+              // Native iOS / Android hosts render the unified queued-message bar above the composer;
+              // disable WebView's inline queued bubbles to avoid duplicate rendering (`6a2e873cd`).
+              <Thread state={state} Item={DocumentItem} showQueued={false} detail={localPrefs.detail} />
             )}
           </div>
         </main>

@@ -2,39 +2,46 @@ package dev.agentsanywhere.v3.bridge
 
 import android.app.Application
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 
 /**
- * Manages the dual WebView pool tailored for Android memory realities:
- * - [main]: resident WebView with hardware layer enabled for Kyant Liquid Glass backdrop sampling
- *   (SPA-switches between Conversation, Device Detail, and Cloud Drive with zero white flash).
- * - [sheet]: lazy-created auxiliary WebView for Conversation Panel Sheet (files/diff/xterm/slots)
- *   and complex multi-field form Sheets (Agent Settings / Drive Move). Automatically evicted after
- *   [SHEET_IDLE_EVICT_MS] once closed unless an active terminal session keeps it pinned.
+ * Single-persistent-WebView manager adhering strictly to iOS v3 thermal & memory lessons
+ * (`mobile-v3-lessons-and-android-playbook.md` §2 坑 3 & 坑 4):
+ *
+ * - [main]: the ONE persistent hardware-layer WebView across the entire app (reparented across
+ *   compact Drawer ↔ expanded Split layouts with zero recreation, SPA-routing across Chat / Device / Drive).
+ * - [sheet]: NEVER pre-warmed and NEVER kept alive in a background pool; instantiated strictly on
+ *   demand when opening a Panel Sheet or headless Device Settings WebView subpage, and destroyed
+ *   immediately on dismiss (unless an active interactive terminal explicitly keeps it open).
  */
 class WebViewPool(private val app: Application) {
+    val sharedBlobStore: BinaryBlobStore = BinaryBlobStore()
+
     val main: NativeWebViewBridge = NativeWebViewBridge(
         app = app,
         hardwareLayerForBackdrop = true,
         tag = "AAv3MainWV",
+        blobStore = sharedBlobStore,
     )
 
     private var _sheet: NativeWebViewBridge? = null
-    private val handler = Handler(Looper.getMainLooper())
     private var attachedActivity: Context? = null
-    private var evictRunnable: Runnable? = null
+    @Volatile private var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     val sheetIfCreated: NativeWebViewBridge? get() = _sheet
+
+    fun setDeviceFileReader(reader: (suspend (deviceId: String, path: String) -> ByteArray?)?) {
+        deviceFileReader = reader
+        main.deviceFileReader = reader
+        _sheet?.deviceFileReader = reader
+    }
 
     fun startMain() {
         main.ensureStarted()
     }
 
-    /** Lazily creates (or cancels pending eviction of) the auxiliary Sheet WebView. */
+    /** Creates the auxiliary Sheet WebView strictly on demand when a Sheet opens. */
     fun acquireSheet(): NativeWebViewBridge {
-        cancelSheetEviction()
         val existing = _sheet
         if (existing != null) {
             existing.ensureStarted()
@@ -45,33 +52,24 @@ class WebViewPool(private val app: Application) {
             // Sheets use opaque semantic backgrounds (no nested backdrop blur), saving GPU texture memory.
             hardwareLayerForBackdrop = false,
             tag = "AAv3SheetWV",
+            blobStore = sharedBlobStore,
         )
+        created.deviceFileReader = deviceFileReader
         created.attachActivity(attachedActivity)
         created.ensureStarted()
         _sheet = created
         return created
     }
 
-    /**
-     * Marks the auxiliary Sheet closed. If no active terminal session is running inside it,
-     * schedules automatic destruction after [delayMs] to keep mid-range Android memory pressure low.
-     */
-    fun releaseSheet(hasActiveTerminal: Boolean, delayMs: Long = SHEET_IDLE_EVICT_MS) {
-        cancelSheetEviction()
-        if (hasActiveTerminal || _sheet == null) return
-        val task = Runnable {
-            val target = _sheet ?: return@Runnable
-            Log.i(TAG, "Evicting idle Sheet WebView after ${delayMs}ms")
-            _sheet = null
-            target.destroy()
-        }
-        evictRunnable = task
-        handler.postDelayed(task, delayMs)
+    /** Destroys the auxiliary Sheet WebView immediately on dismiss (zero zombie renderer processes). */
+    fun releaseSheet(hasActiveTerminal: Boolean) {
+        if (hasActiveTerminal) return
+        evictSheetNow()
     }
 
     fun evictSheetNow() {
-        cancelSheetEviction()
         val target = _sheet ?: return
+        Log.i(TAG, "Destroying on-demand Sheet WebView immediately on dismiss")
         _sheet = null
         target.destroy()
     }
@@ -82,13 +80,7 @@ class WebViewPool(private val app: Application) {
         _sheet?.attachActivity(activityContext)
     }
 
-    private fun cancelSheetEviction() {
-        evictRunnable?.let(handler::removeCallbacks)
-        evictRunnable = null
-    }
-
     companion object {
         private const val TAG = "AAv3WebPool"
-        const val SHEET_IDLE_EVICT_MS = 45_000L
     }
 }

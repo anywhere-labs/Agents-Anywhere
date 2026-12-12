@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.design.GlassSettings
+import dev.agentsanywhere.v3.design.initHarmonyFonts
 import dev.agentsanywhere.v3.push.NotificationChannels
 
 /**
@@ -21,6 +22,8 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Pre-bind single-copy HarmonyOS Sans SC CJK font family from assets/fonts/ before frame 1.
+        initHarmonyFonts(this)
         NotificationChannels.ensureCreated(this)
         glass = GlassSettings(this)
         webPool = WebViewPool(this)
@@ -41,7 +44,7 @@ class App : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN && state.panelSheet == null && state.complexWebSheet == null) {
+        if (level >= TRIM_MEMORY_UI_HIDDEN && state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null) {
             webPool.evictSheetNow()
         }
     }

@@ -35,24 +35,31 @@ import dev.agentsanywhere.v3.core.bridge.BridgeTheme
 import dev.agentsanywhere.v3.core.bridge.NativeBarAction
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Android System WebView bridge speaking `aa.native/3` (byte-exact with iOS `NativeWebBridge.swift`).
  *
- * Key Android design choices:
- * - Web → Native prefers `WebViewCompat.addWebMessageListener("AndroidAAWebMsg", setOf(ORIGIN))` when
- *   supported, and also exposes `@JavascriptInterface window.AndroidAA.postMessage(json)` for older
- *   WebViews while keeping navigation + network strictly locked to the local static origin.
- * - Native → Web coalesces messages via [BridgeOutboundQueue] + [Choreographer] (~16ms per frame)
- *   into `window.aa && window.aa.receive(<json>);`.
- * - Eliminates web-wrapper tells: transparent background, hardware layer (optional for backdrop
- *   recording), `offscreenPreRaster`, suppressed JS alert/confirm/prompt dialogs, and automatic
- *   recreation + state replay on `onRenderProcessGone`.
+ * Key Android design choices (incorporating all iOS v3 sprint lessons):
+ * - Web → Native prefers `WebViewCompat.addWebMessageListener("AndroidAAWebMsg", setOf(ORIGIN))`
+ *   with `@JavascriptInterface window.AndroidAA.postMessage(json)` fallback.
+ * - Native → Web coalesces via [BridgeOutboundQueue] (with LWW deduplication on `chrome.theme`)
+ *   + [Choreographer] (~16ms), offloading heavy `aap.snapshot`/`http.response` JSON encoding onto
+ *   `Dispatchers.Default` to protect 120Hz UI smoothness.
+ * - Zero-Base64 binary bypass via [blobStore] (`/__aa/blob/<token>`) and [deviceFileReader]
+ *   (`/__aa/device-file/<deviceId>?path=...`).
+ * - Stops `OverScroller` fling inertia immediately before dispatching `scroll: bottom` so native
+ *   deceleration never fights Web smooth scrolling.
+ * - Strictly isolates external network via `shouldInterceptRequest` (403) + CSP.
  */
 class NativeWebViewBridge(
     private val app: Application,
     private val hardwareLayerForBackdrop: Boolean = true,
     private val tag: String = "AAv3Bridge",
+    val blobStore: BinaryBlobStore = BinaryBlobStore(),
 ) {
     sealed interface Phase {
         data object Loading : Phase
@@ -63,6 +70,7 @@ class NativeWebViewBridge(
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     var atBottom by mutableStateOf(true); private set
     var canGoBack by mutableStateOf(false); private set
+    var chromeModalOpen by mutableStateOf(false); private set
     var barTitle by mutableStateOf<String?>(null); private set
     var barSubtitle by mutableStateOf<String?>(null); private set
     var barActions by mutableStateOf<List<NativeBarAction>>(emptyList()); private set
@@ -72,17 +80,24 @@ class NativeWebViewBridge(
 
     var onMessage: (WebToNativeMessage) -> Unit = {}
     var onReady: () -> Unit = {}
+    @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
     private val contextWrapper = MutableContextWrapper(app)
     private val main = Handler(Looper.getMainLooper())
+    private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var frameScheduled = false
 
     @Volatile private var lastTheme: BridgeTheme = BridgeTheme(scheme = "light")
     @Volatile private var lastLocale: String = "zh-CN"
     @Volatile private var lastRoute: BridgeRoute? = null
 
-    private val assets = MobileEmbedAssets(app) { buildInitialBootScript() }
+    private val assets = MobileEmbedAssets(
+        context = app,
+        blobStore = blobStore,
+        deviceFileReader = { deviceFileReader },
+        initialBootScriptProvider = { buildInitialBootScript() },
+    )
 
     val isReady: Boolean get() = phase == Phase.Ready
     val hasNextBundle: Boolean get() = assets.hasNextEmbedBundle
@@ -101,6 +116,7 @@ class NativeWebViewBridge(
             webView = null
             host = null
             phase = Phase.Loading
+            chromeModalOpen = false
             outbox.reset(dropPending = true)
             (view.parent as? ViewGroup)?.removeView(view)
             runCatching { view.stopLoading() }
@@ -133,11 +149,22 @@ class NativeWebViewBridge(
             mediaPlaybackRequiresUserGesture = true
             setGeolocationEnabled(false)
             offscreenPreRaster = true
-            // Page never accesses external network; all data arrives through aa.native/3.
-            blockNetworkLoads = true
+            // External network is strictly blocked in `shouldInterceptRequest` (403) + CSP;
+            // keeping `blockNetworkLoads = false` ensures same-origin `/_next/static`, `/fonts`,
+            // `/__aa/blob`, and `/__aa/device-file` subresources resolve cleanly on every WebView version.
+            blockNetworkLoads = false
         }
 
-        // Preferred origin-bound channel (AndroidX WebKit, aligned with mobile-bridge-v3.md §2) + @JavascriptInterface fallback.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view,
+                    buildInitialBootScript(),
+                    setOf(MobileEmbedAssets.ORIGIN),
+                )
+            }
+        }
+
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(
                 view,
@@ -161,6 +188,7 @@ class NativeWebViewBridge(
     fun load() {
         val view = webView ?: return
         phase = Phase.Loading
+        chromeModalOpen = false
         outbox.reset(dropPending = true)
         view.loadUrl(assets.entryUrl)
         val expectedGen = generation
@@ -213,12 +241,25 @@ class NativeWebViewBridge(
         lastRoute = route
         barActions = emptyList()
         canGoBack = false
+        chromeModalOpen = false
         send(NativeToWebMessage.ChromeRoute(route))
     }
 
     fun triggerAction(actionId: String) = send(NativeToWebMessage.ChromeActionTrigger(actionId))
 
-    fun scrollToBottom() = send(NativeToWebMessage.Scroll("bottom"))
+    /**
+     * Stops native `OverScroller` fling inertia BEFORE sending `scroll: bottom` so decelerating
+     * momentum never overrides the Web scroll-to-bottom jump (`mobile-v3-lessons-and-android-playbook.md` §2 坑 3).
+     */
+    fun scrollToBottom() {
+        main.post {
+            webView?.let { v ->
+                runCatching { v.flingScroll(0, 0) }
+                runCatching { v.stopNestedScroll() }
+            }
+            send(NativeToWebMessage.Scroll("bottom"))
+        }
+    }
 
     private fun scheduleFlush() {
         main.post {
@@ -234,8 +275,20 @@ class NativeWebViewBridge(
     private fun flushNow() {
         val view = webView ?: return
         val envelope = outbox.flushIfReady() ?: return
-        val script = BridgeOutboundQueue.javaScriptDispatchCall(envelope)
-        view.evaluateJavascript(script, null)
+        if (BridgeOutboundQueue.isHeavyEnvelope(envelope)) {
+            val expectedGen = generation
+            encodeScope.launch {
+                val script = BridgeOutboundQueue.javaScriptDispatchCall(envelope)
+                main.post {
+                    if (generation == expectedGen && webView === view) {
+                        view.evaluateJavascript(script, null)
+                    }
+                }
+            }
+        } else {
+            val script = BridgeOutboundQueue.javaScriptDispatchCall(envelope)
+            view.evaluateJavascript(script, null)
+        }
     }
 
     // ── Web → Native ──
@@ -251,6 +304,7 @@ class NativeWebViewBridge(
         val msg = WebToNativeMessage.parseJson(rawJson) ?: return
         when (msg) {
             is WebToNativeMessage.Ready -> {
+                Log.i(tag, "bridge ready: protocol=${msg.protocolName} bundle=${msg.version} caps=${msg.capabilities.size}")
                 phase = Phase.Ready
                 outbox.reset(dropPending = true)
                 outbox.enqueue(NativeToWebMessage.ChromeTheme(lastTheme))
@@ -264,6 +318,10 @@ class NativeWebViewBridge(
             }
             is WebToNativeMessage.ScrollState -> {
                 atBottom = msg.atBottom || msg.distance < 24.0
+            }
+            is WebToNativeMessage.ChromeModal -> {
+                chromeModalOpen = msg.open
+                onMessage(msg)
             }
             is WebToNativeMessage.ChromeActions -> {
                 barTitle = msg.title
@@ -300,11 +358,10 @@ class NativeWebViewBridge(
     }
 
     private inner class BridgeWebViewClient : WebViewClient() {
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
             assets.intercept(request.url)
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            // Never allow WebView to navigate away from local static origin; open externally via Chrome Custom Tabs.
             val url = request.url.toString()
             if (url.startsWith(MobileEmbedAssets.ORIGIN)) return false
             onMessage(WebToNativeMessage.NavOpenLink(url))
@@ -318,6 +375,7 @@ class NativeWebViewBridge(
             if (view === webView) {
                 webView = null
                 phase = Phase.Loading
+                chromeModalOpen = false
                 outbox.reset(dropPending = true)
                 main.post { create() }
             }
@@ -338,7 +396,6 @@ class NativeWebViewBridge(
             return true
         }
 
-        // Suppress native ugly JS alert/confirm/prompt dialogs; web-v3 uses aa.native/3 ui.* overlays.
         override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
             result?.confirm()
             if (!message.isNullOrBlank()) onMessage(WebToNativeMessage.UiToast(message, "default"))

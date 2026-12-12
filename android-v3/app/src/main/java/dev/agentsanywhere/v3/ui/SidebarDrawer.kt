@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
 import kotlinx.coroutines.launch
@@ -61,26 +63,33 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Ported from `v3poc/android` and aligned with iOS `ShellViewController`:
- * - Phone (< 840 dp): sidebar sits underneath; opening slides the page card right by 75% with
- *   continuous screen corners and iOS-measured Gaussian card shadow. Only a 44×200 dp left-edge
- *   exclusion strip grabs the opening swipe while closed, guaranteeing zero touch conflict with
- *   WebView horizontal code blocks / tables / Diff views.
- * - Tablet / unfolded foldable (≥ 840 dp): automatic permanent 2-column split layout mirroring
- *   iPad `NavigationSplitView`.
+ * Capability-driven adaptive shell mirroring iOS `ShellViewController`:
+ * - **Expanded / unfolded foldable** (`maxWidth >= 840.dp` or vertical `FoldingFeature` ≥ 600dp):
+ *   permanent 2-column split layout (`Sidebar` 320dp + 0.5dp separator + primary content),
+ *   NEVER mounting the slide-over drawer.
+ * - **Compact** (phones / folded outer screen): sidebar sits underneath; opening slides the page
+ *   card right by 75% with continuous screen corners and iOS-measured Gaussian card shadow.
+ *   - Pauses all sidebar spinners (`LocalSpinnersActive = false`) whenever the drawer is closed
+ *     (zero offscreen GPU wakeups).
+ *   - Tapping ANYWHERE on the shifted content strip (including top toolbar area) closes the drawer
+ *     immediately without firing underlying buttons.
  */
 @Composable
 fun SidebarDrawer(
     open: Boolean,
     gestureEnabled: Boolean = true,
+    isUnfoldedPosture: Boolean = false,
     onOpenChange: (Boolean) -> Unit,
     sidebar: @Composable () -> Unit,
     content: @Composable (isSplitLayout: Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(AA.colors.background)) {
-        if (maxWidth >= 840.dp) {
+        val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
+        if (isExpandedLayout) {
             Row(Modifier.fillMaxSize()) {
-                Box(Modifier.width(320.dp).fillMaxHeight()) { sidebar() }
+                CompositionLocalProvider(LocalSpinnersActive provides true) {
+                    Box(Modifier.width(320.dp).fillMaxHeight()) { sidebar() }
+                }
                 Box(Modifier.width(0.5.dp).fillMaxHeight().background(AA.colors.separator))
                 Box(Modifier.weight(1f).fillMaxHeight()) { content(true) }
             }
@@ -104,6 +113,7 @@ fun SidebarDrawer(
         val revealDp = maxWidth * AAMetrics.sidebarRevealFraction
         val screenCorners = rememberScreenCornerShape()
         val p = progress.value
+        val sidebarVisible = open || p > 0.002f
 
         fun settle(velocityX: Float, cancelled: Boolean) {
             val projected = progress.value + velocityX * AAMotion.drawerSpring.projectionSeconds / revealPx
@@ -153,23 +163,25 @@ fun SidebarDrawer(
         }
 
         Box(Modifier.fillMaxSize()) {
-            // Sidebar layer underneath
-            Box(
-                Modifier.width(revealDp).fillMaxHeight()
-                    .graphicsLayer {
-                        val s = AAMetrics.sidebarClosedScale + (1f - AAMetrics.sidebarClosedScale) * p
-                        scaleX = s
-                        scaleY = s
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                    }
-                    .then(if (open || p > 0.0005f) drag(opening = false) else Modifier),
-            ) {
-                sidebar()
+            // Sidebar layer underneath — pause all spinners when fully closed (zero offscreen GPU wakeups).
+            CompositionLocalProvider(LocalSpinnersActive provides sidebarVisible) {
                 Box(
-                    Modifier.fillMaxSize()
-                        .graphicsLayer { alpha = AAMetrics.sidebarOverlayOpacity * (1f - p) }
-                        .background(AA.colors.background),
-                )
+                    Modifier.width(revealDp).fillMaxHeight()
+                        .graphicsLayer {
+                            val s = AAMetrics.sidebarClosedScale + (1f - AAMetrics.sidebarClosedScale) * p
+                            scaleX = s
+                            scaleY = s
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                        .then(if (sidebarVisible) drag(opening = false) else Modifier),
+                ) {
+                    sidebar()
+                    Box(
+                        Modifier.fillMaxSize()
+                            .graphicsLayer { alpha = AAMetrics.sidebarOverlayOpacity * (1f - p) }
+                            .background(AA.colors.background),
+                    )
+                }
             }
 
             // Sliding page card with iOS-calibrated shadow
@@ -227,7 +239,7 @@ fun SidebarDrawer(
                 )
             }
 
-            // Visible strip of the slid card closes the drawer on tap or drag left
+            // Full-height scrim over shifted card: tapping ANYWHERE outside drawer closes cleanly without misfiring toolbar buttons.
             if (open || p > 0.0005f) {
                 Box(
                     Modifier.fillMaxSize()

@@ -311,10 +311,34 @@ public data class ListProvidersResponseCcSwitchProviderInfo(
     @SerialName("api_format") val apiFormat: String? = null,
     val model: String?,
     val models: List<String>? = null,
+    @SerialName("model_specs") val modelSpecs: List<ProviderModelSpec>? = null,
     @SerialName("has_key") val hasKey: Boolean,
     val official: Boolean,
     val current: Boolean,
     val website: String?,
+    @SerialName("source_provider_id") val sourceProviderId: String? = null,
+    @SerialName("source_format") val sourceFormat: String? = null,
+    @SerialName("applied_hash") val appliedHash: String? = null,
+    @SerialName("applied_summary") val appliedSummary: AppliedBindingSummary? = null,
+    @SerialName("applied_at") val appliedAt: String? = null,
+)
+
+@Serializable
+public data class ProviderModelSpec(
+    val id: String,
+    val name: String? = null,
+    val reasoning: String? = null,
+)
+
+@Serializable
+public data class AppliedBindingSummary(
+    val name: String,
+    @SerialName("base_url") val baseUrl: String,
+    @SerialName("key_fingerprint") val keyFingerprint: String,
+    val format: String,
+    val models: List<String>,
+    @SerialName("model_names") val modelNames: Map<String, String>? = null,
+    @SerialName("model_reasoning") val modelReasoning: Map<String, String>? = null,
 )
 
 @Serializable
@@ -331,9 +355,40 @@ public data class ListProvidersResponse(
     @SerialName("agent_id") val agentId: String,
     val supported: Boolean,
     val available: Boolean,
+    @SerialName("proxy_active") val proxyActive: Boolean? = null,
     @SerialName("selected_provider_id") val selectedProviderId: String?,
     val providers: List<ListProvidersResponseCcSwitchProviderInfo>,
     val capabilities: ProviderAppCapabilities? = null,
+)
+
+@Serializable
+public class AgentsServiceListProviderBindingsRequest()
+
+@Serializable
+public data class ProviderBindingInfo(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("local_provider_id") val localProviderId: String,
+    @SerialName("source_provider_id") val sourceProviderId: String,
+    @SerialName("source_format") val sourceFormat: String,
+    @SerialName("applied_hash") val appliedHash: String,
+    @SerialName("applied_summary") val appliedSummary: AppliedBindingSummary,
+    @SerialName("applied_at") val appliedAt: String,
+    @SerialName("is_current") val isCurrent: Boolean,
+)
+
+@Serializable
+public data class ProviderBindingAgentState(
+    @SerialName("agent_id") val agentId: String,
+    val installed: Boolean,
+    @SerialName("current_provider_id") val currentProviderId: String?,
+    @SerialName("proxy_active") val proxyActive: Boolean,
+    val capabilities: ProviderAppCapabilities,
+)
+
+@Serializable
+public data class ListProviderBindingsResponse(
+    val bindings: List<ProviderBindingInfo>,
+    val agents: List<ProviderBindingAgentState>,
 )
 
 @Serializable
@@ -361,6 +416,11 @@ public data class AgentsServiceSaveProviderRequest(
     val model: String? = null,
     @SerialName("api_format") val apiFormat: String? = null,
     val models: List<String>? = null,
+    @SerialName("model_specs") val modelSpecs: List<ProviderModelSpec>? = null,
+    @SerialName("source_provider_id") val sourceProviderId: String? = null,
+    @SerialName("source_format") val sourceFormat: String? = null,
+    @SerialName("applied_hash") val appliedHash: String? = null,
+    @SerialName("applied_summary") val appliedSummary: AppliedBindingSummary? = null,
 )
 
 @Serializable
@@ -371,10 +431,16 @@ public data class CcSwitchProviderInfo(
     @SerialName("api_format") val apiFormat: String? = null,
     val model: String?,
     val models: List<String>? = null,
+    @SerialName("model_specs") val modelSpecs: List<ProviderModelSpec>? = null,
     @SerialName("has_key") val hasKey: Boolean,
     val official: Boolean,
     val current: Boolean,
     val website: String?,
+    @SerialName("source_provider_id") val sourceProviderId: String? = null,
+    @SerialName("source_format") val sourceFormat: String? = null,
+    @SerialName("applied_hash") val appliedHash: String? = null,
+    @SerialName("applied_summary") val appliedSummary: AppliedBindingSummary? = null,
+    @SerialName("applied_at") val appliedAt: String? = null,
 )
 
 @Serializable
@@ -587,6 +653,15 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun listProvidersAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListProvidersResponse> =
         rpc.future { listProviders(agentId, options) }
 
+    /** List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys. */
+    public suspend fun listProviderBindings(options: CallOptions = CallOptions.DEFAULT): ListProviderBindingsResponse =
+        rpc.unary(SERVICE_NAME, "list_provider_bindings", AgentsServiceListProviderBindingsRequest(), serializer<AgentsServiceListProviderBindingsRequest>(), serializer<ListProviderBindingsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [listProviderBindings] for Java. */
+    @JvmOverloads
+    public fun listProviderBindingsAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListProviderBindingsResponse> =
+        rpc.future { listProviderBindings(options) }
+
     /** Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in. */
     public suspend fun switchProvider(agentId: String, providerId: String? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): SwitchProviderResponse =
         rpc.unary(SERVICE_NAME, "switch_provider", AgentsServiceSwitchProviderRequest(agentId = agentId, providerId = providerId, restartIfRunning = restartIfRunning), serializer<AgentsServiceSwitchProviderRequest>(), serializer<SwitchProviderResponse>(), options.withInstance(boundInstance).withIdempotent(true))
@@ -597,13 +672,13 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.future { switchProvider(agentId, providerId, restartIfRunning, options) }
 
     /** Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only. */
-    public suspend fun saveProvider(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CcSwitchProviderInfo =
-        rpc.unary(SERVICE_NAME, "save_provider", AgentsServiceSaveProviderRequest(agentId = agentId, providerId = providerId, name = name, baseUrl = baseUrl, apiKey = apiKey, model = model, apiFormat = apiFormat, models = models), serializer<AgentsServiceSaveProviderRequest>(), serializer<CcSwitchProviderInfo>(), options.withInstance(boundInstance))
+    public suspend fun saveProvider(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, modelSpecs: List<ProviderModelSpec>? = null, sourceProviderId: String? = null, sourceFormat: String? = null, appliedHash: String? = null, appliedSummary: AppliedBindingSummary? = null, options: CallOptions = CallOptions.DEFAULT): CcSwitchProviderInfo =
+        rpc.unary(SERVICE_NAME, "save_provider", AgentsServiceSaveProviderRequest(agentId = agentId, providerId = providerId, name = name, baseUrl = baseUrl, apiKey = apiKey, model = model, apiFormat = apiFormat, models = models, modelSpecs = modelSpecs, sourceProviderId = sourceProviderId, sourceFormat = sourceFormat, appliedHash = appliedHash, appliedSummary = appliedSummary), serializer<AgentsServiceSaveProviderRequest>(), serializer<CcSwitchProviderInfo>(), options.withInstance(boundInstance))
 
     /** [saveProvider] for Java. */
     @JvmOverloads
-    public fun saveProviderAsync(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<CcSwitchProviderInfo> =
-        rpc.future { saveProvider(agentId, providerId, name, baseUrl, apiKey, model, apiFormat, models, options) }
+    public fun saveProviderAsync(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, modelSpecs: List<ProviderModelSpec>? = null, sourceProviderId: String? = null, sourceFormat: String? = null, appliedHash: String? = null, appliedSummary: AppliedBindingSummary? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<CcSwitchProviderInfo> =
+        rpc.future { saveProvider(agentId, providerId, name, baseUrl, apiKey, model, apiFormat, models, modelSpecs, sourceProviderId, sourceFormat, appliedHash, appliedSummary, options) }
 
     /** Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses. */
     public suspend fun removeProvider(agentId: String, providerId: String, options: CallOptions = CallOptions.DEFAULT): RemoveProviderResponse =

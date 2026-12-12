@@ -81,7 +81,7 @@ class AuthSession(
         val client = httpClientFactory(normalized)
         val cid = existingOrNewClientId(normalized)
         val tokens = client.login(email = email, password = password, clientId = cid, clientPlatform = "android")
-        return commitTokens(normalized, client, tokens)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
     }
 
     suspend fun registerLocal(
@@ -102,7 +102,7 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
     }
 
     suspend fun startOidc(serverUrl: String, redirectUri: String = DEFAULT_OIDC_REDIRECT_URI): OAuthStartResponse {
@@ -126,7 +126,79 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+    }
+
+    // ── Mobile QR Code Login (4-step flow mirrored from iOS QRCodeLoginView) ──
+
+    suspend fun requestMobileQrLogin(
+        payload: MobileLoginPayload,
+        deviceName: String,
+    ): MobileLoginRequestResponse {
+        val normalized = ControlHttpClient.normalizeServerUrl(payload.resolvedServerUrl)
+        val client = httpClientFactory(normalized)
+        val cid = existingOrNewClientId(normalized)
+        return client.requestMobileLogin(
+            userId = payload.userId,
+            loginToken = payload.loginToken,
+            deviceName = deviceName,
+            clientId = cid,
+            clientPlatform = "android",
+        )
+    }
+
+    suspend fun pollMobileQrLoginStatus(
+        payload: MobileLoginPayload,
+        requestSecret: String,
+    ): MobileLoginStatusResponse {
+        val normalized = ControlHttpClient.normalizeServerUrl(payload.resolvedServerUrl)
+        return httpClientFactory(normalized).mobileLoginStatus(
+            loginToken = payload.loginToken,
+            requestSecret = requestSecret,
+        )
+    }
+
+    suspend fun exchangeMobileQrLogin(
+        payload: MobileLoginPayload,
+        requestSecret: String,
+        activateImmediately: Boolean = true,
+    ): AuthState.SignedIn {
+        val normalized = ControlHttpClient.normalizeServerUrl(payload.resolvedServerUrl)
+        val client = httpClientFactory(normalized)
+        val cid = existingOrNewClientId(normalized)
+        val tokens = client.exchangeMobileLogin(
+            userId = payload.userId,
+            loginToken = payload.loginToken,
+            requestSecret = requestSecret,
+        )
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
+    }
+
+    // ── RFC 8628 Device Flow ──
+
+    suspend fun startDeviceFlow(serverUrl: String, clientName: String): DeviceAuthStartResponse {
+        val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
+        return httpClientFactory(normalized).startDeviceFlow(clientName = clientName, platform = "android")
+    }
+
+    suspend fun pollDeviceFlow(
+        serverUrl: String,
+        deviceCode: String,
+        activateImmediately: Boolean = true,
+    ): DeviceFlowPollOutcome {
+        val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
+        val client = httpClientFactory(normalized)
+        val outcome = client.pollDeviceFlow(deviceCode)
+        if (outcome is DeviceFlowPollOutcome.Approved) {
+            val cid = existingOrNewClientId(normalized)
+            commitTokens(normalized, client, outcome.tokens, cid, activateImmediately = activateImmediately)
+        }
+        return outcome
+    }
+
+    /** Publishes an already-persisted session into [state] (used after QR / Device Flow success CTA). */
+    fun activateStoredSession() {
+        _state.value = toAuthState(stored)
     }
 
     /**
@@ -140,7 +212,6 @@ class AuthSession(
         }
         return refreshMutex.withLock {
             val rechecked = accessToken
-            // Another coroutine may have just refreshed while we waited for the lock.
             if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
                 return@withLock rechecked
             }
@@ -158,7 +229,7 @@ class AuthSession(
                 }
                 throw err
             }
-            commitTokens(record.serverUrl, client, refreshed)
+            commitTokens(record.serverUrl, client, refreshed, record.clientId, activateImmediately = true)
             refreshed.accessToken
         }
     }
@@ -212,11 +283,15 @@ class AuthSession(
         serverUrl: String,
         client: ControlHttpClient,
         tokens: AuthTokenResponse,
+        fallbackClientId: String,
+        activateImmediately: Boolean,
     ): AuthState.SignedIn {
+        val resolvedClientId = tokens.clientId.ifBlank { fallbackClientId }
+        val resolvedRefresh = tokens.refreshToken.ifBlank { stored?.refreshToken.orEmpty() }
         val record = StoredSessionRecord(
             serverUrl = serverUrl,
-            refreshToken = tokens.refreshToken,
-            clientId = tokens.clientId,
+            refreshToken = resolvedRefresh,
+            clientId = resolvedClientId,
             user = tokens.user,
         )
         accessToken = tokens.accessToken
@@ -224,8 +299,10 @@ class AuthSession(
         stored = record
         cachedHttp = client
         persistStored(record)
-        val signedIn = AuthState.SignedIn(serverUrl = serverUrl, clientId = tokens.clientId, user = tokens.user)
-        _state.value = signedIn
+        val signedIn = AuthState.SignedIn(serverUrl = serverUrl, clientId = resolvedClientId, user = tokens.user)
+        if (activateImmediately) {
+            _state.value = signedIn
+        }
         return signedIn
     }
 

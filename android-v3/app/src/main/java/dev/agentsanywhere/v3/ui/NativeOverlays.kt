@@ -92,8 +92,8 @@ fun NativeOverlaysHost(state: AppState) {
         is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(ov) { state.activeOverlay = null }
     }
 
-    // 3. Top floating Liquid Glass Toast
-    ToastOverlay(state.toast)
+    // 3. Top floating Liquid Glass Toast (supports Undo action for unified hide/recovery)
+    ToastOverlay(state.toast, onDismiss = { state.toast = null })
 }
 
 @Composable
@@ -345,12 +345,12 @@ private fun NativeImageViewer(
 }
 
 @Composable
-private fun ToastOverlay(banner: ToastBanner?) {
+private fun ToastOverlay(banner: ToastBanner?, onDismiss: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(top = AAMetrics.toastTop),
+            .padding(top = AAMetrics.toastTop, start = 16.dp, end = 16.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         AnimatedVisibility(
@@ -370,7 +370,26 @@ private fun ToastOverlay(banner: ToastBanner?) {
                 horizontal = AAMetrics.toastPaddingHorizontal,
                 vertical = AAMetrics.toastPaddingVertical,
             ) {
-                AAText(current.message, font = AAFonts.footnote, color = accent, maxLines = 2)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AAText(current.message, font = AAFonts.footnote, color = accent, maxLines = 2)
+                    val label = current.actionLabel
+                    val action = current.onAction
+                    if (label != null && action != null) {
+                        AAText(
+                            text = label,
+                            font = AAFonts.footnote,
+                            weight = 600,
+                            color = AA.colors.label,
+                            modifier = Modifier.pressable(Press.Dim) {
+                                onDismiss()
+                                action()
+                            },
+                        )
+                    }
+                }
             }
         }
     }

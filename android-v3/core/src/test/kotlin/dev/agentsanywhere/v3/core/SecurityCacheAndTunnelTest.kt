@@ -1,10 +1,12 @@
 package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.aap.AapRawWatchEnvelope
-import dev.agentsanywhere.v3.core.cache.CachedAapSnapshot
 import dev.agentsanywhere.v3.core.cache.InMemoryCacheStore
 import dev.agentsanywhere.v3.core.cache.LocalCache
+import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
+import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
+import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
 import dev.agentsanywhere.v3.core.security.Base64Url
@@ -15,13 +17,14 @@ import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.TrustStore
 import io.github.t4wefan.meshcall.PermissionDeniedException
+import io.github.t4wefan.meshcall.UnauthenticatedException
+import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -77,20 +80,68 @@ class SecurityCacheAndTunnelTest {
     }
 
     @Test
-    fun localCacheBoundsRecentSnapshotsWithLruAndClearsCleanly() {
-        val cache = LocalCache(InMemoryCacheStore(), maxSnapshots = 2)
-        cache.saveConversationSnapshot(CachedAapSnapshot("d1", "s1", buildJsonObject { put("epoch", "1") }))
-        cache.saveConversationSnapshot(CachedAapSnapshot("d1", "s2", buildJsonObject { put("epoch", "2") }))
-        cache.saveConversationSnapshot(CachedAapSnapshot("d1", "s3", buildJsonObject { put("epoch", "3") }))
+    fun localCachePersistsDevicesAndSessionSlicesAndPurgesLegacySnapshots() {
+        val backing = InMemoryCacheStore()
+        // Simulate legacy snapshot entries from earlier builds
+        backing.write("snapshot_index", """["snap_old_1","snap_old_2"]""")
+        backing.write("snap_old_1", """{"stale":true}""")
+        backing.write("snap_old_2", """{"stale":true}""")
 
-        assertEquals(2, cache.cachedSnapshotCount())
-        assertNull(cache.conversationSnapshot("d1", "s1"), "Oldest snapshot should be evicted")
-        assertNotNull(cache.conversationSnapshot("d1", "s2"))
-        assertNotNull(cache.conversationSnapshot("d1", "s3"))
+        val cache = LocalCache(backing)
+        cache.purgeLegacySnapshots()
+        assertNull(backing.read("snapshot_index"))
+        assertNull(backing.read("snap_old_1"))
+        assertNull(backing.read("snap_old_2"))
+
+        cache.saveDevices(
+            listOf(
+                ListDevicesResponseDeviceRecord(
+                    id = "d1",
+                    name = "MacBook Pro",
+                    platform = "macos",
+                    connectorVersion = "3.0.0",
+                    modeHint = "normal",
+                    presence = "online",
+                    createdAt = "2026-12-12T00:00:00Z",
+                    lastSeenAt = "2026-12-12T10:00:00Z",
+                ),
+            ),
+        )
+        assertEquals(1, cache.devices().size)
+        assertEquals("MacBook Pro", cache.devices().first().name)
+
+        val slice = DeviceSessionSlicePayload(
+            projects = listOf("/work/app"),
+            sessions = listOf(
+                MergedSessionSummary(
+                    id = "s1",
+                    deviceId = "d1",
+                    agent = "claude",
+                    title = "Fix Gradle",
+                    cwd = "/work/app",
+                    state = "idle",
+                    updatedAt = "2026-12-12T10:00:00Z",
+                ),
+            ),
+        )
+        cache.saveSessionSlice("d1", slice)
+        val restored = assertNotNull(cache.sessionSlice("d1"))
+        assertEquals(1, restored.sessions.size)
+        assertEquals("Fix Gradle", restored.sessions.first().title)
+        assertEquals(setOf("d1"), cache.allSessionSlices(listOf("d1", "d2")).keys)
 
         cache.clear()
-        assertNull(cache.conversationSnapshot("d1", "s2"))
-        assertEquals(0, cache.cachedSnapshotCount())
+        assertTrue(cache.devices().isEmpty())
+        assertNull(cache.sessionSlice("d1"))
+    }
+
+    @Test
+    fun preDispatchTunnelErrorClassificationProtectsNonIdempotentMutations() {
+        assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnauthenticatedException("expired")))
+        assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("Client is closed")))
+        assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("transport: client is closed")))
+        assertFalse(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("upstream timeout")))
+        assertFalse(DeviceTunnelPool.isPreDispatchTunnelError(PermissionDeniedException("forbidden")))
     }
 
     @Test

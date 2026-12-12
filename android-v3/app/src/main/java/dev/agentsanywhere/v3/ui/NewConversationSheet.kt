@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -38,23 +40,34 @@ import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.launch
 
-/** Layer-1 Native New Conversation Sheet: select device, AAP agent, working directory, and initial prompt. */
+/**
+ * Layer-1 Native New Conversation Sheet:
+ * - Pre-fills device / agent / cwd from `state.newSessionPrefill`
+ * - Automatically retries loading agents when `state.connectivityEpoch` increments (foreground reconnect)
+ * - Uses `preDispatchOnly = true` in `state.createConversation` so non-idempotent creation never duplicates.
+ */
 @Composable
 fun NewConversationSheet(state: AppState, visible: Boolean) {
     AASheet(visible = visible, onDismiss = { state.newConversationOpen = false }, allowsLarge = true) {
         val c = AA.colors
         val scope = rememberCoroutineScope()
-        val onlineDevices = remember(state.devices) { state.devices.filter { it.presence == "online" } }
-        var selectedDeviceId by remember(visible, onlineDevices) { mutableStateOf(onlineDevices.firstOrNull()?.id) }
+        val prefill = state.newSessionPrefill
+        val onlineDevices = remember(state.devices) { state.devices.filter { state.isDeviceAccessible(it) } }
+        var selectedDeviceId by remember(visible, prefill.deviceId, onlineDevices) {
+            mutableStateOf(
+                prefill.deviceId?.takeIf { id -> onlineDevices.any { it.id == id } }
+                    ?: onlineDevices.firstOrNull()?.id,
+            )
+        }
         var agents by remember { mutableStateOf<List<AapAgentDescriptor>>(emptyList()) }
-        var selectedAgentId by remember { mutableStateOf<String?>(null) }
+        var selectedAgentId by remember(visible, prefill.agentId) { mutableStateOf(prefill.agentId) }
         var loadingAgents by remember { mutableStateOf(false) }
-        var cwd by remember { mutableStateOf("") }
-        var initialPrompt by remember { mutableStateOf("") }
+        var cwd by remember(visible, prefill.cwd) { mutableStateOf(prefill.cwd.orEmpty()) }
+        var initialPrompt by remember(visible) { mutableStateOf("") }
         var creating by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
 
-        LaunchedEffect(visible, selectedDeviceId) {
+        LaunchedEffect(visible, selectedDeviceId, state.connectivityEpoch) {
             val devId = selectedDeviceId ?: return@LaunchedEffect
             if (!visible) return@LaunchedEffect
             loadingAgents = true
@@ -62,7 +75,8 @@ fun NewConversationSheet(state: AppState, visible: Boolean) {
             try {
                 val list = state.loadAgentsForDevice(devId)
                 agents = list
-                selectedAgentId = list.firstOrNull { it.status == "ready" }?.id ?: list.firstOrNull()?.id
+                val preferred = selectedAgentId?.takeIf { id -> list.any { it.id == id } }
+                selectedAgentId = preferred ?: list.firstOrNull { it.status == "ready" }?.id ?: list.firstOrNull()?.id
             } catch (err: Throwable) {
                 agents = emptyList()
                 error = err.message ?: "无法读取该设备的 Agent"
@@ -76,12 +90,17 @@ fun NewConversationSheet(state: AppState, visible: Boolean) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (onlineDevices.isEmpty()) {
-                AAText("当前没有在线设备。请在电脑端运行 Agents Anywhere Connector 后重试。", font = AAFonts.subheadline, color = c.secondaryLabel)
+                AAText(
+                    "当前没有可用的在线设备。请在电脑端运行 Agents Anywhere Connector（加密设备需先完成配对）后重试。",
+                    font = AAFonts.subheadline,
+                    color = c.secondaryLabel,
+                )
             } else {
                 AAText("选择设备", font = AAFonts.footnote, color = c.secondaryLabel)
                 Row(
@@ -90,13 +109,21 @@ fun NewConversationSheet(state: AppState, visible: Boolean) {
                 ) {
                     for (dev in onlineDevices) {
                         val active = dev.id == selectedDeviceId
-                        Box(
+                        Row(
                             Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(if (active) c.primaryControlBackground else c.sheetCard)
                                 .pressable(Press.Dim) { selectedDeviceId = dev.id }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(semanticDeviceColor(dev.id, dev.color)),
+                            )
                             AAText(
                                 dev.name,
                                 font = AAFonts.subheadline,
@@ -169,6 +196,7 @@ fun NewConversationSheet(state: AppState, visible: Boolean) {
                     },
                 )
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

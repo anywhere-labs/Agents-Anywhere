@@ -1276,10 +1276,10 @@ html[data-mobile-embed="true"] {
   --aa-font-scale: 1;
   font-size: calc(16px * var(--aa-font-scale, 1));
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
+    "HarmonyOS Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
     "Noto Sans CJK SC", sans-serif;
   --font-display:
-    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
+    "HarmonyOS Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
     "Noto Sans CJK SC", sans-serif;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;

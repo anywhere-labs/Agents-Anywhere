@@ -68,6 +68,7 @@ class BridgeTransportDispatcher(
     private val openStream: suspend (deviceId: String, service: String, method: String, payload: JsonElement) -> Flow<JsonElement>,
     private val proxyHttp: suspend (method: String, relativePath: String, headers: Map<String, String>, body: ByteArray?) -> ProxiedHttpResponse,
     private val attachTerminal: (suspend (TerminalAttachParams) -> BridgeTerminalDuplex)? = null,
+    private val registerHttpBlob: ((bytes: ByteArray, mimeType: String) -> String)? = null,
 ) {
     private data class ActiveTerminal(
         val terminalId: String,
@@ -83,6 +84,7 @@ class BridgeTransportDispatcher(
         sendToWeb: (NativeToWebMessage) -> Unit,
         tunnelPool: DeviceTunnelPool,
         authSession: AuthSession,
+        registerHttpBlob: ((bytes: ByteArray, mimeType: String) -> String)? = null,
     ) : this(
         scope = scope,
         sendToWeb = sendToWeb,
@@ -96,16 +98,19 @@ class BridgeTransportDispatcher(
             authSession.proxyAuthenticatedHttp(method, path, headers, body)
         },
         attachTerminal = { params ->
-            val call = tunnelPool.terminalsClient(params.deviceId).attach(
-                terminalId = params.terminalId,
-                mode = params.mode,
-                cols = params.cols,
-                rows = params.rows,
-                resumeSeq = params.resumeSeq,
-                label = params.label,
-            )
+            val call = tunnelPool.withTerminalsClient(params.deviceId) { client ->
+                client.attach(
+                    terminalId = params.terminalId,
+                    mode = params.mode,
+                    cols = params.cols,
+                    rows = params.rows,
+                    resumeSeq = params.resumeSeq,
+                    label = params.label,
+                )
+            }
             MeshCallTerminalDuplex(call)
         },
+        registerHttpBlob = registerHttpBlob,
     )
 
     fun handle(message: WebToNativeMessage): Boolean = when (message) {
@@ -228,14 +233,38 @@ class BridgeTransportDispatcher(
         scope.launch {
             try {
                 val resp = proxyHttp(safeMethod, safePath, msg.headers, decodedBody)
-                sendToWeb(
-                    NativeToWebMessage.HttpResponse(
-                        reqId = msg.reqId,
-                        status = resp.status,
-                        headers = resp.headers,
-                        bodyBase64 = Base64.getEncoder().encodeToString(resp.body),
-                    ),
-                )
+                val contentType = resp.headers.entries
+                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                    ?.value
+                    ?.substringBefore(';')
+                    ?.trim()
+                    .orEmpty()
+                val blobRegistrar = registerHttpBlob
+                val shouldUseBlob = blobRegistrar != null &&
+                    resp.body.isNotEmpty() &&
+                    (resp.body.size >= BLOB_BYPASS_THRESHOLD_BYTES || isBinaryContentType(contentType))
+                if (shouldUseBlob) {
+                    val mime = contentType.ifEmpty { "application/octet-stream" }
+                    val blobUrl = blobRegistrar(resp.body, mime)
+                    sendToWeb(
+                        NativeToWebMessage.HttpResponse(
+                            reqId = msg.reqId,
+                            status = resp.status,
+                            headers = resp.headers,
+                            bodyBase64 = "",
+                            bodyBlobUrl = blobUrl,
+                        ),
+                    )
+                } else {
+                    sendToWeb(
+                        NativeToWebMessage.HttpResponse(
+                            reqId = msg.reqId,
+                            status = resp.status,
+                            headers = resp.headers,
+                            bodyBase64 = Base64.getEncoder().encodeToString(resp.body),
+                        ),
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: ControlHttpException) {
@@ -368,5 +397,20 @@ class BridgeTransportDispatcher(
         is MeshCallException -> (err.reason ?: err.code) to (err.message ?: err.code)
         is ControlHttpException -> err.errorCode to err.message
         else -> "internal" to (err.message ?: err.javaClass.simpleName)
+    }
+
+    companion object {
+        private const val BLOB_BYPASS_THRESHOLD_BYTES = 64 * 1024
+
+        private fun isBinaryContentType(contentType: String): Boolean {
+            if (contentType.isEmpty()) return false
+            val lower = contentType.lowercase()
+            return lower.startsWith("image/") ||
+                lower.startsWith("audio/") ||
+                lower.startsWith("video/") ||
+                lower == "application/pdf" ||
+                lower == "application/octet-stream" ||
+                lower == "application/zip"
+        }
     }
 }

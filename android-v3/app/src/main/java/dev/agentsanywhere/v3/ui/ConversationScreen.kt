@@ -1,23 +1,23 @@
 package dev.agentsanywhere.v3.ui
 
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -37,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -46,12 +45,12 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
-import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassCapsule
@@ -68,13 +67,19 @@ import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
+import kotlinx.coroutines.delay
 
 /**
- * Layer-2 Conversation Screen:
- * - Full-bleed resident `MainWV` recorded into Kyant `layerBackdrop` for real Liquid Glass refraction
- * - Variable-blur `TopEdge` + native Liquid Glass TopBar (drawer, title, green lock, right panel, more)
- * - Native `ApprovalDock` (pinned above Composer) + Native `Composer` + scroll-to-bottom glass pill
- * - Native `ConversationPanelSheet` hosting lazy-created `SheetWV` + `TerminalExtraKeysBar`.
+ * 1:1 Android counterpart to iOS `ConversationChrome.swift`:
+ * - Full-bleed single persistent `MainWV` recorded into Kyant `layerBackdrop` for Liquid Glass refraction
+ * - Variable-blur `TopEdge` + native Liquid Glass TopBar (`PageLeadingTitleView` with spinner/status/green lock)
+ * - Top status banner overlay (error / reconnecting + retry / offline cached notice)
+ * - Bottom chrome stack:
+ *   1. `ConversationFloatingPillRow` (expandable Todo checklist pill + circular-shrinking Scroll-to-Bottom)
+ *   2. `QueuedMessageBar` (`6a2e873cd`, exact 14dp margin / 48dp height / 24dp radius / 34dp circular actions)
+ *   3. Non-blocking `ApprovalDock` (when blocking == null)
+ *   4. Blocking `ApprovalDock` IN PLACE of `Composer` (Plan A thumb-arc, decoupled `canInteract`)
+ *      OR 120Hz morphing Plan B `Composer` (collapsed split-capsule ↔ expanded card + `/` + `@` + OptionsSheet).
  */
 @Composable
 fun ConversationScreen(
@@ -83,7 +88,8 @@ fun ConversationScreen(
     sessionId: String,
     isSplitLayout: Boolean,
     onOpenDrawer: () -> Unit,
-    onPickAttachment: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
 ) {
     val c = AA.colors
     val dark = LocalDark.current
@@ -97,11 +103,15 @@ fun ConversationScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
     var bottomChromeDp by remember { mutableFloatStateOf(96f) }
+    var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
 
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
+
+    // Debounce `chrome.theme` inset updates during rapid IME keyboard motion to keep 120Hz frame pacing smooth.
     LaunchedEffect(dark, headerHeight, bottomChromeDp, config.fontScale, reduceMotion) {
+        delay(16L)
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
@@ -112,14 +122,41 @@ fun ConversationScreen(
         )
     }
 
+    // Watch checklist slot when Todo card expands
+    val checklistSlotId = state.primaryChecklistSlot?.id
+    LaunchedEffect(isTodoExpanded, checklistSlotId) {
+        if (isTodoExpanded && checklistSlotId != null) {
+            state.startWatchingTodoSlot(checklistSlotId)
+        } else {
+            state.stopWatchingTodoSlot()
+        }
+    }
+    LaunchedEffect(state.showsTodoPill) {
+        if (!state.showsTodoPill && isTodoExpanded) isTodoExpanded = false
+    }
+
     val device = state.devices.firstOrNull { it.id == deviceId }
     val session = state.activeSession
     val summary = state.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
     val title = session?.title ?: summary?.title ?: "对话"
+    val agentLabel = session?.agent?.title?.takeIf { it.isNotBlank() } ?: session?.agent?.id ?: summary?.agent ?: "Agent"
     val isEncrypted = state.tunnelPool.requiresE2ee(deviceId)
-    val isPaired = state.trustStore.record(deviceId) != null
+    val isPaired = state.isDevicePaired(deviceId)
     val isRunning = session?.status == "running" || summary?.state == "running"
-    val isOffline = device?.presence != "online" || state.activeConversationStale
+    val isDeviceOnline = device == null || device.presence == "online"
+    val isOffline = !isDeviceOnline || state.activeConversationStale
+
+    val blockingInteraction = if (isOffline) null else state.activeInteractions.firstOrNull { it.blocking }
+    val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else state.activeInteractions.firstOrNull { !it.blocking }
+    // Decouple ApprovalDock `canInteract` from `canSend` (playbook §5.2)
+    val canInteract = isDeviceOnline && (session?.capabilityAvailable("interact") ?: true)
+    val canQueue = session?.capabilityAvailable("queue") ?: true
+    val canSteer = session?.capabilityAvailable("steer") ?: false
+    val canCompact = session?.actions?.any { it.id == "compact" && it.disabled != true } == true
+
+    LaunchedEffect(blockingInteraction != null) {
+        if (blockingInteraction != null) isTodoExpanded = false
+    }
 
     CompositionLocalProvider(LocalWebBackdrop provides backdrop) {
         Box(Modifier.fillMaxSize().background(c.background)) {
@@ -131,62 +168,128 @@ fun ConversationScreen(
                 backdrop = backdrop,
             )
 
-            // Top soft scroll-edge blur + Liquid Glass TopBar
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
-                OnGlass(topBarBackdrop) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
-                            .claimTouches(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
-                    ) {
-                        if (!isSplitLayout) {
-                            GlassCircleButton(
-                                symbol = "PanelLeft",
-                                label = "打开侧栏",
-                                onClick = onOpenDrawer,
-                            )
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                                if (isEncrypted && isPaired) {
-                                    AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+            // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner
+            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth()) {
+                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                    OnGlass(topBarBackdrop) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                                .claimTouches(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                        ) {
+                            if (!isSplitLayout) {
+                                GlassCircleButton(
+                                    symbol = "TextAlignStart",
+                                    label = "打开侧栏",
+                                    onClick = onOpenDrawer,
+                                )
+                            }
+                            // 1:1 iOS `PageLeadingTitleView`
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    AAText(
+                                        title,
+                                        font = AAFonts.headline,
+                                        color = c.label,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isEncrypted && isPaired) {
+                                        AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    when {
+                                        isRunning && blockingInteraction == null -> AASpinner(11.dp, color = c.controlSecondaryLabel)
+                                        blockingInteraction != null -> AASymbol("Hand", size = 11.dp, tint = c.orange)
+                                        isOffline -> AASymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
+                                    }
+                                    val statusText = when {
+                                        isOffline -> "设备离线"
+                                        blockingInteraction != null -> "等待回应"
+                                        isRunning -> "正在处理任务"
+                                        else -> null
+                                    }
+                                    val sub = listOfNotNull(device?.name ?: deviceId, statusText).joinToString(" · ")
+                                    AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                 }
                             }
-                            val subtitle = buildString {
-                                append(device?.name ?: deviceId)
-                                if (isOffline) append(" · 离线只读")
-                                else if (isRunning) append(" · 运行中")
+                            GlassToolbarGroup { interaction ->
+                                GlassToolbarAction(
+                                    symbol = "PanelRight",
+                                    label = "对话侧栏",
+                                    interaction = interaction,
+                                    onClick = { state.openPanelSheet(tab = "files") },
+                                )
+                                GlassToolbarAction(
+                                    symbol = "SquareTerminal",
+                                    label = "终端",
+                                    interaction = interaction,
+                                    onClick = { state.openPanelSheet(tab = "terminal") },
+                                )
                             }
-                            AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                         }
-                        GlassToolbarGroup { interaction ->
-                            GlassToolbarAction(
-                                symbol = "PanelRight",
-                                label = "对话侧栏",
-                                interaction = interaction,
-                                onClick = { state.openPanelSheet(tab = "files") },
-                            )
-                            GlassToolbarAction(
-                                symbol = "SquareTerminal",
-                                label = "终端",
-                                interaction = interaction,
-                                onClick = { state.openPanelSheet(tab = "terminal") },
-                            )
+                    }
+                }
+
+                // Top status banner overlay (mirrors iOS `ConversationBannerOverlay`)
+                val bannerError = state.activeConversationErrorBanner
+                AnimatedVisibility(
+                    visible = bannerError != null || (isDeviceOnline && state.activeConversationReconnecting) || !isDeviceOnline,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, start = 18.dp, end = 18.dp),
+                ) {
+                    GlassCapsule(minHeight = 36.dp, horizontal = 14.dp, modifier = Modifier.claimTouches()) {
+                        when {
+                            bannerError != null -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AASymbol("TriangleAlert", size = 14.dp, tint = c.orange)
+                                AAText(bannerError, font = AAFonts.footnote, color = c.label, maxLines = 2, modifier = Modifier.weight(1f, fill = false))
+                                Box(Modifier.pressable(Press.Dim) { state.activeConversationErrorBanner = null }) {
+                                    AASymbol("X", size = 13.dp, tint = c.controlSecondaryLabel)
+                                }
+                            }
+                            isDeviceOnline && state.activeConversationReconnecting -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AASpinner(13.dp)
+                                AAText("连接已断开，正在自动重连…", font = AAFonts.footnote, color = c.label, maxLines = 1)
+                                AAText(
+                                    "重试",
+                                    font = AAFonts.footnote,
+                                    weight = 600,
+                                    color = c.controlSecondaryLabel,
+                                    modifier = Modifier.pressable(Press.Dim) { state.reconnectActiveConversation() },
+                                )
+                            }
+                            else -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AASymbol("WifiOff", size = 14.dp, tint = c.controlSecondaryLabel)
+                                AAText("设备离线，当前仅可查看。", font = AAFonts.footnote, color = c.label, maxLines = 1)
+                            }
                         }
                     }
                 }
             }
 
-            // Bottom floating chrome: Scroll-to-bottom pill + ApprovalDock + Composer
+            // Bottom floating chrome: Todo + ScrollToBottom -> QueuedMessageBar -> Non-blocking Dock -> Blocking Dock OR Composer
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -195,74 +298,119 @@ fun ConversationScreen(
                     .onGloballyPositioned { coords ->
                         bottomChromeDp = with(density) { coords.size.height.toDp().value }
                     }
-                    .padding(bottom = AAMetrics.composerBottomPadding),
+                    .padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(AAMetrics.dockToComposerGap),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AnimatedVisibility(
-                    visible = !bridge.atBottom,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
-                ) {
-                    GlassCapsule(
-                        minHeight = AAMetrics.pillMinHeight,
-                        horizontal = AAMetrics.pillHorizontalPadding,
-                        modifier = Modifier.pressable(Press.Scale, label = "回到底部") { bridge.scrollToBottom() },
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            AASymbol("ArrowDown", size = AAMetrics.pillIcon, tint = c.label)
-                            AAText("到底部", font = AAFonts.footnote, color = c.label)
-                        }
-                    }
-                }
+                ConversationFloatingPillRow(
+                    showsTodo = state.showsTodoPill,
+                    progress = state.checklistProgress,
+                    entries = state.activeTodoEntries,
+                    isLoadingTodo = state.activeTodoLoading,
+                    todoError = state.activeTodoError,
+                    showsScrollToBottom = !bridge.atBottom || state.debugForceScrollToBottom,
+                    isTodoExpanded = isTodoExpanded,
+                    onToggleTodoExpanded = { isTodoExpanded = !isTodoExpanded },
+                    onRetryTodo = { checklistSlotId?.let { state.startWatchingTodoSlot(it) } },
+                    onScrollToBottom = { bridge.scrollToBottom() },
+                )
 
-                if (state.activeInteractions.isNotEmpty() && !isOffline) {
-                    ApprovalDock(
-                        interactions = state.activeInteractions,
-                        onAction = { interactionId, action ->
-                            val openUrl = action.url
-                            if (action.kind == "open_url" && !openUrl.isNullOrBlank()) {
-                                CustomTabsLauncher.open(context, openUrl, darkTheme = dark)
-                            } else {
-                                state.respondInteraction(interactionId, action.id)
-                            }
+                if (state.activeQueued.isNotEmpty()) {
+                    QueuedMessageBar(
+                        items = state.activeQueued,
+                        canSteer = canSteer,
+                        onSteer = { state.promoteQueued(it.id, "steer") },
+                        onEdit = { state.recallQueuedForEdit(it) },
+                        onCancel = { state.cancelQueued(it.id) },
+                        onCopy = {
+                            state.copyToClipboard(it)
+                            state.showToast("已复制")
                         },
                     )
                 }
 
-                Composer(
-                    running = isRunning,
-                    disabled = isOffline,
-                    selections = session?.selections.orEmpty(),
-                    queued = state.activeQueued,
-                    onSend = { text, delivery -> state.sendMessage(text, delivery) },
-                    onInterrupt = { state.interruptActiveTurn() },
-                    onPickAttachment = onPickAttachment,
-                    onSelectOption = { sel ->
-                        val options = sel.options.orEmpty()
-                        if (options.isNotEmpty()) {
-                            val currentIdx = options.indexOfFirst { it.value == sel.stringValue }
-                            val next = options[(currentIdx + 1) % options.size]
-                            state.updateSelection(sel.id, AapSelectionUpdate.Text(next.value))
-                        } else if (sel.kind == "toggle") {
-                            state.updateSelection(sel.id, AapSelectionUpdate.Toggle(!(sel.boolValue ?: false)))
-                        }
+                if (nonBlockingInteraction != null) {
+                    ApprovalDock(
+                        interaction = nonBlockingInteraction,
+                        toolContext = state.toolContextFor(nonBlockingInteraction),
+                        agentLabel = agentLabel,
+                        totalCount = state.activeInteractions.size,
+                        isBlocking = false,
+                        enabled = canInteract,
+                        onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
+                        onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
+                        onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
+                        onCopy = {
+                            state.copyToClipboard(it)
+                            state.showToast("已复制命令")
+                        },
+                    )
+                }
+
+                // Plan A: Blocking ApprovalDock morphs cleanly IN PLACE of Composer!
+                AnimatedContent(
+                    targetState = blockingInteraction,
+                    transitionSpec = {
+                        (slideInVertically { it / 4 } + fadeIn()) togetherWith fadeOut()
                     },
-                    onCancelQueued = { state.cancelQueued(it) },
-                    onPromoteQueued = { state.promoteQueued(it) },
-                )
+                    label = "primaryBottomDock",
+                ) { blocking ->
+                    if (blocking != null) {
+                        ApprovalDock(
+                            interaction = blocking,
+                            toolContext = state.toolContextFor(blocking),
+                            agentLabel = agentLabel,
+                            totalCount = state.activeInteractions.size,
+                            isBlocking = true,
+                            enabled = canInteract,
+                            onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
+                            onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
+                            onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
+                            onCopy = {
+                                state.copyToClipboard(it)
+                                state.showToast("已复制命令")
+                            },
+                        )
+                    } else {
+                        Composer(
+                            agentLabel = agentLabel,
+                            running = isRunning,
+                            sending = state.isSendingMessage,
+                            uploading = state.isUploadingAttachment,
+                            disabled = isOffline,
+                            canQueue = canQueue,
+                            canSteer = canSteer,
+                            canCompact = canCompact,
+                            selections = session?.selections.orEmpty(),
+                            commands = session?.commands.orEmpty(),
+                            usage = session?.usage,
+                            recalledDraft = state.pendingRecalledDraft,
+                            onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
+                            pickedAttachments = state.pendingPickedAttachments,
+                            onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
+                            onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
+                            onInterrupt = { state.interruptActiveTurn() },
+                            onPickPhotos = onPickPhotos,
+                            onPickFiles = onPickFiles,
+                            onSearchWorkspaceFiles = { q ->
+                                val cwd = session?.cwd.orEmpty()
+                                if (cwd.isBlank()) emptyList() else state.searchDeviceFiles(deviceId, cwd, q)
+                            },
+                            onUpdateSelection = { selId, upd -> state.updateSelection(selId, upd) },
+                            onExecuteSlashCommand = { cmd, args -> state.executeSlashCommand(cmd, args) },
+                            onCompactContext = { state.compactActiveContext() },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * Native Liquid Glass Sheet hosting the lazy-created auxiliary `SheetWV`
+ * Native Liquid Glass Sheet hosting the on-demand auxiliary `SheetWV`
  * (file tree, code/markdown/image preview, Git Diff, xterm.js terminal + native extra keys bar, Slots).
- * Inside the sheet, `LocalWebBackdrop` is set to null (opaque semantic sheet surface) to conserve GPU memory.
+ * Destroyed immediately on dismiss when no terminal is pinned.
  */
 @Composable
 fun ConversationPanelSheet(
@@ -292,7 +440,6 @@ fun ConversationPanelSheet(
             state.closePanelSheet()
         }
 
-        // Native tab strip inside sheet
         Row(
             Modifier
                 .fillMaxWidth()
@@ -319,7 +466,6 @@ fun ConversationPanelSheet(
             }
         }
 
-        // Auxiliary lazy WebView (no nested backdrop blur)
         CompositionLocalProvider(LocalWebBackdrop provides null) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 WebViewHost(
@@ -331,7 +477,6 @@ fun ConversationPanelSheet(
             }
         }
 
-        // Native terminal extra keys bar when Terminal tab is active
         if (current.tab == "terminal") {
             TerminalExtraKeysBar(
                 onSendKey = { key, ctrl, alt, shift ->
@@ -342,7 +487,6 @@ fun ConversationPanelSheet(
     }
 }
 
-/** Native terminal extra keys bar: Esc / Tab / latching Ctrl / Ctrl+C / Arrow keys. */
 @Composable
 fun TerminalExtraKeysBar(
     onSendKey: (key: String, ctrl: Boolean, alt: Boolean, shift: Boolean) -> Unit,

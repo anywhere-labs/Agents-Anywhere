@@ -127,7 +127,7 @@ fun EmbeddedWebPage(
                             )
                         } else if (!isSplitLayout) {
                             GlassCircleButton(
-                                symbol = "PanelLeft",
+                                symbol = "TextAlignStart",
                                 label = "打开侧栏",
                                 onClick = onOpenDrawer,
                             )

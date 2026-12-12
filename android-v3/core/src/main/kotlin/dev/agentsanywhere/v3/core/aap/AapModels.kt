@@ -167,6 +167,8 @@ data class AapSession(
 ) {
     /** AA workbench overlays persisted in Connector `state.db` and projected via `ext["aa/..."]`. */
     val isPinned: Boolean get() = ext?.get("aa/pinned").bool ?: false
+    val isArchived: Boolean get() = ext?.get("aa/archived").bool ?: false
+    val isHidden: Boolean get() = ext?.get("aa/hidden").bool ?: false
     val sortKey: String? get() = ext?.get("aa/sort_key").str
     val isUnread: Boolean get() = ext?.get("aa/unread").bool ?: false
 
@@ -315,6 +317,14 @@ data class AapSlotSummary(
     @SerialName("parent_turn_id") val parentTurnId: String? = null,
     @SerialName("parent_item_id") val parentItemId: String? = null,
     @SerialName("updated_at") val updatedAt: String,
+    val ext: Map<String, JsonElement>? = null,
+)
+
+@Serializable
+data class AapChecklistEntry(
+    val id: String,
+    val text: String,
+    val status: String, // "pending" | "in_progress" | "completed" | "failed" | "skipped"
 )
 
 @Serializable
