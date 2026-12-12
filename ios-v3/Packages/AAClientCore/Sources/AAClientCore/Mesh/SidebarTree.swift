@@ -89,6 +89,40 @@ public struct ResolvedSidebarProject: Identifiable, Sendable, Hashable {
     }
 }
 
+public struct HiddenProjectEntry: Identifiable, Sendable, Hashable {
+    public var id: String { record.id }
+    public let record: SidebarProjectInput
+    public let canonicalCwd: String
+    /// Number of non-pinned, non-individually-hidden conversations currently hidden along with this project.
+    public let hiddenSessionCount: Int
+
+    public init(record: SidebarProjectInput, canonicalCwd: String, hiddenSessionCount: Int) {
+        self.record = record
+        self.canonicalCwd = canonicalCwd
+        self.hiddenSessionCount = hiddenSessionCount
+    }
+}
+
+public struct HiddenSessionEntry: Identifiable, Sendable, Hashable {
+    public var id: String { "\(session.deviceID):\(session.id)" }
+    public let session: MergedSessionItem
+    public let projectCwd: String?
+    public let parentProjectID: String?
+    public let parentProjectName: String?
+
+    public init(
+        session: MergedSessionItem,
+        projectCwd: String?,
+        parentProjectID: String?,
+        parentProjectName: String?
+    ) {
+        self.session = session
+        self.projectCwd = projectCwd
+        self.parentProjectID = parentProjectID
+        self.parentProjectName = parentProjectName
+    }
+}
+
 public enum SidebarTree {
     /// Offline fallback temporary conversation subdirectories matching `web-v3/lib/workbench/tree.ts`.
     public static let defaultAgentScratchDirs: [String: [String]] = [
@@ -238,6 +272,15 @@ public enum SidebarTree {
         return false
     }
 
+    public static func tildePath(_ cwd: String) -> String {
+        let trimmed = trimTrailingSlashes(cwd.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return "" }
+        if isHomeDirectory(trimmed) { return "~" }
+        let slash = trimmed.replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)
+        let step1 = replace(posixHomePrefixRegex, in: slash, with: "~")
+        return replace(windowsHomePrefixRegex, in: step1, with: "~")
+    }
+
     public static func explicitProjectCwdSet(_ records: [SidebarProjectInput]) -> Set<String> {
         var out = Set<String>()
         for rec in records where !rec.archived && !rec.cwd.isEmpty {
@@ -251,6 +294,171 @@ public enum SidebarTree {
             }
         }
         return out
+    }
+
+    private static func allManualProjectCwdSet(_ records: [SidebarProjectInput]) -> Set<String> {
+        var out = Set<String>()
+        for rec in records where !rec.cwd.isEmpty {
+            if rec.pinned || rec.manual {
+                let trimmed = rec.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    out.insert(trimmed)
+                    let canonical = projectCwdOf(trimmed)
+                    if !canonical.isEmpty { out.insert(canonical) }
+                }
+            }
+        }
+        return out
+    }
+
+    private static func archivedProjectRecordsByCwd(
+        records: [SidebarProjectInput],
+        deviceScratchRoot: String?
+    ) -> (archivedByCwd: [String: SidebarProjectInput], allManualCwds: Set<String>) {
+        let allManualCwds = allManualProjectCwdSet(records)
+        var archivedByCwd: [String: SidebarProjectInput] = [:]
+        for rec in records where rec.archived && !rec.cwd.isEmpty {
+            if isWorktreePath(rec.cwd) { continue }
+            guard let archivedCwd = resolveProjectCwd(
+                rec.cwd,
+                deviceScratchRoot: deviceScratchRoot,
+                explicitManualCwds: allManualCwds
+            ) else { continue }
+            if archivedByCwd[archivedCwd] == nil {
+                archivedByCwd[archivedCwd] = rec
+            }
+        }
+        return (archivedByCwd, allManualCwds)
+    }
+
+    /// 1:1 port of `filterVisibleSessions` in `web-v3/lib/workbench/tree.ts`:
+    /// - excludes conversations with `archived == true` or `hidden == true`
+    /// - excludes non-pinned conversations belonging to a hidden (`archived`) project
+    /// - pinned conversations whose parent project is hidden intentionally STAY visible.
+    public static func filterVisibleSessions(
+        _ sessions: [MergedSessionItem],
+        projectsByDevice: [String: [SidebarProjectInput]],
+        scratchRootByDevice: [String: String] = [:]
+    ) -> [MergedSessionItem] {
+        var cache: [String: (archivedCwds: Set<String>, allManualCwds: Set<String>)] = [:]
+
+        func hiddenSet(for deviceID: String) -> (archivedCwds: Set<String>, allManualCwds: Set<String>) {
+            if let hit = cache[deviceID] { return hit }
+            let (byCwd, allManual) = archivedProjectRecordsByCwd(
+                records: projectsByDevice[deviceID] ?? [],
+                deviceScratchRoot: scratchRootByDevice[deviceID]
+            )
+            let entry = (Set(byCwd.keys), allManual)
+            cache[deviceID] = entry
+            return entry
+        }
+
+        return sessions.filter { session in
+            if session.isHiddenByMeta { return false }
+            if session.pinned { return true }
+            let (archivedCwds, allManualCwds) = hiddenSet(for: session.deviceID)
+            if archivedCwds.isEmpty { return true }
+            guard let cwd = resolveProjectCwd(
+                session.cwd,
+                agent: session.agent,
+                deviceScratchRoot: scratchRootByDevice[session.deviceID],
+                explicitManualCwds: allManualCwds
+            ) else {
+                return true
+            }
+            return !archivedCwds.contains(cwd)
+        }
+    }
+
+    /// Finds the hidden parent project record for a conversation if its canonical project is currently hidden.
+    public static func findHiddenParentProject(
+        deviceID: String,
+        session: MergedSessionItem,
+        records: [SidebarProjectInput],
+        deviceScratchRoot: String? = nil
+    ) -> SidebarProjectInput? {
+        let (archivedByCwd, allManualCwds) = archivedProjectRecordsByCwd(
+            records: records,
+            deviceScratchRoot: deviceScratchRoot
+        )
+        guard !archivedByCwd.isEmpty else { return nil }
+        guard let cwd = resolveProjectCwd(
+            session.cwd,
+            agent: session.agent,
+            deviceScratchRoot: deviceScratchRoot,
+            explicitManualCwds: allManualCwds
+        ) else { return nil }
+        return archivedByCwd[cwd]
+    }
+
+    /// 1:1 port of `collectHiddenItemsForDevice` in `web-v3/lib/workbench/tree.ts`
+    /// for the Device Settings > Hidden recovery panel.
+    public static func collectHiddenItemsForDevice(
+        deviceID: String,
+        sessions: [MergedSessionItem],
+        records: [SidebarProjectInput],
+        deviceScratchRoot: String? = nil
+    ) -> (hiddenProjects: [HiddenProjectEntry], hiddenSessions: [HiddenSessionEntry]) {
+        let (archivedByCwd, allManualCwds) = archivedProjectRecordsByCwd(
+            records: records,
+            deviceScratchRoot: deviceScratchRoot
+        )
+
+        var countsByCwd: [String: Int] = [:]
+        var hiddenSessions: [HiddenSessionEntry] = []
+
+        for session in sessions where session.deviceID == deviceID {
+            if session.hidden { continue }
+            let projectCwd = resolveProjectCwd(
+                session.cwd,
+                agent: session.agent,
+                deviceScratchRoot: deviceScratchRoot,
+                explicitManualCwds: allManualCwds
+            )
+            if session.archived {
+                let parent = projectCwd.flatMap { archivedByCwd[$0] }
+                hiddenSessions.append(HiddenSessionEntry(
+                    session: session,
+                    projectCwd: projectCwd,
+                    parentProjectID: parent?.id,
+                    parentProjectName: parent?.name
+                ))
+                continue
+            }
+            if !session.pinned, let projectCwd, archivedByCwd[projectCwd] != nil {
+                countsByCwd[projectCwd, default: 0] += 1
+            }
+        }
+
+        hiddenSessions.sort { a, b in
+            if a.session.updatedAt != b.session.updatedAt {
+                return a.session.updatedAt > b.session.updatedAt
+            }
+            return a.session.id < b.session.id
+        }
+
+        let hiddenProjects: [HiddenProjectEntry] = records
+            .filter(\.archived)
+            .map { rec in
+                let canonicalCwd = resolveProjectCwd(
+                    rec.cwd,
+                    deviceScratchRoot: deviceScratchRoot,
+                    explicitManualCwds: allManualCwds
+                ) ?? projectCwdOf(rec.cwd)
+                return HiddenProjectEntry(
+                    record: rec,
+                    canonicalCwd: canonicalCwd,
+                    hiddenSessionCount: countsByCwd[canonicalCwd] ?? 0
+                )
+            }
+            .sorted { a, b in
+                if a.record.updatedAt != b.record.updatedAt {
+                    return a.record.updatedAt > b.record.updatedAt
+                }
+                return a.record.name.localizedCaseInsensitiveCompare(b.record.name) == .orderedAscending
+            }
+
+        return (hiddenProjects, hiddenSessions)
     }
 
     public static func resolveProjectCwd(
@@ -325,6 +533,11 @@ public enum SidebarTree {
         }
 
         let allowedDevices = Set(deviceIDs)
+        let visibleSessions = filterVisibleSessions(
+            sessions,
+            projectsByDevice: projectsByDevice,
+            scratchRootByDevice: scratchRootByDevice
+        )
         var explicitManualByDevice: [String: Set<String>] = [:]
         var archivedKeys = Set<String>()
         var byKey: [String: Draft] = [:]
@@ -332,21 +545,28 @@ public enum SidebarTree {
         for devID in deviceIDs {
             let records = projectsByDevice[devID] ?? []
             let explicit = explicitProjectCwdSet(records)
+            let allManual = allManualProjectCwdSet(records)
             explicitManualByDevice[devID] = explicit
 
             for rec in records {
                 guard !rec.cwd.isEmpty else { continue }
                 let worktree = isWorktreePath(rec.cwd)
+                if rec.archived {
+                    if let archivedCwd = resolveProjectCwd(
+                        rec.cwd,
+                        deviceScratchRoot: scratchRootByDevice[devID],
+                        explicitManualCwds: allManual
+                    ), !worktree {
+                        archivedKeys.insert("\(devID)::\(archivedCwd)")
+                    }
+                    continue
+                }
                 guard let cwd = resolveProjectCwd(
                     rec.cwd,
                     deviceScratchRoot: scratchRootByDevice[devID],
                     explicitManualCwds: explicit
                 ) else { continue }
                 let key = "\(devID)::\(cwd)"
-                if rec.archived {
-                    if !worktree { archivedKeys.insert(key) }
-                    continue
-                }
                 if !rec.pinned && !rec.manual && worktree { continue }
 
                 let exact = normalizeSlashPath(rec.cwd) == normalizeSlashPath(cwd)
@@ -390,7 +610,11 @@ public enum SidebarTree {
             }
         }
 
-        for session in sessions where allowedDevices.contains(session.deviceID) {
+        for key in archivedKeys {
+            byKey.removeValue(forKey: key)
+        }
+
+        for session in visibleSessions where allowedDevices.contains(session.deviceID) {
             let explicit = explicitManualByDevice[session.deviceID] ?? []
             guard let projectCwd = resolveProjectCwd(
                 session.cwd,
@@ -402,7 +626,7 @@ public enum SidebarTree {
             }
             let key = "\(session.deviceID)::\(projectCwd)"
             if byKey[key] == nil {
-                if archivedKeys.contains(key) && !isActiveWork(session) { continue }
+                if archivedKeys.contains(key) { continue }
                 byKey[key] = Draft(
                     deviceID: session.deviceID,
                     id: nil,
@@ -494,7 +718,7 @@ public enum SidebarTree {
         let pinned = visible.filter(\.pinned).sorted(by: compare)
         let regular = visible.filter { !$0.pinned }.sorted(by: compare)
 
-        let recentTemporary = sessions.filter { s in
+        let recentTemporary = visibleSessions.filter { s in
             guard allowedDevices.contains(s.deviceID) else { return false }
             guard !s.pinned else { return false }
             if filterDeviceID != "all" && s.deviceID != filterDeviceID { return false }

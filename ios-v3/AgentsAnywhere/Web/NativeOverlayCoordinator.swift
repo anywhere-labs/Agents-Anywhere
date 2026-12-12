@@ -14,6 +14,8 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
     private weak var presenter: UIViewController?
     private let model: AppModel
     private var quickLookFileURL: URL?
+    private weak var activeToastView: UIView?
+    private var activeToastDismissWorkItem: DispatchWorkItem?
 
     init(presenter: UIViewController, model: AppModel) {
         self.presenter = presenter
@@ -174,8 +176,20 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         presenter?.present(alert, animated: true)
     }
 
-    func presentToast(message: String, tone: String = "default") {
-        guard let hostView = presenter?.view else { return }
+    func presentToast(
+        message: String,
+        tone: String = "default",
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil
+    ) {
+        guard let hostView = presenter?.view.window ?? presenter?.view else { return }
+
+        activeToastDismissWorkItem?.cancel()
+        activeToastDismissWorkItem = nil
+        if let prev = activeToastView {
+            prev.removeFromSuperview()
+            activeToastView = nil
+        }
 
         switch tone {
         case "success":
@@ -188,43 +202,31 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             break
         }
 
+        let hasAction = (actionTitle?.isEmpty == false) && (onAction != nil)
+
         let pill = UILabel()
         pill.text = message
         pill.font = .preferredFont(forTextStyle: .footnote)
         pill.textColor = .label
         pill.numberOfLines = 2
-        pill.textAlignment = .center
+        pill.textAlignment = hasAction ? .natural : .center
+        pill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
         blur.layer.cornerRadius = 18
         blur.clipsToBounds = true
         blur.layer.borderWidth = 0.5
         blur.layer.borderColor = toastBorderColor(for: tone).cgColor
+        blur.isUserInteractionEnabled = hasAction
         blur.translatesAutoresizingMaskIntoConstraints = false
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        blur.contentView.addSubview(pill)
 
-        NSLayoutConstraint.activate([
-            pill.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
-            pill.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
-            pill.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-            pill.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-        ])
-
-        blur.alpha = 0
-        blur.transform = CGAffineTransform(translationX: 0, y: -12)
-        hostView.addSubview(blur)
-        NSLayoutConstraint.activate([
-            blur.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
-            blur.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 10),
-            blur.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -36),
-        ])
-
-        UIView.animate(withDuration: 0.22) {
-            blur.alpha = 1
-            blur.transform = .identity
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+        let dismissToast: () -> Void = { [weak self, weak blur] in
+            guard let blur else { return }
+            self?.activeToastDismissWorkItem?.cancel()
+            self?.activeToastDismissWorkItem = nil
+            if self?.activeToastView === blur {
+                self?.activeToastView = nil
+            }
             UIView.animate(withDuration: 0.22, animations: {
                 blur.alpha = 0
                 blur.transform = CGAffineTransform(translationX: 0, y: -8)
@@ -232,6 +234,75 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                 blur.removeFromSuperview()
             })
         }
+
+        if let actionTitle, let onAction, !actionTitle.isEmpty {
+            let stack = UIStackView()
+            stack.axis = .horizontal
+            stack.alignment = .center
+            stack.spacing = 12
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            stack.addArrangedSubview(pill)
+
+            var config = UIButton.Configuration.filled()
+            config.title = actionTitle
+            config.baseBackgroundColor = UIColor.label
+            config.baseForegroundColor = UIColor.systemBackground
+            config.cornerStyle = .capsule
+            config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                let baseFont = UIFont.preferredFont(forTextStyle: .caption1)
+                let descriptor = baseFont.fontDescriptor.addingAttributes([
+                    .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
+                ])
+                out.font = UIFont(descriptor: descriptor, size: baseFont.pointSize)
+                return out
+            }
+            let button = UIButton(configuration: config, primaryAction: UIAction { _ in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                dismissToast()
+                onAction()
+            })
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            stack.addArrangedSubview(button)
+
+            blur.contentView.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 8),
+                stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -8),
+                stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 15),
+                stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -10),
+            ])
+        } else {
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            blur.contentView.addSubview(pill)
+            NSLayoutConstraint.activate([
+                pill.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
+                pill.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
+                pill.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
+                pill.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
+            ])
+        }
+
+        blur.alpha = 0
+        blur.transform = CGAffineTransform(translationX: 0, y: -12)
+        hostView.addSubview(blur)
+        NSLayoutConstraint.activate([
+            blur.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
+            blur.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 10),
+            blur.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -32),
+        ])
+        activeToastView = blur
+
+        UIView.animate(withDuration: 0.22) {
+            blur.alpha = 1
+            blur.transform = .identity
+        }
+        let duration: TimeInterval = hasAction ? 4.2 : 2.2
+        let work = DispatchWorkItem { dismissToast() }
+        activeToastDismissWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
     func triggerHaptic(_ kind: String) {

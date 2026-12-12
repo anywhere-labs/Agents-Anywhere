@@ -71,7 +71,7 @@ enum DebugLaunch {
             } else if route == "first_chat" {
                 Task { @MainActor in
                     for _ in 0..<40 {
-                        if let first = model.mergedSessions.first {
+                        if let first = model.visibleMergedSessions.first {
                             model.destination = .conversation(deviceID: first.deviceID, sessionID: first.sessionID)
                             return
                         }

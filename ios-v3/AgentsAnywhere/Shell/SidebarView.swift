@@ -66,11 +66,9 @@ struct SidebarView: View {
 
     @State private var renamingItem: MergedSessionItem?
     @State private var renameText = ""
-    @State private var deletingItem: MergedSessionItem?
 
     @State private var renamingProject: ResolvedSidebarProject?
     @State private var projectRenameText = ""
-    @State private var deletingProject: ResolvedSidebarProject?
     @State private var dropTargetProjectID: String?
 
     private var expandAnimation: Animation? {
@@ -106,7 +104,7 @@ struct SidebarView: View {
     }
 
     private var availableAgentsForFilter: [String] {
-        let agents = Set(model.mergedSessions
+        let agents = Set(model.visibleMergedSessions
             .filter { !remoteEncryptedDeviceIDs.contains($0.deviceID) }
             .map(\.agent)
             .filter { !$0.isEmpty })
@@ -180,21 +178,6 @@ struct SidebarView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "删除「\(deletingItem?.title.isEmpty == false ? deletingItem!.title : "未命名对话")」？",
-            isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除对话", role: .destructive) {
-                if let item = deletingItem {
-                    deletingItem = nil
-                    Task { try? await model.deleteSession(deviceID: item.deviceID, sessionID: item.sessionID) }
-                }
-            }
-            Button("取消", role: .cancel) { deletingItem = nil }
-        } message: {
-            Text("该对话及其附件将从设备中永久删除，项目代码不会受影响。")
-        }
         .alert("重命名项目", isPresented: Binding(
             get: { renamingProject != nil },
             set: { if !$0 { renamingProject = nil } }
@@ -221,21 +204,6 @@ struct SidebarView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "移除项目「\(deletingProject?.name ?? "")」？",
-            isPresented: Binding(get: { deletingProject != nil }, set: { if !$0 { deletingProject = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("从列表移除项目", role: .destructive) {
-                if let proj = deletingProject, let projectID = proj.projectID {
-                    deletingProject = nil
-                    Task { try? await model.deleteProject(deviceID: proj.deviceID, projectID: projectID) }
-                }
-            }
-            Button("取消", role: .cancel) { deletingProject = nil }
-        } message: {
-            Text("仅从侧边栏移除该项目快捷入口，电脑上的本地文件夹与历史对话不会删除。")
-        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .tint(.primary)
     }
@@ -255,7 +223,7 @@ struct SidebarView: View {
         let allHomeProjects = pinnedProjects + regularProjects
         let recentUnassigned = sections.recentTemporary
 
-        let pinnedSessions = model.mergedSessions.filter { session in
+        let pinnedSessions = model.visibleMergedSessions.filter { session in
             guard !excluded.contains(session.deviceID), session.pinned else { return false }
             if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
             if filterAgentID != "all" && session.agent != filterAgentID { return false }
@@ -627,7 +595,7 @@ struct SidebarView: View {
                         let devPinnedProjects = devSections.pinned
                         let devRegularProjects = devSections.regular
                         let devAllProjects = devPinnedProjects + devRegularProjects
-                        let devPinnedSessions = model.mergedSessions.filter { $0.deviceID == device.id && $0.pinned }
+                        let devPinnedSessions = model.visibleMergedSessions.filter { $0.deviceID == device.id && $0.pinned }
                         let devRecent = devSections.recentTemporary
 
                         if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
@@ -907,26 +875,9 @@ struct SidebarView: View {
                         Label("复制路径", systemImage: "doc.on.doc")
                     }
                     Button {
-                        Task {
-                            let pid: String?
-                            if let existing = project.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(deviceID: project.deviceID, projectID: pid, archived: true)
-                            }
-                        }
+                        hideProject(project)
                     } label: {
-                        Label("归档项目", systemImage: "archivebox")
-                    }
-                    if project.projectID != nil {
-                        Button(role: .destructive) {
-                            deletingProject = project
-                        } label: {
-                            Label("从列表移除项目", systemImage: "trash")
-                        }
+                        Label("隐藏项目", systemImage: "eye.slash")
                     }
                 }
             }
@@ -1079,10 +1030,76 @@ struct SidebarView: View {
                 renameText = session.title
                 renamingItem = session
             },
-            onDelete: {
-                deletingItem = session
+            onHide: {
+                hideSession(session)
             }
         )
+    }
+
+    private func hideProject(_ project: ResolvedSidebarProject) {
+        let wasPinned = project.pinned
+        Task {
+            do {
+                let pid = try await model.hideProject(
+                    deviceID: project.deviceID,
+                    projectID: project.projectID,
+                    cwd: project.cwd,
+                    name: project.name
+                )
+                model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                    Task {
+                        do {
+                            try await model.updateProject(
+                                deviceID: project.deviceID,
+                                projectID: pid,
+                                pinned: wasPinned ? true : nil,
+                                archived: false
+                            )
+                            model.showToast("已恢复显示。", tone: "success")
+                        } catch {
+                            model.showToast(error.localizedDescription, tone: "error")
+                        }
+                    }
+                }
+            } catch {
+                model.showToast(error.localizedDescription, tone: "error")
+            }
+        }
+    }
+
+    private func hideSession(_ session: MergedSessionItem) {
+        let wasPinned = session.pinned
+        Task {
+            do {
+                _ = try await model.setSessionHidden(
+                    deviceID: session.deviceID,
+                    sessionID: session.sessionID,
+                    hidden: true,
+                    unpin: wasPinned
+                )
+                model.showToast("已隐藏对话，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                    Task {
+                        do {
+                            _ = try await model.setSessionHidden(
+                                deviceID: session.deviceID,
+                                sessionID: session.sessionID,
+                                hidden: false
+                            )
+                            if wasPinned {
+                                let client = try await model.tunnels.deviceClient(for: session.deviceID)
+                                _ = try? await client.setSessionPinned(sessionID: session.sessionID, pinned: true)
+                                await model.refreshDeviceSessionsDirect(deviceID: session.deviceID)
+                            }
+                            model.showToast("对话已恢复显示。", tone: "success")
+                        } catch {
+                            model.showToast(error.localizedDescription, tone: "error")
+                        }
+                    }
+                }
+            } catch {
+                model.showToast(error.localizedDescription, tone: "error")
+            }
+        }
     }
 
     // MARK: - Project Filter Menu (3-dot `ellipsis` icon right next to `项目` label)
@@ -1447,7 +1464,7 @@ private struct SidebarSessionCapsuleRow: View {
     let onMoveToTop: () -> Void
     let onMoveToBottom: () -> Void
     let onRename: () -> Void
-    let onDelete: () -> Void
+    let onHide: () -> Void
 
     private var isActiveState: Bool {
         switch session.state {
@@ -1553,8 +1570,8 @@ private struct SidebarSessionCapsuleRow: View {
         } label: {
             Label("复制对话 ID", systemImage: "doc.on.doc")
         }
-        Button(role: .destructive, action: onDelete) {
-            Label("删除对话", systemImage: "trash")
+        Button(action: onHide) {
+            Label("隐藏对话", systemImage: "eye.slash")
         }
     }
 }
@@ -1592,7 +1609,7 @@ struct SessionIndicator: View {
 
 // MARK: - Relative Time & Calendar Day Bucketing (`web-v3/lib/workbench/time.ts`)
 
-private enum SidebarTimeFormatter {
+enum SidebarTimeFormatter {
     struct DayBucket {
         let label: String
         let items: [MergedSessionItem]

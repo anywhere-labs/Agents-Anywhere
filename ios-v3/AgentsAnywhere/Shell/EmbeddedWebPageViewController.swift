@@ -1247,20 +1247,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             openDeviceAction,
         ])
 
-        var deleteAttributes: UIMenuElement.Attributes = [.destructive]
-        if !(conv?.canDelete ?? !isRunning) {
-            deleteAttributes.insert(.disabled)
-        }
-        let deleteAction = UIAction(
-            title: "删除对话",
-            image: AppSymbolImage.named("trash", pointSize: 18),
-            attributes: deleteAttributes
+        let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
+        let isHidden = summary?.archived ?? conv?.session?.isArchived ?? false
+        let device = model.devices.first { $0.id == deviceID }
+        let canHide = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
+        let hideAction = UIAction(
+            title: isHidden ? "恢复显示" : "隐藏对话",
+            image: AppSymbolImage.named(isHidden ? "eye" : "eye.slash", pointSize: 18),
+            attributes: canHide ? [] : .disabled
         ) { [weak self] _ in
-            self?.confirmDeleteSession()
+            self?.toggleHideCurrentSession(deviceID: deviceID, sessionID: sessionID, currentlyHidden: isHidden, wasPinned: isPinned)
         }
 
-        let dangerGroup = UIMenu(options: .displayInline, children: [deleteAction])
-        return [primaryGroup, infoGroup, dangerGroup]
+        let hideGroup = UIMenu(options: .displayInline, children: [hideAction])
+        return [primaryGroup, infoGroup, hideGroup]
     }
 
     private func presentSessionDetails(deviceID: String, sessionID: String) {
@@ -1356,28 +1356,67 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         present(alert, animated: true)
     }
 
-    private func confirmDeleteSession() {
-        let alert = UIAlertController(
-            title: "删除对话",
-            message: "将永久删除该对话及其设备端附件目录。",
-            preferredStyle: .actionSheet
-        )
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
-            guard let self, let conv = self.conversationModel else { return }
-            Task {
-                if await conv.deleteSession() {
-                    let next = MainDestination.newSession(deviceID: conv.deviceID)
+    private func toggleHideCurrentSession(
+        deviceID: String,
+        sessionID: String,
+        currentlyHidden: Bool,
+        wasPinned: Bool
+    ) {
+        let nextHidden = !currentlyHidden
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let restoredParent = try await self.model.setSessionHidden(
+                    deviceID: deviceID,
+                    sessionID: sessionID,
+                    hidden: nextHidden,
+                    unpin: nextHidden && wasPinned
+                )
+                if nextHidden {
+                    let next = MainDestination.newSession(deviceID: deviceID)
                     self.model.destination = next
                     self.configure(for: next)
-                    self.model.refreshSessionLists()
+                    self.overlays.presentToast(
+                        message: "已隐藏对话，可在设备设置中找回。",
+                        tone: "success",
+                        actionTitle: "撤销"
+                    ) { [weak self] in
+                        guard let self else { return }
+                        Task {
+                            do {
+                                _ = try await self.model.setSessionHidden(
+                                    deviceID: deviceID,
+                                    sessionID: sessionID,
+                                    hidden: false
+                                )
+                                if wasPinned {
+                                    let client = try await self.model.tunnels.deviceClient(for: deviceID)
+                                    _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: true)
+                                    await self.model.refreshDeviceSessionsDirect(deviceID: deviceID)
+                                }
+                                self.overlays.presentToast(message: "对话已恢复显示。", tone: "success")
+                            } catch {
+                                self.overlays.presentToast(message: error.localizedDescription, tone: "error")
+                            }
+                        }
+                    }
+                } else if let parent = restoredParent {
+                    let projName = SidebarTree.formatProjectDisplayName(
+                        cwd: parent.cwd,
+                        customName: parent.name,
+                        homeLabel: "主目录"
+                    )
+                    self.overlays.presentToast(
+                        message: "已恢复显示，所属项目「\(projName)」已同步恢复。",
+                        tone: "success"
+                    )
+                } else {
+                    self.overlays.presentToast(message: "对话已恢复显示。", tone: "success")
                 }
+            } catch {
+                self.overlays.presentToast(message: error.localizedDescription, tone: "error")
             }
-        })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = alert.popoverPresentationController {
-            pop.sourceItem = conversationMenuBarItem
         }
-        present(alert, animated: true)
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
@@ -1651,6 +1690,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         model.onChromePrefsChanged = { [weak self] prefs in
             self?.lastPushedPrefs = prefs
             self?.webHost.send(.chromePrefs(prefs))
+        }
+
+        model.onPresentToast = { [weak self] message, tone, actionTitle, onAction in
+            self?.overlays.presentToast(message: message, tone: tone, actionTitle: actionTitle, onAction: onAction)
         }
     }
 

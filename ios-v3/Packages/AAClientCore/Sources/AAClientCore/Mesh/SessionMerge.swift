@@ -22,11 +22,18 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var state: String
     public var unread: Bool
     public var pinned: Bool
+    public var archived: Bool
+    public var hidden: Bool
     public var sortKey: String?
     public var updatedAt: String
 
+    /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
+    public var isHiddenByMeta: Bool {
+        hidden || archived
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, title, agent, cwd, state, unread, pinned
+        case id, title, agent, cwd, state, unread, pinned, archived, hidden
         case deviceID = "device_id"
         case sortKey = "sort_key"
         case updatedAt = "updated_at"
@@ -41,6 +48,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         state: String,
         unread: Bool = false,
         pinned: Bool = false,
+        archived: Bool = false,
+        hidden: Bool = false,
         sortKey: String? = nil,
         updatedAt: String
     ) {
@@ -52,8 +61,26 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.state = state
         self.unread = unread
         self.pinned = pinned
+        self.archived = archived
+        self.hidden = hidden
         self.sortKey = sortKey
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        agent = try c.decode(String.self, forKey: .agent)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        cwd = try c.decode(String.self, forKey: .cwd)
+        state = try c.decode(String.self, forKey: .state)
+        unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        sortKey = try c.decodeIfPresent(String.self, forKey: .sortKey)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
     public init(summary: SessionSummary) {
@@ -66,6 +93,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             state: summary.state,
             unread: summary.unread ?? false,
             pinned: summary.pinned ?? false,
+            archived: summary.archived ?? false,
+            hidden: summary.hidden ?? false,
             sortKey: nil,
             updatedAt: summary.updatedAt
         )
@@ -81,6 +110,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             state: aapSession.status == "waiting_interaction" ? "waiting" : aapSession.status,
             unread: aapSession.isUnread,
             pinned: aapSession.isPinned,
+            archived: aapSession.isArchived,
+            hidden: aapSession.isHidden,
             sortKey: aapSession.sortKey,
             updatedAt: aapSession.updatedAt
         )
@@ -213,6 +244,21 @@ public struct SessionMerger: Sendable {
                 errorMessage: event.errorMessage
             )
         }
+    }
+
+    /// Optimistically patches `archived` / `pinned` metadata for a single session in memory.
+    public mutating func patchSessionMeta(
+        deviceID: String,
+        sessionID: String,
+        archived: Bool? = nil,
+        pinned: Bool? = nil
+    ) {
+        guard var slice = slices[deviceID],
+              let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
+        else { return }
+        if let archived { slice.sessions[idx].archived = archived }
+        if let pinned { slice.sessions[idx].pinned = pinned }
+        slices[deviceID] = slice
     }
 
     /// Returns all merged sessions ordered according to `sortMode`:
