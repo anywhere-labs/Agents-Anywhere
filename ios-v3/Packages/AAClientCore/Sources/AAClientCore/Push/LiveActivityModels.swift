@@ -246,6 +246,10 @@ public enum LiveActivityPrivacy {
         let keepActiveTodos = (phase == .running && todoTotal > 0 && todoDone < todoTotal)
         let detailValue: String? = {
             if let raw = rawDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                // Avoid duplicating the top-right "正在运行" status pill in the bottom detail row.
+                if phase == .running && (raw == "正在运行" || raw == "正在运行…" || raw == "正在运行...") {
+                    return nil
+                }
                 return truncate(raw, limit: maxDetailLength)
             }
             switch phase {
@@ -256,7 +260,7 @@ public enum LiveActivityPrivacy {
             case .error:
                 return "执行出错 · 轻点查看详情"
             case .running:
-                return keepActiveTodos ? nil : "正在运行…"
+                return nil
             }
         }()
 

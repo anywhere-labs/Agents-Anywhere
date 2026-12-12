@@ -182,7 +182,7 @@ private struct LockScreenActivityView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-            } else if let detail = state.detail, !detail.isEmpty {
+            } else if let detail = nonRedundantDetail(for: state) {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(
@@ -293,7 +293,7 @@ private struct ExpandedBottomContent: View {
                         .foregroundStyle(.white.opacity(0.78))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                } else if let detail = state.detail, !detail.isEmpty {
+                } else if let detail = nonRedundantDetail(for: state) {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(
@@ -303,16 +303,21 @@ private struct ExpandedBottomContent: View {
                         )
                         .lineLimit(1)
                         .truncationMode(.tail)
-                } else if state.phase == .running {
-                    Text("正在运行…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
+
+private func nonRedundantDetail(for state: SessionActivityState) -> String? {
+    guard let raw = state.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+    }
+    if state.phase == .running && (raw == "正在运行" || raw == "正在运行…" || raw == "正在运行...") {
+        return nil
+    }
+    return raw
 }
 
 private struct CompactTrailingView: View {
