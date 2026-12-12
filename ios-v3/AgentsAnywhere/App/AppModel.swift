@@ -341,6 +341,16 @@ final class AppModel {
     }
 
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
+    @ObservationIgnored var onPresentToast: ((_ message: String, _ tone: String, _ actionTitle: String?, _ onAction: (() -> Void)?) -> Void)?
+
+    func showToast(
+        _ message: String,
+        tone: String = "default",
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil
+    ) {
+        onPresentToast?(message, tone, actionTitle, onAction)
+    }
 
     func chromePrefsPayload() -> [String: JSONValue] {
         [
@@ -690,6 +700,27 @@ final class AppModel {
 
     // MARK: - Project & Session Mutations (Optimistic + Real Device / AAP RPCs)
 
+    var visibleMergedSessions: [MergedSessionItem] {
+        let mappedProjects = deviceProjects.mapValues { records in
+            records.map(SidebarProjectInput.init(record:))
+        }
+        return SidebarTree.filterVisibleSessions(
+            mergedSessions,
+            projectsByDevice: mappedProjects,
+            scratchRootByDevice: deviceScratchRoots
+        )
+    }
+
+    func hiddenItems(for deviceID: String) -> (hiddenProjects: [HiddenProjectEntry], hiddenSessions: [HiddenSessionEntry]) {
+        let records = (deviceProjects[deviceID] ?? []).map(SidebarProjectInput.init(record:))
+        return SidebarTree.collectHiddenItemsForDevice(
+            deviceID: deviceID,
+            sessions: mergedSessions,
+            records: records,
+            deviceScratchRoot: deviceScratchRoots[deviceID]
+        )
+    }
+
     func sidebarSections(
         deviceIDs: [String],
         filterDeviceID: String = "all",
@@ -864,6 +895,113 @@ final class AppModel {
         refreshSessionLists()
     }
 
+    func hideProject(
+        deviceID: String,
+        projectID: String?,
+        cwd: String,
+        name: String
+    ) async throws -> String {
+        let pid: String
+        if let projectID {
+            pid = projectID
+        } else {
+            pid = try await ensureProjectID(deviceID: deviceID, cwd: cwd, name: name)
+        }
+        let previous = deviceProjects[deviceID]
+        if var list = deviceProjects[deviceID], let idx = list.firstIndex(where: { $0.id == pid }) {
+            list[idx].archived = true
+            list[idx].pinned = false
+            deviceProjects[deviceID] = list
+        }
+        do {
+            let client = try await tunnels.deviceClient(for: deviceID)
+            _ = try await client.updateProject(id: pid, pinned: false, archived: true)
+            await refreshDeviceProjects(deviceID: deviceID)
+            return pid
+        } catch {
+            if let previous { deviceProjects[deviceID] = previous }
+            throw error
+        }
+    }
+
+    func unhideProject(deviceID: String, projectID: String) async throws {
+        let previous = deviceProjects[deviceID]
+        if var list = deviceProjects[deviceID], let idx = list.firstIndex(where: { $0.id == projectID }) {
+            list[idx].archived = false
+            deviceProjects[deviceID] = list
+        }
+        do {
+            let client = try await tunnels.deviceClient(for: deviceID)
+            _ = try await client.updateProject(id: projectID, archived: false)
+            await refreshDeviceProjects(deviceID: deviceID)
+        } catch {
+            if let previous { deviceProjects[deviceID] = previous }
+            throw error
+        }
+    }
+
+    /// Unified conversation Hide / Restore matching `web-v3` (`setDeviceSessionHidden`):
+    /// - Hiding unpins (if pinned) and marks `archived = true` (leaving local history intact).
+    /// - Restoring marks `archived = false` and automatically restores a hidden parent project if present.
+    @discardableResult
+    func setSessionHidden(
+        deviceID: String,
+        sessionID: String,
+        hidden: Bool,
+        unpin: Bool? = nil
+    ) async throws -> ProjectsListResponseProjectRecord? {
+        let existing = mergedSessions.first(where: { $0.deviceID == deviceID && $0.id == sessionID })
+        let shouldUnpin = hidden && (unpin ?? existing?.pinned ?? false)
+        let prevArchived = existing?.archived ?? false
+        let prevPinned = existing?.pinned ?? false
+
+        merger.patchSessionMeta(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            archived: hidden,
+            pinned: hidden ? false : nil
+        )
+        mergedSessions = merger.mergedSessions(sortMode: sortMode)
+
+        do {
+            let client = try await tunnels.deviceClient(for: deviceID)
+            if shouldUnpin {
+                _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: false)
+            }
+            _ = try await client.setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
+
+            var restoredParent: ProjectsListResponseProjectRecord?
+            if !hidden, let existing {
+                let records = (deviceProjects[deviceID] ?? []).map(SidebarProjectInput.init(record:))
+                if let hiddenParent = SidebarTree.findHiddenParentProject(
+                    deviceID: deviceID,
+                    session: existing,
+                    records: records,
+                    deviceScratchRoot: deviceScratchRoots[deviceID]
+                ) {
+                    let parentBefore = deviceProjects[deviceID]?.first(where: { $0.id == hiddenParent.id })
+                    try await unhideProject(deviceID: deviceID, projectID: hiddenParent.id)
+                    restoredParent = deviceProjects[deviceID]?.first(where: { $0.id == hiddenParent.id }) ?? parentBefore
+                }
+            }
+
+            if hidden, destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
+                destination = .newSession(deviceID: deviceID)
+            }
+            await refreshDeviceSessionsDirect(deviceID: deviceID)
+            return restoredParent
+        } catch {
+            merger.patchSessionMeta(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                archived: prevArchived,
+                pinned: prevPinned
+            )
+            mergedSessions = merger.mergedSessions(sortMode: sortMode)
+            throw error
+        }
+    }
+
     func deleteSession(deviceID: String, sessionID: String) async throws {
         let sessions = try await tunnels.aapSessions(for: deviceID)
         try await sessions.delete(sessionID: sessionID)
@@ -900,7 +1038,7 @@ final class AppModel {
     }
 
     func markAllSessionsRead(deviceID: String? = nil) async {
-        let unreadItems = mergedSessions.filter { item in
+        let unreadItems = visibleMergedSessions.filter { item in
             item.unread && (deviceID == nil || item.deviceID == deviceID)
         }
         for item in unreadItems {

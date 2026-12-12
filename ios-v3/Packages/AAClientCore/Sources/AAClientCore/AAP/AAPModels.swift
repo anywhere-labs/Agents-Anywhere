@@ -196,6 +196,8 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
     public var isPinned: Bool { ext?["aa/pinned"]?.boolValue ?? false }
     public var sortKey: String? { ext?["aa/sort_key"]?.stringValue }
     public var isUnread: Bool { ext?["aa/unread"]?.boolValue ?? false }
+    public var isArchived: Bool { ext?["aa/archived"]?.boolValue ?? false }
+    public var isHidden: Bool { ext?["aa/hidden"]?.boolValue ?? false }
 
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
