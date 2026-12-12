@@ -47,9 +47,7 @@ struct SidebarView: View {
     @AppStorage(SidebarPreferences.projectsExpandedKey) private var projectsExpanded = true
     @AppStorage(SidebarPreferences.recentExpandedKey) private var recentExpanded = true
 
-    @State private var drillDeviceID: String?
-    @State private var retainedDrillDeviceID: String?
-    @State private var paneWidth: CGFloat = 0
+    @State private var drill = SidebarDrillState()
     #if DEBUG
     @State private var debugScrollPosition = ScrollPosition(edge: .top)
     #endif
@@ -104,8 +102,7 @@ struct SidebarView: View {
     }
 
     private var availableAgentsForFilter: [String] {
-        let agents = Set(model.visibleMergedSessions
-            .filter { !remoteEncryptedDeviceIDs.contains($0.deviceID) }
+        let agents = Set(model.visibleSessions(forDeviceIDs: homeNonEncryptedDevices.map(\.id))
             .map(\.agent)
             .filter { !$0.isEmpty })
         return agents.sorted {
@@ -115,29 +112,21 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        let isDrilled = (drillDeviceID != nil)
-
-        ZStack {
-            homePane
-                .opacity(isDrilled ? 0 : 1)
-                .allowsHitTesting(!isDrilled)
-                .accessibilityHidden(isDrilled)
-                .offset(x: isDrilled ? -max(paneWidth, 320) : 0)
-
-            if isDrilled || retainedDrillDeviceID != nil {
-                encryptedDevicePane
-                    .opacity(isDrilled ? 1 : 0)
-                    .allowsHitTesting(isDrilled)
-                    .accessibilityHidden(!isDrilled)
-                    .offset(x: isDrilled ? 0 : max(paneWidth, 320))
+        // Isolate drill progress observation inside `SidebarDrillTrack` so toggling between
+        // Pane 1 and Pane 2 NEVER re-evaluates `SidebarView.body` or `homePane`.
+        SidebarDrillTrack(
+            drill: drill,
+            reduceMotion: reduceMotion,
+            home: homePane,
+            detail: { deviceID in
+                encryptedDevicePane(deviceID: deviceID)
             }
-        }
-        .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0), value: isDrilled)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-            if newWidth > 0 { paneWidth = newWidth }
-        }
+        )
         .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
+        }
+        .onDisappear {
+            drill.cancelTasks()
         }
         .onAppear {
             #if DEBUG
@@ -150,14 +139,14 @@ struct SidebarView: View {
         }
         .onChange(of: model.devices) { _, devices in
             #if DEBUG
-            if drillDeviceID == nil,
+            if drill.activeDeviceID == nil,
                let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
                !debugDrill.isEmpty,
                devices.contains(where: { $0.id == debugDrill }) {
                 openEncryptedDrill(deviceID: debugDrill)
             }
             #endif
-            if let activeDrill = drillDeviceID, !devices.contains(where: { $0.id == activeDrill }) {
+            if let activeDrill = drill.activeDeviceID, !devices.contains(where: { $0.id == activeDrill }) {
                 closeEncryptedDrill()
             }
         }
@@ -223,8 +212,9 @@ struct SidebarView: View {
         let allHomeProjects = pinnedProjects + regularProjects
         let recentUnassigned = sections.recentTemporary
 
-        let pinnedSessions = model.visibleMergedSessions.filter { session in
-            guard !excluded.contains(session.deviceID), session.pinned else { return false }
+        let homeVisibleSessions = model.visibleSessions(forDeviceIDs: homeDeviceIDs)
+        let pinnedSessions = homeVisibleSessions.filter { session in
+            guard session.pinned else { return false }
             if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
             if filterAgentID != "all" && session.agent != filterAgentID { return false }
             return true
@@ -470,9 +460,8 @@ struct SidebarView: View {
     // MARK: - Pane 2: Encrypted Device Drill-Down Pane (`renderDeviceDetail` in `web-v3`)
 
     @ViewBuilder
-    private var encryptedDevicePane: some View {
-        let targetID = drillDeviceID ?? retainedDrillDeviceID
-        let device = targetID.flatMap { id in model.devices.first(where: { $0.id == id }) }
+    private func encryptedDevicePane(deviceID: String) -> some View {
+        let device = model.devices.first(where: { $0.id == deviceID })
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
@@ -595,7 +584,7 @@ struct SidebarView: View {
                         let devPinnedProjects = devSections.pinned
                         let devRegularProjects = devSections.regular
                         let devAllProjects = devPinnedProjects + devRegularProjects
-                        let devPinnedSessions = model.visibleMergedSessions.filter { $0.deviceID == device.id && $0.pinned }
+                        let devPinnedSessions = model.visibleSessions(forDeviceIDs: [device.id]).filter(\.pinned)
                         let devRecent = devSections.recentTemporary
 
                         if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
@@ -1170,11 +1159,10 @@ struct SidebarView: View {
     // MARK: - Bottom Liquid Glass Bar (`[新对话]` + `[Avatar]`)
 
     private var bottomFloatingBar: some View {
-        let targetDeviceID = drillDeviceID
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onSelectDestination(.newSession(deviceID: targetDeviceID))
+                onSelectDestination(.newSession(deviceID: drill.activeDeviceID))
             }
             Spacer(minLength: 12)
             Button {
@@ -1200,31 +1188,132 @@ struct SidebarView: View {
     // MARK: - Drill Helpers
 
     private func openEncryptedDrill(deviceID: String) {
-        retainedDrillDeviceID = deviceID
-        drillDeviceID = deviceID
+        let needsMountFirst = (drill.retainedDeviceID != deviceID)
+        drill.cancelTasks()
+        drill.retainedDeviceID = deviceID
+
+        if needsMountFirst {
+            // Commit Pane 2 offscreen at `+slideDistance` before starting the spring slide
+            // so view construction & initial layout never stall Frame 0, and Enter slides in
+            // smoothly from the right edge in exact symmetry with Exit.
+            drill.openTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(24))
+                guard !Task.isCancelled, drill.retainedDeviceID == deviceID else { return }
+                drill.activeDeviceID = deviceID
+                drill.openTask = nil
+            }
+        } else {
+            drill.activeDeviceID = deviceID
+        }
+
         if let dev = model.devices.first(where: { $0.id == deviceID }),
            dev.presence == "online",
            model.isDevicePaired(deviceID) {
-            Task {
+            // Defer remote refresh until after the 260ms horizontal slide settles so incoming
+            // session/project mutations never trigger a mid-animation layout stall.
+            drill.refreshTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled, drill.activeDeviceID == deviceID else { return }
                 await model.refreshEncryptedDeviceSessions(deviceID: deviceID)
                 await model.refreshDeviceMetadata(deviceID: deviceID)
+                drill.refreshTask = nil
             }
         }
     }
 
     private func closeEncryptedDrill() {
-        drillDeviceID = nil
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
-            if drillDeviceID == nil {
-                retainedDrillDeviceID = nil
-            }
+        drill.cancelTasks()
+        drill.activeDeviceID = nil
+        drill.cleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, drill.activeDeviceID == nil else { return }
+            drill.retainedDeviceID = nil
+            drill.cleanupTask = nil
         }
     }
 
     private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool) -> String {
         if device.presence != "online" { return "端到端加密 · 离线" }
         return isPaired ? "端到端加密 · 已连接" : "端到端加密 · 未配对"
+    }
+}
+
+@MainActor
+@Observable
+private final class SidebarDrillState {
+    var activeDeviceID: String?
+    var retainedDeviceID: String?
+    var paneWidth: CGFloat = 0
+
+    @ObservationIgnored var openTask: Task<Void, Never>?
+    @ObservationIgnored var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored var refreshTask: Task<Void, Never>?
+
+    func cancelTasks() {
+        openTask?.cancel()
+        openTask = nil
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+}
+
+/// Observes ONLY `drill.retainedDeviceID` (never `drill.activeDeviceID`), so toggling
+/// `activeDeviceID` during Enter/Exit never re-evaluates the detail pane's `ScrollView` or
+/// `sidebarSections(...)` on the animation start frame.
+private struct SidebarDrillDetailHost<Detail: View>: View {
+    let drill: SidebarDrillState
+    @ViewBuilder let detail: (String) -> Detail
+
+    var body: some View {
+        ZStack {
+            if let deviceID = drill.retainedDeviceID {
+                detail(deviceID)
+                    .id(deviceID)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 2-pane horizontal slide track modeled on `web-v3`'s `workbench-sidebar.tsx`.
+/// Observing `SidebarDrillState` exclusively here keeps `SidebarView.body`, `homePane`,
+/// and `encryptedDevicePane` completely idle during Enter/Exit, while driving pure
+/// CoreAnimation GPU `offset` + `opacity`.
+private struct SidebarDrillTrack<Home: View, Detail: View>: View {
+    let drill: SidebarDrillState
+    let reduceMotion: Bool
+    let home: Home
+    @ViewBuilder let detail: (String) -> Detail
+
+    private var drillAnimation: Animation? {
+        reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0)
+    }
+
+    var body: some View {
+        let isDrilled = (drill.activeDeviceID != nil)
+        let slideDistance = drill.paneWidth > 0 ? drill.paneWidth : 320
+
+        ZStack {
+            home
+                .allowsHitTesting(!isDrilled)
+                .accessibilityHidden(isDrilled)
+                .opacity(isDrilled ? 0 : 1)
+                .offset(x: isDrilled ? -slideDistance : 0)
+
+            SidebarDrillDetailHost(drill: drill, detail: detail)
+                .opacity(isDrilled ? 1 : 0)
+                .allowsHitTesting(isDrilled)
+                .accessibilityHidden(!isDrilled)
+                .offset(x: isDrilled ? 0 : slideDistance)
+        }
+        .animation(drillAnimation, value: isDrilled)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0, abs(drill.paneWidth - newWidth) > 0.5 {
+                drill.paneWidth = newWidth
+            }
+        }
     }
 }
 

@@ -725,6 +725,7 @@ private struct SidebarDrawerSidebar<Header: View, Content: View>: View {
             .frame(width: width)
             .frame(maxHeight: .infinity, alignment: .leading)
             .background(drawerSystemBackground)
+            .clipped()
     }
 }
 
