@@ -186,6 +186,7 @@ final class ConversationModel {
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
+    var onSessionStatusChanged: ((String) -> Void)?
     private var commandsFetchTask: Task<Void, Never>?
     private var fetchedCommands: [AAPCommand]?
     var onNotice: ((String, String) -> Void)?
@@ -632,8 +633,10 @@ final class ConversationModel {
 
     private func applyMetadata(_ meta: AAPSnapshotMetadata) {
         let titleChanged = session?.title != meta.session.title
+        let statusChanged = session?.status != meta.session.status
         if session != meta.session { session = meta.session }
         if titleChanged { onSessionTitleChanged?(meta.session.title) }
+        if statusChanged { onSessionStatusChanged?(meta.session.status) }
         if loadState != meta.load { loadState = meta.load }
         if epoch != meta.epoch { epoch = meta.epoch }
         if hasMore != meta.hasMore { hasMore = meta.hasMore }
@@ -655,6 +658,7 @@ final class ConversationModel {
             let statusChanged = session?.status != s.status
             session = s
             if titleChanged { onSessionTitleChanged?(s.title) }
+            if statusChanged { onSessionStatusChanged?(s.status) }
             if titleChanged || statusChanged { liveActivityRelevant = true }
         }
         if let l = env.load, loadState != l { loadState = l }

@@ -840,6 +840,13 @@ final class AppModel {
         }
     }
 
+    func syncSessionStatus(deviceID: String, sessionID: String, status: String) {
+        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }),
+           mergedSessions[idx].state != status {
+            mergedSessions[idx].state = status
+        }
+    }
+
     func markSessionRead(deviceID: String, sessionID: String) async {
         if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }),
            mergedSessions[idx].unread {

@@ -665,6 +665,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         conv.onSessionTitleChanged = { [weak self] _ in
             self?.updateNavigationBar()
         }
+        conv.onSessionStatusChanged = { [weak self] status in
+            self?.model.syncSessionStatus(deviceID: deviceID, sessionID: sessionID, status: status)
+        }
         conv.onNotice = { [weak self] message, tone in
             self?.overlays.presentToast(message: message, tone: tone)
         }
