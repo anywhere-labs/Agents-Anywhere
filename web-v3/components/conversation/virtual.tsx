@@ -31,7 +31,8 @@ export const threadMemory = {
   setHeight(key: string, value: number) {
     if (!(value > 0)) return
     if (this.heights.has(key)) this.heights.delete(key)
-    this.heights.set(key, Math.round(value))
+    // Keep 0.01px precision so @3x subpixel blocks unmount/remount at exact height without cumulative rounding drift.
+    this.heights.set(key, Math.round(value * 100) / 100)
     if (this.heights.size > MAX_HEIGHT_ENTRIES) {
       const oldest = this.heights.keys().next().value
       if (oldest !== undefined) this.heights.delete(oldest)
@@ -186,8 +187,6 @@ export const LazyTurn = memo(function LazyTurn({
     if (!pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
   }, [id, pinned])
-  // Let go of the turn (the window moved past it): forget its height too.
-  useEffect(() => () => void threadMemory.heights.delete(id), [id])
   const drawn = pinned || near
   return (
     <div
@@ -252,8 +251,6 @@ export const LazyBlock = memo(function LazyBlock({
     if (!pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
   }, [id, pinned])
-
-  useEffect(() => () => void threadMemory.heights.delete(id), [id])
 
   const drawn = pinned || near
   const props = {

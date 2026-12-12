@@ -8,7 +8,11 @@ import { describe, expect, it, vi } from "vitest"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { TurnCache } from "@/components/conversation/turns"
-import { computeContentTopDelta, resolveAnchoredScrollTarget } from "@/components/mobile-embed/embed-chat-view"
+import {
+  computeContentTopDelta,
+  resolveAnchoredScrollTarget,
+  shouldLeapBeforeSmoothScrollToEnd,
+} from "@/components/mobile-embed/embed-chat-view"
 import { TimelineStore } from "@/lib/timeline/store"
 import type { AssistantMessage, Message, Session, UserMessage } from "@/lib/types/v3"
 
@@ -311,5 +315,25 @@ describe("Chat rendering performance regressions", () => {
       currentBlockViewportTop: null,
     })
     expect(resolved).toEqual({ delta: 5000, nextScrollTop: 4975 })
+  })
+
+  it("runs ResizeObserver settle synchronously before paint, retains LazyBlock heights, and leaps before long scroll-to-bottom", () => {
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    const virtual = readFileSync(path.join(root, "components/conversation/virtual.tsx"), "utf8")
+
+    // ResizeObserver must settle synchronously (not deferred to next rAF) to prevent 1-frame flash/jump.
+    expect(embedView).toMatch(/new ResizeObserver\(\(\)\s*=>\s*\{\s*settle\(\)\s*\}\)/)
+    // Smooth scroll-to-bottom tracks completion via scrollend + idle fallback instead of a fixed 700ms cutoff.
+    expect(embedView).toContain("smoothScrollingToEndRef")
+    expect(embedView).toContain('"scrollend"')
+    expect(embedView).not.toContain("smoothUntilRef")
+    // LazyTurn / LazyBlock must preserve subpixel precision and not wipe remembered heights on unmount.
+    expect(virtual).toContain("Math.round(value * 100) / 100")
+    expect(virtual).not.toContain("threadMemory.heights.delete(id)")
+
+    // Long-distance scroll-to-bottom leaps into the bottom hydration band before gliding smoothly.
+    expect(shouldLeapBeforeSmoothScrollToEnd(800, 844)).toBe(false)
+    expect(shouldLeapBeforeSmoothScrollToEnd(2800, 844)).toBe(false)
+    expect(shouldLeapBeforeSmoothScrollToEnd(6000, 844)).toBe(true)
   })
 })

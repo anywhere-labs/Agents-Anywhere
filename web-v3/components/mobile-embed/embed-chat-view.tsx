@@ -18,7 +18,7 @@ import { LoaderCircleIcon } from "lucide-react"
 
 import { ThreadEnvContext, type OpenTarget, type ThreadEnv } from "@/components/conversation/env"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
-import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
+import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { Button } from "@/components/ui/button"
@@ -360,6 +360,14 @@ export function resolveAnchoredScrollTarget(params: {
   return null
 }
 
+export function shouldLeapBeforeSmoothScrollToEnd(
+  distancePx: number,
+  viewportHeightPx: number
+): boolean {
+  const safeViewport = Math.max(320, viewportHeightPx)
+  return distancePx > Math.max(2400, safeViewport * 3.5)
+}
+
 function findFirstVisibleByBinarySearch(
   nodes: NodeListOf<HTMLElement>,
   thresholdTop: number
@@ -415,22 +423,48 @@ function useDocumentChatScroller({
 }) {
   const stickRef = useRef(true)
   const lastScrollTopRef = useRef(0)
+  const programmaticTargetRef = useRef<number | null>(null)
+  const settlingRef = useRef(false)
   const touchStartYRef = useRef<number | null>(null)
   const anchorRef = useRef<ScrollAnchor | null>(null)
   const anchorRafRef = useRef<number | null>(null)
   const prependGuardRafRef = useRef<number | null>(null)
+  const postSnapRafRef = useRef<number | null>(null)
+  const smoothScrollTokenRef = useRef(0)
+  const smoothScrollingToEndRef = useRef(false)
+  const smoothCleanupRef = useRef<(() => void) | null>(null)
   const prevFirstSeqRef = useRef<{ sessionKey: string; seq: number | undefined }>({
     sessionKey: "",
     seq: undefined,
   })
   const userTouchedSincePrependRef = useRef(false)
-  const smoothUntilRef = useRef(0)
   const autoFillRef = useRef<{
     sessionKey: string
     attempts: number
     stopped: boolean
     lastBefore: { messageCount: number; floorSeq?: number } | null
   }>({ sessionKey: "", attempts: 0, stopped: false, lastBefore: null })
+
+  // Keep reactive inputs in a ref so `captureAnchor`, `settle`, `ResizeObserver`, and window
+  // scroll/touch listeners stay referentially stable across inset updates and streaming chunks.
+  const latestPropsRef = useRef({
+    sessionKey,
+    firstMessageSeq,
+    loaded,
+    stale,
+    historyLoading,
+    insetTop,
+    reduceMotion,
+  })
+  latestPropsRef.current = {
+    sessionKey,
+    firstMessageSeq,
+    loaded,
+    stale,
+    historyLoading,
+    insetTop,
+    reduceMotion,
+  }
 
   const cancelAnchorCapture = useCallback(() => {
     if (anchorRafRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -444,6 +478,17 @@ function useDocumentChatScroller({
       cancelAnimationFrame(prependGuardRafRef.current)
     }
     prependGuardRafRef.current = null
+  }, [])
+
+  const cancelSmoothTracking = useCallback(() => {
+    smoothScrollTokenRef.current += 1
+    smoothScrollingToEndRef.current = false
+    smoothCleanupRef.current?.()
+    smoothCleanupRef.current = null
+    if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(postSnapRafRef.current)
+    }
+    postSnapRafRef.current = null
   }, [])
 
   const setStick = useCallback(
@@ -462,6 +507,14 @@ function useDocumentChatScroller({
     [cancelAnchorCapture, cancelPrependGuard]
   )
 
+  const writeScrollTop = useCallback((el: HTMLElement, nextTop: number) => {
+    const clamped = Math.max(0, nextTop)
+    window.scrollTo(0, clamped)
+    const actual = el.scrollTop
+    lastScrollTopRef.current = actual
+    programmaticTargetRef.current = actual
+  }, [])
+
   // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(log N + log K) layout reads
   // and record BOTH turn-level and block-level document-relative `contentTop = scrollTop + rect.top`
   // so even if a large prepend temporarily pushes a `LazyTurn`'s inner blocks off-screen, we still
@@ -476,8 +529,9 @@ function useDocumentChatScroller({
       anchorRef.current = null
       return
     }
+    const thresholdTop = latestPropsRef.current.insetTop
     const turns = container.querySelectorAll<HTMLElement>("[data-turn-id]")
-    const turnNode = findFirstVisibleByBinarySearch(turns, insetTop)
+    const turnNode = findFirstVisibleByBinarySearch(turns, thresholdTop)
     if (!turnNode) {
       anchorRef.current = null
       return
@@ -485,7 +539,7 @@ function useDocumentChatScroller({
     const scrollTop = scroller().scrollTop
     const turnContentTop = scrollTop + turnNode.getBoundingClientRect().top
     const blocks = turnNode.querySelectorAll<HTMLElement>("[data-virtual-anchor]")
-    const block = findFirstVisibleByBinarySearch(blocks, insetTop)
+    const block = findFirstVisibleByBinarySearch(blocks, thresholdTop)
     if (block && block.dataset.virtualAnchor) {
       anchorRef.current = {
         key: turnNode.dataset.turnId,
@@ -501,13 +555,14 @@ function useDocumentChatScroller({
       turnContentTop,
       node: turnNode,
     }
-  }, [contentRef, insetTop])
+  }, [contentRef])
 
   const requestLoadOlderWithAnchor = useCallback(() => {
+    cancelSmoothTracking()
     setStick(false)
     captureAnchor()
     controller.requestLoadOlder()
-  }, [captureAnchor, controller, setStick])
+  }, [cancelSmoothTracking, captureAnchor, controller, setStick])
 
   const scheduleAnchorCapture = useCallback(() => {
     if (stickRef.current) {
@@ -531,229 +586,364 @@ function useDocumentChatScroller({
     bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
   }, [bridge])
 
-  const toBottom = useCallback((smooth: boolean) => {
-    const el = scroller()
-    const top = el.scrollHeight
-    if (smooth) {
-      smoothUntilRef.current = performance.now() + 700
-      window.scrollTo({ top, behavior: "smooth" })
-    } else {
-      window.scrollTo(0, top)
-      lastScrollTopRef.current = scroller().scrollTop
-    }
-  }, [])
+  const scrollToEnd = useCallback(
+    (smooth: boolean) => {
+      const el = scroller()
+      cancelAnchorCapture()
+      cancelPrependGuard()
+      cancelSmoothTracking()
+      setStick(true)
 
-  const settle = useCallback(() => {
-    const el = scroller()
-    const dist = distanceFromBottom()
-    // Respect compositor/inertial upward scroll that happened before JS `onScroll` fired.
-    if (
-      stickRef.current &&
-      performance.now() > smoothUntilRef.current &&
-      dist > 2 &&
-      el.scrollTop < lastScrollTopRef.current - 1
-    ) {
-      setStick(false)
-      lastScrollTopRef.current = el.scrollTop
-    }
-    const prevFirst = prevFirstSeqRef.current
-    const didPrependOlder =
-      prevFirst.sessionKey === sessionKey &&
-      prevFirst.seq !== undefined &&
-      firstMessageSeq !== undefined &&
-      firstMessageSeq < prevFirst.seq
-    prevFirstSeqRef.current = { sessionKey, seq: firstMessageSeq }
-
-    if (stickRef.current) {
-      if (dist > 1 && performance.now() > smoothUntilRef.current) {
-        toBottom(false)
+      const useSmooth = smooth && !latestPropsRef.current.reduceMotion
+      const initialDist = distanceFromBottom()
+      if (!useSmooth || initialDist <= 2) {
+        writeScrollTop(el, el.scrollHeight)
+        report()
+        return
       }
-    } else if (anchorRef.current) {
-      const a = anchorRef.current
-      const container = contentRef.current
-      const blockNode = a.blockId
-        ? container?.querySelector<HTMLElement>(
-            `[data-virtual-anchor="${CSS.escape(a.blockId)}"]`
-          ) ?? null
-        : null
-      const turnNode = a.key
-        ? container?.querySelector<HTMLElement>(
-            `[data-turn-id="${CSS.escape(a.key)}"]`
-          ) ?? null
-        : a.node.isConnected
-          ? a.node
-          : null
 
-      const resolved = resolveAnchoredScrollTarget({
-        currentScrollTop: el.scrollTop,
-        savedTurnContentTop: a.turnContentTop,
-        currentTurnViewportTop: turnNode ? turnNode.getBoundingClientRect().top : null,
-        savedBlockContentTop: a.blockContentTop,
-        currentBlockViewportTop: blockNode ? blockNode.getBoundingClientRect().top : null,
-      })
+      const token = ++smoothScrollTokenRef.current
+      smoothScrollingToEndRef.current = true
+      let leapRafId: number | null = null
+      let idleTimer: ReturnType<typeof setTimeout> | null = null
+      let safetyTimer: ReturnType<typeof setTimeout> | null = null
 
-      if (resolved && Math.abs(resolved.delta) > 0.5) {
-        window.scrollTo(0, resolved.nextScrollTop)
-        lastScrollTopRef.current = scroller().scrollTop
+      const clearTimers = () => {
+        if (leapRafId !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(leapRafId)
+          leapRafId = null
+        }
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer)
+          idleTimer = null
+        }
+        if (safetyTimer !== null) {
+          clearTimeout(safetyTimer)
+          safetyTimer = null
+        }
+      }
 
-        // On iOS WKWebView, an active top rubber-band bounce can override a synchronous scrollTo on
-        // the next compositor tick; re-verify once on the next frame after an older-history prepend.
-        if (didPrependOlder && typeof requestAnimationFrame === "function") {
-          cancelPrependGuard()
-          userTouchedSincePrependRef.current = false
-          const targetTop = resolved.nextScrollTop
-          prependGuardRafRef.current = requestAnimationFrame(() => {
-            prependGuardRafRef.current = null
-            if (userTouchedSincePrependRef.current || stickRef.current) return
-            const cur = scroller().scrollTop
-            if (Math.abs(cur - targetTop) > 8) {
-              window.scrollTo(0, targetTop)
-              lastScrollTopRef.current = scroller().scrollTop
-              captureAnchor()
+      const onScrollIdle = () => {
+        if (smoothScrollTokenRef.current !== token) return
+        if (idleTimer !== null) clearTimeout(idleTimer)
+        idleTimer = setTimeout(finish, 140)
+      }
+
+      const cleanup = () => {
+        clearTimers()
+        window.removeEventListener("scrollend", finish)
+        window.removeEventListener("scroll", onScrollIdle)
+      }
+
+      const finish = () => {
+        if (smoothScrollTokenRef.current !== token) return
+        smoothScrollingToEndRef.current = false
+        cleanup()
+        smoothCleanupRef.current = null
+        if (!stickRef.current) return
+        const currentEl = scroller()
+        if (distanceFromBottom() > 1) {
+          writeScrollTop(currentEl, currentEl.scrollHeight)
+        }
+        report()
+        // One post-landing verification frame in case newly hydrated bottom turns expanded height.
+        if (typeof requestAnimationFrame === "function") {
+          if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(postSnapRafRef.current)
+          }
+          postSnapRafRef.current = requestAnimationFrame(() => {
+            postSnapRafRef.current = null
+            if (!stickRef.current || smoothScrollingToEndRef.current) return
+            const lateEl = scroller()
+            if (distanceFromBottom() > 1) {
+              writeScrollTop(lateEl, lateEl.scrollHeight)
             }
+            report()
           })
         }
       }
+
+      smoothCleanupRef.current = cleanup
+
+      const launchSmoothGlide = () => {
+        if (smoothScrollTokenRef.current !== token || !stickRef.current) return
+        const targetEl = scroller()
+        window.addEventListener("scrollend", finish, { once: true })
+        window.addEventListener("scroll", onScrollIdle, { passive: true })
+        window.scrollTo({ top: targetEl.scrollHeight, behavior: "smooth" })
+        idleTimer = setTimeout(finish, 160)
+        safetyTimer = setTimeout(finish, 1800)
+      }
+
+      if (
+        shouldLeapBeforeSmoothScrollToEnd(initialDist, el.clientHeight) &&
+        typeof requestAnimationFrame === "function"
+      ) {
+        // When scrolled many screens above the bottom, skip hydrating dozens of intermediate turns
+        // by leaping into the bottom hydration band (~2.2 viewports above bottom), letting bottom
+        // LazyTurns measure on the next frame, and then smoothly gliding to the true bottom.
+        const leapTop = Math.max(0, el.scrollHeight - el.clientHeight * 2.2)
+        writeScrollTop(el, leapTop)
+        leapRafId = requestAnimationFrame(() => {
+          leapRafId = null
+          launchSmoothGlide()
+        })
+      } else {
+        launchSmoothGlide()
+      }
+    },
+    [cancelAnchorCapture, cancelPrependGuard, cancelSmoothTracking, report, setStick, writeScrollTop]
+  )
+
+  const onUserScrollUpIntent = useCallback(() => {
+    programmaticTargetRef.current = null
+    if (smoothScrollingToEndRef.current) {
+      cancelSmoothTracking()
+    }
+    if (stickRef.current) {
+      setStick(false)
       captureAnchor()
     }
-    report()
+  }, [cancelSmoothTracking, captureAnchor, setStick])
 
-    // Mirror Web v3 `shouldAutoFillOlderHistory` + `didOlderHistoryAdvance`:
-    // Only auto-fetch older pages on initial entry (while sticking to bottom) when the loaded turns
-    // genuinely cannot fill one viewport — never fire while the user is manually scrolling.
-    const af = autoFillRef.current
-    if (af.sessionKey !== sessionKey) {
-      autoFillRef.current = { sessionKey, attempts: 0, stopped: false, lastBefore: null }
-    }
-    const curAf = autoFillRef.current
-    const snap = controller.store.get()
-    if (!snap.loadingOlder && curAf.lastBefore) {
-      const advanced = didOlderHistoryAdvance(curAf.lastBefore, {
-        messageCount: snap.messages.length,
-        floorSeq: snap.floorSeq,
-      })
-      curAf.lastBefore = null
-      if (!advanced) {
-        curAf.stopped = true
+  const settle = useCallback(() => {
+    if (settlingRef.current) return
+    settlingRef.current = true
+    try {
+      cancelAnchorCapture()
+      const el = scroller()
+      const dist = distanceFromBottom()
+      const props = latestPropsRef.current
+
+      // Respect compositor/inertial upward scroll that happened before JS `onScroll` fired.
+      if (
+        stickRef.current &&
+        !smoothScrollingToEndRef.current &&
+        dist > 2 &&
+        el.scrollTop < lastScrollTopRef.current - 1
+      ) {
+        setStick(false)
+        lastScrollTopRef.current = el.scrollTop
       }
-    }
-    if (
-      loaded &&
-      stickRef.current &&
-      shouldAutoFillOlderHistory({
-        hasMore: snap.has_more,
-        loadingOlder: snap.loadingOlder,
-        connecting: !loaded,
-        historyLoading,
-        offline: stale,
-        hasConnectError: false,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        attempts: curAf.attempts,
-        stopped: curAf.stopped,
-      })
-    ) {
-      curAf.attempts += 1
-      curAf.lastBefore = { messageCount: snap.messages.length, floorSeq: snap.floorSeq }
-      controller.requestLoadOlder()
+
+      const prevFirst = prevFirstSeqRef.current
+      const didPrependOlder =
+        prevFirst.sessionKey === props.sessionKey &&
+        prevFirst.seq !== undefined &&
+        props.firstMessageSeq !== undefined &&
+        props.firstMessageSeq < prevFirst.seq
+      prevFirstSeqRef.current = { sessionKey: props.sessionKey, seq: props.firstMessageSeq }
+
+      if (stickRef.current) {
+        if (smoothScrollingToEndRef.current) {
+          return
+        }
+        if (dist > 1) {
+          writeScrollTop(el, el.scrollHeight)
+        } else {
+          lastScrollTopRef.current = el.scrollTop
+        }
+      } else {
+        if (anchorRef.current) {
+          const a = anchorRef.current
+          const container = contentRef.current
+          const blockNode = a.blockId
+            ? container?.querySelector<HTMLElement>(
+                `[data-virtual-anchor="${CSS.escape(a.blockId)}"]`
+              ) ?? null
+            : null
+          const turnNode = a.key
+            ? container?.querySelector<HTMLElement>(
+                `[data-turn-id="${CSS.escape(a.key)}"]`
+              ) ?? null
+            : a.node.isConnected
+              ? a.node
+              : null
+
+          const resolved = resolveAnchoredScrollTarget({
+            currentScrollTop: el.scrollTop,
+            savedTurnContentTop: a.turnContentTop,
+            currentTurnViewportTop: turnNode ? turnNode.getBoundingClientRect().top : null,
+            savedBlockContentTop: a.blockContentTop,
+            currentBlockViewportTop: blockNode ? blockNode.getBoundingClientRect().top : null,
+          })
+
+          if (resolved && Math.abs(resolved.delta) >= 1) {
+            writeScrollTop(el, resolved.nextScrollTop)
+
+            // On iOS WKWebView, an active top rubber-band bounce can override a synchronous scrollTo on
+            // the next compositor tick; re-verify once on the next frame after an older-history prepend.
+            if (didPrependOlder && typeof requestAnimationFrame === "function") {
+              cancelPrependGuard()
+              userTouchedSincePrependRef.current = false
+              const targetTop = resolved.nextScrollTop
+              prependGuardRafRef.current = requestAnimationFrame(() => {
+                prependGuardRafRef.current = null
+                if (userTouchedSincePrependRef.current || stickRef.current) return
+                const curEl = scroller()
+                if (Math.abs(curEl.scrollTop - targetTop) > 8) {
+                  writeScrollTop(curEl, targetTop)
+                  captureAnchor()
+                }
+              })
+            }
+          }
+        }
+        captureAnchor()
+      }
+      report()
+
+      // Mirror Web v3 `shouldAutoFillOlderHistory` + `didOlderHistoryAdvance`:
+      // Only auto-fetch older pages on initial entry (while sticking to bottom) when the loaded turns
+      // genuinely cannot fill one viewport — never fire while the user is manually scrolling.
+      const af = autoFillRef.current
+      if (af.sessionKey !== props.sessionKey) {
+        autoFillRef.current = {
+          sessionKey: props.sessionKey,
+          attempts: 0,
+          stopped: false,
+          lastBefore: null,
+        }
+      }
+      const curAf = autoFillRef.current
+      const snap = controller.store.get()
+      if (!snap.loadingOlder && curAf.lastBefore) {
+        const advanced = didOlderHistoryAdvance(curAf.lastBefore, {
+          messageCount: snap.messages.length,
+          floorSeq: snap.floorSeq,
+        })
+        curAf.lastBefore = null
+        if (!advanced) {
+          curAf.stopped = true
+        }
+      }
+      if (
+        props.loaded &&
+        stickRef.current &&
+        shouldAutoFillOlderHistory({
+          hasMore: snap.has_more,
+          loadingOlder: snap.loadingOlder,
+          connecting: !props.loaded,
+          historyLoading: props.historyLoading,
+          offline: props.stale,
+          hasConnectError: false,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          attempts: curAf.attempts,
+          stopped: curAf.stopped,
+        })
+      ) {
+        curAf.attempts += 1
+        curAf.lastBefore = { messageCount: snap.messages.length, floorSeq: snap.floorSeq }
+        controller.requestLoadOlder()
+      }
+    } finally {
+      settlingRef.current = false
     }
   }, [
+    cancelAnchorCapture,
     cancelPrependGuard,
     captureAnchor,
     contentRef,
     controller,
-    firstMessageSeq,
-    historyLoading,
-    loaded,
     report,
-    sessionKey,
     setStick,
-    stale,
-    toBottom,
+    writeScrollTop,
   ])
 
   useLayoutEffect(() => {
     settle()
   }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
 
-  // Only reset scroll position to bottom when switching to a different conversation — never on
-  // in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
+  // Only reset scroll position & remembered turn heights when switching to a different conversation —
+  // never on in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
   useLayoutEffect(() => {
+    threadMemory.reset()
+    cancelSmoothTracking()
     setStick(true)
-    toBottom(false)
-    lastScrollTopRef.current = scroller().scrollTop
-  }, [sessionKey, setStick, toBottom])
+    const el = scroller()
+    writeScrollTop(el, el.scrollHeight)
+  }, [cancelSmoothTracking, sessionKey, setStick, writeScrollTop])
 
+  // Run `settle()` SYNCHRONOUSLY inside `ResizeObserver` (1:1 with Web v3 `MessageScroller`):
+  // ResizeObserver fires after layout and BEFORE browser paint, so anchor scroll compensation
+  // lands in the exact same frame with zero 1-frame jump/flash.
   useEffect(() => {
     const el = contentRef.current
     if (!el || typeof ResizeObserver === "undefined") return
-    let raf = 0
     const ro = new ResizeObserver(() => {
-      if (raf) return
-      raf = requestAnimationFrame(() => {
-        raf = 0
-        settle()
-      })
+      settle()
     })
     ro.observe(el)
     return () => {
       ro.disconnect()
-      if (raf) cancelAnimationFrame(raf)
     }
   }, [contentRef, settle])
 
   useEffect(() => {
-    let raf = 0
     const onTouchStart = (e: TouchEvent) => {
       userTouchedSincePrependRef.current = true
       cancelPrependGuard()
-      touchStartYRef.current = e.touches[0]?.clientY ?? null
+      // Touching the WebView thread directly while a smooth scroll-to-bottom is in flight catches
+      // and halts the scroll where the user tapped (tapping native's bottom pill hits chromeLayer, not window).
+      if (smoothScrollingToEndRef.current) {
+        cancelSmoothTracking()
+        setStick(false)
+        captureAnchor()
+      }
+      touchStartYRef.current = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null
     }
     const onTouchMove = (e: TouchEvent) => {
-      const y = e.touches[0]?.clientY
+      const y = e.touches.length === 1 ? e.touches[0]?.clientY : undefined
       if (y !== undefined && touchStartYRef.current !== null && y - touchStartYRef.current > 4) {
         // Finger dragging downward = scrolling upward away from the bottom; unlock & anchor immediately.
-        smoothUntilRef.current = 0
-        if (stickRef.current) {
-          setStick(false)
-          captureAnchor()
-        }
+        onUserScrollUpIntent()
       }
     }
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) {
-        smoothUntilRef.current = 0
-        if (stickRef.current) {
-          setStick(false)
-          captureAnchor()
-        }
+        onUserScrollUpIntent()
       }
     }
     const onScroll = () => {
-      if (raf) return
-      raf = requestAnimationFrame(() => {
-        raf = 0
-        const el = scroller()
-        const top = el.scrollTop
-        const movedUp = top < lastScrollTopRef.current - 1
-        lastScrollTopRef.current = top
-        const dist = distanceFromBottom()
-        if (movedUp) {
-          smoothUntilRef.current = 0
+      const el = scroller()
+      const curTop = el.scrollTop
+      const prevTop = lastScrollTopRef.current
+      const dist = distanceFromBottom()
+
+      const programmaticTarget = programmaticTargetRef.current
+      programmaticTargetRef.current = null
+      const isProgrammatic =
+        programmaticTarget !== null && Math.abs(curTop - programmaticTarget) <= 1.5
+
+      lastScrollTopRef.current = curTop
+
+      if (!isProgrammatic && !smoothScrollingToEndRef.current) {
+        const scrolledUp = curTop < prevTop - 0.5
+        const scrolledDown = curTop > prevTop + 0.5
+        if (scrolledUp && dist > 1) {
           setStick(false)
-        } else if (dist <= STICK_REENGAGE_PX) {
+        } else if (scrolledDown && dist <= STICK_REENGAGE_PX) {
           setStick(true)
-        } else if (dist > AT_BOTTOM_PX && performance.now() > smoothUntilRef.current) {
+        } else if (dist > AT_BOTTOM_PX) {
           setStick(false)
         }
-        bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
-        if (movedUp && !stickRef.current && top <= LOAD_OLDER_TOP_PX) {
-          captureAnchor()
-          controller.requestLoadOlder()
-        } else {
-          scheduleAnchorCapture()
-        }
-      })
+      }
+
+      bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
+
+      if (
+        !isProgrammatic &&
+        !smoothScrollingToEndRef.current &&
+        !stickRef.current &&
+        curTop < prevTop - 0.5 &&
+        curTop <= LOAD_OLDER_TOP_PX
+      ) {
+        captureAnchor()
+        controller.requestLoadOlder()
+      } else if (!stickRef.current && !smoothScrollingToEndRef.current) {
+        scheduleAnchorCapture()
+      }
     }
     window.addEventListener("touchstart", onTouchStart, { passive: true })
     window.addEventListener("touchmove", onTouchMove, { passive: true })
@@ -766,16 +956,18 @@ function useDocumentChatScroller({
       window.removeEventListener("wheel", onWheel)
       window.removeEventListener("scroll", onScroll)
       window.removeEventListener("resize", settle)
-      if (raf) cancelAnimationFrame(raf)
       cancelAnchorCapture()
       cancelPrependGuard()
+      cancelSmoothTracking()
     }
   }, [
     bridge,
     cancelAnchorCapture,
     cancelPrependGuard,
+    cancelSmoothTracking,
     captureAnchor,
     controller,
+    onUserScrollUpIntent,
     scheduleAnchorCapture,
     setStick,
     settle,
@@ -785,14 +977,17 @@ function useDocumentChatScroller({
     () =>
       bridge.on("scroll", (msg) => {
         if (msg.to === "bottom") {
-          setStick(true)
-          toBottom(!reduceMotion)
+          scrollToEnd(true)
         } else {
+          cancelSmoothTracking()
           setStick(false)
-          window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })
+          window.scrollTo({
+            top: 0,
+            behavior: latestPropsRef.current.reduceMotion ? "auto" : "smooth",
+          })
         }
       }),
-    [bridge, reduceMotion, setStick, toBottom]
+    [bridge, cancelSmoothTracking, scrollToEnd, setStick]
   )
 
   return requestLoadOlderWithAnchor
