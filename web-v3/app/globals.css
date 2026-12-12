@@ -1314,10 +1314,11 @@ html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewpo
   padding-bottom: 0.25rem !important;
 }
 
-/* Keep modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+/* Keep centered modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
    home-indicator safe areas so close buttons never extend under native floating chrome or
-   top-edge blur. */
-html[data-mobile-embed="true"] [data-slot="dialog-content"] {
+   top-edge blur. Exclude full-screen SplitDialogs (`data-phone-fullscreen="true"`, e.g. Agent
+   settings on iPhone / Duo / iPad split-view) which intentionally pin to `top: 0` with `translate-y-0`. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
   max-height: calc(
     100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
   ) !important;

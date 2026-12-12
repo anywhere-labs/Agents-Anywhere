@@ -97,7 +97,15 @@ public struct AuthSessionPushRegistrar: PushTokenRegistrar {
 
     public func fetchPushConfig() async throws -> PushConfigResponse {
         let http = try await auth.httpClient()
-        return try await http.pushConfig()
+        do {
+            return try await http.pushConfig()
+        } catch ControlHTTPError.notFound {
+            // Older server-v3 deployments without `/push/config` still publish accurate push status on `/readyz`.
+            if let fromReadyz = try? await http.readyzPushConfig() {
+                return fromReadyz
+            }
+            throw ControlHTTPError.notFound("/push/config")
+        }
     }
 
     public func putPushToken(clientID: String, token: String, label: String?) async throws {
@@ -121,11 +129,18 @@ public struct AuthSessionPushRegistrar: PushTokenRegistrar {
 
 public struct PushSyncState: Sendable, Hashable {
     public var activeRoute: IosPushRoute
+    public var liveActivityPushEnabled: Bool
     public var registeredToken: String?
     public var lastError: String?
 
-    public init(activeRoute: IosPushRoute = .disabled, registeredToken: String? = nil, lastError: String? = nil) {
+    public init(
+        activeRoute: IosPushRoute = .disabled,
+        liveActivityPushEnabled: Bool = false,
+        registeredToken: String? = nil,
+        lastError: String? = nil
+    ) {
         self.activeRoute = activeRoute
+        self.liveActivityPushEnabled = liveActivityPushEnabled
         self.registeredToken = registeredToken
         self.lastError = lastError
     }
@@ -178,12 +193,15 @@ public actor PushCoordinator {
         }
 
         let route: IosPushRoute
+        let liveActivityEnabled: Bool
         do {
             let cfg = try await registrar.fetchPushConfig()
             route = cfg.iosRoute
+            liveActivityEnabled = cfg.apnsLiveActivityEnabled
         } catch let error as ControlHTTPError {
             if case .notFound = error {
                 route = fallbackRoute
+                liveActivityEnabled = (fallbackRoute == .apns)
             } else {
                 state.lastError = error.localizedDescription
                 return state
@@ -194,6 +212,7 @@ public actor PushCoordinator {
         }
 
         state.activeRoute = route
+        state.liveActivityPushEnabled = liveActivityEnabled
         let tokenToUpload: String?
         switch route {
         case .apns:

@@ -174,12 +174,16 @@ def create_app(
         if isinstance(provider, PlatformPushProvider)
         else "disabled"
     )
+    apns_live_activity_enabled = (
+        bool(provider.apns_enabled) if isinstance(provider, PlatformPushProvider) else False
+    )
     push_service = PushService(
         repo=repo,
         redis_store=redis_store,
         vapid_public_key=vapid_public_key,
         ios_route=ios_push_route,  # type: ignore[arg-type]
         android_route=android_push_route,  # type: ignore[arg-type]
+        apns_live_activity_enabled=apns_live_activity_enabled,
         dedup_window_seconds=cfg.push_dedup_window_seconds,
     )
     mcp_service = McpService(

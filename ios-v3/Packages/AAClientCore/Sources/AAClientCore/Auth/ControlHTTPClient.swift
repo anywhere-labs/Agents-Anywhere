@@ -343,6 +343,32 @@ public struct ControlHTTPClient: Sendable {
         try await requestJSON(method: "GET", path: "/push/config", as: PushConfigResponse.self)
     }
 
+    /// Fallback for servers that have not deployed `GET /push/config` yet: reads the public
+    /// `push` capability summary from `GET /readyz` so iOS accurately reflects disabled APNs/JPush.
+    public func readyzPushConfig() async throws -> PushConfigResponse {
+        struct ReadyzPush: Decodable {
+            let ios_route: String?
+            let apns: String?
+            let jpush: String?
+            let web_push: String?
+        }
+        struct ReadyzResponse: Decodable {
+            let push: ReadyzPush?
+        }
+        let resp = try await requestJSON(method: "GET", path: "/readyz", as: ReadyzResponse.self)
+        let iosRoute = IosPushRoute(rawValue: resp.push?.ios_route ?? "disabled") ?? .disabled
+        let androidRoute: AndroidPushRoute = (resp.push?.jpush == "configured") ? .jpush : .disabled
+        let apnsConfigured = (resp.push?.apns == "configured")
+        let webPushConfigured = (resp.push?.web_push == "configured")
+        return PushConfigResponse(
+            iosRoute: iosRoute,
+            androidRoute: androidRoute,
+            webPushEnabled: webPushConfigured,
+            vapidPublicKey: nil,
+            apnsLiveActivityEnabled: apnsConfigured
+        )
+    }
+
     public func putMobilePushToken(
         accessToken: String,
         clientID: String,

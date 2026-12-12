@@ -500,4 +500,5 @@ async def test_mobile_push_token_http_api_and_end_to_end_jpush_delivery(
                 "android_route": "jpush",
                 "web_push_enabled": False,
                 "vapid_public_key": None,
+                "apns_live_activity_enabled": False,
             }

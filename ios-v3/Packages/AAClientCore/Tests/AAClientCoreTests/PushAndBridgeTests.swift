@@ -36,9 +36,10 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     await coordinator.setAPNsDeviceToken(Data([0xDE, 0xAD, 0xBE, 0xEF]))
     await coordinator.setJPushRegistrationID("jpush_reg_ios_999")
 
-    // Server chooses APNs -> uploads hex APNs token.
+    // Server chooses APNs -> uploads hex APNs token and enables Live Activity push.
     let state1 = await coordinator.syncRegistration(clientID: "cli_ios_1")
     #expect(state1.activeRoute == .apns)
+    #expect(state1.liveActivityPushEnabled == true)
     #expect(state1.registeredToken == "deadbeef")
     #expect(await registrar.uploadedTokens.count == 1)
 
@@ -46,17 +47,26 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     _ = await coordinator.syncRegistration(clientID: "cli_ios_1")
     #expect(await registrar.uploadedTokens.count == 1)
 
-    // Server switches to JPush -> uploads JPush registration_id.
-    await registrar.setConfig(.success(PushConfigResponse(iosRoute: .jpush)))
+    // Server switches to JPush without APNs -> uploads JPush registration_id and reports Live Activity push unavailable.
+    await registrar.setConfig(.success(PushConfigResponse(iosRoute: .jpush, apnsLiveActivityEnabled: false)))
     let state2 = await coordinator.syncRegistration(clientID: "cli_ios_1")
     #expect(state2.activeRoute == .jpush)
+    #expect(state2.liveActivityPushEnabled == false)
     #expect(state2.registeredToken == "jpush_reg_ios_999")
     #expect(await registrar.uploadedTokens.count == 2)
 
-    // Older server returning 404 falls back to build-channel default (.apns).
+    // Server with push disabled -> clears registered token and marks both push and Live Activity push disabled.
+    await registrar.setConfig(.success(PushConfigResponse(iosRoute: .disabled, apnsLiveActivityEnabled: false)))
+    let stateDisabled = await coordinator.syncRegistration(clientID: "cli_ios_1")
+    #expect(stateDisabled.activeRoute == .disabled)
+    #expect(stateDisabled.liveActivityPushEnabled == false)
+    #expect(stateDisabled.registeredToken == nil)
+
+    // Older server returning 404 falls back to injected fallbackRoute (.apns here).
     await registrar.setConfig(.failure(ControlHTTPError.notFound("")))
     let state3 = await coordinator.syncRegistration(clientID: "cli_ios_1")
     #expect(state3.activeRoute == .apns)
+    #expect(state3.liveActivityPushEnabled == true)
     #expect(state3.registeredToken == "deadbeef")
 
     // Disabling push deletes token on server.
