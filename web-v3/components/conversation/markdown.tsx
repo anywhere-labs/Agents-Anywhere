@@ -377,6 +377,10 @@ function MarkdownImpl({
   // pre-existing bulk output), keep animation off for this mount because flipping Streamdown's `animated`
   // from false -> true resets block counters and replays all existing text from char 0.
   const [suppressedOnMount] = useState(() => !animate)
+  // One-way mode latch: completed historical messages mount directly in lightweight `static` mode
+  // (bypassing streaming `remend` & block splitting on LazyTurn scroll remounts), while messages that
+  // begin streaming stay in `streaming` mode through completion so finishing never remounts their DOM.
+  const [mountedStatic] = useState(() => !streaming)
   const content = useMemo(() => preprocessCodexDirectives(children, { streaming }), [children, streaming])
   const plugins = usePlugins(content)
   const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
@@ -388,6 +392,7 @@ function MarkdownImpl({
   return (
     <Streamdown
       className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
+      mode={mountedStatic ? 'static' : 'streaming'}
       plugins={plugins}
       remarkPlugins={remarkPlugins}
       components={resolvedComponents}

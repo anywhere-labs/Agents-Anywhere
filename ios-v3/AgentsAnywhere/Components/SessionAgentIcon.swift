@@ -15,6 +15,10 @@ struct SessionAgentIcon: View {
     }
 
     private var resolvedAsset: String {
+        Self.assetName(for: agent)
+    }
+
+    static func assetName(for agent: String) -> String {
         let id = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let compact = String(id.filter { !$0.isWhitespace && $0 != "_" && $0 != "-" })
 
@@ -38,6 +42,7 @@ struct SessionAgentIcon: View {
         if id.hasPrefix("antigravity") || id == "agy" { return AppSymbolAssets.agentMarks["antigravity"] ?? "aa-Bot" }
         if id.hasPrefix("dsh") || id == "deepseek" { return "aa-AgentDeepSeek" }
         if id.hasPrefix("minimax") || id == "mcode" { return AppSymbolAssets.agentMarks["minimax"] ?? "aa-Bot" }
+        if id.hasPrefix("workbuddy") || id == "wb" { return AppSymbolAssets.agentMarks["workbuddy"] ?? "aa-Bot" }
         if id.hasPrefix("pi-") { return "aa-AgentPi" }
         return "aa-Bot"
     }
@@ -79,6 +84,7 @@ struct SessionAgentIcon: View {
         case "dirac": return "Dirac"
         case "vibe": return "Mistral Vibe"
         case "vtcode": return "VT Code"
+        case "workbuddy", "wb": return "WorkBuddy"
         default: return agent.isEmpty ? "Agent" : agent
         }
     }

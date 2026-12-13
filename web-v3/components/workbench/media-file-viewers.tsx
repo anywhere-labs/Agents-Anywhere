@@ -8,7 +8,7 @@
 // - JsonTreeViewer (collapsible interactive JSON tree with click-to-copy scalars)
 // - DeviceMarkdownPreview (Markdown with relative local device image resolution over the tunnel)
 
-import { memo, useCallback, useEffect, useMemo, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -52,12 +52,27 @@ import {
   RPC_READ_CHUNK_BYTES,
   sharedFilePreviewCache,
 } from "@/lib/workbench/file-preview-utils"
+import {
+  clampImageZoom,
+  computeFocalRatio,
+  computeScrollCorrection,
+  measureTouchPair,
+  stepImageZoom,
+  wheelDeltaToScaleFactor,
+  type FocalPointAnchor,
+} from "@/lib/workbench/image-zoom"
 import { formatSize } from "@/lib/workbench/time"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
-const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const
 const TRANSPARENT_IMAGE_EXT = /\.(png|svg|webp|gif|avif|ico)$/i
+const GESTURE_CLICK_SUPPRESS_MS = 320
+
+interface SafariGestureEvent extends UIEvent {
+  scale: number
+  clientX?: number
+  clientY?: number
+}
 
 const CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundImage:
@@ -86,22 +101,303 @@ export const ImageFileViewer = memo(function ImageFileViewer({
   const [zoom, setZoom] = useState<"fit" | number>("fit")
   const [checkerboard, setCheckerboard] = useState(() => TRANSPARENT_IMAGE_EXT.test(path))
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [dragging, setDragging] = useState(false)
+
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  const zoomRef = useRef<"fit" | number>(zoom)
+  const dimsRef = useRef<{ w: number; h: number } | null>(dims)
+  const fitScaleRef = useRef<number>(1)
+  const pendingAnchorRef = useRef<FocalPointAnchor | null>(null)
+  const lastGestureEndAtRef = useRef<number>(0)
+  const touchPinchActiveRef = useRef<boolean>(false)
+  const dragStateRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startScrollLeft: number
+    startScrollTop: number
+    moved: boolean
+  } | null>(null)
+
+  zoomRef.current = zoom
+  dimsRef.current = dims
+
+  useEffect(() => {
+    setZoom("fit")
+    setDims(null)
+    setCheckerboard(TRANSPARENT_IMAGE_EXT.test(path))
+    pendingAnchorRef.current = null
+    fitScaleRef.current = 1
+  }, [blobUrl, path])
+
+  const measureFitScale = useCallback((): number => {
+    const d = dimsRef.current
+    const stage = stageRef.current
+    const img = imgRef.current
+    if (d && d.w > 0 && d.h > 0) {
+      if (zoomRef.current === "fit" && img) {
+        const rect = img.getBoundingClientRect()
+        if (rect.width > 0) {
+          fitScaleRef.current = rect.width / d.w
+          return fitScaleRef.current
+        }
+      }
+      if (stage) {
+        const availW = Math.max(32, stage.clientWidth - 32)
+        const availH = Math.max(32, stage.clientHeight - 32)
+        const computed = Math.min(1, availW / d.w, availH / d.h)
+        if (Number.isFinite(computed) && computed > 0) {
+          fitScaleRef.current = computed
+          return computed
+        }
+      }
+    }
+    return fitScaleRef.current || 1
+  }, [])
+
+  const getCurrentScale = useCallback((): number => {
+    if (typeof zoomRef.current === "number") return zoomRef.current
+    return measureFitScale()
+  }, [measureFitScale])
+
+  const applyZoomAnchored = useCallback(
+    (nextScale: number, anchor?: FocalPointAnchor | null) => {
+      const fitScale = measureFitScale()
+      const clamped = clampImageZoom(nextScale, fitScale)
+      if (anchor) {
+        pendingAnchorRef.current = anchor
+      }
+      zoomRef.current = clamped
+      setZoom(clamped)
+    },
+    [measureFitScale]
+  )
+
+  const anchorAtClientPoint = useCallback(
+    (clientX: number, clientY: number, targetX = clientX, targetY = clientY): FocalPointAnchor | null => {
+      const img = imgRef.current
+      if (!img) return null
+      const ratio = computeFocalRatio(clientX, clientY, img.getBoundingClientRect())
+      if (!ratio) return null
+      return { u: ratio.u, v: ratio.v, targetX, targetY }
+    },
+    []
+  )
+
+  const anchorAtStageCenter = useCallback((): FocalPointAnchor | null => {
+    const stage = stageRef.current
+    if (!stage) return null
+    const rect = stage.getBoundingClientRect()
+    return anchorAtClientPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+  }, [anchorAtClientPoint])
+
+  // Apply focal-point scroll correction synchronously before paint so zooming around the
+  // cursor or two-finger pinch midpoint never jumps or drifts.
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current
+    if (!anchor) return
+    pendingAnchorRef.current = null
+    const stage = stageRef.current
+    const img = imgRef.current
+    if (!stage || !img) return
+    const { dx, dy } = computeScrollCorrection(anchor, img.getBoundingClientRect())
+    if (Math.abs(dx) > 0.25) stage.scrollLeft += dx
+    if (Math.abs(dy) > 0.25) stage.scrollTop += dy
+  }, [zoom, dims])
 
   const zoomIn = useCallback(() => {
-    setZoom((cur) => {
-      const current = cur === "fit" ? 1 : cur
-      const next = ZOOM_STEPS.find((s) => s > current + 0.01)
-      return next ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]!
-    })
-  }, [])
+    const fitScale = measureFitScale()
+    const current = getCurrentScale()
+    const next = stepImageZoom(current, "in", fitScale)
+    applyZoomAnchored(next, anchorAtStageCenter())
+  }, [anchorAtStageCenter, applyZoomAnchored, getCurrentScale, measureFitScale])
 
   const zoomOut = useCallback(() => {
-    setZoom((cur) => {
-      const current = cur === "fit" ? 1 : cur
-      const prev = [...ZOOM_STEPS].reverse().find((s) => s < current - 0.01)
-      return prev ?? ZOOM_STEPS[0]!
-    })
+    const fitScale = measureFitScale()
+    const current = getCurrentScale()
+    const next = stepImageZoom(current, "out", fitScale)
+    applyZoomAnchored(next, anchorAtStageCenter())
+  }, [anchorAtStageCenter, applyZoomAnchored, getCurrentScale, measureFitScale])
+
+  // Non-passive DOM listeners so `preventDefault()` actually blocks browser/Electron page zoom
+  // on trackpad pinch (wheel+ctrlKey), Safari gesture events, and mobile two-finger touch pinch.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      const factor = wheelDeltaToScaleFactor(e.deltaY, e.deltaMode)
+      if (factor === 1) return
+      const current = getCurrentScale()
+      const anchor = anchorAtClientPoint(e.clientX, e.clientY)
+      applyZoomAnchored(current * factor, anchor)
+    }
+
+    let pinchStart: {
+      distance: number
+      scale: number
+      focal: { u: number; v: number } | null
+    } | null = null
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault()
+        e.stopPropagation()
+        touchPinchActiveRef.current = true
+        const pair = measureTouchPair(e.touches[0]!, e.touches[1]!)
+        const img = imgRef.current
+        pinchStart = {
+          distance: Math.max(1, pair.distance),
+          scale: getCurrentScale(),
+          focal: img ? computeFocalRatio(pair.midX, pair.midY, img.getBoundingClientRect()) : null,
+        }
+      } else if (e.touches.length > 2) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || !pinchStart) return
+      e.preventDefault()
+      e.stopPropagation()
+      const pair = measureTouchPair(e.touches[0]!, e.touches[1]!)
+      if (pair.distance <= 0) return
+      const nextScale = pinchStart.scale * (pair.distance / pinchStart.distance)
+      const anchor = pinchStart.focal
+        ? { u: pinchStart.focal.u, v: pinchStart.focal.v, targetX: pair.midX, targetY: pair.midY }
+        : anchorAtClientPoint(pair.midX, pair.midY)
+      applyZoomAnchored(nextScale, anchor)
+    }
+
+    const endTouchPinch = (e: TouchEvent) => {
+      if (pinchStart && e.touches.length < 2) {
+        pinchStart = null
+        touchPinchActiveRef.current = false
+        lastGestureEndAtRef.current = Date.now()
+      }
+    }
+
+    let safariGestureStart: {
+      scale: number
+      focal: { u: number; v: number } | null
+      clientX: number
+      clientY: number
+    } | null = null
+
+    const onGestureStart = (raw: Event) => {
+      const e = raw as SafariGestureEvent
+      e.preventDefault()
+      // On iOS Safari, two-finger touchmove already drives the pinch; only prevent page zoom.
+      if (touchPinchActiveRef.current) return
+      const rect = stage.getBoundingClientRect()
+      const clientX = typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : rect.left + rect.width / 2
+      const clientY = typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : rect.top + rect.height / 2
+      const img = imgRef.current
+      safariGestureStart = {
+        scale: getCurrentScale(),
+        focal: img ? computeFocalRatio(clientX, clientY, img.getBoundingClientRect()) : null,
+        clientX,
+        clientY,
+      }
+    }
+
+    const onGestureChange = (raw: Event) => {
+      const e = raw as SafariGestureEvent
+      e.preventDefault()
+      if (touchPinchActiveRef.current || !safariGestureStart) return
+      if (!Number.isFinite(e.scale) || e.scale <= 0) return
+      const clientX =
+        typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : safariGestureStart.clientX
+      const clientY =
+        typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : safariGestureStart.clientY
+      const anchor = safariGestureStart.focal
+        ? { u: safariGestureStart.focal.u, v: safariGestureStart.focal.v, targetX: clientX, targetY: clientY }
+        : anchorAtClientPoint(clientX, clientY)
+      applyZoomAnchored(safariGestureStart.scale * e.scale, anchor)
+    }
+
+    const onGestureEnd = (raw: Event) => {
+      raw.preventDefault()
+      if (safariGestureStart) {
+        safariGestureStart = null
+        lastGestureEndAtRef.current = Date.now()
+      }
+    }
+
+    stage.addEventListener("wheel", onWheel, { passive: false })
+    stage.addEventListener("touchstart", onTouchStart, { passive: false })
+    stage.addEventListener("touchmove", onTouchMove, { passive: false })
+    stage.addEventListener("touchend", endTouchPinch, { passive: true })
+    stage.addEventListener("touchcancel", endTouchPinch, { passive: true })
+    stage.addEventListener("gesturestart", onGestureStart, { passive: false })
+    stage.addEventListener("gesturechange", onGestureChange, { passive: false })
+    stage.addEventListener("gestureend", onGestureEnd, { passive: false })
+    return () => {
+      stage.removeEventListener("wheel", onWheel)
+      stage.removeEventListener("touchstart", onTouchStart)
+      stage.removeEventListener("touchmove", onTouchMove)
+      stage.removeEventListener("touchend", endTouchPinch)
+      stage.removeEventListener("touchcancel", endTouchPinch)
+      stage.removeEventListener("gesturestart", onGestureStart)
+      stage.removeEventListener("gesturechange", onGestureChange)
+      stage.removeEventListener("gestureend", onGestureEnd)
+    }
+  }, [anchorAtClientPoint, applyZoomAnchored, getCurrentScale])
+
+  const handleMousePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "mouse" || e.button !== 0 || zoomRef.current === "fit") return
+    const stage = stageRef.current
+    if (!stage) return
+    if (stage.scrollWidth <= stage.clientWidth + 1 && stage.scrollHeight <= stage.clientHeight + 1) return
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: stage.scrollLeft,
+      startScrollTop: stage.scrollTop,
+      moved: false,
+    }
+    stage.setPointerCapture?.(e.pointerId)
+    setDragging(true)
   }, [])
+
+  const handleMousePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current
+    const stage = stageRef.current
+    if (!drag || !stage || drag.pointerId !== e.pointerId) return
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) drag.moved = true
+    stage.scrollLeft = drag.startScrollLeft - dx
+    stage.scrollTop = drag.startScrollTop - dy
+  }, [])
+
+  const endMouseDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    if (drag.moved) lastGestureEndAtRef.current = Date.now()
+    dragStateRef.current = null
+    stageRef.current?.releasePointerCapture?.(e.pointerId)
+    setDragging(false)
+  }, [])
+
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isNativeMobileBridgeActive()) return
+      if (zoomRef.current === "fit") {
+        const fitScale = measureFitScale()
+        const targetScale = fitScale < 0.85 ? 1 : Math.min(4, fitScale * 2)
+        applyZoomAnchored(targetScale, anchorAtClientPoint(e.clientX, e.clientY))
+      } else {
+        setZoom("fit")
+      }
+    },
+    [anchorAtClientPoint, applyZoomAnchored, measureFitScale]
+  )
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background", className)}>
@@ -122,7 +418,13 @@ export const ImageFileViewer = memo(function ImageFileViewer({
           </Button>
           <button
             type="button"
-            onClick={() => setZoom((cur) => (cur === "fit" ? 1 : "fit"))}
+            onClick={() => {
+              if (zoomRef.current === "fit") {
+                applyZoomAnchored(1, anchorAtStageCenter())
+              } else {
+                setZoom("fit")
+              }
+            }}
             title={zoom === "fit" ? t("preview.imageActualSize") : t("preview.imageFit")}
             className="inline-flex h-6 min-w-12 cursor-pointer items-center justify-center rounded-md px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums transition-colors hover:bg-secondary hover:text-foreground"
           >
@@ -163,30 +465,37 @@ export const ImageFileViewer = memo(function ImageFileViewer({
       </div>
 
       <div
-        onWheel={(e) => {
-          if (!e.ctrlKey && !e.metaKey) return
-          e.preventDefault()
-          if (e.deltaY < 0) zoomIn()
-          else zoomOut()
-        }}
+        ref={stageRef}
+        data-slot="image-viewer-stage"
+        data-base-ui-swipe-ignore=""
+        onDoubleClick={handleDoubleClick}
+        onPointerDown={handleMousePointerDown}
+        onPointerMove={handleMousePointerMove}
+        onPointerUp={endMouseDrag}
+        onPointerCancel={endMouseDrag}
+        style={{ touchAction: "pan-x pan-y" }}
         className={cn(
           "flex min-h-0 flex-1 overflow-auto overscroll-contain p-4",
-          zoom === "fit" ? "items-center justify-center" : "items-start justify-start"
+          zoom === "fit" ? "items-center justify-center" : "items-start justify-start",
+          zoom !== "fit" && (dragging ? "cursor-grabbing" : "cursor-grab")
         )}
       >
         <div
           style={checkerboard ? CHECKERBOARD_STYLE : undefined}
           className={cn(
-            "inline-flex items-center justify-center rounded-xl transition-colors",
+            "inline-flex shrink-0 items-center justify-center rounded-xl transition-colors",
             zoom === "fit" ? "max-h-full max-w-full" : "m-auto",
             checkerboard && "border border-border/50 p-1"
           )}
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
+            ref={imgRef}
             src={blobUrl}
             alt={name}
+            draggable={false}
             onClick={() => {
+              if (Date.now() - lastGestureEndAtRef.current < GESTURE_CLICK_SUPPRESS_MS) return
               if (!isNativeMobileBridgeActive()) return
               void blobUrlToBase64(blobUrl).then((dataBase64) => {
                 nativeImageViewer({
@@ -200,13 +509,23 @@ export const ImageFileViewer = memo(function ImageFileViewer({
               const img = e.currentTarget
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
                 setDims({ w: img.naturalWidth, h: img.naturalHeight })
+              } else {
+                const rect = img.getBoundingClientRect()
+                if (rect.width > 0 && rect.height > 0) {
+                  setDims({ w: Math.round(rect.width), h: Math.round(rect.height) })
+                }
               }
             }}
             style={
               zoom === "fit"
                 ? undefined
                 : dims
-                  ? { width: Math.max(16, Math.round(dims.w * zoom)), height: "auto", maxWidth: "none" }
+                  ? {
+                      width: Math.max(16, Math.round(dims.w * zoom)),
+                      height: Math.max(16, Math.round(dims.h * zoom)),
+                      maxWidth: "none",
+                      maxHeight: "none",
+                    }
                   : { transform: `scale(${zoom})`, transformOrigin: "top left" }
             }
             className={cn(

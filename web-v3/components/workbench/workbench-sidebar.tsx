@@ -19,6 +19,7 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   BarChart3Icon,
+  BookOpenIcon,
   CheckCheckIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -59,6 +60,7 @@ import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { isActivePath } from "@/components/console/nav"
 import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
 import { UserAvatar } from "@/components/console/user-avatar"
+import { rememberHelpReturnPath } from "@/components/help/help-return"
 import {
   ADMIN_ANNOUNCEMENTS,
   ADMIN_AUDIT,
@@ -2902,6 +2904,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <span className="flex-1">{t("shell.navSettings")}</span>
                 <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
               </DropdownMenuItem>
+              <DropdownMenuItem
+                data-sidebar-help=""
+                onClick={() => {
+                  closeOnMobile()
+                  rememberHelpReturnPath(pathname || "/")
+                  go("/help")
+                }}
+              >
+                <BookOpenIcon />
+                <span>{t("shell.navHelp")}</span>
+              </DropdownMenuItem>
               {desktopMode && (
                 <>
                   <DropdownMenuSeparator />
@@ -2988,6 +3001,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <SettingsIcon />
                 <span className="flex-1">{t("shell.navSettings")}</span>
                 <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-sidebar-help=""
+                onClick={() => {
+                  closeOnMobile()
+                  rememberHelpReturnPath(pathname || "/")
+                  go("/help")
+                }}
+              >
+                <BookOpenIcon />
+                <span>{t("shell.navHelp")}</span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={() => {

@@ -116,4 +116,64 @@ struct SidebarAndTerminalTests {
         )
         #expect(manual.regular.map(\.name) == ["Alpha Custom", "zeta"])
     }
+
+    @Test("SidebarTree unified hide filters hidden/archived sessions & projects, preserves pinned, and collects recovery items")
+    func unifiedHideAndRecoveryParity() throws {
+        // Backward-compatible cache decode when archived/hidden keys are absent
+        let legacyJSON = #"{"id":"s0","title":"Legacy","agent":"codex","device_id":"d1","cwd":"/Users/alice/app","state":"idle","unread":false,"pinned":false,"updated_at":"2026-12-10T00:00:00Z"}"#
+        let decoded = try JSONDecoder().decode(MergedSessionItem.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.archived == false)
+        #expect(decoded.hidden == false)
+        #expect(decoded.isHiddenByMeta == false)
+
+        let records = [
+            SidebarProjectInput(id: "p_hidden", cwd: "/Users/alice/code/secret", name: "Secret", pinned: false, manual: true, sortKey: "", archived: true, updatedAt: "2026-12-12T08:00:00Z"),
+            SidebarProjectInput(id: "p_vis", cwd: "/Users/alice/code/open", name: "Open", pinned: false, manual: true, sortKey: "", archived: false, updatedAt: "2026-12-12T07:00:00Z"),
+        ]
+        let sessions = [
+            // Non-pinned session under hidden project -> hidden along with project (counts toward hiddenSessionCount)
+            MergedSessionItem(id: "s_in_hidden", title: "Under Hidden", agent: "claude", deviceID: "d1", cwd: "/Users/alice/code/secret", state: "running", pinned: false, archived: false, hidden: false, updatedAt: "2026-12-12T09:00:00Z"),
+            // Pinned session under hidden project -> intentionally STAYS visible!
+            MergedSessionItem(id: "s_pinned_in_hidden", title: "Pinned Under Hidden", agent: "claude", deviceID: "d1", cwd: "/Users/alice/code/secret", state: "idle", pinned: true, archived: false, hidden: false, updatedAt: "2026-12-12T09:10:00Z"),
+            // Individually hidden session under hidden project -> listed in hiddenSessions with parentProjectName
+            MergedSessionItem(id: "s_arch_in_hidden", title: "Archived Under Hidden", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/secret", state: "idle", pinned: false, archived: true, hidden: false, updatedAt: "2026-12-12T09:20:00Z"),
+            // Internally suppressed session -> NEVER visible, NEVER in recovery list
+            MergedSessionItem(id: "s_internal_hidden", title: "Internal", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/open", state: "idle", pinned: false, archived: false, hidden: true, updatedAt: "2026-12-12T09:30:00Z"),
+            // Individually hidden session under visible project -> listed in hiddenSessions with nil parentProjectName
+            MergedSessionItem(id: "s_arch_open", title: "Archived Open", agent: "antigravity", deviceID: "d1", cwd: "/Users/alice/code/open", state: "idle", pinned: false, archived: true, hidden: false, updatedAt: "2026-12-12T09:40:00Z"),
+            // Regular visible session
+            MergedSessionItem(id: "s_vis", title: "Visible", agent: "antigravity", deviceID: "d1", cwd: "/Users/alice/code/open", state: "idle", pinned: false, archived: false, hidden: false, updatedAt: "2026-12-12T09:50:00Z"),
+        ]
+
+        let visible = SidebarTree.filterVisibleSessions(sessions, projectsByDevice: ["d1": records])
+        #expect(Set(visible.map(\.id)) == Set(["s_pinned_in_hidden", "s_vis"]))
+
+        let built = SidebarTree.buildProjects(
+            deviceIDs: ["d1"],
+            sessions: sessions,
+            projectsByDevice: ["d1": records],
+            sortModeByDevice: ["d1": .recent]
+        )
+        #expect(built.regular.map(\.name) == ["Open"])
+        #expect(built.regular.first?.sessions.map(\.id) == ["s_vis"])
+
+        let recovery = SidebarTree.collectHiddenItemsForDevice(
+            deviceID: "d1",
+            sessions: sessions,
+            records: records
+        )
+        #expect(recovery.hiddenProjects.count == 1)
+        #expect(recovery.hiddenProjects.first?.record.id == "p_hidden")
+        #expect(recovery.hiddenProjects.first?.hiddenSessionCount == 1)
+        #expect(recovery.hiddenProjects.first?.canonicalCwd == "/Users/alice/code/secret")
+
+        #expect(recovery.hiddenSessions.map(\.session.id) == ["s_arch_open", "s_arch_in_hidden"])
+        #expect(recovery.hiddenSessions[0].parentProjectID == nil)
+        #expect(recovery.hiddenSessions[1].parentProjectID == "p_hidden")
+        #expect(recovery.hiddenSessions[1].parentProjectName == "Secret")
+
+        let parent = SidebarTree.findHiddenParentProject(deviceID: "d1", session: sessions[2], records: records)
+        #expect(parent?.id == "p_hidden")
+        #expect(SidebarTree.tildePath("/Users/alice/code/secret") == "~/code/secret")
+    }
 }

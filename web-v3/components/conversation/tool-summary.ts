@@ -82,6 +82,8 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   amp: "Amp",
   minimax: "MiniMax Code",
   mcode: "MiniMax Code",
+  workbuddy: "WorkBuddy",
+  wb: "WorkBuddy",
 }
 
 const IGNORED_PARAM_KEYS = new Set([

@@ -49,6 +49,12 @@ public struct AAPAgentAuthInfo: Codable, Sendable, Hashable {
     public var accountLabel: String?
     public var methods: [JSONValue]
 
+    public init(status: String = "unknown", accountLabel: String? = nil, methods: [JSONValue] = []) {
+        self.status = status
+        self.accountLabel = accountLabel
+        self.methods = methods
+    }
+
     enum CodingKeys: String, CodingKey {
         case status
         case accountLabel = "account_label"
@@ -66,6 +72,28 @@ public struct AAPAgentDescriptor: Codable, Sendable, Hashable, Identifiable {
     public var auth: AAPAgentAuthInfo
     public var capabilities: [String: AAPCapabilityState]
     public var ext: [String: JSONValue]?
+
+    public init(
+        id: String,
+        title: String,
+        version: String? = nil,
+        protocolVersion: String = "0.1",
+        status: String = "ready",
+        errorMessage: String? = nil,
+        auth: AAPAgentAuthInfo = AAPAgentAuthInfo(),
+        capabilities: [String: AAPCapabilityState] = [:],
+        ext: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.version = version
+        self.protocolVersion = protocolVersion
+        self.status = status
+        self.errorMessage = errorMessage
+        self.auth = auth
+        self.capabilities = capabilities
+        self.ext = ext
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, title, version, status, auth, capabilities, ext
@@ -192,10 +220,74 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
         case updatedAt = "updated_at"
     }
 
+    public init(
+        id: String,
+        agent: AAPAgentRef,
+        nativeSessionID: String? = nil,
+        title: String,
+        summary: String? = nil,
+        cwd: String? = nil,
+        branch: String? = nil,
+        status: String,
+        turnCount: Int? = nil,
+        pendingInteractionCount: Int? = nil,
+        createdAt: String,
+        updatedAt: String,
+        capabilities: [String: AAPCapabilityState] = [:],
+        selections: [AAPSelection] = [],
+        commands: [AAPCommand] = [],
+        actions: [AAPSessionAction] = [],
+        usage: AAPUsageSummary? = nil,
+        ext: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.nativeSessionID = nativeSessionID
+        self.title = title
+        self.summary = summary
+        self.cwd = cwd
+        self.branch = branch
+        self.status = status
+        self.turnCount = turnCount
+        self.pendingInteractionCount = pendingInteractionCount
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.capabilities = capabilities
+        self.selections = selections
+        self.commands = commands
+        self.actions = actions
+        self.usage = usage
+        self.ext = ext
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        agent = try c.decode(AAPAgentRef.self, forKey: .agent)
+        nativeSessionID = try c.decodeIfPresent(String.self, forKey: .nativeSessionID)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        turnCount = try c.decodeIfPresent(Int.self, forKey: .turnCount)
+        pendingInteractionCount = try c.decodeIfPresent(Int.self, forKey: .pendingInteractionCount)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        capabilities = try c.decodeIfPresent([String: AAPCapabilityState].self, forKey: .capabilities) ?? [:]
+        selections = try c.decodeIfPresent([AAPSelection].self, forKey: .selections) ?? []
+        commands = try c.decodeIfPresent([AAPCommand].self, forKey: .commands) ?? []
+        actions = try c.decodeIfPresent([AAPSessionAction].self, forKey: .actions) ?? []
+        usage = try c.decodeIfPresent(AAPUsageSummary.self, forKey: .usage)
+        ext = try c.decodeIfPresent([String: JSONValue].self, forKey: .ext)
+    }
+
     /// AA workbench overlays stored in Connector `state.db` and projected via `ext["aa/*"]`.
     public var isPinned: Bool { ext?["aa/pinned"]?.boolValue ?? false }
     public var sortKey: String? { ext?["aa/sort_key"]?.stringValue }
     public var isUnread: Bool { ext?["aa/unread"]?.boolValue ?? false }
+    public var isArchived: Bool { ext?["aa/archived"]?.boolValue ?? false }
+    public var isHidden: Bool { ext?["aa/hidden"]?.boolValue ?? false }
 
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
@@ -300,6 +392,20 @@ public struct AAPQueuedMessage: Codable, Sendable, Hashable, Identifiable {
     public var parts: [AAPContentPart]
     public var command: AAPCommandInvocation?
     public var createdAt: String
+
+    public init(
+        id: String,
+        clientMsgID: String? = nil,
+        parts: [AAPContentPart],
+        command: AAPCommandInvocation? = nil,
+        createdAt: String
+    ) {
+        self.id = id
+        self.clientMsgID = clientMsgID
+        self.parts = parts
+        self.command = command
+        self.createdAt = createdAt
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, parts, command
@@ -498,6 +604,18 @@ public struct AAPSessionsWatchEvent: Codable, Sendable, Hashable {
     public var sessions: [AAPSession]?
     public var session: AAPSession?
     public var sessionID: String?
+
+    public init(
+        type: String,
+        sessions: [AAPSession]? = nil,
+        session: AAPSession? = nil,
+        sessionID: String? = nil
+    ) {
+        self.type = type
+        self.sessions = sessions
+        self.session = session
+        self.sessionID = sessionID
+    }
 
     enum CodingKeys: String, CodingKey {
         case type, sessions, session

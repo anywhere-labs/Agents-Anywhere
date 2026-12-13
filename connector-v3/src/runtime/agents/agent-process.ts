@@ -28,6 +28,7 @@ import {
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
 import { DshAgentAdapter, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
+import { WorkBuddyAgentAdapter } from "./workbuddy/index.js";
 
 export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
 
@@ -328,6 +329,30 @@ export function createDefaultAgentHandlerFactory(
         onStderr,
         onExit: exit.fire,
       });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: exit.onExit,
+      };
+    }
+    if (spec.native === "workbuddy") {
+      const exit = createExitChannel();
+      const adapter = await WorkBuddyAgentAdapter.connect(
+        {
+          agentId: spec.agentId,
+          agentTitle: title,
+          defaultCwd,
+          env: resolvedEnv,
+          onStderr,
+          onExit: exit.fire,
+        },
+        signal,
+      );
       if (signal?.aborted) {
         await adapter.close().catch(() => undefined);
         throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);

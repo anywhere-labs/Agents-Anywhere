@@ -57,18 +57,16 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
 
   const effectiveDevice = useMemo(
     () =>
+      device ??
       tunnelDevice ??
       (deviceId
         ? {
             id: deviceId,
             mode_hint: encrypted ? ("encrypted" as const) : ("normal" as const),
             presence: "online" as const,
-            ...(device?.ownership ? { ownership: device.ownership } : {}),
-            ...(device?.owner_display_name !== undefined ? { owner_display_name: device.owner_display_name } : {}),
-            ...(device?.share_id !== undefined ? { share_id: device.share_id } : {}),
           }
         : null),
-    [device?.owner_display_name, device?.ownership, device?.share_id, deviceId, encrypted, tunnelDevice]
+    [device, deviceId, encrypted, tunnelDevice]
   )
 
   const deviceRecord = useMemo<DeviceRecord | null>(() => {

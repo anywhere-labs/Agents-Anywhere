@@ -15,8 +15,61 @@ import {
   type TimelineSlice,
 } from "@/lib/aap/web-client"
 import { TimelineStore } from "@/lib/timeline/store"
+import type { Message } from "@/lib/types/v3"
 
 import type { MobileBridge } from "./bridge"
+
+function sameMessageContent(a: Message, b: Message): boolean {
+  if (a === b) return true
+  if (a.role !== b.role || a.id !== b.id || a.seq !== b.seq) return false
+  if (a.role === "user" && b.role === "user") {
+    if (
+      a.turn_id !== b.turn_id ||
+      a.client_msg_id !== b.client_msg_id ||
+      a.steered !== b.steered ||
+      a.rewindable !== b.rewindable ||
+      a.author !== b.author ||
+      a.author_platform !== b.author_platform ||
+      a.parts.length !== b.parts.length
+    ) {
+      return false
+    }
+    for (let i = 0; i < a.parts.length; i++) {
+      const pa = a.parts[i]!
+      const pb = b.parts[i]!
+      if (pa.type !== pb.type) return false
+      if (pa.type === "text" && pb.type === "text") {
+        if (pa.text !== pb.text) return false
+      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
+        return false
+      }
+    }
+    return true
+  }
+  if (a.role === "assistant" && b.role === "assistant") {
+    if (
+      a.turn_id !== b.turn_id ||
+      a.done !== b.done ||
+      a.interrupted !== b.interrupted ||
+      a.subagent_id !== b.subagent_id ||
+      a.parts.length !== b.parts.length
+    ) {
+      return false
+    }
+    for (let i = 0; i < a.parts.length; i++) {
+      const pa = a.parts[i]!
+      const pb = b.parts[i]!
+      if (pa.type !== pb.type) return false
+      if ((pa.type === "text" && pb.type === "text") || (pa.type === "thinking" && pb.type === "thinking")) {
+        if (pa.text !== pb.text) return false
+      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
 
 export interface ChatMetaState {
   deviceId: string
@@ -131,6 +184,39 @@ export class AapChatController {
       prevView.epoch === snapshot.epoch &&
       prevTimeline.messages.length > 0
 
+    // If a reconnect temporarily delivers an empty `load.state === "loading"` placeholder snapshot for
+    // an already-loaded conversation, keep existing turns rendered while updating control/load state
+    // so the timeline never flashes blank during post-reconnect hydration.
+    if (
+      !opts?.stale &&
+      this.meta.loaded &&
+      this.meta.deviceId === deviceId &&
+      this.meta.sessionId === sessionId &&
+      snapshot.load.state === "loading" &&
+      snapshot.turns.length === 0 &&
+      prevTimeline.messages.length > 0
+    ) {
+      const nextBridge = createAapSessionBridgeState()
+      const device = { id: deviceId, name: deviceId }
+      const placeholderEvents = reduceAapWatchEventToUiEvents(
+        nextBridge,
+        { type: "snapshot", snapshot },
+        device
+      )
+      for (const ev of placeholderEvents) {
+        if (ev.type === "snapshot") {
+          this.store.apply({ type: "control", control: ev.control })
+        }
+      }
+      this.setMeta({
+        deviceId,
+        sessionId,
+        loaded: true,
+        stale: false,
+      })
+      return
+    }
+
     this.bridgeState = createAapSessionBridgeState()
     const device = { id: deviceId, name: deviceId }
     const uiEvents = reduceAapWatchEventToUiEvents(
@@ -138,18 +224,41 @@ export class AapChatController {
       { type: "snapshot", snapshot },
       device
     )
-    for (const ev of uiEvents) {
-      this.store.apply(ev)
-    }
 
     if (isSameEpochReconnect) {
-      const incoming = this.store.get()
-      const firstIncomingSeq = incoming.messages[0]?.seq
-      if (firstIncomingSeq !== undefined) {
-        const preservedOlder = prevTimeline.messages.filter((m) => m.seq < firstIncomingSeq)
-        if (preservedOlder.length > 0) {
-          this.store.prependOlder(preservedOlder, prevTimeline.has_more)
+      const prevById = new Map<string, Message>()
+      for (const m of prevTimeline.messages) prevById.set(m.id, m)
+
+      for (const ev of uiEvents) {
+        if (ev.type !== "snapshot") {
+          this.store.apply(ev)
+          continue
         }
+        // Reuse exact previous Message references for unchanged items so TurnCache keeps memo hits
+        // across reconnects (eliminating full-thread Markdown/Streamdown re-parse stutters), and
+        // merge any preserved older turns into a single atomic store commit (zero double-render jump).
+        const reusedIncoming = ev.messages.map((m) => {
+          const prev = prevById.get(m.id)
+          return prev && sameMessageContent(prev, m) ? prev : m
+        })
+        const firstIncomingSeq = reusedIncoming[0]?.seq
+        const preservedOlder =
+          firstIncomingSeq !== undefined
+            ? prevTimeline.messages.filter((m) => m.seq < firstIncomingSeq)
+            : []
+        if (preservedOlder.length > 0) {
+          this.store.apply({
+            ...ev,
+            messages: [...preservedOlder, ...reusedIncoming],
+            has_more: prevTimeline.has_more,
+          })
+        } else {
+          this.store.apply({ ...ev, messages: reusedIncoming })
+        }
+      }
+    } else {
+      for (const ev of uiEvents) {
+        this.store.apply(ev)
       }
     }
 

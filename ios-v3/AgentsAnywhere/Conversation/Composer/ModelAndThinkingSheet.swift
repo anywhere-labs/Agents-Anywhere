@@ -21,17 +21,56 @@ struct ModelAndThinkingSheet: View {
     let onSelectOption: (_ id: String, _ value: JSONValue) -> Void
     var onCompactContext: (() -> Void)? = nil
 
-    @State private var subscriptionUsage: SubscriptionUsageResponse?
-    @State private var usageError: String?
-    @State private var loadingQuota = false
-    @State private var usageExpanded = false
-    @State private var didCheckUsageSupport = false
-    @State private var usageSupported = true
+    @State private var usageExpanded: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
+    init(
+        selections: [AAPSelection],
+        usage: AAPUsageSummary? = nil,
+        deviceID: String?,
+        agentID: String?,
+        agentLabel: String = "Agent",
+        appModel: AppModel,
+        canCompact: Bool = false,
+        onSelectOption: @escaping (_ id: String, _ value: JSONValue) -> Void,
+        onCompactContext: (() -> Void)? = nil
+    ) {
+        self.selections = selections
+        self.usage = usage
+        self.deviceID = deviceID
+        self.agentID = agentID
+        self.agentLabel = agentLabel
+        self.appModel = appModel
+        self.canCompact = canCompact
+        self.onSelectOption = onSelectOption
+        self.onCompactContext = onCompactContext
+        let initialExpanded: Bool = {
+            #if DEBUG
+            if Self.debugPreviewUsageEntry() != nil {
+                return true
+            }
+            #endif
+            if let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty {
+                return UserDefaults.standard.bool(forKey: "aa.v3.pickerUsageExpanded.\(deviceID):\(agentID)")
+            }
+            return false
+        }()
+        self._usageExpanded = State(initialValue: initialExpanded)
+    }
+
     private var partition: ComposerSelectionPartition {
         ComposerSelectionPartition.partition(selections)
+    }
+
+    private var usageEntry: SubscriptionUsageEntry {
+        #if DEBUG
+        if let debugEntry = Self.debugPreviewUsageEntry() {
+            return debugEntry
+        }
+        #endif
+        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return .empty }
+        return appModel.subscriptionUsageStore.entry(deviceID: deviceID, agentID: agentID)
     }
 
     private var deviceOnlineAndAccessible: Bool {
@@ -46,8 +85,30 @@ struct ModelAndThinkingSheet: View {
         return "aa.v3.pickerUsageExpanded.\(deviceID):\(agentID)"
     }
 
+    private var knownUsageSupported: Bool? {
+        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        return appModel.subscriptionUsageSupported(deviceID: deviceID, agentID: agentID)
+    }
+
+    private var isSharedDevice: Bool {
+        appModel.isSharedDevice(deviceID)
+    }
+
     private var showsUsageSection: Bool {
-        deviceOnlineAndAccessible && !(agentID ?? "").isEmpty && (!didCheckUsageSupport || usageSupported)
+        #if DEBUG
+        if Self.debugPreviewUsageEntry() != nil {
+            return true
+        }
+        #endif
+        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        // Collaborators on shared devices cannot read the owner's subscription usage.
+        if isSharedDevice { return false }
+        // Show persisted/cached usage immediately when available, or whenever device is online & agent supports usage.
+        if let explicitSupported = usageEntry.supported {
+            return explicitSupported && (deviceOnlineAndAccessible || usageEntry.hasValidUsage)
+        }
+        guard deviceOnlineAndAccessible || usageEntry.hasValidUsage else { return false }
+        return knownUsageSupported == true || usageEntry.hasValidUsage
     }
 
     private var showsDirectModelList: Bool {
@@ -148,15 +209,37 @@ struct ModelAndThinkingSheet: View {
                 SheetCloseToolbar { dismiss() }
             }
         }
-        .appSheetPresentation(.compact)
+        .appSheetPresentation(.compact, preferLarge: usageExpanded)
         .onAppear {
+            #if DEBUG
+            if Self.debugPreviewUsageEntry() != nil {
+                usageExpanded = true
+            } else if let key = usageStorageKey {
+                usageExpanded = UserDefaults.standard.bool(forKey: key)
+            }
+            #else
             if let key = usageStorageKey {
                 usageExpanded = UserDefaults.standard.bool(forKey: key)
             }
+            #endif
+            triggerDetachedUsageLoadIfNeeded(force: false)
         }
-        .task(id: "\(deviceID ?? ""):\(agentID ?? ""):\(usageExpanded)") {
-            guard usageExpanded else { return }
-            await loadSubscriptionQuota(refresh: false)
+        .onChange(of: usageExpanded) { _, expanded in
+            if expanded {
+                triggerDetachedUsageLoadIfNeeded(force: false)
+            }
+        }
+        .onChange(of: showsUsageSection) { _, visible in
+            if visible && usageExpanded {
+                triggerDetachedUsageLoadIfNeeded(force: false)
+            }
+        }
+        .task(id: "\(deviceID ?? ""):\(agentID ?? "")") {
+            guard !isSharedDevice, let deviceID, !deviceID.isEmpty, deviceOnlineAndAccessible else { return }
+            if knownUsageSupported == nil {
+                await appModel.ensureAgentUsageCapabilities(deviceID: deviceID)
+                triggerDetachedUsageLoadIfNeeded(force: false)
+            }
         }
     }
 
@@ -346,8 +429,13 @@ struct ModelAndThinkingSheet: View {
 
     // MARK: - Collapsible Subscription Usage Section (1:1 with Web v3 `PickerUsageSection`)
 
+    private static var activeLocaleCode: String {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
+    }
+
     private var subscriptionUsageSection: some View {
-        Section {
+        let entry = usageEntry
+        return Section {
             HStack(spacing: 10) {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -372,7 +460,7 @@ struct ModelAndThinkingSheet: View {
                             .font(.body)
                             .foregroundStyle(AppTheme.primaryText(colorScheme))
 
-                        if usageExpanded, let plan = subscriptionUsage?.usage?.plan, !plan.isEmpty {
+                        if usageExpanded, let plan = entry.usage?.plan, !plan.isEmpty {
                             Text("· \(plan)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -387,44 +475,76 @@ struct ModelAndThinkingSheet: View {
                 .buttonStyle(.plain)
 
                 if usageExpanded {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { await loadSubscriptionQuota(refresh: true) }
-                    } label: {
-                        if loadingQuota {
-                            WebSpinner(size: 14)
-                        } else {
-                            AppSymbol("arrow.clockwise", size: 15)
-                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    HStack(spacing: 8) {
+                        if entry.hasValidUsage, let queriedAt = entry.usage?.queriedAt {
+                            TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                                let referenceNow = max(
+                                    timeline.date.timeIntervalSince1970,
+                                    queriedAt / 1000.0,
+                                    entry.fetchedAt,
+                                    entry.liveAt
+                                )
+                                Text(
+                                    SubscriptionUsageLogic.formatAge(
+                                        queriedAtMs: queriedAt,
+                                        nowSeconds: referenceNow,
+                                        locale: Self.activeLocaleCode
+                                    )
+                                )
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            triggerDetachedUsageLoadIfNeeded(force: true)
+                        } label: {
+                            RotatingRefreshIcon(
+                                isSpinning: entry.loading,
+                                size: 15,
+                                color: AppTheme.mutedForeground(colorScheme)
+                            )
+                            .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(entry.loading || !deviceOnlineAndAccessible)
+                        .accessibilityLabel("刷新")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(loadingQuota)
-                    .accessibilityLabel("刷新")
                 }
             }
 
             if usageExpanded {
-                subscriptionUsageBody
+                subscriptionUsageBody(entry: entry)
             }
         }
     }
 
     @ViewBuilder
-    private var subscriptionUsageBody: some View {
-        if let usageError {
+    private func subscriptionUsageBody(entry: SubscriptionUsageEntry) -> some View {
+        if let usageError = entry.error, !entry.hasValidUsage {
             Text("无法获取用量：\(usageError)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        } else if subscriptionUsage == nil {
-            HStack(spacing: 10) {
-                WebSpinner(size: 15)
-                Text("正在获取订阅用量…")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        } else if entry.usage == nil {
+            // Skeleton placeholders (only shown on first-ever cold load when zero disk cache exists).
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<2, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Capsule().fill(AppTheme.secondaryFill(colorScheme)).frame(width: 56, height: 10)
+                            Spacer()
+                            Capsule().fill(AppTheme.secondaryFill(colorScheme)).frame(width: 72, height: 10)
+                        }
+                        Capsule().fill(AppTheme.secondaryFill(colorScheme)).frame(height: 5)
+                    }
+                }
             }
             .padding(.vertical, 4)
-        } else if let usage = subscriptionUsage?.usage {
+            .accessibilityLabel("正在获取订阅用量")
+        } else if let usage = entry.usage {
             switch usage.status {
             case "signed_out":
                 Text("未登录订阅账号。")
@@ -443,39 +563,94 @@ struct ModelAndThinkingSheet: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             default:
-                if usage.windows.isEmpty {
-                    Text("当前套餐无用量限制。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    let referenceNow = max(
+                        timeline.date.timeIntervalSince1970,
+                        usage.queriedAt / 1000.0,
+                        entry.fetchedAt,
+                        entry.liveAt
+                    )
+
                     VStack(alignment: .leading, spacing: 11) {
-                        ForEach(usage.windows, id: \.name) { win in
-                            let clamped = min(max(win.usedPercent / 100.0, 0), 1)
-                            let pct = Int(win.usedPercent.rounded())
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Text(Self.windowDisplayName(win.name))
-                                        .font(.subheadline)
-                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
-                                    Spacer(minLength: 8)
-                                    Text(
-                                        Self.formatResetLabel(win.resetsAt).map { "已用 \(pct)% · \($0)" }
-                                            ?? "已用 \(pct)%"
-                                    )
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(pct >= 90 ? Color.red : AppTheme.secondaryText(colorScheme))
-                                }
-                                GeometryReader { bar in
-                                    ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(AppTheme.secondaryFill(colorScheme))
-                                        Capsule()
-                                            .fill(pct >= 90 ? Color.red : AppTheme.primaryText(colorScheme).opacity(0.72))
-                                            .frame(width: max(4, bar.size.width * clamped))
+                        if usage.windows.isEmpty {
+                            Text("当前套餐无用量限制。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(usage.windows, id: \.name) { win in
+                                let clamped = min(max(win.usedPercent / 100.0, 0), 1)
+                                let pct = Int(win.usedPercent.rounded())
+                                let resetText = SubscriptionUsageLogic.formatResetLabel(
+                                    win.resetsAt,
+                                    now: Date(timeIntervalSince1970: referenceNow)
+                                )
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(SubscriptionUsageLogic.windowDisplayName(win.name))
+                                            .font(.subheadline)
+                                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                        Spacer(minLength: 8)
+                                        Text(
+                                            resetText.map { "已用 \(pct)% · \($0)" }
+                                                ?? "已用 \(pct)%"
+                                        )
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(
+                                            pct >= 90
+                                                ? Color.red
+                                                : AppTheme.secondaryText(colorScheme)
+                                        )
                                     }
+                                    GeometryReader { bar in
+                                        ZStack(alignment: .leading) {
+                                            Capsule()
+                                                .fill(AppTheme.secondaryFill(colorScheme))
+                                            Capsule()
+                                                .fill(
+                                                    pct >= 90
+                                                        ? Color.red
+                                                        : AppTheme.primaryText(colorScheme).opacity(0.72)
+                                                )
+                                                .frame(width: max(4, bar.size.width * clamped))
+                                                .animation(.easeOut(duration: 0.2), value: clamped)
+                                        }
+                                    }
+                                    .frame(height: 5)
                                 }
-                                .frame(height: 5)
                             }
+                        }
+
+                        if let credits = usage.credits {
+                            HStack {
+                                Text("余额")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(String(format: "%.2f", credits))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let extra = usage.extra, extra.enabled == true {
+                            HStack {
+                                Text("额外额度")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                let usedStr = String(format: "%g", extra.used ?? 0)
+                                let limitStr = extra.monthlyLimit.map { " / " + String(format: "%g", $0) } ?? ""
+                                let curStr = extra.currency.map { " \($0)" } ?? ""
+                                Text("\(usedStr)\(limitStr)\(curStr)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let err = entry.error, !err.isEmpty {
+                            Text("刷新失败：\(err)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.vertical, 3)
@@ -540,68 +715,69 @@ struct ModelAndThinkingSheet: View {
         }
     }
 
-    // MARK: - Quota RPC & Formatting
+    // MARK: - Detached Store Load Trigger (Never Cancelled on Sheet Dismiss)
 
-    private func loadSubscriptionQuota(refresh: Bool) async {
-        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty, deviceOnlineAndAccessible else {
-            return
-        }
-        loadingQuota = true
-        usageError = nil
-        defer { loadingQuota = false }
-        do {
-            let client = try await appModel.tunnels.agentsClient(for: deviceID)
-            let res = try await client.subscriptionUsage(agentID: agentID, refresh: refresh ? true : nil)
-            didCheckUsageSupport = true
-            usageSupported = res.supported
-            if res.supported {
-                subscriptionUsage = res
-            } else {
-                usageExpanded = false
-            }
-        } catch {
-            usageError = error.localizedDescription
-        }
+    private func triggerDetachedUsageLoadIfNeeded(force: Bool) {
+        #if DEBUG
+        if Self.debugPreviewUsageEntry() != nil { return }
+        #endif
+        guard showsUsageSection,
+              usageExpanded || force,
+              let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty,
+              deviceOnlineAndAccessible
+        else { return }
+        appModel.loadSubscriptionUsage(deviceID: deviceID, agentID: agentID, force: force)
     }
 
-    /// 1:1 with `USAGE_WINDOW_KEYS` in `web-v3/lib/workbench/subscription-usage.ts` + `zh-CN-workbench.ts`.
-    private static func windowDisplayName(_ raw: String) -> String {
-        switch raw {
-        case "five_hour": return "5 小时"
-        case "seven_day": return "每周"
-        case "seven_day_opus": return "每周 · Opus"
-        case "seven_day_sonnet": return "每周 · Sonnet"
-        case "seven_day_fable": return "每周 · Fable"
-        case "30_day": return "30 天"
-        case "gemini-5h": return "Gemini · 5 小时"
-        case "gemini-weekly": return "Gemini · 每周"
-        case "3p-5h": return "Claude / GPT · 5 小时"
-        case "3p-weekly": return "Claude / GPT · 每周"
-        default: return raw
+    #if DEBUG
+    private static func debugPreviewUsageEntry() -> SubscriptionUsageEntry? {
+        guard let mode = ProcessInfo.processInfo.environment["AA_DEBUG_PREVIEW_USAGE"], !mode.isEmpty else {
+            return nil
+        }
+        let now = Date().timeIntervalSince1970
+        let iso = ISO8601DateFormatter()
+        let reset5h = iso.string(from: Date(timeIntervalSince1970: now + 3 * 3600 + 20 * 60))
+        let reset7d = iso.string(from: Date(timeIntervalSince1970: now + 4 * 86400))
+        let windows = [
+            SubscriptionUsageResponse.Usage.Window(name: "five_hour", usedPercent: 28, resetsAt: reset5h),
+            SubscriptionUsageResponse.Usage.Window(name: "seven_day", usedPercent: 63, resetsAt: reset7d),
+        ]
+        switch mode {
+        case "cached":
+            return SubscriptionUsageEntry(
+                usage: .init(status: "ok", plan: "Max 20x", windows: windows, queriedAt: (now - 8 * 60) * 1000),
+                supported: true,
+                cached: true,
+                loading: false,
+                error: nil,
+                fetchedAt: now,
+                liveAt: 0
+            )
+        case "updating":
+            return SubscriptionUsageEntry(
+                usage: .init(status: "ok", plan: "Max 20x", windows: windows, queriedAt: (now - 8 * 60) * 1000),
+                supported: true,
+                cached: true,
+                loading: true,
+                error: nil,
+                fetchedAt: now,
+                liveAt: 0
+            )
+        case "live":
+            return SubscriptionUsageEntry(
+                usage: .init(status: "ok", plan: "Max 20x", windows: windows, queriedAt: now * 1000),
+                supported: true,
+                cached: false,
+                loading: false,
+                error: nil,
+                fetchedAt: now,
+                liveAt: now
+            )
+        default:
+            return nil
         }
     }
-
-    private static let isoWithFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let isoBasic = ISO8601DateFormatter()
-
-    private static func formatResetLabel(_ iso: String?) -> String? {
-        guard let iso, !iso.isEmpty else { return nil }
-        guard let date = isoWithFractional.date(from: iso) ?? isoBasic.date(from: iso) else { return nil }
-        let diff = date.timeIntervalSinceNow
-        guard diff > 60 else { return nil }
-        let minutes = Int((diff / 60).rounded())
-        if minutes >= 48 * 60 {
-            return "\(minutes / 1440) 天后重置"
-        }
-        if minutes >= 60 {
-            return "\(minutes / 60) 小时后重置"
-        }
-        return "\(minutes) 分钟后重置"
-    }
+    #endif
 }
 
 // MARK: - Permission Subpage (`{agent} 可以做什么`)
@@ -917,5 +1093,72 @@ private struct WebAlignedEffortSlider: View {
         let normalized = (x - edge) / usable
         let clamped = min(1, max(0, normalized))
         return min(lastIndex, max(0, Int((clamped * CGFloat(lastIndex)).rounded())))
+    }
+}
+
+/// CoreAnimation-driven rotating Lucide `RefreshCw` glyph matching Web v3's
+/// `<RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />`, capped at 30Hz.
+private struct RotatingRefreshIcon: View {
+    @Environment(\.aaAnimationsPaused) private var isPaused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var scaledSize: CGFloat = 15
+
+    let isSpinning: Bool
+    let color: Color
+
+    init(isSpinning: Bool, size: CGFloat = 15, color: Color) {
+        self.isSpinning = isSpinning
+        self._scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.color = color
+    }
+
+    var body: some View {
+        RotatingRefreshIconRepresentable(
+            isSpinning: isSpinning && !isPaused && !reduceMotion,
+            size: scaledSize,
+            tintColor: UIColor(color)
+        )
+        .frame(width: scaledSize, height: scaledSize)
+        .opacity(isSpinning && reduceMotion ? 0.5 : 1.0)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct RotatingRefreshIconRepresentable: UIViewRepresentable {
+    let isSpinning: Bool
+    let size: CGFloat
+    let tintColor: UIColor
+
+    private static let rotationKey = "aa.refresh.spin"
+
+    func makeUIView(context: Context) -> UIImageView {
+        let imageView = UIImageView(image: AppSymbolImage.named("arrow.clockwise", pointSize: size))
+        imageView.contentMode = .scaleAspectFit
+        imageView.tintColor = tintColor
+        updateRotation(on: imageView, spinning: isSpinning)
+        return imageView
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        uiView.image = AppSymbolImage.named("arrow.clockwise", pointSize: size)
+        uiView.tintColor = tintColor
+        updateRotation(on: uiView, spinning: isSpinning)
+    }
+
+    private func updateRotation(on view: UIImageView, spinning: Bool) {
+        if spinning {
+            guard view.layer.animation(forKey: Self.rotationKey) == nil else { return }
+            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+            anim.fromValue = 0.0
+            anim.toValue = Double.pi * 2.0
+            anim.duration = 0.9
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .linear)
+            anim.isRemovedOnCompletion = false
+            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 30)
+            view.layer.add(anim, forKey: Self.rotationKey)
+        } else {
+            view.layer.removeAnimation(forKey: Self.rotationKey)
+        }
     }
 }

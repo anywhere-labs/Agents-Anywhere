@@ -48,6 +48,8 @@ const KNOWN_AGENTS: Record<string, string> = {
   kimi: "Kimi Code",
   minimax: "MiniMax Code",
   mcode: "MiniMax Code",
+  workbuddy: "WorkBuddy",
+  wb: "WorkBuddy",
 }
 
 /** How an agent id reads: the device's own runtime name when known, else a known label, else the id capitalised. */
@@ -116,6 +118,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   minimax: ["~/.minimax"],
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
+  workbuddy: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
 }
 
 export interface TemporarySessionContext {

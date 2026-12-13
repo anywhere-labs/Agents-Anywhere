@@ -2035,7 +2035,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                             HStack {
                                 AppSymbol("lock", size: 15)
                                     .foregroundStyle(.green)
-                                Text(rec.deviceNameHint ?? rec.deviceID)
+                                Text(model.resolveTrustedDeviceLabel(for: rec))
                                     .font(.body.weight(.medium))
                                 Spacer()
                                 Button("取消信任", role: .destructive) {
@@ -2114,7 +2114,7 @@ private struct EncryptionAndTrustSettingsPage: View {
         .settingsPage("高级")
         .onAppear(perform: reload)
         .alert(
-            "取消信任「\(unpairingTarget?.deviceNameHint ?? unpairingTarget?.deviceID ?? "该设备")」？",
+            "取消信任「\(unpairingTarget.map { model.resolveTrustedDeviceLabel(for: $0) } ?? "该设备")」？",
             isPresented: Binding(
                 get: { unpairingTarget != nil },
                 set: { if !$0 { unpairingTarget = nil } }

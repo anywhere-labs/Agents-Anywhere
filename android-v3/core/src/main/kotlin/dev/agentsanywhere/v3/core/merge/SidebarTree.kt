@@ -104,6 +104,7 @@ object SidebarTree {
         "minimax" to listOf("~/.minimax"),
         "goose" to listOf("~/.config/goose"),
         "kilo" to listOf("~/.kilocode"),
+        "workbuddy" to listOf("~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"),
     )
 
     private val posixHomeRegex = Regex("""^(/Users|/home)/[^/]+$""")

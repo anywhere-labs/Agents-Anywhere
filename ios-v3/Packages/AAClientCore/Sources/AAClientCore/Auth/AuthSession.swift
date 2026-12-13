@@ -137,13 +137,68 @@ public actor AuthSession {
     }
 
     public func listMcpGrants() async throws -> [McpGrantItem] {
+        try await withFreshAccessToken { http, token in
+            try await http.listMcpGrants(accessToken: token)
+        }
+    }
+
+    // MARK: - Device Sharing
+
+    public func listDeviceShares(deviceID: String) async throws -> DeviceSharesListResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.listDeviceShares(accessToken: token, deviceID: deviceID)
+        }
+    }
+
+    public func createDeviceShareInvite(
+        deviceID: String,
+        request: CreateShareInviteRequest
+    ) async throws -> CreateShareInviteResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.createDeviceShareInvite(accessToken: token, deviceID: deviceID, request: request)
+        }
+    }
+
+    public func revokeDeviceShareInvite(deviceID: String, inviteID: String) async throws -> Bool {
+        try await withFreshAccessToken { http, token in
+            try await http.revokeDeviceShareInvite(accessToken: token, deviceID: deviceID, inviteID: inviteID)
+        }
+    }
+
+    public func revokeDeviceShare(deviceID: String, shareID: String) async throws -> RevokeShareResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.revokeDeviceShare(accessToken: token, deviceID: deviceID, shareID: shareID)
+        }
+    }
+
+    public func leaveSharedDevice(deviceID: String) async throws -> RevokeShareResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.leaveSharedDevice(accessToken: token, deviceID: deviceID)
+        }
+    }
+
+    public func previewShareInvite(inviteToken: String) async throws -> ShareInvitePreviewResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.previewShareInvite(accessToken: token, inviteToken: inviteToken)
+        }
+    }
+
+    public func acceptShareInvite(inviteToken: String) async throws -> AcceptShareInviteResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.acceptShareInvite(accessToken: token, inviteToken: inviteToken)
+        }
+    }
+
+    private func withFreshAccessToken<T: Sendable>(
+        _ body: @Sendable (ControlHTTPClient, String) async throws -> T
+    ) async throws -> T {
         let http = try httpClient()
         let token = try await validAccessToken()
         do {
-            return try await http.listMcpGrants(accessToken: token)
+            return try await body(http, token)
         } catch let err as ControlHTTPError where err.isAuthFailure {
             let retryToken = try await validAccessToken(forceRefresh: true)
-            return try await http.listMcpGrants(accessToken: retryToken)
+            return try await body(http, retryToken)
         }
     }
 

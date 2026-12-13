@@ -182,10 +182,13 @@ final class TerminalStreamBridge {
         }
 
         session.task = Task { [weak self] in
+            var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
                 let call: DuplexCall<TerminalInputFrame, TerminalOutputFrame>
                 do {
-                    let client = try await tunnels.terminalsClient(for: deviceID)
+                    let pooled = try await tunnels.tunnel(for: deviceID)
+                    activeTunnel = pooled
+                    let client = TerminalsClient(pooled.mesh, instance: deviceID)
                     call = try await client.attach(
                         terminalID: terminalID,
                         mode: mode,
@@ -195,10 +198,21 @@ final class TerminalStreamBridge {
                         label: label
                     )
                 } catch {
-                    let mapped = BridgeErrorMapper.wireError(for: error)
+                    let classified = await tunnels.classifyStreamError(
+                        deviceID: deviceID,
+                        error: error,
+                        tunnelID: activeTunnel?.id,
+                        wasEncrypted: activeTunnel?.info.encrypted,
+                        pinnedPub: activeTunnel?.pinnedPub
+                    )
+                    if classified is PairingError {
+                        throw classified
+                    }
+                    let mapped = BridgeErrorMapper.wireError(for: classified)
                     if mapped.code == "unauthenticated" || mapped.code == "unavailable" {
-                        _ = try await tunnels.tunnel(for: deviceID, forceRefresh: true)
-                        let client = try await tunnels.terminalsClient(for: deviceID)
+                        let fresh = try await tunnels.tunnel(for: deviceID, forceRefresh: true)
+                        activeTunnel = fresh
+                        let client = TerminalsClient(fresh.mesh, instance: deviceID)
                         call = try await client.attach(
                             terminalID: terminalID,
                             mode: mode,
@@ -208,7 +222,7 @@ final class TerminalStreamBridge {
                             label: label
                         )
                     } else {
-                        throw error
+                        throw classified
                     }
                 }
                 guard !Task.isCancelled, !session.detachedLocally else {
@@ -239,12 +253,20 @@ final class TerminalStreamBridge {
                 }
             } catch {
                 if !session.detachedLocally {
-                    let mapped = BridgeErrorMapper.wireError(for: error)
+                    let classified = await tunnels.classifyStreamError(
+                        deviceID: deviceID,
+                        error: error,
+                        tunnelID: activeTunnel?.id,
+                        wasEncrypted: activeTunnel?.info.encrypted,
+                        pinnedPub: activeTunnel?.pinnedPub
+                    )
+                    let mapped = BridgeErrorMapper.wireError(for: classified)
                     let fatal = mapped.code == "permission_denied"
                         || mapped.code == "not_found"
                         || mapped.code == "unauthenticated"
                         || mapped.code == "e2e_not_paired"
                         || mapped.code == "e2e_required_locally"
+                        || mapped.code == "tunnel_revoked"
                         || mapped.code == "device_pub_mismatch"
                     let snapshotNext = mapped.code == "resource_exhausted"
                     send(.termFrame(type: "term.closed", payload: [

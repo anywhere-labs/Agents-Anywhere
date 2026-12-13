@@ -47,9 +47,7 @@ struct SidebarView: View {
     @AppStorage(SidebarPreferences.projectsExpandedKey) private var projectsExpanded = true
     @AppStorage(SidebarPreferences.recentExpandedKey) private var recentExpanded = true
 
-    @State private var drillDeviceID: String?
-    @State private var retainedDrillDeviceID: String?
-    @State private var paneWidth: CGFloat = 0
+    @State private var drill = SidebarDrillState()
     #if DEBUG
     @State private var debugScrollPosition = ScrollPosition(edge: .top)
     #endif
@@ -66,12 +64,12 @@ struct SidebarView: View {
 
     @State private var renamingItem: MergedSessionItem?
     @State private var renameText = ""
-    @State private var deletingItem: MergedSessionItem?
 
     @State private var renamingProject: ResolvedSidebarProject?
     @State private var projectRenameText = ""
-    @State private var deletingProject: ResolvedSidebarProject?
     @State private var dropTargetProjectID: String?
+    @State private var unpairingDeviceTarget: ListDevicesResponseDeviceRecord?
+    @State private var leavingSharedDeviceTarget: ListDevicesResponseDeviceRecord?
 
     private var expandAnimation: Animation? {
         reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)
@@ -95,19 +93,23 @@ struct SidebarView: View {
         filterDeviceID != "all" || filterAgentID != "all"
     }
 
-    /// Remote encrypted devices (`modeHint == "encrypted"`) live in their own slide-in Pane 2,
-    /// matching `web-v3` `workbench-sidebar.tsx`.
-    private var remoteEncryptedDeviceIDs: Set<String> {
-        Set(model.devices.filter { $0.modeHint == "encrypted" }.map(\.id))
+    /// Remote encrypted devices (`modeHint == "encrypted"`), downgraded pinned E2EE devices, and
+    /// shared devices (`ownership == "shared"`) stay isolated in Pane 2 so they never mix into the
+    /// personal workbench lists on Pane 1.
+    private var isolatedDrillDeviceIDs: Set<String> {
+        Set(
+            model.devices
+                .filter { $0.modeHint == "encrypted" || model.isDeviceDowngraded($0) || $0.isShared }
+                .map(\.id)
+        )
     }
 
     private var homeNonEncryptedDevices: [ListDevicesResponseDeviceRecord] {
-        model.devices.filter { !remoteEncryptedDeviceIDs.contains($0.id) }
+        model.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
     }
 
     private var availableAgentsForFilter: [String] {
-        let agents = Set(model.mergedSessions
-            .filter { !remoteEncryptedDeviceIDs.contains($0.deviceID) }
+        let agents = Set(model.visibleSessions(forDeviceIDs: homeNonEncryptedDevices.map(\.id))
             .map(\.agent)
             .filter { !$0.isEmpty })
         return agents.sorted {
@@ -117,29 +119,21 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        let isDrilled = (drillDeviceID != nil)
-
-        ZStack {
-            homePane
-                .opacity(isDrilled ? 0 : 1)
-                .allowsHitTesting(!isDrilled)
-                .accessibilityHidden(isDrilled)
-                .offset(x: isDrilled ? -max(paneWidth, 320) : 0)
-
-            if isDrilled || retainedDrillDeviceID != nil {
-                encryptedDevicePane
-                    .opacity(isDrilled ? 1 : 0)
-                    .allowsHitTesting(isDrilled)
-                    .accessibilityHidden(!isDrilled)
-                    .offset(x: isDrilled ? 0 : max(paneWidth, 320))
+        // Isolate drill progress observation inside `SidebarDrillTrack` so toggling between
+        // Pane 1 and Pane 2 NEVER re-evaluates `SidebarView.body` or `homePane`.
+        SidebarDrillTrack(
+            drill: drill,
+            reduceMotion: reduceMotion,
+            home: homePane,
+            detail: { deviceID in
+                encryptedDevicePane(deviceID: deviceID)
             }
-        }
-        .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0), value: isDrilled)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-            if newWidth > 0 { paneWidth = newWidth }
-        }
+        )
         .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
+        }
+        .onDisappear {
+            drill.cancelTasks()
         }
         .onAppear {
             #if DEBUG
@@ -152,14 +146,14 @@ struct SidebarView: View {
         }
         .onChange(of: model.devices) { _, devices in
             #if DEBUG
-            if drillDeviceID == nil,
+            if drill.activeDeviceID == nil,
                let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
                !debugDrill.isEmpty,
                devices.contains(where: { $0.id == debugDrill }) {
                 openEncryptedDrill(deviceID: debugDrill)
             }
             #endif
-            if let activeDrill = drillDeviceID, !devices.contains(where: { $0.id == activeDrill }) {
+            if let activeDrill = drill.activeDeviceID, !devices.contains(where: { $0.id == activeDrill }) {
                 closeEncryptedDrill()
             }
         }
@@ -179,21 +173,6 @@ struct SidebarView: View {
                     Task { try? await model.renameSession(deviceID: item.deviceID, sessionID: item.sessionID, title: next) }
                 }
             }
-        }
-        .confirmationDialog(
-            "删除「\(deletingItem?.title.isEmpty == false ? deletingItem!.title : "未命名对话")」？",
-            isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除对话", role: .destructive) {
-                if let item = deletingItem {
-                    deletingItem = nil
-                    Task { try? await model.deleteSession(deviceID: item.deviceID, sessionID: item.sessionID) }
-                }
-            }
-            Button("取消", role: .cancel) { deletingItem = nil }
-        } message: {
-            Text("该对话及其附件将从设备中永久删除，项目代码不会受影响。")
         }
         .alert("重命名项目", isPresented: Binding(
             get: { renamingProject != nil },
@@ -221,20 +200,39 @@ struct SidebarView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "移除项目「\(deletingProject?.name ?? "")」？",
-            isPresented: Binding(get: { deletingProject != nil }, set: { if !$0 { deletingProject = nil } }),
-            titleVisibility: .visible
+        .alert(
+            "取消配对「\(unpairingDeviceTarget?.name ?? "该设备")」？",
+            isPresented: Binding(
+                get: { unpairingDeviceTarget != nil },
+                set: { if !$0 { unpairingDeviceTarget = nil } }
+            )
         ) {
-            Button("从列表移除项目", role: .destructive) {
-                if let proj = deletingProject, let projectID = proj.projectID {
-                    deletingProject = nil
-                    Task { try? await model.deleteProject(deviceID: proj.deviceID, projectID: projectID) }
+            Button("取消", role: .cancel) { unpairingDeviceTarget = nil }
+            Button("取消配对", role: .destructive) {
+                if let target = unpairingDeviceTarget {
+                    unpairingDeviceTarget = nil
+                    Task { await model.removeLocalDeviceTrust(target.id) }
                 }
             }
-            Button("取消", role: .cancel) { deletingProject = nil }
         } message: {
-            Text("仅从侧边栏移除该项目快捷入口，电脑上的本地文件夹与历史对话不会删除。")
+            Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
+        }
+        .alert(
+            "退出「\(leavingSharedDeviceTarget?.name ?? "该设备")」的共享？",
+            isPresented: Binding(
+                get: { leavingSharedDeviceTarget != nil },
+                set: { if !$0 { leavingSharedDeviceTarget = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { leavingSharedDeviceTarget = nil }
+            Button("退出共享", role: .destructive) {
+                if let target = leavingSharedDeviceTarget {
+                    leavingSharedDeviceTarget = nil
+                    Task { try? await model.leaveSharedDevice(deviceID: target.id) }
+                }
+            }
+        } message: {
+            Text("退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .tint(.primary)
@@ -243,7 +241,7 @@ struct SidebarView: View {
     // MARK: - Pane 1: Home Workbench Pane
 
     private var homePane: some View {
-        let excluded = remoteEncryptedDeviceIDs
+        let excluded = isolatedDrillDeviceIDs
         let homeDeviceIDs = model.devices.map(\.id).filter { !excluded.contains($0) }
         let sections = model.sidebarSections(
             deviceIDs: homeDeviceIDs,
@@ -255,8 +253,9 @@ struct SidebarView: View {
         let allHomeProjects = pinnedProjects + regularProjects
         let recentUnassigned = sections.recentTemporary
 
-        let pinnedSessions = model.mergedSessions.filter { session in
-            guard !excluded.contains(session.deviceID), session.pinned else { return false }
+        let homeVisibleSessions = model.visibleSessions(forDeviceIDs: homeDeviceIDs)
+        let pinnedSessions = homeVisibleSessions.filter { session in
+            guard session.pinned else { return false }
             if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
             if filterAgentID != "all" && session.agent != filterAgentID { return false }
             return true
@@ -318,7 +317,7 @@ struct SidebarView: View {
                                 .padding(.vertical, 6)
                         } else {
                             ForEach(model.devices, id: \.id) { device in
-                                let isRemoteEnc = remoteEncryptedDeviceIDs.contains(device.id)
+                                let isIsolated = isolatedDrillDeviceIDs.contains(device.id)
                                 let isSelected: Bool = {
                                     if case .device(let id) = model.destination { return id == device.id }
                                     return false
@@ -327,11 +326,11 @@ struct SidebarView: View {
                                     device: device,
                                     isPaired: model.isDevicePaired(device.id),
                                     isDowngradeProblem: model.isDeviceDowngraded(device),
-                                    showsDrillChevron: isRemoteEnc,
+                                    showsDrillChevron: isIsolated,
                                     isSelected: isSelected,
                                     onTap: {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        if isRemoteEnc {
+                                        if isIsolated {
                                             openEncryptedDrill(deviceID: device.id)
                                         } else {
                                             onSelectDestination(.device(deviceID: device.id))
@@ -348,6 +347,15 @@ struct SidebarView: View {
                                     },
                                     onPair: {
                                         model.pairingDeviceTarget = device
+                                    },
+                                    onConfirmNormalFallback: {
+                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                    },
+                                    onUnpair: {
+                                        unpairingDeviceTarget = device
+                                    },
+                                    onLeaveShare: {
+                                        leavingSharedDeviceTarget = device
                                     }
                                 )
                             }
@@ -502,9 +510,8 @@ struct SidebarView: View {
     // MARK: - Pane 2: Encrypted Device Drill-Down Pane (`renderDeviceDetail` in `web-v3`)
 
     @ViewBuilder
-    private var encryptedDevicePane: some View {
-        let targetID = drillDeviceID ?? retainedDrillDeviceID
-        let device = targetID.flatMap { id in model.devices.first(where: { $0.id == id }) }
+    private func encryptedDevicePane(deviceID: String) -> some View {
+        let device = model.devices.first(where: { $0.id == deviceID })
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
@@ -521,6 +528,7 @@ struct SidebarView: View {
 
                 if let device {
                     let isPaired = model.isDevicePaired(device.id)
+                    let isDowngraded = model.isDeviceDowngraded(device)
                     let isOnline = (device.presence == "online")
                     let isDevicePageActive: Bool = {
                         if case .device(let id) = model.destination { return id == device.id }
@@ -536,20 +544,28 @@ struct SidebarView: View {
                             DeviceStatusIconView(
                                 device: device,
                                 isPaired: isPaired,
-                                isDowngradeProblem: model.isDeviceDowngraded(device)
+                                isDowngradeProblem: isDowngraded
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.name)
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                Text(encryptedDeviceSubtitle(device: device, isPaired: isPaired))
+                                Text(encryptedDeviceSubtitle(device: device, isPaired: isPaired, isDowngraded: isDowngraded))
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isDowngraded ? Color.orange : .secondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             Menu {
+                                if isDowngraded {
+                                    Button {
+                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                    } label: {
+                                        Label("以标准保护重新连接", systemImage: "exclamationmark.shield")
+                                    }
+                                    Divider()
+                                }
                                 Button {
                                     onSelectDestination(.device(deviceID: device.id))
                                 } label: {
@@ -565,6 +581,22 @@ struct SidebarView: View {
                                     UIPasteboard.general.string = device.id
                                 } label: {
                                     Label("复制设备 ID", systemImage: "doc.on.doc")
+                                }
+                                if isPaired && !isDowngraded {
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        unpairingDeviceTarget = device
+                                    } label: {
+                                        Label("取消配对", systemImage: "lock.slash")
+                                    }
+                                }
+                                if device.isShared {
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        leavingSharedDeviceTarget = device
+                                    } label: {
+                                        Label("退出共享", systemImage: "rectangle.portrait.and.arrow.right")
+                                    }
                                 }
                             } label: {
                                 AppSymbol("ellipsis", size: 15)
@@ -584,7 +616,39 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !isPaired {
+                    if isDowngraded {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                AppSymbol("exclamationmark.shield", size: 16)
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 1)
+                                Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在电脑上的操作，更新信任后即可重新连接。")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    AppSymbol("exclamationmark.shield", size: 15)
+                                    Text("以标准保护重新连接")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                                .overlay(
+                                    Capsule().stroke(Color.orange.opacity(0.65), lineWidth: 1)
+                                )
+                                .foregroundStyle(.primary)
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    } else if device.modeHint == "encrypted" && !isPaired {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。")
                                 .font(.footnote)
@@ -627,7 +691,7 @@ struct SidebarView: View {
                         let devPinnedProjects = devSections.pinned
                         let devRegularProjects = devSections.regular
                         let devAllProjects = devPinnedProjects + devRegularProjects
-                        let devPinnedSessions = model.mergedSessions.filter { $0.deviceID == device.id && $0.pinned }
+                        let devPinnedSessions = model.visibleSessions(forDeviceIDs: [device.id]).filter(\.pinned)
                         let devRecent = devSections.recentTemporary
 
                         if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
@@ -730,6 +794,7 @@ struct SidebarView: View {
         let showDeviceDot = !hideDeviceDisambiguation && (forceDeviceDot || hasDuplicateName || project.pinned)
         let device = model.devices.first(where: { $0.id == project.deviceID })
         let deviceOnline = device?.presence == "online"
+        let isShared = device?.isShared == true
         let sessions = project.sessions
         let containsActiveSession: Bool = {
             if case .conversation(let d, let s) = model.destination {
@@ -820,6 +885,7 @@ struct SidebarView: View {
             .dropDestination(for: String.self) { items, _ in
                 dropTargetProjectID = nil
                 guard deviceOnline,
+                      !isShared,
                       let draggedID = items.first,
                       draggedID != project.id,
                       let source = sameDevicePartition.first(where: { $0.id == draggedID }),
@@ -869,7 +935,7 @@ struct SidebarView: View {
                     } label: {
                         Label("重命名项目", systemImage: "pencil")
                     }
-                    if let idx = partIndex, sameDevicePartition.count > 1 {
+                    if !isShared, let idx = partIndex, sameDevicePartition.count > 1 {
                         Divider()
                         if idx > 0 {
                             Button {
@@ -907,26 +973,9 @@ struct SidebarView: View {
                         Label("复制路径", systemImage: "doc.on.doc")
                     }
                     Button {
-                        Task {
-                            let pid: String?
-                            if let existing = project.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(deviceID: project.deviceID, projectID: pid, archived: true)
-                            }
-                        }
+                        hideProject(project)
                     } label: {
-                        Label("归档项目", systemImage: "archivebox")
-                    }
-                    if project.projectID != nil {
-                        Button(role: .destructive) {
-                            deletingProject = project
-                        } label: {
-                            Label("从列表移除项目", systemImage: "trash")
-                        }
+                        Label("隐藏项目", systemImage: "eye.slash")
                     }
                 }
             }
@@ -1039,6 +1088,7 @@ struct SidebarView: View {
         }()
         let dev = model.devices.first { $0.id == session.deviceID }
         let deviceOnline = dev?.presence == "online"
+        let isShared = dev?.isShared == true
         let samePartition = siblingSessions.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
         let partIndex = samePartition.firstIndex(where: { $0.id == session.id })
 
@@ -1049,8 +1099,8 @@ struct SidebarView: View {
             indented: indented,
             showsDeviceDot: showsDeviceDot,
             isSelected: isSelected,
-            canMoveUp: deviceOnline && (partIndex ?? 0) > 0,
-            canMoveDown: deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
+            canMoveUp: !isShared && deviceOnline && (partIndex ?? 0) > 0,
+            canMoveDown: !isShared && deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
             onOpen: {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await model.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
@@ -1079,10 +1129,76 @@ struct SidebarView: View {
                 renameText = session.title
                 renamingItem = session
             },
-            onDelete: {
-                deletingItem = session
+            onHide: {
+                hideSession(session)
             }
         )
+    }
+
+    private func hideProject(_ project: ResolvedSidebarProject) {
+        let wasPinned = project.pinned
+        Task {
+            do {
+                let pid = try await model.hideProject(
+                    deviceID: project.deviceID,
+                    projectID: project.projectID,
+                    cwd: project.cwd,
+                    name: project.name
+                )
+                model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                    Task {
+                        do {
+                            try await model.updateProject(
+                                deviceID: project.deviceID,
+                                projectID: pid,
+                                pinned: wasPinned ? true : nil,
+                                archived: false
+                            )
+                            model.showToast("已恢复显示。", tone: "success")
+                        } catch {
+                            model.showToast(error.localizedDescription, tone: "error")
+                        }
+                    }
+                }
+            } catch {
+                model.showToast(error.localizedDescription, tone: "error")
+            }
+        }
+    }
+
+    private func hideSession(_ session: MergedSessionItem) {
+        let wasPinned = session.pinned
+        Task {
+            do {
+                _ = try await model.setSessionHidden(
+                    deviceID: session.deviceID,
+                    sessionID: session.sessionID,
+                    hidden: true,
+                    unpin: wasPinned
+                )
+                model.showToast("已隐藏对话，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                    Task {
+                        do {
+                            _ = try await model.setSessionHidden(
+                                deviceID: session.deviceID,
+                                sessionID: session.sessionID,
+                                hidden: false
+                            )
+                            if wasPinned {
+                                let client = try await model.tunnels.deviceClient(for: session.deviceID)
+                                _ = try? await client.setSessionPinned(sessionID: session.sessionID, pinned: true)
+                                await model.refreshDeviceSessionsDirect(deviceID: session.deviceID)
+                            }
+                            model.showToast("对话已恢复显示。", tone: "success")
+                        } catch {
+                            model.showToast(error.localizedDescription, tone: "error")
+                        }
+                    }
+                }
+            } catch {
+                model.showToast(error.localizedDescription, tone: "error")
+            }
+        }
     }
 
     // MARK: - Project Filter Menu (3-dot `ellipsis` icon right next to `项目` label)
@@ -1153,11 +1269,10 @@ struct SidebarView: View {
     // MARK: - Bottom Liquid Glass Bar (`[新对话]` + `[Avatar]`)
 
     private var bottomFloatingBar: some View {
-        let targetDeviceID = drillDeviceID
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onSelectDestination(.newSession(deviceID: targetDeviceID))
+                onSelectDestination(.newSession(deviceID: drill.activeDeviceID))
             }
             Spacer(minLength: 12)
             Button {
@@ -1183,31 +1298,142 @@ struct SidebarView: View {
     // MARK: - Drill Helpers
 
     private func openEncryptedDrill(deviceID: String) {
-        retainedDrillDeviceID = deviceID
-        drillDeviceID = deviceID
+        let needsMountFirst = (drill.retainedDeviceID != deviceID)
+        drill.cancelTasks()
+        drill.retainedDeviceID = deviceID
+
+        if needsMountFirst {
+            // Commit Pane 2 offscreen at `+slideDistance` before starting the spring slide
+            // so view construction & initial layout never stall Frame 0, and Enter slides in
+            // smoothly from the right edge in exact symmetry with Exit.
+            drill.openTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(24))
+                guard !Task.isCancelled, drill.retainedDeviceID == deviceID else { return }
+                drill.activeDeviceID = deviceID
+                drill.openTask = nil
+            }
+        } else {
+            drill.activeDeviceID = deviceID
+        }
+
         if let dev = model.devices.first(where: { $0.id == deviceID }),
            dev.presence == "online",
            model.isDevicePaired(deviceID) {
-            Task {
+            // Defer remote refresh until after the 260ms horizontal slide settles so incoming
+            // session/project mutations never trigger a mid-animation layout stall.
+            drill.refreshTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled, drill.activeDeviceID == deviceID else { return }
                 await model.refreshEncryptedDeviceSessions(deviceID: deviceID)
                 await model.refreshDeviceMetadata(deviceID: deviceID)
+                drill.refreshTask = nil
             }
         }
     }
 
     private func closeEncryptedDrill() {
-        drillDeviceID = nil
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
-            if drillDeviceID == nil {
-                retainedDrillDeviceID = nil
-            }
+        drill.cancelTasks()
+        drill.activeDeviceID = nil
+        drill.cleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, drill.activeDeviceID == nil else { return }
+            drill.retainedDeviceID = nil
+            drill.cleanupTask = nil
         }
     }
 
-    private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool) -> String {
+    private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool, isDowngraded: Bool = false) -> String {
+        if device.isShared {
+            let owner = device.trimmedOwnerDisplayName ?? "共享设备"
+            if isDowngraded { return "由 \(owner) 共享 · 已切回标准保护" }
+            if device.modeHint == "encrypted" {
+                if device.presence != "online" { return "由 \(owner) 共享 · 离线" }
+                return isPaired ? "由 \(owner) 共享 · 端到端加密" : "由 \(owner) 共享 · 未配对 · 端到端加密"
+            }
+            return device.presence == "online" ? "由 \(owner) 共享 · 在线" : "由 \(owner) 共享 · 离线"
+        }
+        if isDowngraded { return "已切回标准保护 · 已拦截" }
         if device.presence != "online" { return "端到端加密 · 离线" }
         return isPaired ? "端到端加密 · 已连接" : "端到端加密 · 未配对"
+    }
+}
+
+@MainActor
+@Observable
+private final class SidebarDrillState {
+    var activeDeviceID: String?
+    var retainedDeviceID: String?
+    var paneWidth: CGFloat = 0
+
+    @ObservationIgnored var openTask: Task<Void, Never>?
+    @ObservationIgnored var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored var refreshTask: Task<Void, Never>?
+
+    func cancelTasks() {
+        openTask?.cancel()
+        openTask = nil
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+}
+
+/// Observes ONLY `drill.retainedDeviceID` (never `drill.activeDeviceID`), so toggling
+/// `activeDeviceID` during Enter/Exit never re-evaluates the detail pane's `ScrollView` or
+/// `sidebarSections(...)` on the animation start frame.
+private struct SidebarDrillDetailHost<Detail: View>: View {
+    let drill: SidebarDrillState
+    @ViewBuilder let detail: (String) -> Detail
+
+    var body: some View {
+        ZStack {
+            if let deviceID = drill.retainedDeviceID {
+                detail(deviceID)
+                    .id(deviceID)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 2-pane horizontal slide track modeled on `web-v3`'s `workbench-sidebar.tsx`.
+/// Observing `SidebarDrillState` exclusively here keeps `SidebarView.body`, `homePane`,
+/// and `encryptedDevicePane` completely idle during Enter/Exit, while driving pure
+/// CoreAnimation GPU `offset` + `opacity`.
+private struct SidebarDrillTrack<Home: View, Detail: View>: View {
+    let drill: SidebarDrillState
+    let reduceMotion: Bool
+    let home: Home
+    @ViewBuilder let detail: (String) -> Detail
+
+    private var drillAnimation: Animation? {
+        reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.0)
+    }
+
+    var body: some View {
+        let isDrilled = (drill.activeDeviceID != nil)
+        let slideDistance = drill.paneWidth > 0 ? drill.paneWidth : 320
+
+        ZStack {
+            home
+                .allowsHitTesting(!isDrilled)
+                .accessibilityHidden(isDrilled)
+                .opacity(isDrilled ? 0 : 1)
+                .offset(x: isDrilled ? -slideDistance : 0)
+
+            SidebarDrillDetailHost(drill: drill, detail: detail)
+                .opacity(isDrilled ? 1 : 0)
+                .allowsHitTesting(isDrilled)
+                .accessibilityHidden(!isDrilled)
+                .offset(x: isDrilled ? 0 : slideDistance)
+        }
+        .animation(drillAnimation, value: isDrilled)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            if newWidth > 0, abs(drill.paneWidth - newWidth) > 0.5 {
+                drill.paneWidth = newWidth
+            }
+        }
     }
 }
 
@@ -1364,6 +1590,9 @@ private struct SidebarDeviceCapsuleRow: View {
     let onNewConversation: () -> Void
     let onOpenSettings: () -> Void
     let onPair: () -> Void
+    let onConfirmNormalFallback: () -> Void
+    let onUnpair: () -> Void
+    let onLeaveShare: () -> Void
 
     private var isOnline: Bool { device.presence == "online" }
     private var needsPairing: Bool { device.modeHint == "encrypted" && !isPaired }
@@ -1403,6 +1632,11 @@ private struct SidebarDeviceCapsuleRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if isDowngradeProblem {
+                Button(action: onConfirmNormalFallback) {
+                    Label("以标准保护重新连接", systemImage: "exclamationmark.shield")
+                }
+            }
             if needsPairing && isOnline {
                 Button(action: onPair) {
                     Label("核对安全码并连接", systemImage: "checkmark.shield")
@@ -1424,6 +1658,18 @@ private struct SidebarDeviceCapsuleRow: View {
                 UIPasteboard.general.string = device.id
             } label: {
                 Label("复制设备 ID", systemImage: "doc.on.doc")
+            }
+            if isPaired && !isDowngradeProblem {
+                Divider()
+                Button(role: .destructive, action: onUnpair) {
+                    Label("取消配对", systemImage: "lock.slash")
+                }
+            }
+            if device.isShared {
+                Divider()
+                Button(role: .destructive, action: onLeaveShare) {
+                    Label("退出共享", systemImage: "rectangle.portrait.and.arrow.right")
+                }
             }
         }
     }
@@ -1447,7 +1693,7 @@ private struct SidebarSessionCapsuleRow: View {
     let onMoveToTop: () -> Void
     let onMoveToBottom: () -> Void
     let onRename: () -> Void
-    let onDelete: () -> Void
+    let onHide: () -> Void
 
     private var isActiveState: Bool {
         switch session.state {
@@ -1553,8 +1799,8 @@ private struct SidebarSessionCapsuleRow: View {
         } label: {
             Label("复制对话 ID", systemImage: "doc.on.doc")
         }
-        Button(role: .destructive, action: onDelete) {
-            Label("删除对话", systemImage: "trash")
+        Button(action: onHide) {
+            Label("隐藏对话", systemImage: "eye.slash")
         }
     }
 }
@@ -1592,7 +1838,7 @@ struct SessionIndicator: View {
 
 // MARK: - Relative Time & Calendar Day Bucketing (`web-v3/lib/workbench/time.ts`)
 
-private enum SidebarTimeFormatter {
+enum SidebarTimeFormatter {
     struct DayBucket {
         let label: String
         let items: [MergedSessionItem]

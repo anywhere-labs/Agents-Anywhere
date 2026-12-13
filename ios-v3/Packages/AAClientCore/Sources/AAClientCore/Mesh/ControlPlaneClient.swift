@@ -9,10 +9,22 @@ public protocol TunnelIssuer: Sendable {
 }
 
 public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
+    private struct ActiveConnection: Sendable {
+        let id: UUID
+        let mesh: Mesh
+        let token: RouterTokenEntry
+        let expiry: Date?
+
+        func isFresh(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+            guard let expiry else { return true }
+            return expiry.timeIntervalSince(now) > margin
+        }
+    }
+
     private let auth: AuthSession
-    private var mesh: Mesh?
-    private var activeToken: RouterTokenEntry?
-    private var activeTokenExpiry: Date?
+    private var active: ActiveConnection?
+    private var opening: (id: UUID, task: Task<ActiveConnection, Error>)?
+    private var lifecycleGeneration: UInt64 = 0
 
     public init(auth: AuthSession) {
         self.auth = auth
@@ -36,20 +48,7 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         }
     }
 
-    private func isTokenFresh() -> Bool {
-        guard let exp = activeTokenExpiry else { return activeToken != nil }
-        return exp.timeIntervalSinceNow > 60
-    }
-
-    private func client(forceRefresh: Bool = false) async throws -> ControlClient {
-        if !forceRefresh, let mesh, isTokenFresh() {
-            return ControlClient(mesh)
-        }
-        if let old = mesh {
-            self.mesh = nil
-            await old.close()
-        }
-
+    private func openConnection() async throws -> ActiveConnection {
         let http = try await auth.httpClient()
         let accessToken = try await auth.validAccessToken()
         let clientID = try await auth.clientID()
@@ -61,10 +60,54 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         let urls = tokenResponse.tokens.map { Self.toWebSocketURL($0.routerURL) }
         let router = try Router(urls: urls)
         let newMesh = try Mesh(router, options: MeshOptions(credentials: .bearer(first.token)))
-        self.mesh = newMesh
-        self.activeToken = first
-        self.activeTokenExpiry = Self.parseISO8601Date(first.expiresAt)
-        return ControlClient(newMesh)
+        return ActiveConnection(
+            id: UUID(),
+            mesh: newMesh,
+            token: first,
+            expiry: Self.parseISO8601Date(first.expiresAt)
+        )
+    }
+
+    private func acquireConnection() async throws -> ActiveConnection {
+        if let active, active.isFresh() {
+            return active
+        }
+        if let existing = active, !existing.isFresh() {
+            // Detach expired connection; retire asynchronously so concurrent callers still finish or cleanly retry.
+            self.active = nil
+            Task { await existing.mesh.close() }
+        }
+        if let inFlight = opening {
+            return try await inFlight.task.value
+        }
+
+        let opID = UUID()
+        let startGen = lifecycleGeneration
+        let task = Task<ActiveConnection, Error> {
+            try await self.openConnection()
+        }
+        opening = (id: opID, task: task)
+        defer {
+            if opening?.id == opID {
+                opening = nil
+            }
+        }
+        let opened = try await task.value
+        if lifecycleGeneration != startGen {
+            await opened.mesh.close()
+            throw MeshCallError(.unavailable, "Client is closed")
+        }
+        if let previous = active, previous.id != opened.id {
+            Task { await previous.mesh.close() }
+        }
+        active = opened
+        return opened
+    }
+
+    private func invalidate(ifMatching connectionID: UUID) async {
+        guard let current = active, current.id == connectionID else { return }
+        active = nil
+        await current.mesh.close()
     }
 
     private func shouldRefresh(on error: Error) -> Bool {
@@ -78,13 +121,14 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     }
 
     private func withAutoRefresh<T: Sendable>(_ operation: (ControlClient) async throws -> T) async throws -> T {
-        let current = try await client(forceRefresh: false)
+        let first = try await acquireConnection()
         do {
-            return try await operation(current)
+            return try await operation(ControlClient(first.mesh))
         } catch {
             guard shouldRefresh(on: error) else { throw error }
-            let refreshed = try await client(forceRefresh: true)
-            return try await operation(refreshed)
+            await invalidate(ifMatching: first.id)
+            let refreshed = try await acquireConnection()
+            return try await operation(ControlClient(refreshed.mesh))
         }
     }
 
@@ -169,32 +213,24 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
     @discardableResult
     public func checkConnection(timeout: Duration = .seconds(3)) async -> Bool {
-        guard let current = mesh else { return false }
-        if !isTokenFresh() {
-            mesh = nil
-            activeToken = nil
-            activeTokenExpiry = nil
-            await current.close()
+        guard let current = active else { return false }
+        if !current.isFresh() {
+            await invalidate(ifMatching: current.id)
             return false
         }
-        let alive = await current.checkConnection(timeout: timeout)
+        let alive = await current.mesh.checkConnection(timeout: timeout)
         if !alive {
-            if mesh === current {
-                mesh = nil
-                activeToken = nil
-                activeTokenExpiry = nil
-            }
-            await current.close()
+            await invalidate(ifMatching: current.id)
         }
         return alive
     }
 
     public func close() async {
-        let current = mesh
-        mesh = nil
-        activeToken = nil
-        activeTokenExpiry = nil
-        await current?.close()
+        lifecycleGeneration &+= 1
+        let current = active
+        active = nil
+        opening = nil
+        await current?.mesh.close()
     }
 
     public static func toWebSocketURL(_ raw: String) -> String {

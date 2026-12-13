@@ -22,11 +22,18 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var state: String
     public var unread: Bool
     public var pinned: Bool
+    public var archived: Bool
+    public var hidden: Bool
     public var sortKey: String?
     public var updatedAt: String
 
+    /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
+    public var isHiddenByMeta: Bool {
+        hidden || archived
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, title, agent, cwd, state, unread, pinned
+        case id, title, agent, cwd, state, unread, pinned, archived, hidden
         case deviceID = "device_id"
         case sortKey = "sort_key"
         case updatedAt = "updated_at"
@@ -41,6 +48,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         state: String,
         unread: Bool = false,
         pinned: Bool = false,
+        archived: Bool = false,
+        hidden: Bool = false,
         sortKey: String? = nil,
         updatedAt: String
     ) {
@@ -52,8 +61,26 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.state = state
         self.unread = unread
         self.pinned = pinned
+        self.archived = archived
+        self.hidden = hidden
         self.sortKey = sortKey
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        agent = try c.decode(String.self, forKey: .agent)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        cwd = try c.decode(String.self, forKey: .cwd)
+        state = try c.decode(String.self, forKey: .state)
+        unread = try c.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        sortKey = try c.decodeIfPresent(String.self, forKey: .sortKey)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
     public init(summary: SessionSummary) {
@@ -66,6 +93,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             state: summary.state,
             unread: summary.unread ?? false,
             pinned: summary.pinned ?? false,
+            archived: summary.archived ?? false,
+            hidden: summary.hidden ?? false,
             sortKey: nil,
             updatedAt: summary.updatedAt
         )
@@ -81,6 +110,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             state: aapSession.status == "waiting_interaction" ? "waiting" : aapSession.status,
             unread: aapSession.isUnread,
             pinned: aapSession.isPinned,
+            archived: aapSession.isArchived,
+            hidden: aapSession.isHidden,
             sortKey: aapSession.sortKey,
             updatedAt: aapSession.updatedAt
         )
@@ -144,10 +175,18 @@ public struct SessionMergeEvent: Sendable, Hashable {
 
 /// Deterministic cross-device session merger enforcing encrypted-device anti-downgrade rules.
 public struct SessionMerger: Sendable {
+    private struct TitlePreview: Sendable, Hashable {
+        let placeholder: String
+        let preview: String
+    }
+
     public private(set) var slices: [String: DeviceSessionSlice]
     public private(set) var deviceStates: [String: DeviceSliceStatus]
     public var localE2EEDevices: Set<String>
     private var liveTunnelDevices: Set<String> = []
+    /// Local first-line previews for newly created sessions, kept strictly in memory (never written
+    /// into `slices` or offline cache) and automatically cleared once the real title differs from `placeholder`.
+    private var titlePreviews: [String: [String: TitlePreview]] = [:]
 
     public init(
         initialCache: [String: DeviceSessionSlice] = [:],
@@ -193,12 +232,15 @@ public struct SessionMerger: Sendable {
 
         switch event.status {
         case "ok":
-            slices[deviceID] = event.value ?? DeviceSessionSlice()
+            let nextSlice = event.value ?? DeviceSessionSlice()
+            slices[deviceID] = nextSlice
+            retainTitlePreviews(for: deviceID, sessions: nextSlice.sessions)
             deviceStates[deviceID] = DeviceSliceStatus(status: "ok", stale: false)
             if event.source == .clientTunnel {
                 liveTunnelDevices.insert(deviceID)
             }
         case "offline", "timeout":
+            liveTunnelDevices.remove(deviceID)
             deviceStates[deviceID] = DeviceSliceStatus(
                 status: event.status,
                 stale: slices[deviceID] != nil,
@@ -215,13 +257,167 @@ public struct SessionMerger: Sendable {
         }
     }
 
+    /// Returns `true` when `deviceID` has received live session data directly over its device tunnel.
+    public func hasLiveTunnelSlice(for deviceID: String) -> Bool {
+        liveTunnelDevices.contains(deviceID) && slices[deviceID] != nil
+    }
+
+    /// 1:1 port of `applyDeviceSessionsWatchEvent` in `web-v3/lib/mesh/session-merge.ts`:
+    /// applies live `aap.v1.Sessions/watch_sessions` events (`sessions_snapshot` / `session_upsert` /
+    /// `session_deleted`) directly to `deviceID`'s slice. Returns `true` if the slice changed.
+    @discardableResult
+    public mutating func applyWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) -> Bool {
+        let previous = slices[deviceID]
+        let prevSessions = previous?.sessions ?? []
+        var nextProjects = previous?.projects ?? []
+        var nextSessions = prevSessions
+
+        switch event.type {
+        case "sessions_snapshot":
+            nextSessions = (event.sessions ?? []).map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
+            nextProjects = Array(Set(nextSessions.map(\.cwd).filter { !$0.isEmpty })).sorted()
+        case "session_upsert":
+            guard let session = event.session else { return false }
+            let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+            if let idx = nextSessions.firstIndex(where: { $0.id == item.id }) {
+                nextSessions[idx] = item
+            } else {
+                nextSessions.insert(item, at: 0)
+            }
+            if !item.cwd.isEmpty && !nextProjects.contains(item.cwd) {
+                nextProjects.append(item.cwd)
+                nextProjects.sort()
+            }
+        case "session_deleted":
+            guard let sid = event.sessionID else { return false }
+            nextSessions.removeAll { $0.id == sid }
+        default:
+            return false
+        }
+
+        let prevPreviews = titlePreviews[deviceID]
+        retainTitlePreviews(for: deviceID, sessions: nextSessions)
+        let nextSlice = DeviceSessionSlice(projects: nextProjects, sessions: nextSessions)
+        let changed = (previous != nextSlice) || (prevPreviews != titlePreviews[deviceID])
+        slices[deviceID] = nextSlice
+        deviceStates[deviceID] = DeviceSliceStatus(status: "ok", stale: false)
+        liveTunnelDevices.insert(deviceID)
+        return changed
+    }
+
+    private mutating func retainTitlePreviews(for deviceID: String, sessions: [MergedSessionItem]) {
+        guard let existing = titlePreviews[deviceID], !existing.isEmpty else { return }
+        var retained: [String: TitlePreview] = [:]
+        for session in sessions {
+            if let entry = existing[session.id], session.title == entry.placeholder {
+                retained[session.id] = entry
+            }
+        }
+        if retained.isEmpty {
+            titlePreviews.removeValue(forKey: deviceID)
+        } else {
+            titlePreviews[deviceID] = retained
+        }
+    }
+
+    /// 1:1 port of `prependDeviceSession`: immediately inserts a newly created session at the head of its device slice,
+    /// optionally tracking a local-only `previewTitle` while the session still holds an initial placeholder title.
+    public mutating func prependSession(_ item: MergedSessionItem, previewTitle: String? = nil) {
+        var next = item
+        next.pinned = false
+        let prev = slices[next.deviceID]
+        let base = prev?.sessions ?? []
+        var devicePreviews = titlePreviews[next.deviceID] ?? [:]
+        devicePreviews.removeValue(forKey: next.id)
+        if SessionTitles.isInitialTitle(next.title) {
+            // A fast agent can publish its real title via watch before the create RPC returns.
+            if let known = base.first(where: { $0.id == next.id }), !SessionTitles.isInitialTitle(known.title) {
+                next.title = known.title
+            } else if let preview = previewTitle, !preview.isEmpty {
+                devicePreviews[next.id] = TitlePreview(placeholder: next.title, preview: preview)
+            }
+        }
+        if devicePreviews.isEmpty {
+            titlePreviews.removeValue(forKey: next.deviceID)
+        } else {
+            titlePreviews[next.deviceID] = devicePreviews
+        }
+
+        var sessions = base.filter { $0.id != next.id }
+        sessions.insert(next, at: 0)
+        var projects = prev?.projects ?? []
+        if !next.cwd.isEmpty && !projects.contains(next.cwd) {
+            projects.append(next.cwd)
+            projects.sort()
+        }
+        slices[next.deviceID] = DeviceSessionSlice(projects: projects, sessions: sessions)
+        if deviceStates[next.deviceID] == nil {
+            deviceStates[next.deviceID] = DeviceSliceStatus(status: "ok", stale: false)
+        }
+    }
+
+    /// Updates `updatedAt` on a single session inside the merger so optimistic reordering stays consistent.
+    public mutating func touchSession(deviceID: String, sessionID: String, updatedAt: String) {
+        guard var slice = slices[deviceID],
+              let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
+        else { return }
+        slice.sessions[idx].updatedAt = updatedAt
+        slices[deviceID] = slice
+    }
+
+    /// Drops all cached state for a removed device.
+    public mutating func removeDevice(_ deviceID: String) {
+        slices.removeValue(forKey: deviceID)
+        deviceStates.removeValue(forKey: deviceID)
+        liveTunnelDevices.remove(deviceID)
+        titlePreviews.removeValue(forKey: deviceID)
+    }
+
+    /// Drops cached state for any device no longer present in `validIDs` (1:1 with Web `retainDeviceSessions`).
+    public mutating func retainDevices(_ validIDs: Set<String>) {
+        for id in Array(slices.keys) where !validIDs.contains(id) {
+            slices.removeValue(forKey: id)
+        }
+        for id in Array(deviceStates.keys) where !validIDs.contains(id) {
+            deviceStates.removeValue(forKey: id)
+        }
+        for id in Array(titlePreviews.keys) where !validIDs.contains(id) {
+            titlePreviews.removeValue(forKey: id)
+        }
+        liveTunnelDevices = liveTunnelDevices.intersection(validIDs)
+    }
+
+    /// Optimistically patches `archived` / `pinned` metadata for a single session in memory.
+    public mutating func patchSessionMeta(
+        deviceID: String,
+        sessionID: String,
+        archived: Bool? = nil,
+        pinned: Bool? = nil
+    ) {
+        guard var slice = slices[deviceID],
+              let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
+        else { return }
+        if let archived { slice.sessions[idx].archived = archived }
+        if let pinned { slice.sessions[idx].pinned = pinned }
+        slices[deviceID] = slice
+    }
+
     /// Returns all merged sessions ordered according to `sortMode`:
     /// - `recent` (default): `pinned` first (by `sort_key ASC` if present, else `updated_at DESC`),
     ///   unpinned by `updated_at DESC`, tie-broken by `device_id ASC`, `id ASC`.
     /// - `manual`: pinned then unpinned, each ordered by `sort_key ASC` (fallback `updated_at DESC`),
     ///   tie-broken by `device_id ASC`, `id ASC`.
     public func mergedSessions(sortMode: SessionSortMode = .recent) -> [MergedSessionItem] {
-        let all = slices.values.flatMap(\.sessions)
+        let all: [MergedSessionItem] = slices.values.flatMap { slice in
+            slice.sessions.map { session in
+                if let preview = titlePreviews[session.deviceID]?[session.id]?.preview {
+                    var copy = session
+                    copy.title = preview
+                    return copy
+                }
+                return session
+            }
+        }
         return all.sorted { lhs, rhs in
             if lhs.pinned != rhs.pinned {
                 return lhs.pinned && !rhs.pinned
