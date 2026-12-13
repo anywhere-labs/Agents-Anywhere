@@ -107,7 +107,8 @@ export const ApprovalDock = memo(function ApprovalDock({
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
 }) {
-  const request = pending[0]
+  // While the composer is hidden, the front card must be one that can unblock the turn.
+  const request = pending.find((entry) => entry.blocking !== false) ?? pending[0]
   if (!request) return null
   return (
     <ApprovalDockCard
