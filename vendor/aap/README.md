@@ -11,12 +11,13 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `046f32f1d76c2d1347006b808f5e0144252d50e1` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `e7cae0d4f9768c04ac47156f78101cef45e858e8` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `e7cae0d4f9768c04ac47156f78101cef45e858e8` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `e7cae0d4f9768c04ac47156f78101cef45e858e8` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `e7cae0d4f9768c04ac47156f78101cef45e858e8` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `e7cae0d4f9768c04ac47156f78101cef45e858e8` | `adapters/codex` |
 
+`e7cae0d` adds bounded per-entity coalescing watch queues with lazy snapshot resync across all five `AapSessionEngine` watch streams and `MultiplexedFrameClient`, plus 40ms streaming delta batching (with synchronous boundary flushes and unref'd timer cleanup) across the ACP, AGY, Codex, and Claude adapters.
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
 `3bccf0b` reports the completion of each Codex context compaction independently of the current turn.
 `476d0b4` keeps pending questions available when a turn ends or history loads partially.
@@ -41,11 +42,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-769f316d976af61087376c3ffb2e095e7e9823be5353c9c8a4611772f0e3f2b1  anywhere-labs-aap-0.1.0.tgz
-379af2fa4cd4defc5fa4b8c29b175f0aa22be871fd6e05941722695dad61d805  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-9d5a7cf5a75f03c43a953db032b28c9e0cf104bcf8d0b4ac0722c78755978665  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-5a497a9df8bf089eb0d331158a47ff94b9945f17c50cc81d68598b0a43ca361f  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-3adfa039b1b3144a7936091269438847b8892371715f6985a933c0e830957216  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+cbe7291158ceab48658245480e724638208c6a09e24dbd1134c6b94694e9af9b  anywhere-labs-aap-0.1.0.tgz
+554e94671691ac93f0e63a985712ef07fb68773620c2fbb9fc270df88fe508fc  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+7ba75dfea87d080396fabc2864f471c9d9c2f5d1d6f572742e2e5d8a1fc56cff  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+461b9f0e92a855054a3d07542e8236c5299c29c52351eb87270ed1dcefa06caf  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+069cc6be68a58f4840fcea6f3d19345a97d52145c8d6f071286e54ecae2f0993  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
