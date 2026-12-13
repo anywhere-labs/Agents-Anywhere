@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { midpoint } from "../common/fractional-index.js";
+import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import {
   ensureSecureDirSync,
   normalizeProjectCwd,
@@ -45,6 +46,10 @@ export interface GlobalSettings {
   allowMcp: boolean;
   /** Local loopback (`127.0.0.1`) MCP preference (default `true`). */
   allowLocalMcp: boolean;
+  /** Outbound proxy for connecting to Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
+  serviceProxy: ProxyConfig;
+  /** Outbound proxy policy for newly opened terminals and one-shot terminal commands (`system` | `custom` | `direct` = do not inject). */
+  terminalProxy: ProxyConfig;
 }
 
 export interface PendingCloudAppearanceSync {
@@ -80,6 +85,10 @@ export interface AgentConfigRecord {
   scratchDirs: string[] | null;
   /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
   agyAppDataDir: AgyAppDataDir | null;
+  /** Per-agent outbound proxy configuration (`null` defaults to `{ mode: "system", url: null, noProxy: null }`). */
+  proxy?: ProxyConfig | null;
+  /** Inherit the agent's default when unset. */
+  autoTitle?: boolean | null;
   updatedAt: string;
 }
 
@@ -95,6 +104,7 @@ export interface CustomAgentRecord {
   gateway: string | null;
   providerId: string | null;
   scratchDirs: string[];
+  proxy?: ProxyConfig | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -407,9 +417,18 @@ export class StateDb {
     if (!agentConfigCols.some((c) => String(c.name) === "agy_app_data_dir")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_app_data_dir TEXT;");
     }
+    if (!agentConfigCols.some((c) => String(c.name) === "proxy_json")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN proxy_json TEXT;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "auto_title")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN auto_title INTEGER;");
+    }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
+    }
+    if (!customAgentCols.some((c) => String(c.name) === "proxy_json")) {
+      this.db.exec("ALTER TABLE custom_agents ADD COLUMN proxy_json TEXT;");
     }
     const projectCols = this.db.prepare("PRAGMA table_info(projects)").all() as SqlRow[];
     if (!projectCols.some((c) => String(c.name) === "manual")) {
@@ -586,6 +605,8 @@ export class StateDb {
       deviceColor: normalizeDeviceColor(saved.deviceColor),
       allowMcp: allowLocalMcp,
       allowLocalMcp,
+      serviceProxy: normalizeProxyConfig(saved.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy: normalizeProxyConfig(saved.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
   }
 
@@ -698,6 +719,14 @@ export class StateDb {
       deviceColor: normalizedColor,
       allowMcp: nextAllowLocalMcp,
       allowLocalMcp: nextAllowLocalMcp,
+      serviceProxy:
+        patch.serviceProxy === undefined
+          ? current.serviceProxy
+          : normalizeProxyConfig(patch.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy:
+        patch.terminalProxy === undefined
+          ? current.terminalProxy
+          : normalizeProxyConfig(patch.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
     this.setKv("settings", next);
     if (options?.markCloudSync !== false) {
@@ -747,6 +776,7 @@ export class StateDb {
   // --- Agent configs & custom agents ---
 
   private mapAgentConfig(row: SqlRow): AgentConfigRecord {
+    const rawProxy = parseNullableJson<Partial<ProxyConfig>>(row.proxy_json);
     return {
       agentId: String(row.agent_id),
       enabled: Number(row.enabled) === 1,
@@ -757,6 +787,8 @@ export class StateDb {
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
+      proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
+      autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
       updatedAt: String(row.updated_at),
     };
   }
@@ -791,12 +823,14 @@ export class StateDb {
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
+      proxy: patch.proxy === undefined ? (existing?.proxy ?? null) : patch.proxy,
+      autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, proxy_json, auto_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -806,6 +840,8 @@ export class StateDb {
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
            agy_app_data_dir = excluded.agy_app_data_dir,
+           proxy_json = excluded.proxy_json,
+           auto_title = excluded.auto_title,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -818,12 +854,15 @@ export class StateDb {
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.agyAppDataDir,
+        merged.proxy == null ? null : JSON.stringify(merged.proxy),
+        merged.autoTitle == null ? null : Number(merged.autoTitle),
         merged.updatedAt,
       );
     return merged;
   }
 
   private mapCustomAgent(row: SqlRow): CustomAgentRecord {
+    const rawProxy = parseNullableJson<Partial<ProxyConfig>>(row.proxy_json);
     return {
       agentId: String(row.agent_id),
       name: String(row.name),
@@ -834,6 +873,7 @@ export class StateDb {
       gateway: row.gateway === null ? null : String(row.gateway),
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseJson<string[]>(row.scratch_dirs_json, []),
+      proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
       enabled: Number(row.enabled) === 1,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -855,11 +895,12 @@ export class StateDb {
   }
 
   upsertCustomAgent(
-    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs" | "gateway" | "providerId"> & {
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs" | "gateway" | "providerId" | "proxy"> & {
       protocol?: CustomAgentProtocol;
       scratchDirs?: string[];
       gateway?: string | null;
       providerId?: string | null;
+      proxy?: ProxyConfig | null;
     },
   ): CustomAgentRecord {
     const existing = this.getCustomAgent(input.agentId);
@@ -867,12 +908,13 @@ export class StateDb {
     const scratchDirs = input.scratchDirs ?? existing?.scratchDirs ?? [];
     const gateway = input.gateway === undefined ? (existing?.gateway ?? null) : input.gateway;
     const providerId = input.providerId === undefined ? (existing?.providerId ?? null) : input.providerId;
+    const proxy = input.proxy === undefined ? (existing?.proxy ?? null) : input.proxy;
     const now = nowIso();
     const createdAt = existing?.createdAt ?? now;
     this.db
       .prepare(
-        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, proxy_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            name = excluded.name,
            protocol = excluded.protocol,
@@ -882,6 +924,7 @@ export class StateDb {
            gateway = excluded.gateway,
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
+           proxy_json = excluded.proxy_json,
            enabled = excluded.enabled,
            updated_at = excluded.updated_at`,
       )
@@ -895,11 +938,12 @@ export class StateDb {
         gateway,
         providerId,
         JSON.stringify(scratchDirs),
+        proxy === null ? null : JSON.stringify(proxy),
         input.enabled ? 1 : 0,
         createdAt,
         now,
       );
-    return { ...input, protocol, scratchDirs, gateway, providerId, createdAt, updatedAt: now };
+    return { ...input, protocol, scratchDirs, gateway, providerId, proxy, createdAt, updatedAt: now };
   }
 
   removeCustomAgent(agentId: string): boolean {
@@ -1136,6 +1180,10 @@ export class StateDb {
       layout: parseNullableJson<SessionLayout>(row.layout_json),
       ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
     };
+  }
+
+  canAutoTitleSession(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM sessions_meta WHERE id = ? AND custom_title IS NULL").get(id);
   }
 
   setSessionCustomTitle(id: string, customTitle: string): WorkbenchSessionMeta | null {

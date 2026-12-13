@@ -11,6 +11,13 @@ export interface DeviceInfoDeviceSettings {
   default_cwd: string | null;
   device_name: string | null;
   device_color: string | null;
+  terminal_proxy?: TerminalProxySettings;
+}
+
+export interface TerminalProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
 }
 
 export interface DeviceInfo {
@@ -165,6 +172,9 @@ export const DeviceInfoSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "terminal_proxy": {
+          "$ref": "#/$defs/TerminalProxySettings"
         }
       },
       "required": [
@@ -174,9 +184,45 @@ export const DeviceInfoSchema: JsonSchema = {
         "device_name",
         "device_color"
       ]
+    },
+    "TerminalProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
     }
   }
 };
+
+export interface TerminalProxySettingsInput {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
 
 export interface DeviceServiceUpdateSettingsRequest {
   idle_sleep_seconds?: number | null;
@@ -184,6 +230,7 @@ export interface DeviceServiceUpdateSettingsRequest {
   default_cwd?: string | null;
   device_name?: string | null;
   device_color?: string | null;
+  terminal_proxy?: TerminalProxySettingsInput | null;
 }
 
 export interface DeviceSettings {
@@ -192,6 +239,7 @@ export interface DeviceSettings {
   default_cwd: string | null;
   device_name: string | null;
   device_color: string | null;
+  terminal_proxy?: TerminalProxySettings;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -232,6 +280,9 @@ export const DeviceSettingsSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "terminal_proxy": {
+      "$ref": "#/$defs/TerminalProxySettings"
     }
   },
   "required": [
@@ -240,7 +291,39 @@ export const DeviceSettingsSchema: JsonSchema = {
     "default_cwd",
     "device_name",
     "device_color"
-  ]
+  ],
+  "$defs": {
+    "TerminalProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
+    }
+  }
 };
 
 export interface DeviceServiceListProjectsRequest {
@@ -1275,6 +1358,8 @@ export interface DeviceServicePushDriveFileRequest {
   file_path: string;
   upload_url: string;
   headers?: Record<string, string>;
+  file_id?: string;
+  expected_sha256?: string;
 }
 
 export interface PushedDriveFileResponse {
@@ -1439,6 +1524,316 @@ export const RevokePairedClientResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceServiceGetUpdateStateRequest {
+}
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export const DeviceRemoteUpdateStateSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "supported": {
+      "type": "boolean"
+    },
+    "can_auto_install": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unsupported",
+        "idle",
+        "checking",
+        "up_to_date",
+        "available",
+        "downloading",
+        "ready",
+        "installing",
+        "error"
+      ]
+    },
+    "current_version": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "progress_percent": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "downloaded_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_bytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bytes_per_second": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_checked_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error_detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "supported",
+    "can_auto_install",
+    "status",
+    "current_version",
+    "latest_version",
+    "release_notes",
+    "release_date",
+    "progress_percent",
+    "downloaded_bytes",
+    "total_bytes",
+    "bytes_per_second",
+    "last_checked_at",
+    "error",
+    "error_detail"
+  ]
+};
+
+export interface DeviceServiceCheckUpdateRequest {
+}
+
+export interface DeviceServiceStartUpdateRequest {
+}
+
+export interface DeviceServiceCancelUpdateRequest {
+}
+
+export interface DeviceServiceInstallUpdateRequest {
+}
+
+export interface DeviceInstallUpdateResponseDeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export interface DeviceInstallUpdateResponse {
+  accepted: true;
+  state: DeviceInstallUpdateResponseDeviceRemoteUpdateState;
+}
+
+export const DeviceInstallUpdateResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "accepted": {
+      "type": "boolean",
+      "const": true
+    },
+    "state": {
+      "$ref": "#/$defs/DeviceRemoteUpdateState"
+    }
+  },
+  "required": [
+    "accepted",
+    "state"
+  ],
+  "$defs": {
+    "DeviceRemoteUpdateState": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "can_auto_install": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "idle",
+            "checking",
+            "up_to_date",
+            "available",
+            "downloading",
+            "ready",
+            "installing",
+            "error"
+          ]
+        },
+        "current_version": {
+          "type": "string"
+        },
+        "latest_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downloaded_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes_per_second": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_checked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "supported",
+        "can_auto_install",
+        "status",
+        "current_version",
+        "latest_version",
+        "release_notes",
+        "release_date",
+        "progress_percent",
+        "downloaded_bytes",
+        "total_bytes",
+        "bytes_per_second",
+        "last_checked_at",
+        "error",
+        "error_detail"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceWatchRequest {
 }
 
@@ -1463,10 +1858,11 @@ export interface DeviceWatchEventDeviceInfo {
 }
 
 export interface DeviceWatchEvent {
-  type: "snapshot" | "settings_updated" | "projects_updated" | "paired_clients_updated";
+  type: "snapshot" | "settings_updated" | "projects_updated" | "paired_clients_updated" | "update_updated";
   info?: DeviceWatchEventDeviceInfo;
   projects?: Array<ProjectsListResponseProjectRecord>;
   paired_clients?: Array<PairedClientInfo>;
+  update?: DeviceInstallUpdateResponseDeviceRemoteUpdateState;
 }
 
 export const DeviceWatchEventSchema: JsonSchema = {
@@ -1478,7 +1874,8 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "snapshot",
         "settings_updated",
         "projects_updated",
-        "paired_clients_updated"
+        "paired_clients_updated",
+        "update_updated"
       ]
     },
     "info": {
@@ -1495,6 +1892,9 @@ export const DeviceWatchEventSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/PairedClientInfo"
       }
+    },
+    "update": {
+      "$ref": "#/$defs/DeviceRemoteUpdateState"
     }
   },
   "required": [
@@ -1633,6 +2033,9 @@ export const DeviceWatchEventSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "terminal_proxy": {
+          "$ref": "#/$defs/TerminalProxySettings"
         }
       },
       "required": [
@@ -1641,6 +2044,36 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "default_cwd",
         "device_name",
         "device_color"
+      ]
+    },
+    "TerminalProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
       ]
     },
     "ProjectRecord": {
@@ -1743,6 +2176,124 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "paired_at",
         "last_seen_at"
       ]
+    },
+    "DeviceRemoteUpdateState": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "can_auto_install": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "idle",
+            "checking",
+            "up_to_date",
+            "available",
+            "downloading",
+            "ready",
+            "installing",
+            "error"
+          ]
+        },
+        "current_version": {
+          "type": "string"
+        },
+        "latest_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress_percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downloaded_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes_per_second": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_checked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "supported",
+        "can_auto_install",
+        "status",
+        "current_version",
+        "latest_version",
+        "release_notes",
+        "release_date",
+        "progress_percent",
+        "downloaded_bytes",
+        "total_bytes",
+        "bytes_per_second",
+        "last_checked_at",
+        "error",
+        "error_detail"
+      ]
     }
   }
 };
@@ -1776,7 +2327,7 @@ export class DeviceClient {
   }
 
   /**
-   * Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.
+   * Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.
    */
   public update_settings(
     idle_sleep_seconds?: number | null,
@@ -1784,6 +2335,7 @@ export class DeviceClient {
     default_cwd?: string | null,
     device_name?: string | null,
     device_color?: string | null,
+    terminal_proxy?: TerminalProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -1795,6 +2347,7 @@ export class DeviceClient {
         default_cwd: default_cwd,
         device_name: device_name,
         device_color: device_color,
+        terminal_proxy: terminal_proxy,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceSettingsSchema },
     );
@@ -2299,6 +2852,8 @@ export class DeviceClient {
     file_path: string,
     upload_url: string,
     headers?: Record<string, string>,
+    file_id?: string,
+    expected_sha256?: string,
     options?: Omit<CallOptions, "instance">,
   ): Promise<PushedDriveFileResponse> {
     return this.rpc.unary<DeviceServicePushDriveFileRequest, PushedDriveFileResponse>(
@@ -2308,6 +2863,8 @@ export class DeviceClient {
         file_path: file_path,
         upload_url: upload_url,
         headers: headers,
+        file_id: file_id,
+        expected_sha256: expected_sha256,
       },
       { ...options, instance: this.#instance, responseSchema: PushedDriveFileResponseSchema },
     );
@@ -2345,7 +2902,77 @@ export class DeviceClient {
   }
 
   /**
-   * Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.
+   * Read the attached Desktop host's current update state and download progress (owner-only; returns supported=false on standalone CLI devices).
+   */
+  public get_update_state(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<DeviceServiceGetUpdateStateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.Device",
+      "get_update_state",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Ask the attached Desktop host to check for application updates (owner-only).
+   */
+  public check_update(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<DeviceServiceCheckUpdateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.Device",
+      "check_update",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Trigger a remote update on the attached Desktop host: checks if needed and starts downloading the installer (owner-only).
+   */
+  public start_update(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<DeviceServiceStartUpdateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.Device",
+      "start_update",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Cancel an in-progress update download on the attached Desktop host (owner-only).
+   */
+  public cancel_update(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<DeviceServiceCancelUpdateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.Device",
+      "cancel_update",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Restart the attached Desktop host into the already-downloaded latest version (owner-only; responds before the host quits).
+   */
+  public install_update(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceInstallUpdateResponse> {
+    return this.rpc.unary<DeviceServiceInstallUpdateRequest, DeviceInstallUpdateResponse>(
+      "aa.v3.Device",
+      "install_update",
+      {},
+      { ...options, instance: this.#instance, responseSchema: DeviceInstallUpdateResponseSchema },
+    );
+  }
+
+  /**
+   * Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.
    */
   public watch(
     options?: Omit<CallOptions, "instance">,

@@ -31,6 +31,7 @@ export interface AgentsListResponseAgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -210,6 +211,9 @@ export const AgentsListResponseSchema: JsonSchema = {
               "type": "null"
             }
           ]
+        },
+        "auto_title": {
+          "type": "boolean"
         },
         "usage_supported": {
           "type": "boolean"
@@ -468,6 +472,9 @@ export const AgentsEventSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
         "usage_supported": {
           "type": "boolean"
         },
@@ -582,6 +589,12 @@ export interface AgentsServiceGetSettingsRequest {
   agent_id: string;
 }
 
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
 export interface AgentSettings {
   agent_id: string;
   kind: "builtin" | "custom";
@@ -596,6 +609,8 @@ export interface AgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -685,6 +700,12 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
+    "auto_title": {
+      "type": "boolean"
+    },
+    "proxy": {
+      "$ref": "#/$defs/ProxySettings"
+    },
     "updated_at": {
       "type": [
         "string",
@@ -707,8 +728,46 @@ export const AgentSettingsSchema: JsonSchema = {
     "default_scratch_dirs",
     "agy_app_data_dir",
     "updated_at"
-  ]
+  ],
+  "$defs": {
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
+    }
+  }
 };
+
+export interface ProxySettingsInput {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
 
 export interface AgentsServiceUpdateSettingsRequest {
   agent_id: string;
@@ -720,6 +779,8 @@ export interface AgentsServiceUpdateSettingsRequest {
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean | null;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -736,6 +797,8 @@ export interface AgentSettingsResultAgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -850,6 +913,12 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
+        "proxy": {
+          "$ref": "#/$defs/ProxySettings"
+        },
         "updated_at": {
           "type": [
             "string",
@@ -873,6 +942,36 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "agy_app_data_dir",
         "updated_at"
       ]
+    },
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
     }
   }
 };
@@ -885,6 +984,7 @@ export interface AgentsServiceAddCustomRequest {
   args?: Array<string>;
   env?: Record<string, string>;
   enabled?: boolean;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentInfo {
@@ -913,6 +1013,7 @@ export interface AgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -1067,6 +1168,9 @@ export const AgentInfoSchema: JsonSchema = {
           "type": "null"
         }
       ]
+    },
+    "auto_title": {
+      "type": "boolean"
     },
     "usage_supported": {
       "type": "boolean"
@@ -1240,6 +1344,217 @@ export const InstallAgentResponseSchema: JsonSchema = {
     "error",
     "output",
     "installed"
+  ]
+};
+
+export interface AgentsServiceCheckUpdatesRequest {
+  agent_id?: string;
+  force?: boolean;
+}
+
+export interface AgentUpdateInfo {
+  agent_id: string;
+  supported: boolean;
+  status: "unsupported" | "up_to_date" | "update_available" | "error";
+  current_version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  can_update: boolean;
+  update_method: "native" | "script" | "npm" | "brew" | "winget" | null;
+  update_command: string | null;
+  checked_at: string | null;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CheckAgentUpdatesResponse {
+  updates: Array<AgentUpdateInfo>;
+}
+
+export const CheckAgentUpdatesResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "updates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentUpdateInfo"
+      }
+    }
+  },
+  "required": [
+    "updates"
+  ],
+  "$defs": {
+    "AgentUpdateInfo": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "up_to_date",
+            "update_available",
+            "error"
+          ]
+        },
+        "current_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_available": {
+          "type": "boolean"
+        },
+        "can_update": {
+          "type": "boolean"
+        },
+        "update_method": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "native",
+                "script",
+                "npm",
+                "brew",
+                "winget"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "update_command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cached": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supported",
+        "status",
+        "current_version",
+        "latest_version",
+        "update_available",
+        "can_update",
+        "update_method",
+        "update_command",
+        "checked_at",
+        "cached",
+        "error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceUpdateRequest {
+  agent_id: string;
+}
+
+export interface UpdateAgentResponse {
+  agent_id: string;
+  method: string;
+  state: "succeeded" | "failed";
+  exit_code: number | null;
+  error: string | null;
+  output: string;
+  previous_version: string | null;
+  version: string | null;
+  restarted: boolean;
+}
+
+export const UpdateAgentResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed"
+      ]
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "output": {
+      "type": "string"
+    },
+    "previous_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "method",
+    "state",
+    "exit_code",
+    "error",
+    "output",
+    "previous_version",
+    "version",
+    "restarted"
   ]
 };
 
@@ -2593,7 +2908,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.
+   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
    */
   public get_settings(
     agent_id: string,
@@ -2610,7 +2925,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -2622,6 +2937,8 @@ export class AgentsClient {
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
+    auto_title?: boolean | null,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -2637,6 +2954,8 @@ export class AgentsClient {
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
         agy_app_data_dir: agy_app_data_dir,
+        auto_title: auto_title,
+        proxy: proxy,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -2653,6 +2972,7 @@ export class AgentsClient {
     args?: Array<string>,
     env?: Record<string, string>,
     enabled?: boolean,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentInfo> {
     return this.rpc.unary<AgentsServiceAddCustomRequest, AgentInfo>(
@@ -2666,6 +2986,7 @@ export class AgentsClient {
         args: args,
         env: env,
         enabled: enabled,
+        proxy: proxy,
       },
       { ...options, instance: this.#instance, responseSchema: AgentInfoSchema },
     );
@@ -2740,7 +3061,7 @@ export class AgentsClient {
   }
 
   /**
-   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.
+   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
    */
   public install(
     agent_id: string,
@@ -2755,6 +3076,42 @@ export class AgentsClient {
         method: method,
       },
       { ...options, instance: this.#instance, responseSchema: InstallAgentResponseSchema },
+    );
+  }
+
+  /**
+   * Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.
+   */
+  public check_updates(
+    agent_id?: string,
+    force?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<CheckAgentUpdatesResponse> {
+    return this.rpc.unary<AgentsServiceCheckUpdatesRequest, CheckAgentUpdatesResponse>(
+      "aa.v3.Agents",
+      "check_updates",
+      {
+        agent_id: agent_id,
+        force: force,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: CheckAgentUpdatesResponseSchema },
+    );
+  }
+
+  /**
+   * One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.
+   */
+  public update(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<UpdateAgentResponse> {
+    return this.rpc.unary<AgentsServiceUpdateRequest, UpdateAgentResponse>(
+      "aa.v3.Agents",
+      "update",
+      {
+        agent_id: agent_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: UpdateAgentResponseSchema },
     );
   }
 

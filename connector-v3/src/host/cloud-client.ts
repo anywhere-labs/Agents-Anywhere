@@ -651,6 +651,47 @@ export class CloudClient {
     return rec as unknown as DriveDownload;
   }
 
+  /** `POST /drive/uploads/:fileId/progress` as this device (`X-AA-Device-Id` / `X-AA-Device-Secret`). */
+  async reportDriveUploadProgress(
+    serverUrl: string,
+    input: {
+      deviceId: string;
+      deviceSecret: string;
+      fileId: string;
+      phase?: "hashing" | "uploading" | "completing";
+      transferredBytes: number;
+      totalBytes?: number;
+      bytesPerSecond?: number | null;
+    },
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      phase: input.phase ?? "uploading",
+      transferred_bytes: Math.max(0, Math.floor(input.transferredBytes)),
+    };
+    if (input.totalBytes !== undefined && Number.isFinite(input.totalBytes) && input.totalBytes >= 0) {
+      payload.total_bytes = Math.floor(input.totalBytes);
+    }
+    if (
+      input.bytesPerSecond !== undefined &&
+      input.bytesPerSecond !== null &&
+      Number.isFinite(input.bytesPerSecond) &&
+      input.bytesPerSecond >= 0
+    ) {
+      payload.bytes_per_second = Math.floor(input.bytesPerSecond);
+    }
+    await this.#request(
+      "POST",
+      `${baseUrl(serverUrl)}/drive/uploads/${encodeURIComponent(input.fileId)}/progress`,
+      {
+        headers: {
+          "X-AA-Device-Id": input.deviceId,
+          "X-AA-Device-Secret": input.deviceSecret,
+        },
+        body: payload,
+      },
+    );
+  }
+
   // ── previews ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   /**

@@ -5,7 +5,19 @@ import { AapError } from "@anywhere-labs/aap";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyAgentProxyEnv,
+  compactEnv,
+  createProxyFetch,
+  detectSystemProxy,
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type DetectedSystemProxy,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
 import { resolveScratchDir } from "../common/paths.js";
+import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
 import type { CacheDb } from "../storage/cache-db.js";
 import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
 import {
@@ -20,6 +32,14 @@ import {
   type AgentScanEntry,
   type CatalogAgent,
 } from "../runtime/agents/agent-catalog.js";
+import {
+  AGENT_UPDATE_CACHE_TTL_MS,
+  checkAgentUpdate,
+  resolveAgentUpdatePlan,
+  runAgentUpdatePlan,
+  type AgentUpdateInfo,
+  type CheckAgentUpdateOptions,
+} from "../runtime/agents/agent-updater.js";
 import {
   readAgentAuthStatus,
   runAgentSignOut,
@@ -74,6 +94,10 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Omitted if this agent has no configurable first-turn title generator. */
+    auto_title: z.boolean().optional(),
+    /** Per-agent outbound proxy configuration (`system` | `direct` | `custom`, isolated from service proxy). */
+    proxy: ProxySettingsSchema.optional(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -121,6 +145,7 @@ export const AgentInfoSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    auto_title: z.boolean().optional(),
     /** Subscription usage can be queried on this device via `subscription_usage`. */
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
@@ -173,6 +198,51 @@ export const InstallAgentResponseSchema = z
     installed: z.boolean(),
   })
   .meta({ id: "InstallAgentResponse" });
+
+export const AgentUpdateStatusSchema = z.enum([
+  "unsupported",
+  "up_to_date",
+  "update_available",
+  "error",
+]);
+
+export const AgentUpdateInfoSchema = z
+  .object({
+    agent_id: z.string(),
+    supported: z.boolean(),
+    status: AgentUpdateStatusSchema,
+    current_version: z.string().nullable(),
+    latest_version: z.string().nullable(),
+    update_available: z.boolean(),
+    can_update: z.boolean(),
+    update_method: z.enum(["native", "script", "npm", "brew", "winget"]).nullable(),
+    update_command: z.string().nullable(),
+    checked_at: z.string().nullable(),
+    cached: z.boolean(),
+    error: z.string().nullable(),
+  })
+  .meta({ id: "AgentUpdateInfo" });
+
+export const CheckAgentUpdatesResponseSchema = z
+  .object({
+    updates: z.array(AgentUpdateInfoSchema),
+  })
+  .meta({ id: "CheckAgentUpdatesResponse" });
+
+export const UpdateAgentResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    method: z.string(),
+    state: z.enum(["succeeded", "failed"]),
+    exit_code: z.number().int().nullable(),
+    error: z.string().nullable(),
+    /** The end of what the updater printed. */
+    output: z.string(),
+    previous_version: z.string().nullable(),
+    version: z.string().nullable(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "UpdateAgentResponse" });
 
 export const SignInResultSchema = z
   .object({
@@ -367,10 +437,10 @@ export interface InstallRunResult {
   error?: string;
 }
 
-/** Runs an install command of the catalog (never a client's) and keeps the end of its output. */
+/** Runs an install or update command of the catalog (never a client's) and keeps the end of its output. */
 export type InstallRunner = (
   command: string,
-  options: { timeoutMs: number; signal?: AbortSignal },
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
 ) => Promise<InstallRunResult>;
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
@@ -410,7 +480,7 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
   }
 }
 
-export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal }) =>
+export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal, env }) =>
   new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ exitCode: null, output: "", error: "install cancelled" });
@@ -419,7 +489,7 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
     const windows = process.platform === "win32";
     const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: inheritedEnv(),
+      env: compactEnv(env ?? inheritedEnv()),
       detached: !windows,
       windowsHide: true,
     });
@@ -463,6 +533,10 @@ export interface AgentsServiceOptions {
   ccSwitch: CcSwitchStore;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
+  /** On-demand built-in agent update checker (injectable for tests). */
+  updateChecker?: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
+  /** Custom OS system proxy detector for service-proxy env injection (injectable for tests). */
+  detectSystemProxy?: () => Promise<DetectedSystemProxy>;
   /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
   usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   /** On-demand read-only auth status probe (injectable for tests). */
@@ -558,6 +632,8 @@ export class AgentsService {
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
+  private readonly updateChecker: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
+  private readonly detectSystemProxyFn: () => Promise<DetectedSystemProxy>;
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
@@ -566,6 +642,8 @@ export class AgentsService {
   private readonly installing = new Set<string>();
   private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
   private readonly usageGeneration = new Map<string, number>();
+  private readonly inflightUpdates = new Map<string, { generation: number; promise: Promise<AgentUpdateInfo> }>();
+  private readonly updateGeneration = new Map<string, number>();
 
   constructor(options: AgentsServiceOptions) {
     this.hub = options.hub;
@@ -575,24 +653,47 @@ export class AgentsService {
     this.ccSwitch = options.ccSwitch;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
+    this.detectSystemProxyFn = options.detectSystemProxy ?? (() => detectSystemProxy());
+    this.updateChecker =
+      options.updateChecker ??
+      ((opts) =>
+        checkAgentUpdate({
+          ...opts,
+          fetchImpl: opts.fetchImpl ?? createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+        }));
     this.authStatusReader = options.authStatusReader ?? readAgentAuthStatus;
     this.signOutRunner = options.signOutRunner ?? runAgentSignOut;
     this.usageReader =
       options.usageReader ??
-      ((agent) => {
+      (async (agent) => {
+        const agentId = agent === "antigravity" ? "antigravity" : agent;
+        const agentProxy = this.effectiveProxyOf(agentId);
         if (agent === "antigravity") {
+          const cfg = this.stateDb.getAgentConfig("antigravity");
           const agyCommand =
-            this.stateDb.getAgentConfig("antigravity")?.command ??
+            cfg?.command ??
             this.hub.lastScanEntries().find((entry) => entry.agent_id === "antigravity")?.program ??
             undefined;
-          return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
+          const systemProxy =
+            agentProxy.mode === "system"
+              ? await detectSystemProxy({ forceRefresh: true }).catch(() => ({
+                  httpUrl: null,
+                  httpsUrl: null,
+                  socksUrl: null,
+                  noProxy: null,
+                  source: "none" as const,
+                }))
+              : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
+          const env = applyAgentProxyEnv(inheritedEnv(), agentProxy, systemProxy, cfg?.env ?? undefined);
+          return readSubscriptionUsage(agent, { ...(agyCommand ? { agyCommand } : {}), env });
         }
+        const proxyFetch = createProxyFetch(() => this.effectiveProxyOf(agentId));
         if (agent === "claude") {
           const claudeDir = this.stateDb.getAgentConfig("claude")?.env?.CLAUDE_CONFIG_DIR?.trim();
-          return readSubscriptionUsage(agent, claudeDir ? { claudeDir } : {});
+          return readSubscriptionUsage(agent, { ...(claudeDir ? { claudeDir } : {}), fetch: proxyFetch });
         }
         const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
-        return readSubscriptionUsage(agent, codexHome ? { codexHome } : {});
+        return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
@@ -612,6 +713,15 @@ export class AgentsService {
     }
   }
 
+  private effectiveProxyOf(agentId: string): ProxyConfig {
+    const custom = this.stateDb.getCustomAgent(agentId);
+    const config = this.stateDb.getAgentConfig(agentId);
+    if (custom) {
+      return config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+    }
+    return config?.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+  }
+
   private isBuiltInCustomized(agentId: string): boolean {
     if (this.stateDb.getCustomAgent(agentId)) return false;
     const cfg = this.stateDb.getAgentConfig(agentId);
@@ -619,7 +729,10 @@ export class AgentsService {
     const hasArgs =
       agentSupportsArgs(this.catalog, agentId, null) && cfg.args !== null && cfg.args.length > 0;
     const hasEnv = cfg.env !== null && Object.keys(cfg.env).length > 0;
-    return cfg.command !== null || hasArgs || hasEnv;
+    const hasProxy =
+      cfg.proxy != null &&
+      (cfg.proxy.mode !== DEFAULT_PROXY_CONFIG.mode || cfg.proxy.url !== null || cfg.proxy.noProxy !== null);
+    return cfg.command !== null || hasArgs || hasEnv || hasProxy;
   }
 
   private infoOf(
@@ -658,6 +771,7 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: ccApp !== undefined,
     };
@@ -680,6 +794,7 @@ export class AgentsService {
         scratch_dirs: this.hub.effectiveScratchDirs(agentId),
         default_scratch_dirs: [],
         agy_app_data_dir: null,
+        proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
         updated_at: custom.updatedAt,
       };
     }
@@ -700,6 +815,8 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
+      proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -813,7 +930,7 @@ export class AgentsService {
   // ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @query({
-    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
     input: { agent_id: z.string().min(1) },
     output: AgentSettingsSchema,
   })
@@ -825,7 +942,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -837,6 +954,8 @@ export class AgentsService {
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
+      auto_title: z.boolean().nullable().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -850,6 +969,8 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
     agy_app_data_dir: AgyAppDataDir | null | undefined,
+    auto_title: boolean | null | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -860,6 +981,21 @@ export class AgentsService {
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
+    }
+    if (auto_title !== undefined && this.hub.effectiveAutoTitle(agent_id) === undefined) {
+      throw invalid(`${agent_id} does not support auto_title`, "auto_title_unsupported");
+    }
+    let normalizedProxy: ProxyConfig | null | undefined = undefined;
+    if (proxy !== undefined) {
+      if (proxy === null) {
+        normalizedProxy = null;
+      } else {
+        try {
+          normalizedProxy = validateProxyConfigInput(proxy);
+        } catch (err) {
+          throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+        }
+      }
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (scratch_dirs !== undefined) {
@@ -900,8 +1036,12 @@ export class AgentsService {
           args: args === undefined ? custom.args : (args ?? []),
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
           scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
           enabled: custom.enabled,
         });
+        if (normalizedProxy !== undefined && this.stateDb.getAgentConfig(agent_id)) {
+          this.stateDb.upsertAgentConfig(agent_id, { proxy: normalizedProxy });
+        }
       } else {
         const existing = this.stateDb.getAgentConfig(agent_id);
         this.stateDb.upsertAgentConfig(agent_id, {
@@ -910,6 +1050,8 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
+          ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
       }
       if (normalizedScratchDirs !== undefined) {
@@ -918,12 +1060,12 @@ export class AgentsService {
       if (agy_app_data_dir !== undefined) {
         this.hub.applyAgyAppDataDir(agent_id);
       }
-      const launchChanged = command !== undefined || args !== undefined || touchesEnv;
-      if (touchesEnv) this.invalidateUsage(agent_id);
+      const launchChanged = command !== undefined || args !== undefined || touchesEnv || normalizedProxy !== undefined;
+      if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
+      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined || auto_title !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -945,6 +1087,7 @@ export class AgentsService {
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       enabled: z.boolean().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentInfoSchema,
   })
@@ -956,12 +1099,21 @@ export class AgentsService {
     args: string[] | undefined,
     env: Record<string, string> | undefined,
     enabled: boolean | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     if (!AGENT_ID_PATTERN.test(agent_id)) throw invalid("agent_id must be letters, digits, '_', '.' or '-' (no ':')", "invalid_agent_id");
     if (this.hub.isKnownAgent(agent_id)) {
       throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
+    }
+    let normalizedProxy: ProxyConfig | null = null;
+    if (proxy !== undefined && proxy !== null) {
+      try {
+        normalizedProxy = validateProxyConfigInput(proxy);
+      } catch (err) {
+        throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+      }
     }
     this.stateDb.upsertCustomAgent({
       agentId: agent_id,
@@ -970,6 +1122,7 @@ export class AgentsService {
       command,
       args: args ?? [],
       env: env ?? {},
+      proxy: normalizedProxy,
       enabled: false,
     });
     this.cacheDb.invalidateAgentsScan();
@@ -1050,11 +1203,89 @@ export class AgentsService {
     return this.infoNow(agent_id);
   }
 
-  // ── Install & sign-in ──────────────────────────────────────────────────────────────────────────────────────────
+  private async buildServiceProxyEnv(): Promise<NodeJS.ProcessEnv> {
+    const serviceProxy = this.stateDb.getSettings().serviceProxy;
+    const systemProxy: DetectedSystemProxy =
+      serviceProxy.mode === "system"
+        ? await this.detectSystemProxyFn().catch(() => ({
+            httpUrl: null,
+            httpsUrl: null,
+            socksUrl: null,
+            noProxy: null,
+            source: "none" as const,
+          }))
+        : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" };
+    return applyAgentProxyEnv(inheritedEnv(), serviceProxy, systemProxy);
+  }
+
+  private invalidateAgentUpdate(agentId: string): void {
+    this.updateGeneration.set(agentId, (this.updateGeneration.get(agentId) ?? 0) + 1);
+    this.inflightUpdates.delete(agentId);
+    this.cacheDb.invalidateAgentUpdates(agentId);
+  }
+
+  private checkOneAgentUpdateDetached(
+    agentId: string,
+    scanEntry: AgentScanEntry | undefined,
+    fingerprint: string,
+  ): Promise<AgentUpdateInfo> {
+    const gen = this.updateGeneration.get(agentId) ?? 0;
+    const existing = this.inflightUpdates.get(agentId);
+    if (existing && existing.generation === gen) {
+      return existing.promise;
+    }
+    const catalogAgent = findCatalogAgent(this.catalog, agentId) ?? null;
+    const promise = Promise.resolve()
+      .then(() =>
+        this.updateChecker({
+          agent: catalogAgent,
+          agentId,
+          installedVersion: scanEntry?.version ?? null,
+          program: this.stateDb.getAgentConfig(agentId)?.command ?? scanEntry?.program ?? null,
+          availableMethods: scanEntry?.install_methods ?? [],
+          platform: this.platform,
+          now: this.now,
+        }),
+      )
+      .catch(
+        (err): AgentUpdateInfo => ({
+          agent_id: agentId,
+          supported: Boolean(catalogAgent),
+          status: "error",
+          current_version: scanEntry?.version ?? null,
+          latest_version: null,
+          update_available: false,
+          can_update: false,
+          update_method: null,
+          update_command: null,
+          checked_at: new Date(this.now()).toISOString(),
+          cached: false,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      .then((info) => {
+        if (info.status !== "error" && (this.updateGeneration.get(agentId) ?? 0) === gen) {
+          try {
+            this.cacheDb.setAgentUpdate(agentId, info, fingerprint, info.checked_at ?? new Date(this.now()).toISOString());
+          } catch {
+            // Best-effort cache write (e.g. ignore if cacheDb was closed during shutdown).
+          }
+        }
+        return info;
+      })
+      .finally(() => {
+        const cur = this.inflightUpdates.get(agentId);
+        if (cur?.promise === promise) this.inflightUpdates.delete(agentId);
+      });
+    this.inflightUpdates.set(agentId, { generation: gen, promise });
+    return promise;
+  }
+
+  // ── Install, update & sign-in ──────────────────────────────────────────────────────────────────────────────────
 
   @mutates({
     description:
-      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.",
+      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.",
     input: { agent_id: z.string().min(1), method: z.enum(["script", "npm", "brew", "winget", "uv"]).optional() },
     output: InstallAgentResponseSchema,
   })
@@ -1070,10 +1301,13 @@ export class AgentsService {
     }
     this.installing.add(agent_id);
     try {
+      const env = await this.buildServiceProxyEnv();
       const result = await this.installRunner(chosen.command, {
         timeoutMs: INSTALL_TIMEOUT_MS,
         signal: ctx.signal,
+        env,
       });
+      this.invalidateAgentUpdate(agent_id);
       const scan = await this.hub.scan(true);
       const installed = scan.find((e) => e.agent_id === agent_id)?.installed ?? false;
       const succeeded = result.exitCode === 0 && result.error === undefined;
@@ -1086,6 +1320,163 @@ export class AgentsService {
         error: result.error ?? null,
         output: result.output.slice(-KEPT_OUTPUT),
         installed,
+      };
+    } finally {
+      this.installing.delete(agent_id);
+    }
+  }
+
+  @query({
+    description:
+      "Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.",
+    input: {
+      agent_id: z.string().min(1).optional(),
+      force: z.boolean().optional(),
+    },
+    output: CheckAgentUpdatesResponseSchema,
+  })
+  async check_updates(agent_id: string | undefined, force: boolean | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    if (agent_id) this.requireKnown(agent_id);
+    const scan =
+      force === true
+        ? await this.hub.scan(true)
+        : this.hub.lastScanEntries().length > 0
+          ? this.hub.lastScanEntries()
+          : await this.hub.scan(false);
+
+    const targets = agent_id
+      ? [agent_id]
+      : scan
+          .filter((entry) => entry.kind === "builtin" && entry.installed)
+          .map((entry) => entry.agent_id);
+
+    const scanById = new Map(scan.map((entry) => [entry.agent_id, entry]));
+    const results: AgentUpdateInfo[] = new Array(targets.length);
+    let cursor = 0;
+    const concurrency = Math.min(5, Math.max(1, targets.length));
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= targets.length) break;
+        const id = targets[idx]!;
+        const entry = scanById.get(id);
+        const program = this.stateDb.getAgentConfig(id)?.command ?? entry?.program ?? null;
+        const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}`;
+        if (!force) {
+          const cached = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(id);
+          if (cached && cached.sourceFingerprint === fp && cached.data.status !== "error") {
+            const ageMs = this.now() - Date.parse(cached.updatedAt);
+            if (Number.isFinite(ageMs) && ageMs < AGENT_UPDATE_CACHE_TTL_MS) {
+              results[idx] = { ...cached.data, cached: true };
+              continue;
+            }
+          }
+        }
+        results[idx] = await awaitWithSignal(
+          this.checkOneAgentUpdateDetached(id, entry, fp),
+          ctx.signal,
+        );
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return { updates: results };
+  }
+
+  @mutates({
+    description:
+      "One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.",
+    input: { agent_id: z.string().min(1) },
+    output: UpdateAgentResponseSchema,
+  })
+  async update(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    if (!catalogAgent) {
+      throw invalid(`${agent_id} does not support one-click updates`, "update_unsupported");
+    }
+    const preScan =
+      this.hub.lastScanEntries().length > 0 ? this.hub.lastScanEntries() : await this.hub.scan(false);
+    const entry = preScan.find((e) => e.agent_id === agent_id);
+    if (!entry?.installed) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} is not installed on this device`, {
+        retryable: false,
+        details: { reason: "agent_not_installed", agent_id },
+      });
+    }
+    const program = this.stateDb.getAgentConfig(agent_id)?.command ?? entry.program;
+    const plan = resolveAgentUpdatePlan({
+      agent: catalogAgent,
+      program,
+      platform: this.platform,
+      availableMethods: entry.install_methods,
+    });
+    if (!plan) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} does not have an available updater on this device`, {
+        retryable: false,
+        details: { reason: "update_unsupported", agent_id },
+      });
+    }
+    if (this.installing.has(agent_id)) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} is already being installed or updated`, {
+        retryable: false,
+        details: { reason: "install_in_progress", agent_id },
+      });
+    }
+
+    this.installing.add(agent_id);
+    const previousVersion = entry.version;
+    const runtimeBefore = this.hub.runtimeInfo(agent_id);
+    const wasRunning =
+      runtimeBefore.enabled && (runtimeBefore.status === "running" || runtimeBefore.status === "starting");
+    const mustStopBeforeSwap = Boolean(plan.stagedBinary) || this.platform === "windows";
+    let stoppedBeforeUpdate = false;
+
+    try {
+      if (wasRunning && mustStopBeforeSwap) {
+        await this.hub.dropRuntime(agent_id);
+        stoppedBeforeUpdate = true;
+      }
+      const env = await this.buildServiceProxyEnv();
+      const result = await runAgentUpdatePlan(plan, {
+        runner: this.installRunner,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        signal: ctx.signal,
+        env,
+        platform: this.platform,
+      });
+      const succeeded = result.exitCode === 0 && result.error === undefined;
+      this.cacheDb.invalidateAgentsScan();
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      this.invalidateAgentUpdate(agent_id);
+      const postScan = await this.hub.scan(true);
+      const postVersion = postScan.find((e) => e.agent_id === agent_id)?.version ?? null;
+
+      let restarted = false;
+      if (wasRunning && (succeeded || stoppedBeforeUpdate)) {
+        try {
+          await this.hub.restartAgent(agent_id);
+          restarted = true;
+        } catch {
+          restarted = false;
+        }
+      }
+      this.hub.notifyAgentChanged(agent_id);
+
+      return {
+        agent_id,
+        method: plan.method,
+        state: succeeded ? ("succeeded" as const) : ("failed" as const),
+        exit_code: result.exitCode,
+        error: result.error ?? null,
+        output: result.output.slice(-KEPT_OUTPUT),
+        previous_version: previousVersion,
+        version: postVersion,
+        restarted,
       };
     } finally {
       this.installing.delete(agent_id);

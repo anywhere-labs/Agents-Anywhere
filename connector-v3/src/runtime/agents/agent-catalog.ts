@@ -20,6 +20,7 @@ import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
+import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
 
@@ -322,6 +323,11 @@ export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: stri
   return catalog.find((agent) => agent.id === agentId);
 }
 
+/** Absent for agents that manage their own titles. */
+export function agentAutoTitle(agent: CatalogAgent | undefined, config: AgentConfigRecord | null): boolean | undefined {
+  return agent?.native === "codex" ? (config?.autoTitle ?? true) : undefined;
+}
+
 /** Resolved built-in temporary conversation subdirectories for a catalog agent (`[]` for unknown/custom). */
 export function defaultScratchDirsForAgent(
   catalog: readonly CatalogAgent[],
@@ -622,6 +628,8 @@ export interface AgentLaunchSpec {
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
   env: Record<string, string>;
+  /** Per-agent outbound proxy configuration (isolated from Connector's service proxy). */
+  proxy?: ProxyConfig;
   /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
   agyAppDataDir?: AgyAppDataDir | null;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
@@ -887,8 +895,11 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   if (!command || command.trim() === "") return { ok: false, error: `${name} has no command to start` };
 
   const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
+  const proxy: ProxyConfig = custom
+    ? (config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG })
+    : (config?.proxy ?? { ...DEFAULT_PROXY_CONFIG });
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol }))
+    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), proxy, protocol }))
     .digest("hex");
   return {
     ok: true,
@@ -900,6 +911,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       command,
       args,
       env,
+      proxy,
       ...(agyAppDataDir ? { agyAppDataDir } : {}),
       fingerprint,
     },

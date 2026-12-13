@@ -228,6 +228,7 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     default_cwd: workDir,
     device_name: "Studio Mac",
     device_color: "emerald",
+    terminal_proxy: { mode: "system", url: null, no_proxy: null },
   });
   const renamedInfo = await call<Record<string, never>, { device_name: string; device_color: string | null; node_version: string; uptime_seconds: number; max_rpc_file_bytes: number }>("info", {});
   assert.equal(renamedInfo.device_name, "Studio Mac");

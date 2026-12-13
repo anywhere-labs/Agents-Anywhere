@@ -925,6 +925,10 @@ DriveFileStatus = Literal["pending", "ready"]
 DriveConflictPolicy = Literal["rename", "fail", "replace"]
 DriveSystemFolder = Literal["transfers", "orches"]
 DriveEntryKind = Literal["file", "folder"]
+DriveTransferStatus = Literal["hashing", "uploading", "completing", "done", "failed", "cancelled"]
+DriveTransferProgressPhase = Literal["hashing", "uploading", "completing"]
+DriveTransferSourceKind = Literal["browser", "device", "attachment", "mcp", "mobile"]
+DriveTransferEventType = Literal["upsert", "remove", "cleared"]
 
 
 class PresignedHttpTarget(BaseModel):
@@ -1003,11 +1007,54 @@ class CreateDriveUploadRequest(BaseModel):
     encryption_nonce: str | None = Field(default=None, max_length=64)
     encryption_key_version: int | None = Field(default=None, ge=1)
     encrypted_meta: str | None = Field(default=None, max_length=8192)
+    source_kind: DriveTransferSourceKind | None = None
+    source_device_id: str | None = Field(default=None, max_length=128)
+    source_device_name: str | None = Field(default=None, max_length=128)
+    source_path: str | None = Field(default=None, max_length=2048)
 
 
 class CreateDriveUploadResponse(BaseModel):
     file: DriveFileView
     upload: PresignedHttpTarget
+
+
+class ReportDriveTransferProgressRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phase: DriveTransferProgressPhase = "uploading"
+    transferred_bytes: int = Field(ge=0)
+    total_bytes: int | None = Field(default=None, ge=0)
+    bytes_per_second: int | None = Field(default=None, ge=0)
+
+
+class DriveTransferTaskView(BaseModel):
+    id: str
+    file_id: str
+    name: str | None = None
+    encrypted: bool = False
+    folder: str
+    drive_path: str | None = None
+    size_bytes: int
+    transferred_bytes: int = 0
+    bytes_per_second: int | None = None
+    status: DriveTransferStatus
+    source_kind: DriveTransferSourceKind
+    source_device_id: str | None = None
+    source_device_name: str | None = None
+    source_path: str | None = None
+    error: str | None = None
+    created_at_ms: int
+    updated_at_ms: int
+    completed_at_ms: int | None = None
+
+
+class ListDriveTransfersResponse(BaseModel):
+    transfers: list[DriveTransferTaskView]
+
+
+class DriveTransferStreamEvent(BaseModel):
+    event: DriveTransferEventType
+    payload: dict[str, Any]
 
 
 class CompleteDriveUploadRequest(BaseModel):

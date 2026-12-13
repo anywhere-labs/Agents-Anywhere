@@ -72,6 +72,8 @@ export interface FrpcStartParams {
   poolCount?: number;
   /** Optional Host header rewrite target for local dev servers that reject non-localhost Host headers. */
   hostHeaderRewrite?: string;
+  /** Optional outbound HTTP/SOCKS5 proxy URL (`transport.proxyURL`) for reaching frps. */
+  proxyUrl?: string | null;
   onExit: (code: number | null, signal: NodeJS.Signals | null, error?: Error) => void;
 }
 
@@ -147,6 +149,8 @@ export interface PreviewManagerOptions {
   maxPreviews?: number;
   /** Max time (ms) `open()` waits for frpc to report `start proxy success` before proceeding (default 3000). */
   readyTimeoutMs?: number;
+  /** Optional resolver returning an HTTP/SOCKS5 proxy URL (`transport.proxyURL`) for reaching frps. */
+  getProxyUrl?: (frpHost: string, frpPort: number) => Promise<string | null> | string | null;
 }
 
 const DEFAULT_LOCAL_HOST = "127.0.0.1";
@@ -217,6 +221,7 @@ export function buildFrpcToml(params: FrpcStartParams, certPaths: FrpcCertPaths 
     "",
     `[transport]`,
     `poolCount = ${poolCount}`,
+    ...(params.proxyUrl ? [`proxyURL = ${tomlString(params.proxyUrl)}`] : []),
     "",
     `[transport.tls]`,
     `enable = ${tlsEnable ? "true" : "false"}`,
@@ -635,6 +640,7 @@ export class PreviewManager {
   private readonly logStore?: LogStore;
   private readonly maxPreviews: number;
   private readonly readyTimeoutMs: number;
+  private readonly getProxyUrl?: (frpHost: string, frpPort: number) => Promise<string | null> | string | null;
   private readonly previews = new Map<string, ActivePreview>();
   private readonly listeners = new Set<(event: PreviewEvent) => void>();
   private disposed = false;
@@ -644,6 +650,7 @@ export class PreviewManager {
     this.logStore = options.logStore;
     this.maxPreviews = options.maxPreviews ?? DEFAULT_MAX_PREVIEWS;
     this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.getProxyUrl = options.getProxyUrl;
     this.frpcRunner =
       options.frpcRunner ??
       new DefaultFrpcRunner({
@@ -729,6 +736,11 @@ export class PreviewManager {
 
     let handle: FrpcProcessHandle;
     try {
+      let proxyUrl: string | null = null;
+      if (this.getProxyUrl) {
+        const parsedFrp = parseHostPort(grant.frp_server_addr);
+        proxyUrl = (await Promise.resolve(this.getProxyUrl(parsedFrp.host, parsedFrp.port)).catch(() => null)) ?? null;
+      }
       handle = await this.frpcRunner.start({
         previewId: grant.preview_id,
         localHost,
@@ -737,6 +749,7 @@ export class PreviewManager {
         frpServerAddr: grant.frp_server_addr,
         previewTicket: grant.preview_ticket,
         tlsConfig: grant.frp_tls_config,
+        ...(proxyUrl ? { proxyUrl } : {}),
         onExit: (code, signal, error) => {
           this.handleUnexpectedFrpcExit(grant.preview_id, code, signal, error);
         },

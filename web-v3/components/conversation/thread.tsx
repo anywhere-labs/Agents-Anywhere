@@ -591,7 +591,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
   const lastSegment = segments.at(-1)
   // Between items (the agent is working, nothing streams yet): one running line, like the patterns' "Thinking" — unless
   // the running step group's own line already says so.
-  const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.length && lastSegment?.kind !== 'steps'
+  const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.some((p) => p.blocking !== false) && lastSegment?.kind !== 'steps'
   const text = useMemo(() => (live ? '' : replyText(turn.items)), [live, turn.items])
   const error = last && control?.state === 'error' ? (control.error ?? t('conv.turnFailed')) : null
   // How long the turn took, on its last step group once it is done (from its first item to its last).

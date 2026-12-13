@@ -600,6 +600,8 @@ export interface AgentEntry {
   default_scratch_dirs?: string[]
   /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Absent when the agent has no configurable title generator. */
+  auto_title?: boolean
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
@@ -771,6 +773,78 @@ export interface AgentAuthStatus {
   error: string | null
 }
 
+export type ProxyMode = "system" | "direct" | "custom"
+
+export interface ProxySettings {
+  mode: ProxyMode
+  url: string | null
+  no_proxy: string | null
+}
+
+export interface AgentProxyConfig {
+  mode: ProxyMode
+  url?: string | null
+  no_proxy?: string | null
+}
+
+export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error"
+export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget"
+
+export interface AgentUpdateInfo {
+  agent_id: string
+  supported: boolean
+  status: AgentUpdateStatus
+  current_version: string | null
+  latest_version: string | null
+  update_available: boolean
+  can_update: boolean
+  update_method: AgentUpdateMethodKind | null
+  update_command: string | null
+  checked_at: string | null
+  cached: boolean
+  error: string | null
+}
+
+export interface UpdateAgentPackageResult {
+  agent_id: string
+  method: string
+  state: "succeeded" | "failed"
+  exit_code: number | null
+  error: string | null
+  output: string
+  previous_version: string | null
+  version: string | null
+  restarted: boolean
+}
+
+export type DeviceRemoteUpdateStatus =
+  | "unsupported"
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "error"
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean
+  can_auto_install: boolean
+  status: DeviceRemoteUpdateStatus
+  current_version: string
+  latest_version: string | null
+  release_notes: string | null
+  release_date: string | null
+  progress_percent: number | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  bytes_per_second: number | null
+  last_checked_at: string | null
+  error: string | null
+  error_detail: string | null
+}
+
 /** An agent of the user's own: a command that speaks ACP. */
 export interface NewAgent {
   agent_id?: string
@@ -779,6 +853,7 @@ export interface NewAgent {
   command: string
   args?: string[]
   env?: Record<string, string>
+  proxy?: AgentProxyConfig | null
   enabled?: boolean
 }
 
@@ -825,6 +900,9 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  auto_title?: boolean | null
+  /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
+  proxy?: AgentProxyConfig | null
 }
 
 /**
@@ -1102,6 +1180,7 @@ export interface DeviceSettings {
   idle_sleep_seconds?: number | null
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
+  terminal_proxy?: ProxySettings | null
 }
 
 export interface DirEntry {
@@ -1320,6 +1399,48 @@ export interface DriveResolveResponse {
   folder: DriveFolderView | null
   file: DriveFileView | null
 }
+
+export type DriveTransferApiStatus =
+  | "hashing"
+  | "uploading"
+  | "completing"
+  | "done"
+  | "failed"
+  | "cancelled"
+
+export type DriveTransferProgressPhase = "hashing" | "uploading" | "completing"
+
+export type DriveTransferSourceKind = "browser" | "device" | "attachment" | "mcp" | "mobile"
+
+export interface DriveTransferTaskView {
+  id: string
+  file_id: string
+  name: string | null
+  encrypted: boolean
+  folder: string
+  drive_path: string | null
+  size_bytes: number
+  transferred_bytes: number
+  bytes_per_second: number | null
+  status: DriveTransferApiStatus
+  source_kind: DriveTransferSourceKind
+  source_device_id: string | null
+  source_device_name: string | null
+  source_path: string | null
+  error: string | null
+  created_at_ms: number
+  updated_at_ms: number
+  completed_at_ms: number | null
+}
+
+export interface ListDriveTransfersResponse {
+  transfers: DriveTransferTaskView[]
+}
+
+export type DriveTransferSseEvent =
+  | { event: "upsert"; data: DriveTransferTaskView }
+  | { event: "remove"; data: { file_id: string } }
+  | { event: "cleared"; data: { removed_ids: string[] } }
 
 export interface DriveQuotaView {
   enabled: boolean

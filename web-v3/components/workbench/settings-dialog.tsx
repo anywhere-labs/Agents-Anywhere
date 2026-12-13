@@ -40,6 +40,7 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { UserAvatar } from "@/components/console/user-avatar"
+import { DesktopServiceProxyGroup } from "@/components/desktop/desktop-service-proxy-group"
 import { DesktopSidebarTranslucencyRows } from "@/components/desktop/desktop-sidebar-translucency"
 import { DesktopStartupGroup } from "@/components/desktop/desktop-startup-group"
 import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
@@ -666,6 +667,8 @@ function SettingsBody({
           </Group>
 
           {desktop && <DesktopStartupGroup />}
+
+          {desktop && <DesktopServiceProxyGroup />}
 
           <DeviceSettingsSignpost
             targetTab="general"
