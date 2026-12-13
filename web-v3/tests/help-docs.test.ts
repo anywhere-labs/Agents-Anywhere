@@ -1,8 +1,16 @@
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
+import {
+  buildAbsoluteHelpUrl,
+  extractWebOriginFromAuthConfig,
+} from "@/components/help/help-learn-more-link"
+import { HelpRichText } from "@/components/help/help-page"
 import { getAllHelpArticles, searchHelpContent } from "@/lib/help"
 import { HELP_PAGES } from "@/lib/help/nav"
 
@@ -41,7 +49,7 @@ describe("Help Center documentation completeness & contracts", () => {
     }
   })
 
-  it("ships dark and light screenshots for every figure block referenced in docs", () => {
+  it("ships unique, non-empty dark and light screenshots for every figure block referenced in docs", () => {
     const zh = getAllHelpArticles("zh-CN")
     const en = getAllHelpArticles("en")
     const paths = new Set<string>()
@@ -55,15 +63,20 @@ describe("Help Center documentation completeness & contracts", () => {
         }
       }
     }
-    expect(paths.size).toBeGreaterThanOrEqual(12)
+    expect(paths.size).toBeGreaterThanOrEqual(16)
+    const digests = new Map<string, string>()
     for (const src of paths) {
       const file = path.join(ROOT, "public", src.replace(/^\/+/, ""))
       expect(fs.existsSync(file), `missing screenshot ${src}`).toBe(true)
-      expect(fs.statSync(file).size, `empty screenshot ${src}`).toBeGreaterThan(4096)
+      const buf = fs.readFileSync(file)
+      expect(buf.byteLength, `empty screenshot ${src}`).toBeGreaterThan(4096)
+      const sha = crypto.createHash("sha256").update(buf).digest("hex")
+      expect(digests.has(sha), `duplicate screenshot bytes: ${src} === ${digests.get(sha)}`).toBe(false)
+      digests.set(sha, src)
     }
   })
 
-  it("supports offline bilingual search across settings layers, proxies, and featured agents", () => {
+  it("supports offline bilingual search across settings layers, proxies, credentials, mobile, and featured agents", () => {
     expect(searchHelpContent("zh-CN", "代理").some((h) => h.href.includes("/help/proxies"))).toBe(true)
     expect(searchHelpContent("zh-CN", "WorkBuddy").some((h) => h.href.includes("/help/agents/workbuddy"))).toBe(true)
     expect(searchHelpContent("en", "proxy").some((h) => h.href.includes("/help/proxies"))).toBe(true)
@@ -75,6 +88,107 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(searchHelpContent("en", "Antigravity").some((h) => h.href.includes("/help/agents/antigravity"))).toBe(true)
     expect(searchHelpContent("zh-CN", "ACP").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
     expect(searchHelpContent("en", "AAP").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "Kilo Code").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("en", "Goose").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "模型凭据").some((h) => h.href.includes("/help/credentials"))).toBe(true)
+    expect(searchHelpContent("en", "Apply to Devices").some((h) => h.href.includes("/help/credentials"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "灵动岛").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "Dynamic Island").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "重试接管").some((h) => h.href.includes("/help/agents/codex"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "远程应用更新").some((h) => h.href.includes("/help/settings"))).toBe(true)
+  })
+
+  it("keeps Settings HelpLearnMoreLink anchors valid and avoids known stale paths or jargon", () => {
+    const zh = getAllHelpArticles("zh-CN")
+    const en = getAllHelpArticles("en")
+    const pageByHref = new Map(HELP_PAGES.map((p) => [p.href, p.id]))
+
+    const settingsFiles = [
+      "components/desktop/device-enrollment-dialog.tsx",
+      "components/desktop/desktop-service-proxy-group.tsx",
+      "components/workbench/device-settings-dialog.tsx",
+      "components/workbench/settings-sync-pin.tsx",
+      "components/workbench/agent-settings-dialog.tsx",
+      "components/workbench/device-share-panel.tsx",
+      "components/workbench/account-providers-settings.tsx",
+    ]
+
+    let anchorCount = 0
+    for (const rel of settingsFiles) {
+      const src = fs.readFileSync(path.join(ROOT, rel), "utf8")
+      const matches = [...src.matchAll(/<HelpLearnMoreLink[^>]*href="([^"]+)"/g)]
+      expect(matches.length, `expected HelpLearnMoreLink in ${rel}`).toBeGreaterThanOrEqual(1)
+      for (const m of matches) {
+        anchorCount += 1
+        const [pathname, hash] = m[1]!.split("#")
+        const pageId = pageByHref.get(pathname!)
+        expect(pageId, `unknown help route ${m[1]} in ${rel}`).toBeDefined()
+        if (hash) {
+          expect(
+            zh[pageId!].sections.some((s) => s.id === hash),
+            `missing zh anchor #${hash} on ${pathname} (referenced in ${rel})`
+          ).toBe(true)
+          expect(
+            en[pageId!].sections.some((s) => s.id === hash),
+            `missing en anchor #${hash} on ${pathname} (referenced in ${rel})`
+          ).toBe(true)
+        }
+      }
+    }
+    expect(anchorCount).toBeGreaterThanOrEqual(9)
+
+    // Guard against regressed copy / wrong Orches toggle location.
+    const zhSrc = fs.readFileSync(path.join(ROOT, "lib/help/content-zh.ts"), "utf8")
+    const enSrc = fs.readFileSync(path.join(ROOT, "lib/help/content-en.ts"), "utf8")
+    expect(zhSrc).not.toContain("零知识")
+    expect(enSrc.toLowerCase()).not.toContain("zero-knowledge")
+    expect(zhSrc).toContain("设置（⌘,）› 此应用 › 开发者选项")
+    expect(enSrc).toContain("Settings (⌘,) › This App › Developer")
+  })
+
+  it("resolves mobile Help Center webOrigin cleanly from auth config", () => {
+    expect(
+      extractWebOriginFromAuthConfig({
+        auth_mode: "local",
+        needs_bootstrap: false,
+        registration_open: false,
+        oauth_enabled: false,
+        oauth_provider_label: null,
+        oidc: null,
+        web_origin: "https://app.example.com/",
+        server_time: "2026-12-14T00:00:00Z",
+      })
+    ).toBe("https://app.example.com")
+
+    expect(
+      extractWebOriginFromAuthConfig({
+        auth_mode: "local",
+        needs_bootstrap: false,
+        registration_open: false,
+        oauth_enabled: false,
+        oauth_provider_label: null,
+        oidc: null,
+        terms_url: "https://aa.example.com/terms",
+        server_time: "2026-12-14T00:00:00Z",
+      })
+    ).toBe("https://aa.example.com")
+
+    expect(buildAbsoluteHelpUrl("https://app.example.com/", "/help/security#pairing")).toBe(
+      "https://app.example.com/help/security#pairing"
+    )
+  })
+
+  it("renders nested inline code inside bold labels without raw backticks", () => {
+    const html = renderToStaticMarkup(
+      createElement(HelpRichText, {
+        text: "**CLI 目录（`antigravity-cli`）** 与 **桌面端目录（`antigravity`）**",
+      })
+    )
+    expect(html).toContain("<strong")
+    expect(html).toContain("<code")
+    expect(html).toContain(">antigravity-cli</code>")
+    expect(html).toContain(">antigravity</code>")
+    expect(html).not.toContain("`")
   })
 
   it("wires Help entry links in sidebar bottom-left menus, sign-in page, sign-in dialog, and ⌘K palette", () => {

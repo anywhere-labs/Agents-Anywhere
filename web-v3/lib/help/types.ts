@@ -1,10 +1,12 @@
 export type HelpPageId =
   | "overview"
   | "getting-started"
+  | "mobile"
   | "settings"
   | "proxies"
   | "security"
   | "agents"
+  | "credentials"
   | "agents-claude"
   | "agents-codex"
   | "agents-antigravity"

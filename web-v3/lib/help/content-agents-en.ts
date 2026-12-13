@@ -123,6 +123,11 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "reasoning effort",
       "sandbox",
       "steer",
+      "auto title",
+      "async questions",
+      "write lock",
+      "read-only",
+      "takeover",
       "usage",
     ],
     agentIds: ["codex"],
@@ -154,7 +159,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "features",
         title: "Features & Everyday Use",
-        keywords: ["effort", "approval", "sandbox", "steer", "queue", "usage"],
+        keywords: ["effort", "approval", "sandbox", "steer", "queue", "auto title", "async questions", "usage"],
         blocks: [
           {
             type: "table",
@@ -173,6 +178,14 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 "Press `⌘Enter` (`Ctrl+Enter`) while Codex is running to guide it mid-turn without aborting progress.",
               ],
               [
+                "Automatic conversation titles",
+                "On by default so new Codex chats receive a clear title automatically. Toggle **Auto-generate titles** anytime under **Codex Settings › General**.",
+              ],
+              [
+                "Asynchronous questions",
+                "If Codex asks a clarifying question while continuing work—or even after a turn finishes—the question card stays open so you can answer whenever you're ready from desktop, web, or phone.",
+              ],
+              [
                 "Subscription quota windows",
                 "When signed in with ChatGPT, inspect your remaining quota windows under **Codex Settings › Models & Usage**.",
               ],
@@ -183,12 +196,13 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "notes",
         title: "Special Notes",
-        keywords: ["app-server", "launch args", "proxy", "scratch"],
+        keywords: ["app-server", "write lock", "read-only", "takeover", "launch args", "proxy", "scratch"],
         blocks: [
           {
             type: "bullets",
             items: [
               "**Persistent app-server runtime**: Codex runs through its official `app-server` mode so multiple project conversations stay responsive in parallel.",
+              "**Automatic read-only guard & one-click takeover**: If another Codex window (such as a local terminal) currently holds the write lock for the same conversation, Agents Anywhere opens it read-only while keeping history in sync. Once the other window closes, click **Retry takeover** in the bottom bar to resume writing.",
               "**Custom launch args & isolated proxy**: Override executable paths, arguments, or env vars in **Codex Settings › Launch**, and set a Codex-only proxy in **General › Network Proxy** (click **Restart** after saving).",
               "**Scratch folders**: Quick chats without a project folder are grouped under scratch directories (`~/Documents/Codex`, `~/.codex`).",
             ],
@@ -257,9 +271,9 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           },
           {
             type: "figure",
-            srcDark: "/help/img/settings-agent-dark.png",
-            srcLight: "/help/img/settings-agent-light.png",
-            alt: "Antigravity Settings dialog showing General, Models & Usage, Launch, proxy, and conversation storage",
+            srcDark: "/help/img/settings-antigravity-dark.png",
+            srcLight: "/help/img/settings-antigravity-light.png",
+            alt: "Antigravity Settings dialog showing isolated Network Proxy and the Conversation storage selector",
             caption:
               "Antigravity Settings › General: set an isolated proxy and choose whether new conversations save to the CLI or Desktop folder.",
             aspect: "dialog",
@@ -446,12 +460,12 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 body: "Download WorkBuddy Desktop for macOS or Windows from [workbuddy.cn](https://www.workbuddy.cn) and open it.",
               },
               {
-                title: "Sign in inside WorkBuddy",
-                body: "Sign in with your WorkBuddy account and verify that you can start a chat inside the app.",
+                title: "Sign in and enable remote access in WorkBuddy",
+                body: "Sign in with your WorkBuddy account and turn on remote mobile access for this device in WorkBuddy settings.",
               },
               {
                 title: "Switch back to Agents Anywhere",
-                body: "Return to the device page (or click **Check again** in the WorkBuddy setup sheet). Agents Anywhere detects your running WorkBuddy automatically and marks it ready.",
+                body: "Return to the device page (or click **Search again** in the WorkBuddy setup sheet). Agents Anywhere detects your running WorkBuddy automatically and marks it ready.",
               },
             ],
           },
@@ -459,9 +473,10 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/workbuddy-setup-dark.png",
             srcLight: "/help/img/workbuddy-setup-light.png",
-            alt: "Device page showing WorkBuddy ready alongside other coding agents",
+            alt: "WorkBuddy guided setup sheet showing desktop sign-in steps and the Search again button",
             caption:
-              "WorkBuddy is detected automatically once WorkBuddy Desktop is open and signed in on your computer.",
+              "WorkBuddy setup guide: once WorkBuddy Desktop is open, signed in, and has remote access enabled, click Search again to connect and sync conversations.",
+            aspect: "dialog",
           },
         ],
       },
@@ -533,6 +548,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "qwen code",
       "kimi code",
       "minimax code",
+      "kilo code",
+      "goose",
       "github copilot",
       "amp",
       "auggie",
@@ -541,7 +558,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",
@@ -587,6 +604,18 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                   "Auto-detects `mcode` (`mcode acp`) with account sign-in/out and custom provider endpoints.",
               },
               {
+                id: "kilo",
+                name: "Kilo Code",
+                summary:
+                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install, account sign-in, and multi-format Model Credentials (OpenAI / Anthropic / Gemini).",
+              },
+              {
+                id: "goose",
+                name: "Goose",
+                summary:
+                  "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, `goose configure` setup, and OpenAI / Anthropic custom providers.",
+              },
+              {
                 id: "copilot",
                 name: "GitHub Copilot",
                 summary:
@@ -622,7 +651,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Built-in examples",
-                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, GitHub Copilot, Pi, Amp, Auggie",
+                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, GitHub Copilot, Pi, Amp, Auggie",
                 "Claude Code, Codex, DeepSeek Harness, WorkBuddy",
               ],
               [

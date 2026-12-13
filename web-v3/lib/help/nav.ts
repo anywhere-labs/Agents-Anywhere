@@ -19,6 +19,7 @@ export const HELP_NAV: readonly HelpNavGroup[] = [
     items: [
       { id: "overview", href: "/help", titleKey: "help.page.overview" },
       { id: "getting-started", href: "/help/getting-started", titleKey: "help.page.gettingStarted" },
+      { id: "mobile", href: "/help/mobile", titleKey: "help.page.mobile" },
     ],
   },
   {
@@ -28,6 +29,7 @@ export const HELP_NAV: readonly HelpNavGroup[] = [
       { id: "proxies", href: "/help/proxies", titleKey: "help.page.proxies" },
       { id: "security", href: "/help/security", titleKey: "help.page.security" },
       { id: "agents", href: "/help/agents", titleKey: "help.page.agents" },
+      { id: "credentials", href: "/help/credentials", titleKey: "help.page.credentials" },
     ],
   },
   {
