@@ -183,6 +183,33 @@ struct InteractionDockLogicTests {
         #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: true, slot: todos, progress: doneProgress, entries: allDoneEntries) == false)
     }
 
+    @Test("A running checklist with unknown counts is expandable, an empty one is hidden")
+    func checklistUnknownAndEmpty() {
+        func visible(_ slot: AAPSlotSummary, entries: [AAPChecklistEntry]? = nil) -> Bool {
+            AAPChecklistLogic.shouldDisplayPill(
+                sessionRunning: true, slot: slot,
+                progress: AAPChecklistLogic.readProgress(slot: slot, entries: entries), entries: entries
+            )
+        }
+        var slot = AAPSlotSummary(id: "todos", kind: "checklist", status: "running")
+        #expect(visible(slot))
+        slot.summary = "Preparing"
+        #expect(visible(slot))
+        #expect(!visible(slot, entries: []))
+        slot.status = "ready"
+        #expect(!visible(slot))
+        slot.status = "running"
+        slot.summary = "0 / 0"
+        #expect(!visible(slot))
+        slot.summary = "0 / 3"
+        #expect(visible(slot))
+        slot.ext = ["aap/checklist_total": .int(0)]
+        #expect(!visible(slot))
+        slot.ext = ["aap/checklist_total": .double(0), "aap/checklist_done": .int(0)]
+        #expect(!visible(slot))
+        #expect(visible(slot, entries: [AAPChecklistEntry(id: "1", text: "Build", status: "pending")]))
+    }
+
     @Test("BridgeFoundationCodec converts NSNumber booleans, ints, doubles, arrays, and dicts without double JSON")
     func foundationCodecZeroDoubleSerialization() {
         let raw: [String: Any] = [
