@@ -72,16 +72,21 @@ val LocalContentColor = staticCompositionLocalOf { Color.Black }
 val LocalSpinnersActive = staticCompositionLocalOf { true }
 
 /**
- * Shared `Inter` (SIL OFL 1.1 Latin variable font) + `HarmonyOS Sans SC` (CJK-only subset) font stack
- * loaded ONCE from `assets/fonts/` (also served directly to WebView via `WebViewAssetLoader` at `/fonts/...`
- * — zero duplicate APK footprint).
+ * Unified `MiSans VF` (Version 4.009, unmodified official Xiaomi variable font covering both Latin
+ * and Simplified/Traditional CJK + `tnum` tabular numerals) loaded ONCE from `assets/fonts/MiSansVF.ttf`
+ * (also served directly to WebView via `WebViewAssetLoader` at `/fonts/MiSansVF.ttf` — zero duplicate
+ * APK footprint).
  *
- * Pre-resolves distinct native `Typeface` instances via API 29+ `Typeface.CustomFallbackBuilder` +
- * `Typeface.create(base, weight, false)` so Compose `FontFamily(typeface)` preserves genuine 400/500/600/700
- * weights for BOTH `Inter` (Latin/digits/punctuation) AND `HarmonyOS Sans SC` (CJK).
+ * MiSans VF uses a non-standard `wght` axis (`150..700`, Regular = `330`, Medium = `380`,
+ * Demibold = `450`, Semibold = `520`, Bold = `630`). We pre-resolve four distinct native `Typeface`
+ * instances calibrated against iOS `PingFang SC` + `SF Pro` optical weights:
+ * - `400` -> `'wght' 345`
+ * - `500` -> `'wght' 410`
+ * - `600` -> `'wght' 500`
+ * - `700` -> `'wght' 610`
  */
 @Volatile
-var AAHarmonyFontFamily: FontFamily = FontFamily.Default
+var AAUiFontFamily: FontFamily = FontFamily.Default
     private set
 
 @Volatile
@@ -89,96 +94,51 @@ private var AAFamiliesByWeight: Map<Int, FontFamily> = emptyMap()
 
 fun resolveUiFontFamily(weight: Int): FontFamily {
     val map = AAFamiliesByWeight
-    if (map.isEmpty()) return AAHarmonyFontFamily
+    if (map.isEmpty()) return AAUiFontFamily
     val bucket = when {
         weight <= 450 -> 400
         weight <= 550 -> 500
         weight <= 650 -> 600
         else -> 700
     }
-    return map[bucket] ?: AAHarmonyFontFamily
+    return map[bucket] ?: AAUiFontFamily
 }
 
-fun initHarmonyFonts(context: Context) {
-    if (AAHarmonyFontFamily !== FontFamily.Default) return
+fun initUiFonts(context: Context) {
+    if (AAUiFontFamily !== FontFamily.Default) return
     val am = context.applicationContext.assets
     runCatching {
-        val interFamily = android.graphics.fonts.FontFamily.Builder(
-            android.graphics.fonts.Font.Builder(am, "fonts/Inter_Variable.ttf")
-                .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_NORMAL)
+        // Build one dedicated Typeface per weight bucket so Skia/Minikin binds the exact calibrated
+        // `wght` axis value without synthetic bolding while keeping system sans-serif fallback
+        // (emojis, Korean, rare symbols) at the matching semantic weight.
+        fun buildBucket(semanticWeight: Int, miSansAxisWeight: Int): FontFamily {
+            val font = android.graphics.fonts.Font.Builder(am, "fonts/MiSansVF.ttf")
+                .setWeight(semanticWeight)
                 .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                .setFontVariationSettings("'wght' 400, 'opsz' 17")
-                .build(),
-        )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/Inter_Variable.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_MEDIUM)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .setFontVariationSettings("'wght' 500, 'opsz' 17")
-                    .build(),
-            )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/Inter_Variable.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_SEMI_BOLD)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .setFontVariationSettings("'wght' 600, 'opsz' 17")
-                    .build(),
-            )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/Inter_Variable.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_BOLD)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .setFontVariationSettings("'wght' 700, 'opsz' 24")
-                    .build(),
-            )
-            .build()
-
-        val harmonyFamily = android.graphics.fonts.FontFamily.Builder(
-            android.graphics.fonts.Font.Builder(am, "fonts/HarmonyOS_SansSC_CJK_Regular.ttf")
-                .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_NORMAL)
-                .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                .build(),
-        )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/HarmonyOS_SansSC_CJK_Medium.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_MEDIUM)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .build(),
-            )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/HarmonyOS_SansSC_CJK_Medium.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_SEMI_BOLD)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .build(),
-            )
-            .addFont(
-                android.graphics.fonts.Font.Builder(am, "fonts/HarmonyOS_SansSC_CJK_Bold.ttf")
-                    .setWeight(android.graphics.fonts.FontStyle.FONT_WEIGHT_BOLD)
-                    .setSlant(android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT)
-                    .build(),
-            )
-            .build()
-
-        val base = android.graphics.Typeface.CustomFallbackBuilder(interFamily)
-            .addCustomFallback(harmonyFamily)
-            .setSystemFallback("sans-serif")
-            .build()
+                .setFontVariationSettings("'wght' $miSansAxisWeight")
+                .build()
+            val family = android.graphics.fonts.FontFamily.Builder(font).build()
+            val base = android.graphics.Typeface.CustomFallbackBuilder(family)
+                .setSystemFallback("sans-serif")
+                .build()
+            return FontFamily(android.graphics.Typeface.create(base, semanticWeight, false))
+        }
 
         val byWeight = mapOf(
-            400 to FontFamily(android.graphics.Typeface.create(base, 400, false)),
-            500 to FontFamily(android.graphics.Typeface.create(base, 500, false)),
-            600 to FontFamily(android.graphics.Typeface.create(base, 600, false)),
-            700 to FontFamily(android.graphics.Typeface.create(base, 700, false)),
+            400 to buildBucket(android.graphics.fonts.FontStyle.FONT_WEIGHT_NORMAL, 345),
+            500 to buildBucket(android.graphics.fonts.FontStyle.FONT_WEIGHT_MEDIUM, 410),
+            600 to buildBucket(android.graphics.fonts.FontStyle.FONT_WEIGHT_SEMI_BOLD, 500),
+            700 to buildBucket(android.graphics.fonts.FontStyle.FONT_WEIGHT_BOLD, 610),
         )
         AAFamiliesByWeight = byWeight
-        AAHarmonyFontFamily = byWeight.getValue(400)
+        AAUiFontFamily = byWeight.getValue(400)
     }.onFailure {
         runCatching {
-            AAHarmonyFontFamily = FontFamily(
-                Font(path = "fonts/HarmonyOS_SansSC_CJK_Regular.ttf", assetManager = am, weight = FontWeight.Normal),
-                Font(path = "fonts/HarmonyOS_SansSC_CJK_Medium.ttf", assetManager = am, weight = FontWeight.Medium),
-                Font(path = "fonts/HarmonyOS_SansSC_CJK_Medium.ttf", assetManager = am, weight = FontWeight.SemiBold),
-                Font(path = "fonts/HarmonyOS_SansSC_CJK_Bold.ttf", assetManager = am, weight = FontWeight.Bold),
+            AAUiFontFamily = FontFamily(
+                Font(path = "fonts/MiSansVF.ttf", assetManager = am, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(345))),
+                Font(path = "fonts/MiSansVF.ttf", assetManager = am, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(410))),
+                Font(path = "fonts/MiSansVF.ttf", assetManager = am, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+                Font(path = "fonts/MiSansVF.ttf", assetManager = am, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(610))),
             )
         }
     }
@@ -187,8 +147,8 @@ fun initHarmonyFonts(context: Context) {
 @Composable
 fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    if (AAHarmonyFontFamily === FontFamily.Default) {
-        initHarmonyFonts(context)
+    if (AAUiFontFamily === FontFamily.Default) {
+        initUiFonts(context)
     }
     val colors = if (dark) AADarkColors else AALightColors
     CompositionLocalProvider(LocalAAColors provides colors, LocalDark provides dark, LocalContentColor provides colors.label, content = content)

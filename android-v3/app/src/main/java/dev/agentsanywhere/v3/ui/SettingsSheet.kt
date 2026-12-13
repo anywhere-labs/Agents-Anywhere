@@ -1528,7 +1528,16 @@ private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
             SettingsNavRow("隐私政策与加密说明", "ShieldCheck", onClick = onOpenPrivacy)
             SettingsDivider(hairline)
             SettingsValueRow("共享协议", "AAP v0.1 · aa.native/3", mono = true)
+            SettingsDivider(hairline, indent = 18.dp)
+            SettingsValueRow("界面字体", "MiSans")
         }
+
+        AAText(
+            "本应用界面与正文使用小米科技有限责任公司（Xiaomi Inc.）的 MiSans 字体，遵循《MiSans 字体知识产权许可协议》。",
+            font = AAFonts.caption,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
     }
 }
 

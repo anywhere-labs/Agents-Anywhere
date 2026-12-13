@@ -9,7 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.design.GlassSettings
-import dev.agentsanywhere.v3.design.initHarmonyFonts
+import dev.agentsanywhere.v3.design.initUiFonts
 import dev.agentsanywhere.v3.push.NotificationChannels
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,8 +28,8 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Pre-bind single-copy HarmonyOS Sans SC CJK font family from assets/fonts/ before frame 1.
-        initHarmonyFonts(this)
+        // Pre-bind single-copy MiSans VF font family from assets/fonts/ before frame 1.
+        initUiFonts(this)
         NotificationChannels.ensureCreated(this)
         glass = GlassSettings(this)
         webPool = WebViewPool(this)

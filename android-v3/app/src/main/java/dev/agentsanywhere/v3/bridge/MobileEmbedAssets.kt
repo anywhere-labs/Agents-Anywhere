@@ -70,7 +70,7 @@ class BinaryBlobStore(
  * Serves the pure Next.js `AA_MOBILE_EMBED=1` static export (`web-v3/out-mobile/`) from APK
  * assets (`app/src/main/assets/web-embed/`) at `https://appassets.androidplatform.net/` via
  * [WebViewAssetLoader], plus:
- * - `/fonts/<name>` serving the single shared HarmonyOS Sans SC CJK TTF copy (`assets/fonts/`)
+ * - `/fonts/<name>` serving the single shared `MiSansVF.ttf` copy (`assets/fonts/`)
  * - `/__aa/blob/<token>` serving zero-Base64 binary HTTP proxy responses from [BinaryBlobStore]
  * - `/__aa/device-file/<deviceId>?path=...&mime=...` streaming device images directly from
  *   `DeviceTunnelPool` on Chromium's IO thread (zero Base64 round-trip)
@@ -232,7 +232,7 @@ class MobileEmbedAssets(
     private fun injectHeadBootstrap(html: String, scriptBody: String): String {
         // Strip root preconnect hint so Chromium never attempts a real TCP/SSL socket to the virtual asset domain.
         val cleaned = html.replace(PRECONNECT_ROOT_REGEX, "")
-        val injection = "<style>$HARMONY_FONT_CSS</style><script>$scriptBody</script>"
+        val injection = "<style>$UI_FONT_CSS</style><script>$scriptBody</script>"
         val headIdx = cleaned.indexOf("<head>", ignoreCase = true)
         if (headIdx >= 0) {
             val insertAt = headIdx + "<head>".length
@@ -285,12 +285,15 @@ class MobileEmbedAssets(
         private val PRECONNECT_ROOT_REGEX =
             Regex("""<link\s+rel=["']preconnect["']\s+href=["']/["'][^>]*>""", RegexOption.IGNORE_CASE)
 
-        // Single-copy `Inter` (SIL OFL Latin variable) + `HarmonyOS Sans SC` (CJK-only) TTFs shared with native Compose.
-        private const val HARMONY_FONT_CSS =
-            "@font-face{font-family:'AA Inter';src:url('/fonts/Inter_Variable.ttf') format('truetype');font-weight:100 900;font-style:normal;font-display:swap;}" +
-                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap;}" +
-                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Medium.ttf') format('truetype');font-weight:500 600;font-style:normal;font-display:swap;}" +
-                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap;}" +
-                "html[data-mobile-embed=\"true\"]{--font-sans:\"HarmonyOS Sans SC\",\"AA Inter\",Roboto,sans-serif;--font-display:\"HarmonyOS Sans SC\",\"AA Inter\",Roboto,sans-serif;}"
+        // Single-copy unmodified `MiSansVF.ttf` shared with native Compose, with PingFang-calibrated
+        // `wght` stops (`150..700`: 345 normal / 410 medium / 500 semibold / 610 bold).
+        private const val UI_FONT_CSS =
+            "@font-face{font-family:'AA MiSans';src:url('/fonts/MiSansVF.ttf') format('truetype');font-weight:100 900;font-style:normal;font-display:swap;}" +
+                "html[data-mobile-embed=\"true\"]{--font-sans:\"AA MiSans\",Roboto,sans-serif;--font-display:\"AA MiSans\",Roboto,sans-serif;font-variation-settings:\"wght\" 345;}" +
+                "html[data-mobile-embed=\"true\"] .font-normal{font-variation-settings:\"wght\" 345;}" +
+                "html[data-mobile-embed=\"true\"] .font-medium{font-variation-settings:\"wght\" 410;}" +
+                "html[data-mobile-embed=\"true\"] .font-semibold,html[data-mobile-embed=\"true\"] h1,html[data-mobile-embed=\"true\"] h2,html[data-mobile-embed=\"true\"] h3,html[data-mobile-embed=\"true\"] h4,html[data-mobile-embed=\"true\"] strong,html[data-mobile-embed=\"true\"] b,html[data-mobile-embed=\"true\"] th{font-variation-settings:\"wght\" 500;}" +
+                "html[data-mobile-embed=\"true\"] .font-bold{font-variation-settings:\"wght\" 610;}" +
+                "html[data-mobile-embed=\"true\"] code,html[data-mobile-embed=\"true\"] pre,html[data-mobile-embed=\"true\"] kbd,html[data-mobile-embed=\"true\"] .font-mono{font-variation-settings:normal;}"
     }
 }

@@ -19,8 +19,8 @@ if [ -n "$FORBIDDEN" ]; then
   exit 1
 fi
 
-echo "==> [2/6] Verifying single-copy Inter + HarmonyOS Sans SC font assets"
-for f in Inter_Variable.ttf INTER_LICENSE.txt HarmonyOS_SansSC_CJK_Regular.ttf HarmonyOS_SansSC_CJK_Medium.ttf HarmonyOS_SansSC_CJK_Bold.ttf HARMONYOS_SANS_LICENSE.txt; do
+echo "==> [2/6] Verifying single-copy MiSans VF font assets & license"
+for f in MiSansVF.ttf MISANS_LICENSE.txt; do
   if [ ! -f "$ANDROID_DIR/app/src/main/assets/fonts/$f" ]; then
     echo "ERROR: Missing font asset: android-v3/app/src/main/assets/fonts/$f" >&2
     exit 1

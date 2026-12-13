@@ -43,7 +43,7 @@ android {
     }
 
     androidResources {
-        // Embedded web-v3 bundle & HarmonyOS Sans TTFs should be memory-mapped directly without re-inflation.
+        // Embedded web-v3 bundle & MiSans VF TTF should be memory-mapped directly without re-inflation.
         noCompress += listOf("html", "js", "css", "wasm", "ttf")
         // CRITICAL: Android aapt2's default ignoreAssetsPattern contains `<dir>_*`, which silently strips
         // Next.js's `assets/web-embed/_next/` directory from the APK. Omit `<dir>_*` while preserving defaults.

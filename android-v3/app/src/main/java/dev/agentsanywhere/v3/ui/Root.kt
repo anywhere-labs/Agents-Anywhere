@@ -76,7 +76,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Root Compose hierarchy for Agents Anywhere v3 Android:
- * - Provides HarmonyOS Sans SC + Liquid Glass theme tokens, `GlassMode`, `GlassFrost`, and `OverlayCount`.
+ * - Provides MiSans VF + Liquid Glass theme tokens, `GlassMode`, `GlassFrost`, and `OverlayCount`.
  * - Layer 1: `SignInScreen` (+ `QrCodeLoginSheet` + `ManualLoginSheet` + `PrivacyPolicySheet`),
  *   adaptive `SidebarDrawer` + `Sidebar`, `NewSessionScreen` (+ pickers), `SettingsSheet`,
  *   `DeviceSettingsSheet` (with native `已隐藏`), `SasPairingSheet`, `SessionDetailsSheet`, `ExportContextSheet`.

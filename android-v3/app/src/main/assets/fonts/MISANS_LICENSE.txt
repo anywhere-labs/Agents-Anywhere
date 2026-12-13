@@ -1,0 +1,18 @@
+MiSans Fonts Intellectual Property License Agreement (Summary & Attribution)
+《MiSans 字体知识产权许可协议》来源与声明
+
+Font: MiSans VF (MiSansVF.ttf), Version 4.009
+Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
+Official Download: https://hyperos.mi.com/font/download (https://hyperos.mi.com/font-download/MiSans.zip)
+Unmodified SHA-256: 0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79
+
+License Compliance Notice:
+1. Licensed free of charge for personal and commercial use, including bundling inside
+   applications (App) as part of the product UI, under Xiaomi's MiSans Fonts Intellectual
+   Property License Agreement.
+2. This software explicitly attributes MiSans in the application's About settings screen
+   ("您应在软件中特别注明使用了 MiSans 字体").
+3. The font binary (MiSansVF.ttf) is distributed unmodified directly from Xiaomi's official
+   package ("您不得对 MiSans 字体或其任何单独组件进行改编或二次开发").
+4. The font file is bundled strictly as part of the Agents Anywhere application and is not
+   independently distributed, sublicensed, leased, or sold as a standalone font package.
