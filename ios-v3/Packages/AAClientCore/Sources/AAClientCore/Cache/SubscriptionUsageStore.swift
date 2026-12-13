@@ -116,17 +116,21 @@ public enum SubscriptionUsageLogic {
     public static func formatAge(
         queriedAtMs: Double,
         nowSeconds: TimeInterval,
-        justNowLabel: String = "刚刚"
+        locale: String = "zh-CN",
+        justNowLabel: String? = nil
     ) -> String {
-        guard queriedAtMs.isFinite else { return justNowLabel }
+        let isEnglish = locale.lowercased().hasPrefix("en")
+        let fallbackJustNow = justNowLabel ?? (isEnglish ? "Just now" : "刚刚")
+        guard queriedAtMs.isFinite else { return fallbackJustNow }
         let elapsedSeconds = max(0, nowSeconds - (queriedAtMs / 1000.0))
-        if elapsedSeconds < 60 { return justNowLabel }
+        if elapsedSeconds < 60 { return fallbackJustNow }
         let minutes = Int((elapsedSeconds / 60.0).rounded())
-        if minutes < 60 { return "\(minutes)分钟前" }
+        if minutes < 60 { return isEnglish ? "\(minutes)m ago" : "\(minutes)分钟前" }
         let hours = Int((Double(minutes) / 60.0).rounded())
-        if hours < 48 { return "\(hours)小时前" }
+        if hours < 48 { return isEnglish ? "\(hours)h ago" : "\(hours)小时前" }
         let days = Int((Double(hours) / 24.0).rounded())
-        return "\(max(1, days))天前"
+        let clampedDays = max(1, days)
+        return isEnglish ? "\(clampedDays)d ago" : "\(clampedDays)天前"
     }
 
     /// 1:1 with `USAGE_WINDOW_KEYS` in `web-v3/lib/workbench/subscription-usage.ts` + `zh-CN-workbench.ts`.

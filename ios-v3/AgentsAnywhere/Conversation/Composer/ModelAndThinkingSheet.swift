@@ -421,18 +421,10 @@ struct ModelAndThinkingSheet: View {
         .padding(.vertical, 3)
     }
 
-    // MARK: - Collapsible Subscription Usage Section (1:1 with Web v3 `PickerUsageSection` / PR #1060)
+    // MARK: - Collapsible Subscription Usage Section (1:1 with Web v3 `PickerUsageSection`)
 
-    private var usageAmberColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.96, green: 0.68, blue: 0.19)
-            : Color(red: 0.78, green: 0.45, blue: 0.04)
-    }
-
-    private var usageGreenColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.24, green: 0.80, blue: 0.46)
-            : Color(red: 0.09, green: 0.56, blue: 0.28)
+    private static var activeLocaleCode: String {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
     }
 
     private var subscriptionUsageSection: some View {
@@ -477,20 +469,44 @@ struct ModelAndThinkingSheet: View {
                 .buttonStyle(.plain)
 
                 if usageExpanded {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        triggerDetachedUsageLoadIfNeeded(force: true)
-                    } label: {
-                        if entry.loading {
-                            WebSpinner(size: 14)
-                        } else {
-                            AppSymbol("arrow.clockwise", size: 15)
-                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    HStack(spacing: 8) {
+                        if entry.hasValidUsage, let queriedAt = entry.usage?.queriedAt {
+                            TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                                let referenceNow = max(
+                                    timeline.date.timeIntervalSince1970,
+                                    queriedAt / 1000.0,
+                                    entry.fetchedAt,
+                                    entry.liveAt
+                                )
+                                Text(
+                                    SubscriptionUsageLogic.formatAge(
+                                        queriedAtMs: queriedAt,
+                                        nowSeconds: referenceNow,
+                                        locale: Self.activeLocaleCode
+                                    )
+                                )
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            triggerDetachedUsageLoadIfNeeded(force: true)
+                        } label: {
+                            RotatingRefreshIcon(
+                                isSpinning: entry.loading,
+                                size: 15,
+                                color: AppTheme.mutedForeground(colorScheme)
+                            )
+                            .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(entry.loading || !deviceOnlineAndAccessible)
+                        .accessibilityLabel("刷新")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(entry.loading || !deviceOnlineAndAccessible)
-                    .accessibilityLabel("刷新")
                 }
             }
 
@@ -541,109 +557,59 @@ struct ModelAndThinkingSheet: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             default:
-                TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
                     let referenceNow = max(
                         timeline.date.timeIntervalSince1970,
                         usage.queriedAt / 1000.0,
                         entry.fetchedAt,
                         entry.liveAt
                     )
-                    let freshness = entry.freshness(now: referenceNow) ?? .cached
-                    let isCached = freshness == .cached
-                    let ageLabel = SubscriptionUsageLogic.formatAge(
-                        queriedAtMs: usage.queriedAt,
-                        nowSeconds: referenceNow
-                    )
-                    let semanticAccent = isCached ? usageAmberColor : usageGreenColor
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        // Cached vs Live freshness header bar (amber dashed vs green solid).
-                        HStack(spacing: 8) {
-                            HStack(spacing: 5) {
-                                if isCached {
-                                    if entry.loading {
-                                        WebSpinner(size: 10, color: usageAmberColor)
-                                    } else {
-                                        AppSymbol("clock", size: 10)
-                                            .foregroundStyle(usageAmberColor)
-                                    }
-                                } else {
-                                    Circle()
-                                        .fill(usageGreenColor)
-                                        .frame(width: 6, height: 6)
-                                }
-                                Text(isCached ? "缓存数据" : "最新数据")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(semanticAccent)
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(semanticAccent.opacity(0.15)))
-                            .overlay(Capsule().strokeBorder(semanticAccent.opacity(0.32), lineWidth: 0.5))
-
-                            Spacer(minLength: 6)
-
-                            Text(
-                                isCached
-                                    ? (entry.loading ? "正在获取最新用量 · \(ageLabel)" : ageLabel)
-                                    : "刚刚更新"
-                            )
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(semanticAccent.opacity(0.92))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        }
-
+                    VStack(alignment: .leading, spacing: 11) {
                         if usage.windows.isEmpty {
                             Text("当前套餐无用量限制。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         } else {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(usage.windows, id: \.name) { win in
-                                    let clamped = min(max(win.usedPercent / 100.0, 0), 1)
-                                    let pct = Int(win.usedPercent.rounded())
-                                    let resetText = SubscriptionUsageLogic.formatResetLabel(
-                                        win.resetsAt,
-                                        now: Date(timeIntervalSince1970: referenceNow)
-                                    )
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack(spacing: 6) {
-                                            Text(SubscriptionUsageLogic.windowDisplayName(win.name))
-                                                .font(.subheadline)
-                                                .foregroundStyle(
-                                                    AppTheme.primaryText(colorScheme).opacity(isCached ? 0.86 : 1.0)
-                                                )
-                                            Spacer(minLength: 8)
-                                            Text(
-                                                resetText.map { "已用 \(pct)% · \($0)" }
-                                                    ?? "已用 \(pct)%"
-                                            )
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(
-                                                pct >= 90
-                                                    ? Color.red
-                                                    : AppTheme.secondaryText(colorScheme)
-                                            )
-                                        }
-                                        GeometryReader { bar in
-                                            ZStack(alignment: .leading) {
-                                                Capsule()
-                                                    .fill(AppTheme.secondaryFill(colorScheme))
-                                                Capsule()
-                                                    .fill(
-                                                        pct >= 90
-                                                            ? Color.red.opacity(isCached ? 0.78 : 1.0)
-                                                            : (isCached
-                                                                ? usageAmberColor.opacity(0.82)
-                                                                : AppTheme.primaryText(colorScheme).opacity(0.82))
-                                                    )
-                                                    .frame(width: max(4, bar.size.width * clamped))
-                                                    .animation(.easeOut(duration: 0.2), value: clamped)
-                                            }
-                                        }
-                                        .frame(height: 5)
+                            ForEach(usage.windows, id: \.name) { win in
+                                let clamped = min(max(win.usedPercent / 100.0, 0), 1)
+                                let pct = Int(win.usedPercent.rounded())
+                                let resetText = SubscriptionUsageLogic.formatResetLabel(
+                                    win.resetsAt,
+                                    now: Date(timeIntervalSince1970: referenceNow)
+                                )
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(SubscriptionUsageLogic.windowDisplayName(win.name))
+                                            .font(.subheadline)
+                                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                        Spacer(minLength: 8)
+                                        Text(
+                                            resetText.map { "已用 \(pct)% · \($0)" }
+                                                ?? "已用 \(pct)%"
+                                        )
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(
+                                            pct >= 90
+                                                ? Color.red
+                                                : AppTheme.secondaryText(colorScheme)
+                                        )
                                     }
+                                    GeometryReader { bar in
+                                        ZStack(alignment: .leading) {
+                                            Capsule()
+                                                .fill(AppTheme.secondaryFill(colorScheme))
+                                            Capsule()
+                                                .fill(
+                                                    pct >= 90
+                                                        ? Color.red
+                                                        : AppTheme.primaryText(colorScheme).opacity(0.72)
+                                                )
+                                                .frame(width: max(4, bar.size.width * clamped))
+                                                .animation(.easeOut(duration: 0.2), value: clamped)
+                                        }
+                                    }
+                                    .frame(height: 5)
                                 }
                             }
                         }
@@ -681,36 +647,7 @@ struct ModelAndThinkingSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(
-                                semanticAccent.opacity(
-                                    isCached
-                                        ? (colorScheme == .dark ? 0.08 : 0.07)
-                                        : (colorScheme == .dark ? 0.07 : 0.06)
-                                )
-                            )
-                    )
-                    .overlay(
-                        Group {
-                            if isCached {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(
-                                        usageAmberColor.opacity(colorScheme == .dark ? 0.45 : 0.48),
-                                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                                    )
-                            } else {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(
-                                        usageGreenColor.opacity(colorScheme == .dark ? 0.30 : 0.32),
-                                        lineWidth: 1
-                                    )
-                            }
-                        }
-                    )
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 3)
                 }
             }
         }
@@ -1150,5 +1087,72 @@ private struct WebAlignedEffortSlider: View {
         let normalized = (x - edge) / usable
         let clamped = min(1, max(0, normalized))
         return min(lastIndex, max(0, Int((clamped * CGFloat(lastIndex)).rounded())))
+    }
+}
+
+/// CoreAnimation-driven rotating Lucide `RefreshCw` glyph matching Web v3's
+/// `<RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />`, capped at 30Hz.
+private struct RotatingRefreshIcon: View {
+    @Environment(\.aaAnimationsPaused) private var isPaused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var scaledSize: CGFloat = 15
+
+    let isSpinning: Bool
+    let color: Color
+
+    init(isSpinning: Bool, size: CGFloat = 15, color: Color) {
+        self.isSpinning = isSpinning
+        self._scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.color = color
+    }
+
+    var body: some View {
+        RotatingRefreshIconRepresentable(
+            isSpinning: isSpinning && !isPaused && !reduceMotion,
+            size: scaledSize,
+            tintColor: UIColor(color)
+        )
+        .frame(width: scaledSize, height: scaledSize)
+        .opacity(isSpinning && reduceMotion ? 0.5 : 1.0)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct RotatingRefreshIconRepresentable: UIViewRepresentable {
+    let isSpinning: Bool
+    let size: CGFloat
+    let tintColor: UIColor
+
+    private static let rotationKey = "aa.refresh.spin"
+
+    func makeUIView(context: Context) -> UIImageView {
+        let imageView = UIImageView(image: AppSymbolImage.named("arrow.clockwise", pointSize: size))
+        imageView.contentMode = .scaleAspectFit
+        imageView.tintColor = tintColor
+        updateRotation(on: imageView, spinning: isSpinning)
+        return imageView
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        uiView.image = AppSymbolImage.named("arrow.clockwise", pointSize: size)
+        uiView.tintColor = tintColor
+        updateRotation(on: uiView, spinning: isSpinning)
+    }
+
+    private func updateRotation(on view: UIImageView, spinning: Bool) {
+        if spinning {
+            guard view.layer.animation(forKey: Self.rotationKey) == nil else { return }
+            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+            anim.fromValue = 0.0
+            anim.toValue = Double.pi * 2.0
+            anim.duration = 0.9
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .linear)
+            anim.isRemovedOnCompletion = false
+            anim.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 30)
+            view.layer.add(anim, forKey: Self.rotationKey)
+        } else {
+            view.layer.removeAnimation(forKey: Self.rotationKey)
+        }
     }
 }

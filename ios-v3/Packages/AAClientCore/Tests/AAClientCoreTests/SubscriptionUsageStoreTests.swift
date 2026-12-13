@@ -244,8 +244,18 @@ struct SubscriptionUsageStoreTests {
         #expect(recorder.snapshot().count == 1)
 
         #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 20) * 1000, nowSeconds: clock) == "刚刚")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 59) * 1000, nowSeconds: clock) == "刚刚")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 60) * 1000, nowSeconds: clock) == "1分钟前")
         #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 8 * 60) * 1000, nowSeconds: clock) == "8分钟前")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 59 * 60) * 1000, nowSeconds: clock) == "59分钟前")
         #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 3 * 3600) * 1000, nowSeconds: clock) == "3小时前")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 47 * 3600) * 1000, nowSeconds: clock) == "47小时前")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 48 * 3600) * 1000, nowSeconds: clock) == "2天前")
         #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 3 * 86400) * 1000, nowSeconds: clock) == "3天前")
+
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 20) * 1000, nowSeconds: clock, locale: "en") == "Just now")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 3 * 60) * 1000, nowSeconds: clock, locale: "en") == "3m ago")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 2 * 3600) * 1000, nowSeconds: clock, locale: "en") == "2h ago")
+        #expect(SubscriptionUsageLogic.formatAge(queriedAtMs: (clock - 48 * 3600) * 1000, nowSeconds: clock, locale: "en") == "2d ago")
     }
 }
