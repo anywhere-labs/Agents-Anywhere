@@ -224,7 +224,7 @@ fun Sidebar(state: AppState) {
             items.add(
                 MenuItem("核对 8 位安全码", "ShieldCheck") {
                     state.drawerOpen = false
-                    state.sasPairingSheet = SasPairingUiState.Ready(device.id, device.name)
+                    state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
                 },
             )
         }
@@ -332,13 +332,19 @@ fun Sidebar(state: AppState) {
                             val isEnc = device.modeHint == "encrypted"
                             SidebarDeviceRow(
                                 device = device,
+                                displayName = state.resolveDeviceName(device.id),
                                 isPaired = state.isDevicePaired(device.id),
                                 isDowngraded = state.isDeviceDowngraded(device),
                                 showsDrillChevron = isEnc,
                                 selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (isEnc) drillDeviceId = device.id else state.openDevice(device.id)
+                                    if (isEnc) {
+                                        state.activateEncryptedDevice(device.id)
+                                        drillDeviceId = device.id
+                                    } else {
+                                        state.openDevice(device.id)
+                                    }
                                 },
                                 onLongClick = { anchor ->
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -431,7 +437,7 @@ fun Sidebar(state: AppState) {
                                         for (dev in homeNonEncryptedDevices) {
                                             menuItems.add(
                                                 MenuItem(
-                                                    dev.name,
+                                                    state.resolveDeviceName(dev.id),
                                                     if (filterDeviceId == dev.id) "Check" else null,
                                                 ) { filterDeviceId = dev.id },
                                             )
@@ -686,7 +692,7 @@ fun Sidebar(state: AppState) {
                         ) {
                             DeviceStatusDotWithLock(dev, isPaired, state.isDeviceDowngraded(dev))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(dev.name, font = AAFonts.body, weight = 500, color = c.label, maxLines = 1)
+                                AAText(state.resolveDeviceName(dev.id), font = AAFonts.body, weight = 500, color = c.label, maxLines = 1)
                                 AAText(
                                     when {
                                         !isOnline -> "端到端加密 · 离线"
@@ -730,7 +736,7 @@ fun Sidebar(state: AppState) {
                                             .border(1.dp, c.separator.copy(alpha = 0.55f), RoundedCornerShape(50))
                                             .pressable(Press.Dim) {
                                                 state.drawerOpen = false
-                                                state.sasPairingSheet = SasPairingUiState.Ready(dev.id, dev.name)
+                                                state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
                                             },
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1012,6 +1018,7 @@ private fun DeviceStatusDotWithLock(
 @Composable
 private fun SidebarDeviceRow(
     device: ListDevicesResponseDeviceRecord,
+    displayName: String,
     isPaired: Boolean,
     isDowngraded: Boolean,
     showsDrillChevron: Boolean,
@@ -1042,7 +1049,7 @@ private fun SidebarDeviceRow(
     ) {
         DeviceStatusDotWithLock(device, isPaired, isDowngraded)
         AAText(
-            device.name,
+            displayName,
             font = AAFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (online) c.label else c.secondaryLabel,

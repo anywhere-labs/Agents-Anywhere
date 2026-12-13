@@ -263,6 +263,8 @@ private fun ManualLoginSheet(
                 } else {
                     push(ManualStep.Credentials(resolvedUrl, cfg))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 error = err.message ?: "无法连接到该服务器，请检查地址和网络连接后重试。"
             } finally {
@@ -416,10 +418,14 @@ private fun ManualLoginSheet(
                                             try {
                                                 val started = state.auth.startDeviceFlow(cur.serverUrl, state.deviceLabel)
                                                 push(ManualStep.DeviceFlowBrowser(cur.serverUrl, started))
+                                            } catch (e: CancellationException) {
+                                                throw e
                                             } catch (err: Throwable) {
                                                 // Fallback to classic OIDC redirect inside the in-app browser Sheet
                                                 try {
                                                     browserSheetUrl = state.prepareOidcAuthorizeUrl(cur.serverUrl)
+                                                } catch (e: CancellationException) {
+                                                    throw e
                                                 } catch (oidcErr: Throwable) {
                                                     error = oidcErr.message ?: err.message ?: "启动浏览器登录失败"
                                                 }
@@ -446,6 +452,8 @@ private fun ManualLoginSheet(
                                             state.signInLocal(cur.serverUrl, email.trim(), password)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onDismiss()
+                                        } catch (e: CancellationException) {
+                                            throw e
                                         } catch (err: Throwable) {
                                             error = err.message ?: "登录失败，请检查邮箱或密码。"
                                         } finally {

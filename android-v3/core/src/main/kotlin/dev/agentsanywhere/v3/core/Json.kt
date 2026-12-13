@@ -26,6 +26,13 @@ val AAJsonWithDefaults: Json = Json {
     explicitNulls = false
 }
 
+/** Variant preserving explicit `null` fields (e.g. cleared `color: null` sent to WebView `MobileEmbedProviders`). */
+val AAJsonExplicitNulls: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = true
+}
+
 val JsonElement?.asObj: JsonObject? get() = this as? JsonObject
 val JsonElement?.asArr: JsonArray? get() = this as? JsonArray
 val JsonElement?.asPrim: JsonPrimitive? get() = this as? JsonPrimitive

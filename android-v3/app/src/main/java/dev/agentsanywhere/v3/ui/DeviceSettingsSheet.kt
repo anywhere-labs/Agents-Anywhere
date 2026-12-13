@@ -75,11 +75,12 @@ fun DeviceSettingsSheet(
         val current = request ?: return@AASheet
         val c = AA.colors
         val device = state.devices.firstOrNull { it.id == current.deviceId }
-        val deviceName = device?.name ?: "当前设备"
+        val deviceName = state.resolveDeviceName(current.deviceId)
         val isEncrypted = device?.modeHint == "encrypted"
         val isPaired = state.isDevicePaired(current.deviceId)
         val deviceOnline = device?.presence == "online"
         val deviceAccessible = device != null && state.isDeviceAccessible(device)
+        val pairedClientsRev = state.pairedClientsRevision(current.deviceId)
 
         val visibleSections = remember(isEncrypted) {
             if (isEncrypted) {
@@ -323,6 +324,7 @@ fun DeviceSettingsSheet(
                     val sheetBridge = remember(current.deviceId) { state.acquireSheetBridge() }
                     val dark = LocalDark.current
                     val config = LocalConfiguration.current
+                    var lastAppliedPairedRev by remember(current.deviceId, section) { mutableStateOf(pairedClientsRev) }
 
                     LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
                         sheetBridge.setTheme(
@@ -337,7 +339,23 @@ fun DeviceSettingsSheet(
                             sheetBridge.setSafeTop(0f)
                         }
                     }
-                    LaunchedEffect(current.deviceId, section) {
+                    // Reload Remote & Encryption sheet when `Device/watch` reports `paired_clients_updated` live.
+                    LaunchedEffect(section, pairedClientsRev) {
+                        if (section == DeviceSettingsSection.ENCRYPTION && pairedClientsRev > lastAppliedPairedRev) {
+                            lastAppliedPairedRev = pairedClientsRev
+                            sheetBridge.load()
+                        }
+                    }
+                    LaunchedEffect(
+                        current.deviceId,
+                        section,
+                        sheetBridge.isReady,
+                        device?.name,
+                        device?.color,
+                        device?.presence,
+                        device?.modeHint,
+                        isPaired,
+                    ) {
                         sheetBridge.navigate(
                             BridgeRoute(
                                 kind = "device_settings",

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.SasPairingUiState
+import dev.agentsanywhere.v3.core.aap.AapAgentAuthInfo
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
@@ -53,6 +54,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
+import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
@@ -70,6 +72,7 @@ import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -179,12 +182,13 @@ fun NewSessionScreen(
     }
 
     val selectedDevice = sortedDevices.firstOrNull { it.id == selectedDeviceId }
+    val selectedDeviceName = selectedDevice?.let { state.resolveDeviceName(it.id) }
     val isDeviceOnline = selectedDevice?.presence == "online"
     val isDevicePaired = selectedDevice?.let { it.modeHint != "encrypted" || state.isDevicePaired(it.id) } ?: false
     val isDeviceAccessible = selectedDevice != null && isDeviceOnline && isDevicePaired
 
-    fun loadInventoryFor(devId: String) {
-        if (devId.isEmpty() || devId in loadingDevices) return
+    fun loadInventoryFor(devId: String, force: Boolean = false) {
+        if (devId.isEmpty() || (!force && devId in loadingDevices)) return
         val dev = state.devices.firstOrNull { it.id == devId } ?: return
         if (dev.presence != "online" || (dev.modeHint == "encrypted" && !state.isDevicePaired(dev.id))) return
         scope.launch {
@@ -196,6 +200,8 @@ fun NewSessionScreen(
                 if (devId == selectedDeviceId && (selectedAgentId.isEmpty() || list.none { it.id == selectedAgentId })) {
                     selectedAgentId = list.firstOrNull { it.status == "ready" }?.id ?: list.firstOrNull()?.id.orEmpty()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 inventoryErrors = inventoryErrors + (devId to (err.message ?: "无法加载设备 Agent 列表"))
             } finally {
@@ -204,9 +210,46 @@ fun NewSessionScreen(
         }
     }
 
-    LaunchedEffect(selectedDeviceId, isDeviceAccessible) {
+    LaunchedEffect(selectedDeviceId, isDeviceAccessible, state.connectivityEpoch) {
         if (selectedDeviceId.isNotEmpty() && isDeviceAccessible && inventories[selectedDeviceId] == null) {
             loadInventoryFor(selectedDeviceId)
+        }
+    }
+
+    // Live `aa.v3.Agents/watch` subscription (PR #1046): keeps enabled/installed agents fresh when toggled on another client.
+    LaunchedEffect(selectedDeviceId, isDeviceAccessible, state.connectivityEpoch) {
+        if (state.debugDemoActive || selectedDeviceId.isEmpty() || !isDeviceAccessible) return@LaunchedEffect
+        val targetDeviceId = selectedDeviceId
+        state.watchAgentsForDevice(targetDeviceId) { rawAgents ->
+            val enabled = DeviceSync.enabledInstalledAgents(rawAgents)
+            val prevList = inventories[targetDeviceId].orEmpty()
+            val prevById = prevList.associateBy { it.id }
+            val prevIds = prevList.map { it.id }
+            val nextList = enabled.map { info ->
+                prevById[info.agentId]?.copy(
+                    title = info.name.ifBlank { info.agentId },
+                    status = if (info.status == "running") "ready" else info.status,
+                ) ?: AapAgentDescriptor(
+                    id = info.agentId,
+                    title = info.name.ifBlank { info.agentId },
+                    version = info.version,
+                    status = if (info.status == "running") "ready" else info.status,
+                    errorMessage = info.lastError,
+                    auth = AapAgentAuthInfo(status = "unknown"),
+                )
+            }
+            val nextIds = nextList.map { it.id }
+            inventories = inventories + (targetDeviceId to nextList)
+            inventoryErrors = inventoryErrors - targetDeviceId
+            if (targetDeviceId == selectedDeviceId) {
+                if (selectedAgentId.isEmpty() || nextList.none { it.id == selectedAgentId }) {
+                    selectedAgentId = nextList.firstOrNull { it.status == "ready" }?.id ?: nextList.firstOrNull()?.id.orEmpty()
+                }
+            }
+            // Hydrate full AAP descriptors (capabilities / auth) whenever a newly enabled agent appears.
+            if (nextIds.any { it !in prevById } || nextIds != prevIds) {
+                loadInventoryFor(targetDeviceId, force = true)
+            }
         }
     }
 
@@ -284,12 +327,23 @@ fun NewSessionScreen(
                     attachments = attachments,
                     selections = draftSelections,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 errorMessage = err.message ?: "创建对话失败，请稍后重试。"
             } finally {
                 isCreating = false
             }
         }
+    }
+
+    val composerDisabledPlaceholder = when {
+        noDevices -> "请先连接工作设备"
+        selectedDevice != null && !isDeviceOnline -> "设备离线"
+        selectedDevice != null && !isDevicePaired -> "请先完成设备配对"
+        isLoadingAgents -> "正在加载 Agent…"
+        selectedAgentId.isEmpty() -> "请选择可用的 Agent"
+        else -> "询问 Agents..."
     }
 
     @Composable
@@ -300,6 +354,7 @@ fun NewSessionScreen(
             sending = isCreating,
             uploading = state.isUploadingAttachment,
             disabled = !canCreate,
+            disabledPlaceholder = composerDisabledPlaceholder,
             canQueue = false,
             canSteer = false,
             canCompact = false,
@@ -409,7 +464,7 @@ fun NewSessionScreen(
                         ) {
                             // 1. Device Capsule
                             WebCapsuleChip(
-                                title = selectedDevice?.name ?: "选择设备",
+                                title = selectedDeviceName ?: "选择设备",
                                 disabled = sortedDevices.isEmpty(),
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -516,14 +571,14 @@ fun NewSessionScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(c.primaryControlBackground)
                                         .pressable(Press.Scale) {
-                                            state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDevice.name)
+                                            state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDeviceName ?: selectedDevice.id)
                                         }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     AASymbol("ShieldCheck", size = 14.dp, tint = c.primaryControlForeground)
-                                    AAText("配对 ${selectedDevice.name}", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
+                                    AAText("配对 ${selectedDeviceName ?: selectedDevice.id}", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
                                 }
                             }
                             selectedDevice != null && !isDeviceOnline -> {
@@ -559,7 +614,7 @@ fun NewSessionScreen(
                                         .pressable(Press.Dim) { state.openDevice(selectedDevice.id) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                 ) {
-                                    AAText("前往 ${selectedDevice.name} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
+                                    AAText("前往 ${selectedDeviceName ?: selectedDevice.id} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
                                 }
                             }
                         }
@@ -612,7 +667,7 @@ fun NewSessionScreen(
             visible = activePicker == NewSessionPicker.AGENT,
             agents = currentAgents,
             selectedAgentId = selectedAgentId,
-            deviceName = selectedDevice?.name,
+            deviceName = selectedDeviceName,
             onSelect = { agentId ->
                 selectedAgentId = agentId
                 draftSelections = emptyMap()
@@ -638,7 +693,7 @@ fun NewSessionScreen(
         DeviceDirectoryBrowserSheet(
             visible = activePicker == NewSessionPicker.DIRECTORY_BROWSER && selectedDevice != null,
             deviceId = selectedDeviceId,
-            deviceName = selectedDevice?.name.orEmpty(),
+            deviceName = selectedDeviceName.orEmpty(),
             initialPath = directoryChoice.browseSeedPath,
             state = state,
             onSelectPath = { chosen ->
@@ -787,7 +842,7 @@ private fun DevicePickerRow(
     ) {
         DeviceStatusBadge(device, paired)
         AAText(
-            device.name,
+            state.resolveDeviceName(device.id),
             font = AAFonts.body,
             weight = if (selected) 600 else 400,
             color = if (online) c.label else c.secondaryLabel,
@@ -1015,6 +1070,8 @@ private fun DeviceDirectoryBrowserSheet(
                 val res = state.listDeviceDirectory(deviceId, currentPath)
                 resolvedPath = res.path
                 entries = res.entries.filter { it.kind == "dir" }.sortedBy { it.name.lowercase() }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 loadError = err.message ?: "无法读取目录"
             } finally {

@@ -1,6 +1,9 @@
 package dev.agentsanywhere.v3
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -8,6 +11,7 @@ import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.design.GlassSettings
 import dev.agentsanywhere.v3.design.initHarmonyFonts
 import dev.agentsanywhere.v3.push.NotificationChannels
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Application entry point for Agents Anywhere v3 Android.
@@ -19,6 +23,8 @@ class App : Application() {
     lateinit var glass: GlassSettings; private set
     lateinit var webPool: WebViewPool; private set
     lateinit var state: AppState; private set
+
+    private val hadNetworkLoss = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +46,27 @@ class App : Application() {
                 }
             },
         )
+
+        registerNetworkRecoveryCallback()
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (hadNetworkLoss.getAndSet(false)) {
+                            state.onNetworkAvailable()
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        hadNetworkLoss.set(true)
+                    }
+                },
+            )
+        }
     }
 
     override fun onTrimMemory(level: Int) {

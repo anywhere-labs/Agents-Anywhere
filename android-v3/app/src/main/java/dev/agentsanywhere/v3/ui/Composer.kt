@@ -136,6 +136,7 @@ fun Composer(
     agentId: String? = null,
     cwd: String? = null,
     placeholder: String = "询问 Agents…",
+    disabledPlaceholder: String = "设备离线",
     modifier: Modifier = Modifier,
 ) {
     val c = AA.colors
@@ -513,7 +514,7 @@ fun Composer(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (text.isEmpty()) {
-                            val activePlaceholder = if (disabled) "设备离线" else placeholder
+                            val activePlaceholder = if (disabled) disabledPlaceholder else placeholder
                             AAText(
                                 text = activePlaceholder,
                                 font = AAFonts.body,
@@ -772,6 +773,7 @@ fun Composer(
                                     AASpinner(15.dp, color = c.primaryControlForeground)
                                 }
                             } else if (showStopButton) {
+                                // 1:1 iOS `ChatComposer.swift:654-668`: exact 11.5×11.5pt continuous rounded square (r=2.5pt)
                                 Box(
                                     Modifier
                                         .size(34.dp)
@@ -783,16 +785,21 @@ fun Composer(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol("SquareFill", size = 11.5.dp, tint = c.primaryControlForeground)
+                                    Box(
+                                        Modifier
+                                            .size(11.5.dp)
+                                            .clip(continuousRect(2.5.dp))
+                                            .background(c.primaryControlForeground),
+                                    )
                                 }
                             } else {
+                                // 1:1 iOS `ChatComposer.swift:688-692`: compositingGroup-style unified opacity when disabled
                                 Box(
                                     Modifier
                                         .size(34.dp)
+                                        .graphicsLayer { alpha = if (canExecuteSend) 1f else 0.38f }
                                         .clip(CircleShape)
-                                        .background(
-                                            c.primaryControlBackground.copy(alpha = if (canExecuteSend) 1f else 0.38f),
-                                        )
+                                        .background(c.primaryControlBackground)
                                         .combinedClickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
@@ -972,11 +979,8 @@ private fun ContextRingButton(
     onClick: () -> Unit,
 ) {
     val c = AA.colors
-    val ringColor = when {
-        fraction >= 0.85f -> c.red
-        fraction >= 0.65f -> c.orange
-        else -> c.label
-    }
+    // 1:1 iOS `ContextRing.swift`: 16pt diameter, 1.8pt stroke, 0.28 secondary track, orange > 0.8 else primary
+    val ringColor = if (fraction > 0.8f) c.orange else c.label
     Box(
         modifier
             .size(width = 30.dp, height = 34.dp)
@@ -985,11 +989,11 @@ private fun ContextRingButton(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(16.dp)) {
-            val stroke = 2.dp.toPx()
+            val stroke = 1.8.dp.toPx()
             val inset = stroke / 2f
             val d = size.minDimension - stroke
             drawArc(
-                color = c.separator.copy(alpha = 0.35f),
+                color = c.secondaryLabel.copy(alpha = 0.28f),
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,

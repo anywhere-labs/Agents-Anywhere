@@ -303,6 +303,7 @@ public data class PresenceReport(
     @SerialName("mode_hint") val modeHint: String,
     @SerialName("sent_at") val sentAt: String,
     val color: String? = null,
+    @SerialName("clear_color") val clearColor: Boolean? = null,
     val summary: NormalDeviceSummary? = null,
     val projects: List<PresenceProjectDigest>? = null,
     val sessions: List<PresenceSessionDigest>? = null,

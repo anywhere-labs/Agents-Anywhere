@@ -78,6 +78,7 @@ import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -427,6 +428,8 @@ private fun NativeImageViewer(
         loading = true
         try {
             rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (err: Throwable) {
             errorMsg = err.message ?: "无法加载远程图片"
         } finally {

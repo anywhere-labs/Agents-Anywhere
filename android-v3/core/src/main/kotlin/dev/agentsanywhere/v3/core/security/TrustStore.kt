@@ -47,6 +47,22 @@ class TrustStore(
         persistMap(next)
     }
 
+    /**
+     * Refreshes ONLY the cached display name hint (`device_name_hint`) on an existing trust record.
+     * Never alters `devicePub`, `requireE2ee`, `trustTier`, or `pairedAt`.
+     * Returns `true` if a persisted record was updated.
+     */
+    fun updateNameHint(deviceId: String, name: String?): Boolean = synchronized(lock) {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return@synchronized false
+        val current = loadMap()
+        val existing = current[deviceId] ?: return@synchronized false
+        if (existing.deviceNameHint == trimmed) return@synchronized false
+        val next = current.toMutableMap()
+        next[deviceId] = existing.copy(deviceNameHint = trimmed)
+        persistMap(next)
+        true
+    }
+
     fun remove(deviceId: String): DeviceTrustRecord? = synchronized(lock) {
         val next = loadMap().toMutableMap()
         val removed = next.remove(deviceId)

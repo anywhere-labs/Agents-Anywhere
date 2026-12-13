@@ -19,6 +19,10 @@ import dev.agentsanywhere.v3.core.security.TrustStore
 import io.github.t4wefan.meshcall.PermissionDeniedException
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
@@ -133,6 +137,46 @@ class SecurityCacheAndTunnelTest {
         cache.clear()
         assertTrue(cache.devices().isEmpty())
         assertNull(cache.sessionSlice("d1"))
+    }
+
+    @Test
+    fun cancellingFirstSingleFlightTunnelCallerNeverPoisonsSecondCaller() = runTest {
+        val secure = InMemorySecureStore()
+        val identity = ClientIdentityStore(secure)
+        val trust = TrustStore(secure, "acct")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var issuerCalls = 0
+
+        val issuer = object : TunnelIssuer {
+            override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse {
+                issuerCalls += 1
+                entered.complete(Unit)
+                release.await()
+                throw PermissionDeniedException("expected-downstream-error")
+            }
+        }
+        val pool = DeviceTunnelPool(issuer = issuer, trustStore = trust, identityStore = identity)
+
+        val caller1 = launch {
+            runCatching { pool.tunnel("dev-1") }
+        }
+        entered.await()
+
+        val caller2 = async {
+            runCatching { pool.tunnel("dev-1") }
+        }
+
+        // Cancel caller 1 mid-handshake; shared single-flight MUST keep running inside connectScope!
+        caller1.cancelAndJoin()
+        release.complete(Unit)
+
+        val caller2Err = caller2.await().exceptionOrNull()
+        assertTrue(
+            caller2Err is PermissionDeniedException && caller2Err.message?.contains("expected-downstream-error") == true,
+            "Expected caller 2 to see the real outcome, NOT caller 1's CancellationException, got: $caller2Err",
+        )
+        assertEquals(1, issuerCalls)
     }
 
     @Test

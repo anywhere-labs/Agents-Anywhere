@@ -293,6 +293,8 @@ fun QrCodeLoginSheet(
                                     try {
                                         val resp = state.auth.requestMobileQrLogin(payload, state.deviceLabel)
                                         step = QrLoginStep.Waiting(payload, resp.requestSecret)
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (err: Throwable) {
                                         stepError = err.message ?: "请求登录失败，请检查网络连接后重试。"
                                     } finally {

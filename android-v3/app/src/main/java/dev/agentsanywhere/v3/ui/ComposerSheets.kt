@@ -79,6 +79,7 @@ import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -155,6 +156,8 @@ fun ModelAndThinkingSheet(
                 subscriptionUsage = null
                 usageExpanded = false
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (err: Throwable) {
             if (surfaceError && usageSupported) {
                 usageError = err.message ?: "请求失败"
@@ -1108,6 +1111,8 @@ fun DeviceFilePickerSheet(
                 currentPath = res.path
                 parentPath = res.parent
                 entries = res.entries
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 errorMessage = err.message ?: "无法读取目录"
             } finally {

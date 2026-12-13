@@ -58,6 +58,7 @@ import dev.agentsanywhere.v3.core.auth.McpGrantItem
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
+import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AADarkColors
 import dev.agentsanywhere.v3.design.AAFont
@@ -81,6 +82,7 @@ import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.net.URI
 import kotlin.math.roundToInt
@@ -293,7 +295,7 @@ private fun SettingsRootPage(
     onNavigate: (SettingsPage) -> Unit,
 ) {
     val c = AA.colors
-    val trustedCount = state.trustStore.all().size
+    val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
     val notifGranted = state.liveUpdates.hasNotificationPermission()
     val availability = state.pushState.availability(
         userEnabled = state.pushEnabled && state.privacyConsented,
@@ -446,7 +448,10 @@ private fun SettingsAccountPage(
                             scope.launch {
                                 runCatching { state.auth.refreshProfile(force = true) }
                                     .onSuccess { state.showToast("已刷新账号信息", "success") }
-                                    .onFailure { state.showToast(it.message ?: "刷新失败", "danger") }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        state.showToast(it.message ?: "刷新失败", "danger")
+                                    }
                                 refreshing = false
                             }
                         }
@@ -541,7 +546,10 @@ private fun SettingsDrivePage(
             loading = true
             runCatching { state.fetchDriveQuota() }
                 .onSuccess { quota = it; error = null }
-                .onFailure { error = it.message ?: "无法获取云盘配额" }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    error = it.message ?: "无法获取云盘配额"
+                }
             loading = false
         }
     }
@@ -620,7 +628,10 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
         loading = true
         runCatching { state.listMcpGrants() }
             .onSuccess { grants = it; error = null }
-            .onFailure { error = it.message ?: "无法读取授权应用" }
+            .onFailure {
+                if (it is CancellationException) throw it
+                error = it.message ?: "无法读取授权应用"
+            }
         loading = false
     }
 
@@ -666,7 +677,10 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
                                             grants = grants.filterNot { it.id == g.id }
                                             state.showToast("已撤销授权", "success")
                                         }
-                                        .onFailure { state.showToast(it.message ?: "撤销失败", "danger") }
+                                        .onFailure {
+                                            if (it is CancellationException) throw it
+                                            state.showToast(it.message ?: "撤销失败", "danger")
+                                        }
                                 }
                             },
                         )
@@ -1285,7 +1299,7 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
 @Composable
 private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
     val c = AA.colors
-    val trusted = state.trustStore.all()
+    val trusted = remember(state.trustStoreRevision) { state.trustStore.all() }
 
     Column(
         Modifier
@@ -1300,6 +1314,7 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
             } else {
                 trusted.forEachIndexed { idx, rec ->
                     if (idx > 0) SettingsDivider(hairline)
+                    val displayLabel = DeviceSync.resolveTrustedDeviceLabel(rec, state.devices)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1309,7 +1324,7 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
                     ) {
                         AASymbol("Lock", size = 17.dp, tint = c.green)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AAText(rec.deviceNameHint ?: rec.deviceId, font = AAFonts.body, color = c.label, maxLines = 1)
+                            AAText(displayLabel, font = AAFonts.body, color = c.label, maxLines = 1)
                             AAText(
                                 runCatching { SasCrypto.formatKeyFingerprint(rec.devicePub) }.getOrDefault(rec.devicePub),
                                 font = AAFonts.caption2,

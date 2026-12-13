@@ -31,6 +31,7 @@ class LiveUpdateManager(private val context: Context) {
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
     @Volatile private var lastKey: String? = null
+    @Volatile private var lastContext: SessionLiveUpdateContext? = null
     @Volatile private var lastState: SessionLiveUpdateState? = null
 
     init {
@@ -91,16 +92,19 @@ class LiveUpdateManager(private val context: Context) {
         )
         val key = "$deviceId:$sessionId"
         val prev = lastState
-        if (key == lastKey && prev != null && prev.hasSameVisibleContent(sanitized)) {
+        val prevCtx = lastContext
+        if (key == lastKey && prevCtx == ctx && prev != null && prev.hasSameVisibleContent(sanitized)) {
             return
         }
         lastKey = key
+        lastContext = ctx
         lastState = sanitized
         postNotification(ctx, sanitized)
     }
 
     fun dismiss() {
         lastKey = null
+        lastContext = null
         lastState = null
         manager?.cancel(NOTIFICATION_ID)
     }

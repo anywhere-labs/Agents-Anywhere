@@ -2,9 +2,12 @@ package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient
 import dev.agentsanywhere.v3.core.aap.AapSessionsClient
+import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.generated.AgentsClient
+import dev.agentsanywhere.v3.core.generated.AgentsEvent
 import dev.agentsanywhere.v3.core.generated.DeviceClient
 import dev.agentsanywhere.v3.core.generated.DeviceInfo
+import dev.agentsanywhere.v3.core.generated.DeviceWatchEvent
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.LogsClient
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
@@ -24,8 +27,8 @@ import io.github.t4wefan.meshcall.PermissionDeniedException
 import io.github.t4wefan.meshcall.Router
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -97,9 +100,9 @@ class DeviceTunnelPool(
     }
 
     private val stateMutex = Mutex()
-    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pool = HashMap<String, PooledTunnel>()
-    private val opening = HashMap<String, Pair<String, CompletableDeferred<PooledTunnel>>>()
+    private val opening = HashMap<String, Pair<String, Deferred<PooledTunnel>>>()
     private val generation = HashMap<String, Long>()
     private val modeHints = ConcurrentHashMap<String, String>()
     private val pubKeyHints = ConcurrentHashMap<String, String>()
@@ -108,7 +111,12 @@ class DeviceTunnelPool(
     fun updateDeviceHints(devices: List<ListDevicesResponseDeviceRecord>) {
         for (d in devices) {
             modeHints[d.id] = d.modeHint
-            d.e2ePublicKeyHint?.let { pubKeyHints[d.id] = it }
+            val hint = d.e2ePublicKeyHint
+            if (hint != null) {
+                pubKeyHints[d.id] = hint
+            } else {
+                pubKeyHints.remove(d.id)
+            }
         }
     }
 
@@ -116,7 +124,14 @@ class DeviceTunnelPool(
         modeHints[deviceId] = modeHint
         if (e2ePublicKeyHint != null) {
             pubKeyHints[deviceId] = e2ePublicKeyHint
+        } else {
+            pubKeyHints.remove(deviceId)
         }
+    }
+
+    fun removeDeviceHints(deviceId: String) {
+        modeHints.remove(deviceId)
+        pubKeyHints.remove(deviceId)
     }
 
     fun requiresE2ee(deviceId: String): Boolean =
@@ -125,14 +140,16 @@ class DeviceTunnelPool(
     suspend fun tunnelInfo(deviceId: String): DeviceTunnelInfo? =
         stateMutex.withLock { pool[deviceId]?.info }
 
+    /**
+     * Acquires a fresh pooled device tunnel for [deviceId].
+     *
+     * Runs the actual handshake inside pool-owned [connectScope] (matching iOS Swift's unstructured
+     * `Task { try await self.openTunnel(deviceID: deviceID) }`): cancelling Caller #1 NEVER aborts
+     * the shared single-flight handshake or leaks `CancellationException("StandaloneCoroutine was cancelled")`
+     * to Caller #2 awaiting the same device tunnel.
+     */
     suspend fun tunnel(deviceId: String, forceRefresh: Boolean = false): PooledTunnel {
-        var deferredToAwait: CompletableDeferred<PooledTunnel>? = null
-        var shouldOpen = false
-        var opId = ""
-        var startGen = 0L
-        var staleToRetireAfterOpen: PooledTunnel? = null
-
-        stateMutex.withLock {
+        val deferredToAwait: Deferred<PooledTunnel> = stateMutex.withLock {
             val now = nowMs()
             val existing = pool[deviceId]
             if (!forceRefresh && existing != null && !existing.isExpiringSoon(now)) {
@@ -141,71 +158,57 @@ class DeviceTunnelPool(
             if (!forceRefresh) {
                 val inFlight = opening[deviceId]
                 if (inFlight != null) {
-                    deferredToAwait = inFlight.second
-                    return@withLock
+                    return@withLock inFlight.second
                 }
             }
-            staleToRetireAfterOpen = pool.remove(deviceId)
+            val staleToRetireAfterOpen = pool.remove(deviceId)
             if (forceRefresh) {
                 generation[deviceId] = (generation[deviceId] ?: 0L) + 1L
             }
-            startGen = generation[deviceId] ?: 0L
-            opId = UUID.randomUUID().toString()
-            val created = CompletableDeferred<PooledTunnel>()
+            val startGen = generation[deviceId] ?: 0L
+            val opId = UUID.randomUUID().toString()
+            val created = connectScope.async {
+                val opened = try {
+                    openTunnelNetwork(deviceId).also {
+                        staleToRetireAfterOpen?.let { old -> retireAsync(old.mesh) }
+                    }
+                } catch (err: Throwable) {
+                    stateMutex.withLock {
+                        if (opening[deviceId]?.first == opId) {
+                            opening.remove(deviceId)
+                        }
+                    }
+                    throw err
+                }
+
+                var superseded = false
+                stateMutex.withLock {
+                    if (opening[deviceId]?.first == opId) {
+                        opening.remove(deviceId)
+                    }
+                    if ((generation[deviceId] ?: 0L) != startGen) {
+                        superseded = true
+                    } else {
+                        val previous = pool[deviceId]
+                        if (previous != null && previous.id != opened.id) {
+                            retireAsync(previous.mesh)
+                        }
+                        pool[deviceId] = opened
+                    }
+                }
+
+                if (superseded) {
+                    retireAsync(opened.mesh)
+                    tunnel(deviceId, forceRefresh = false)
+                } else {
+                    opened
+                }
+            }
             opening[deviceId] = opId to created
-            deferredToAwait = created
-            shouldOpen = true
+            created
         }
 
-        if (!shouldOpen) {
-            return deferredToAwait!!.await()
-        }
-
-        val deferred = deferredToAwait!!
-        val opened = try {
-            openTunnelNetwork(deviceId).also {
-                staleToRetireAfterOpen?.let { old -> retireAsync(old.mesh) }
-            }
-        } catch (err: Throwable) {
-            stateMutex.withLock {
-                if (opening[deviceId]?.first == opId) {
-                    opening.remove(deviceId)
-                }
-            }
-            deferred.completeExceptionally(err)
-            throw err
-        }
-
-        var superseded = false
-        stateMutex.withLock {
-            if (opening[deviceId]?.first == opId) {
-                opening.remove(deviceId)
-            }
-            if ((generation[deviceId] ?: 0L) != startGen) {
-                superseded = true
-            } else {
-                val previous = pool[deviceId]
-                if (previous != null && previous.id != opened.id) {
-                    retireAsync(previous.mesh)
-                }
-                pool[deviceId] = opened
-            }
-        }
-
-        if (superseded) {
-            retireAsync(opened.mesh)
-            return try {
-                val replacement = tunnel(deviceId, forceRefresh = false)
-                deferred.complete(replacement)
-                replacement
-            } catch (err: Throwable) {
-                deferred.completeExceptionally(err)
-                throw err
-            }
-        }
-
-        deferred.complete(opened)
-        return opened
+        return deferredToAwait.await()
     }
 
     /** Verifies a freshly pinned SAS pairing by establishing a `Noise_IK` tunnel and calling `aa.v3.Device/info`. */
@@ -413,6 +416,31 @@ class DeviceTunnelPool(
     suspend fun previewsClient(deviceId: String): PreviewsClient =
         PreviewsClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
 
+    /** Opens `aa.v3.Device/watch` returning `(tunnelInstanceId, stream)` so callers can invalidate exact failed tunnels. */
+    suspend fun openDeviceWatchStream(deviceId: String): Pair<String, Flow<DeviceWatchEvent>> {
+        val pooled = tunnel(deviceId)
+        val flow = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+        return pooled.id to flow
+    }
+
+    /** Opens `aa.v3.Agents/watch` returning `(tunnelInstanceId, stream)`. */
+    suspend fun openAgentsWatchStream(deviceId: String): Pair<String, Flow<AgentsEvent>> {
+        val pooled = tunnel(deviceId)
+        val flow = AgentsClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+        return pooled.id to flow
+    }
+
+    /** Opens `aap.v1.Sessions/watch_sessions` returning `(tunnelInstanceId, stream)`. */
+    suspend fun openAapSessionsWatchStream(
+        deviceId: String,
+        summaryOnly: Boolean = true,
+    ): Pair<String, Flow<AapSessionsWatchEvent>> {
+        val pooled = tunnel(deviceId)
+        val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+            .watchSessions(summaryOnly = summaryOnly)
+        return pooled.id to flow
+    }
+
     // ── Whitelisted Generic Bridge Forwarding (`aa.native/3`) ──
 
     suspend fun invokeWhitelistedUnary(
@@ -532,7 +560,7 @@ class DeviceTunnelPool(
     }
 
     private fun retireAsync(mesh: Mesh) {
-        closeScope.launch { runCatching { mesh.close() } }
+        connectScope.launch { runCatching { mesh.close() } }
     }
 
     private fun mergePlatformMetadata(options: CallOptions): CallOptions {

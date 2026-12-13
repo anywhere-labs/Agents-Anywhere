@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.core.AAJson
+import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapAgentRef
 import dev.agentsanywhere.v3.core.aap.AapCapabilityState
@@ -32,7 +33,10 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
 import dev.agentsanywhere.v3.core.aap.AapUsageSummary
+import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
+import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.generated.FsListResponse
+import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.UserView
@@ -80,6 +84,8 @@ import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
+import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
+import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -271,6 +277,9 @@ class AppState(
     var devices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); private set
     var devicesLoaded by mutableStateOf(false); private set
     var devicesError by mutableStateOf<String?>(null); private set
+    var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); private set
+    var trustStoreRevision by mutableIntStateOf(0); private set
+    var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
@@ -340,7 +349,12 @@ class AppState(
     private var mainDispatcher: BridgeTransportDispatcher? = null
     private var sheetDispatcher: BridgeTransportDispatcher? = null
     private val deviceSessionWatchers = ConcurrentHashMap<String, Job>()
+    private val deviceWatchers = ConcurrentHashMap<String, Job>()
     private val slicePersistJobs = ConcurrentHashMap<String, Job>()
+    private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
+    private var activeAccountScopeKey: String? = null
+    @Volatile private var isAppForegrounded = true
+    @Volatile private var hasEnteredBackground = false
 
     val mergedSessions: List<MergedSessionSummary>
         get() = SessionMerge.mergedSessions(mergeState)
@@ -396,20 +410,25 @@ class AppState(
     }
 
     private fun onAuthStateChanged(next: AuthState) {
-        controlWatchJob?.cancel()
-        sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        sasPollJob?.cancel()
-        cancelAllDeviceWatchers()
-        mainDispatcher?.cancelAllStreams()
-        sheetDispatcher?.cancelAllStreams()
-
         when (next) {
             AuthState.SignedOut -> {
+                activeAccountScopeKey = null
+                controlWatchJob?.cancel()
+                sessionWatchJob?.cancel()
+                todoWatchJob?.cancel()
+                sasPollJob?.cancel()
+                cancelAllDeviceWatchers()
+                mainDispatcher?.cancelAllStreams()
+                sheetDispatcher?.cancelAllStreams()
                 devices = emptyList()
                 devicesLoaded = false
                 devicesError = null
+                deviceInfoById = emptyMap()
                 projectsByDevice = emptyMap()
+                sortModeByDevice = emptyMap()
+                encryptedConnectionErrorByDevice = emptyMap()
+                activatedEncryptedDevices.clear()
+                trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
                 destination = PrimaryDestination.NewSession()
                 clearActiveConversation()
@@ -421,11 +440,31 @@ class AppState(
             }
             is AuthState.SignedIn -> {
                 val accountScope = auth.accountScopeKey()
+                // Token refreshes & profile updates re-emit `AuthState.SignedIn` for the SAME account:
+                // NEVER tear down active `controlWatchJob` / `tunnelPool` / watchers mid-flight!
+                if (activeAccountScopeKey == accountScope) {
+                    return
+                }
+                activeAccountScopeKey = accountScope
+                controlWatchJob?.cancel()
+                sessionWatchJob?.cancel()
+                todoWatchJob?.cancel()
+                sasPollJob?.cancel()
+                cancelAllDeviceWatchers()
+                mainDispatcher?.cancelAllStreams()
+                sheetDispatcher?.cancelAllStreams()
                 trustStore = TrustStore(secureStore, accountScope)
                 cache = LocalCache(FileCacheStore(app, accountScope)).also { it.purgeLegacySnapshots() }
                 tunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
+                deviceInfoById = emptyMap()
+                projectsByDevice = emptyMap()
+                sortModeByDevice = emptyMap()
+                encryptedConnectionErrorByDevice = emptyMap()
+                activatedEncryptedDevices.clear()
+                activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
+                trustStoreRevision += 1
                 wireMainBridge()
 
                 val cachedDevices = cache.devices()
@@ -520,7 +559,22 @@ class AppState(
     // ── Lifecycle (`e868433ff` + `a46cf8752`: immediate background stop, clean foreground rebuild) ──
 
     fun onForeground() {
+        isAppForegrounded = true
         if (debugDemoActive || authState !is AuthState.SignedIn) return
+        // Match iOS `handleForegroundWake`: only recover connections when returning from background,
+        // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
+        if (!hasEnteredBackground) return
+        hasEnteredBackground = false
+        wakeRealtimeSync()
+    }
+
+    /** Immediately wakes watch streams & refreshes projects on Android network recovery. */
+    fun onNetworkAvailable() {
+        if (!isAppForegrounded || debugDemoActive || authState !is AuthState.SignedIn) return
+        wakeRealtimeSync()
+    }
+
+    private fun wakeRealtimeSync() {
         scope.launch {
             val alive = control.checkConnection(3_000L)
             val pruned = tunnelPool.checkAllConnections(3_000L)
@@ -533,7 +587,7 @@ class AppState(
             }
             val current = destination
             if (current is PrimaryDestination.Conversation &&
-                (sessionWatchJob?.isActive != true || current.deviceId in pruned)
+                (sessionWatchJob?.isActive != true || activeConversationStale || current.deviceId in pruned)
             ) {
                 startConversationWatch(current.deviceId, current.sessionId)
             }
@@ -541,6 +595,8 @@ class AppState(
     }
 
     fun onBackground() {
+        isAppForegrounded = false
+        hasEnteredBackground = true
         if (debugDemoActive) return
         // Immediately stop background watch streams to save battery (NEVER sends AAP interrupt!).
         cancelAllDeviceWatchers()
@@ -632,6 +688,31 @@ class AppState(
         return !hint.isNullOrBlank() && hint != rec.devicePub
     }
 
+    /**
+     * Unified device display name fallback order (PR #1046):
+     * `settings.device_name` -> control-plane `device.name` -> `status.device_name` -> cleaned `hostname` -> `device_id`.
+     */
+    fun resolveDeviceName(deviceId: String): String {
+        val dev = devices.firstOrNull { it.id == deviceId }
+        val info = deviceInfoById[deviceId]
+        return DeviceSync.resolveDeviceDisplayName(
+            settingsName = info?.settings?.deviceName,
+            deviceName = dev?.name,
+            statusName = info?.status?.deviceName,
+            hostname = info?.status?.hostname,
+            deviceId = deviceId,
+        )
+    }
+
+    fun pairedClientsRevision(deviceId: String): Int =
+        deviceInfoById[deviceId]?.pairedClientsRevision ?: 0
+
+    fun activateEncryptedDevice(deviceId: String) {
+        if (isDevicePaired(deviceId)) {
+            activatedEncryptedDevices.add(deviceId)
+        }
+    }
+
     private fun startControlPlaneSync() {
         controlWatchJob?.cancel()
         controlWatchJob = scope.launch {
@@ -659,59 +740,290 @@ class AppState(
         scope.launch { refreshAllSessions() }
     }
 
-    private fun applyDeviceEvent(ev: dev.agentsanywhere.v3.core.generated.WatchDevicesEvent) {
-        val next = when (ev.type) {
-            "snapshot" -> ev.devices.orEmpty()
+    private fun applyDeviceEvent(ev: WatchDevicesEvent) {
+        when (ev.type) {
+            "snapshot" -> applyDevicesSnapshot(ev.devices.orEmpty())
             "upsert" -> {
-                val d = ev.device ?: return
-                if (devices.any { it.id == d.id }) devices.map { if (it.id == d.id) d else it } else devices + d
+                val nextDev = ev.device ?: return
+                applyDeviceUpsert(nextDev)
             }
             "remove" -> {
                 val id = ev.deviceId ?: return
-                mergeState = SessionMerge.removeDevice(mergeState, id)
-                projectsByDevice = projectsByDevice - id
-                devices.filterNot { it.id == id }
+                applyDeviceRemoved(id)
             }
             else -> return
         }
-        devices = next
-        tunnelPool.updateDeviceHints(next)
-        cache.saveDevices(next)
+    }
+
+    private fun applyDevicesSnapshot(nextList: List<ListDevicesResponseDeviceRecord>) {
+        val prevById = devices.associateBy { it.id }
+        val nextIds = nextList.map { it.id }.toSet()
+
+        // Clean up any device that disappeared from the authoritative snapshot.
+        for (oldId in prevById.keys) {
+            if (oldId !in nextIds) {
+                cleanupRemovedDevice(oldId)
+            }
+        }
+
+        devices = nextList
+        tunnelPool.updateDeviceHints(nextList)
+        cache.saveDevices(nextList)
+        syncTrustHintsAndAppearance(nextList)
+
+        if (prevById.isNotEmpty()) {
+            for (dev in nextList) {
+                applyDeviceTransition(prevById[dev.id], dev, skipNormalRefresh = true)
+            }
+        }
+
+        mergeState = SessionMerge.retainDevices(mergeState, nextIds)
+        projectsByDevice = projectsByDevice.filterKeys { it in nextIds }
+        deviceInfoById = deviceInfoById.filterKeys { it in nextIds }
+        sortModeByDevice = sortModeByDevice.filterKeys { it in nextIds }
+        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice.filterKeys { it in nextIds }
+
         syncDeviceWatchers(forceRebuild = false)
         refreshAllDeviceProjects()
+        pushDevicesToActiveWebViews()
+        refreshLiveUpdatesForDeviceChange()
+    }
+
+    private fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) {
+        val prevDev = devices.firstOrNull { it.id == nextDev.id }
+        val nextList = if (prevDev != null) {
+            devices.map { if (it.id == nextDev.id) nextDev else it }
+        } else {
+            devices + nextDev
+        }
+        devices = nextList
+        tunnelPool.updateDeviceHints(listOf(nextDev))
+        cache.saveDevices(nextList)
+        syncTrustHintsAndAppearance(listOf(nextDev))
+
+        val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
+        syncDeviceWatchers(forceRebuild = false)
+        if (transition.appearanceChanged || prevDev == null || prevDev.presence != nextDev.presence || prevDev.modeHint != nextDev.modeHint) {
+            pushDevicesToActiveWebViews()
+            refreshLiveUpdatesForDeviceChange()
+        }
+    }
+
+    private fun applyDeviceRemoved(deviceId: String) {
+        cleanupRemovedDevice(deviceId)
+        devices = devices.filterNot { it.id == deviceId }
+        cache.saveDevices(devices)
+        pushDevicesToActiveWebViews()
+        refreshLiveUpdatesForDeviceChange()
+    }
+
+    private fun cleanupRemovedDevice(deviceId: String) {
+        deviceSessionWatchers.remove(deviceId)?.cancel()
+        deviceWatchers.remove(deviceId)?.cancel()
+        slicePersistJobs.remove(deviceId)?.cancel()
+        tunnelPool.removeDeviceHints(deviceId)
+        scope.launch { tunnelPool.invalidate(deviceId) }
+        deviceInfoById = deviceInfoById - deviceId
+        projectsByDevice = projectsByDevice - deviceId
+        sortModeByDevice = sortModeByDevice - deviceId
+        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+        activatedEncryptedDevices.remove(deviceId)
+        mergeState = SessionMerge.removeDevice(mergeState, deviceId)
+        cache.removeSessionSlice(deviceId)
+        val conv = destination as? PrimaryDestination.Conversation
+        if (conv?.deviceId == deviceId) {
+            sessionWatchJob?.cancel()
+            todoWatchJob?.cancel()
+            clearActiveConversation()
+        }
+    }
+
+    private fun syncTrustHintsAndAppearance(list: List<ListDevicesResponseDeviceRecord>) {
+        var trustChanged = false
+        var nextInfoMap = deviceInfoById
+        for (dev in list) {
+            if (trustStore.updateNameHint(dev.id, dev.name)) {
+                trustChanged = true
+            }
+            val currentInfo = nextInfoMap[dev.id]
+            if (currentInfo != null) {
+                val patched = currentInfo.patchAppearance(
+                    name = dev.name,
+                    hasColorPatch = true,
+                    color = dev.color,
+                )
+                if (patched !== currentInfo) {
+                    nextInfoMap = nextInfoMap + (dev.id to patched)
+                }
+            }
+        }
+        if (nextInfoMap !== deviceInfoById) {
+            deviceInfoById = nextInfoMap
+        }
+        if (trustChanged) {
+            trustStoreRevision += 1
+        }
+    }
+
+    private fun applyDeviceTransition(
+        prevDev: ListDevicesResponseDeviceRecord?,
+        nextDev: ListDevicesResponseDeviceRecord,
+        skipNormalRefresh: Boolean,
+    ): dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition {
+        val id = nextDev.id
+        val hasTrust = isDevicePaired(id)
+        val isActivatedEncrypted = hasTrust && (id in activatedEncryptedDevices)
+        val transition = DeviceSync.classifyDeviceUpsertTransition(
+            prev = prevDev,
+            next = nextDev,
+            hasTrust = hasTrust,
+            isActivatedEncrypted = isActivatedEncrypted,
+        )
+
+        if (transition.wentOffline) {
+            deviceSessionWatchers.remove(id)?.cancel()
+            deviceWatchers.remove(id)?.cancel()
+            scope.launch { tunnelPool.invalidate(id) }
+            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
+            deviceInfoById[id]?.let { existing ->
+                deviceInfoById = deviceInfoById + (id to existing.clearError())
+            }
+            // Preserve cached sessions read-only while marking slice offline & stale.
+            mergeState = SessionMerge.markDeviceOffline(mergeState, id)
+        }
+
+        if (transition.switchedToEncryptedUnpaired) {
+            // E2EE zero-plaintext-residue redline: close tunnel and purge all cached plaintext data.
+            deviceSessionWatchers.remove(id)?.cancel()
+            deviceWatchers.remove(id)?.cancel()
+            slicePersistJobs.remove(id)?.cancel()
+            scope.launch { tunnelPool.invalidate(id) }
+            deviceInfoById = deviceInfoById - id
+            projectsByDevice = projectsByDevice - id
+            sortModeByDevice = sortModeByDevice - id
+            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
+            mergeState = SessionMerge.removeDevice(mergeState, id)
+            cache.removeSessionSlice(id)
+            val conv = destination as? PrimaryDestination.Conversation
+            if (conv?.deviceId == id) {
+                sessionWatchJob?.cancel()
+                todoWatchJob?.cancel()
+                clearActiveConversation()
+                sasPairingSheet = SasPairingUiState.Ready(id, resolveDeviceName(id))
+            }
+        }
+
+        if (transition.switchedToNormal) {
+            deviceSessionWatchers.remove(id)?.cancel()
+            deviceWatchers.remove(id)?.cancel()
+            scope.launch { tunnelPool.invalidate(id) }
+            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
+            deviceInfoById[id]?.let { existing ->
+                deviceInfoById = deviceInfoById + (id to existing.clearError())
+            }
+        }
+
+        if (transition.shouldAutoReconnectEncrypted) {
+            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
+            deviceInfoById[id]?.let { existing ->
+                deviceInfoById = deviceInfoById + (id to existing.clearError())
+            }
+            scope.launch {
+                runCatching { tunnelPool.tunnel(id, forceRefresh = true) }
+                    .onFailure { err ->
+                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to (err.message ?: "重连加密设备失败"))
+                    }
+                refreshDeviceProjects(id)
+                restartWatchersForDevice(id)
+                val conv = destination as? PrimaryDestination.Conversation
+                if (conv?.deviceId == id && (sessionWatchJob?.isActive != true || activeConversationStale)) {
+                    startConversationWatch(conv.deviceId, conv.sessionId)
+                }
+            }
+        }
+
+        if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
+            deviceInfoById[id]?.let { existing ->
+                deviceInfoById = deviceInfoById + (id to existing.clearError())
+            }
+            scope.launch {
+                refreshDeviceProjects(id)
+                restartWatchersForDevice(id)
+                val conv = destination as? PrimaryDestination.Conversation
+                if (conv?.deviceId == id && (sessionWatchJob?.isActive != true || activeConversationStale)) {
+                    startConversationWatch(conv.deviceId, conv.sessionId)
+                }
+            }
+        }
+
+        return transition
     }
 
     private fun cancelAllDeviceWatchers() {
-        val jobs = deviceSessionWatchers.values.toList()
+        val sessionJobs = deviceSessionWatchers.values.toList()
         deviceSessionWatchers.clear()
-        jobs.forEach { it.cancel() }
+        sessionJobs.forEach { it.cancel() }
+
+        val devJobs = deviceWatchers.values.toList()
+        deviceWatchers.clear()
+        devJobs.forEach { it.cancel() }
+    }
+
+    private fun restartWatchersForDevice(deviceId: String) {
+        if (debugDemoActive || !isAppForegrounded) return
+        val dev = devices.firstOrNull { it.id == deviceId } ?: return
+        if (!isDeviceAccessible(dev)) return
+        deviceSessionWatchers.remove(deviceId)?.cancel()
+        deviceWatchers.remove(deviceId)?.cancel()
+        deviceSessionWatchers[deviceId] = scope.launch { runDeviceSessionsWatchLoop(deviceId) }
+        deviceWatchers[deviceId] = scope.launch { runDeviceWatchLoop(deviceId) }
     }
 
     private fun syncDeviceWatchers(forceRebuild: Boolean) {
-        if (debugDemoActive) return
+        if (debugDemoActive || !isAppForegrounded) return
         val desired = devices.filter(::isDeviceAccessible).map { it.id }.toSet()
         for (existingId in deviceSessionWatchers.keys.toList()) {
             if (forceRebuild || existingId !in desired) {
                 deviceSessionWatchers.remove(existingId)?.cancel()
             }
         }
+        for (existingId in deviceWatchers.keys.toList()) {
+            if (forceRebuild || existingId !in desired) {
+                deviceWatchers.remove(existingId)?.cancel()
+            }
+        }
         for (deviceId in desired) {
-            if (deviceSessionWatchers[deviceId]?.isActive == true) continue
-            deviceSessionWatchers[deviceId] = scope.launch {
-                runDeviceSessionsWatchLoop(deviceId)
+            if (deviceSessionWatchers[deviceId]?.isActive != true) {
+                deviceSessionWatchers[deviceId] = scope.launch {
+                    runDeviceSessionsWatchLoop(deviceId)
+                }
+            }
+            if (deviceWatchers[deviceId]?.isActive != true) {
+                deviceWatchers[deviceId] = scope.launch {
+                    runDeviceWatchLoop(deviceId)
+                }
             }
         }
     }
 
     private suspend fun runDeviceSessionsWatchLoop(deviceId: String) {
         var attempt = 0
-        while (scope.isActive && auth.isSignedIn) {
+        while (scope.isActive && auth.isSignedIn && isAppForegrounded) {
             val dev = devices.firstOrNull { it.id == deviceId }
             if (dev == null || !isDeviceAccessible(dev)) return
+            val streamStartedAt = System.currentTimeMillis()
+            var tunnelId: String? = null
             try {
-                val flow = tunnelPool.withAapSessions(deviceId) { it.watchSessions(summaryOnly = true) }
+                val (openedTunnelId, flow) = tunnelPool.openAapSessionsWatchStream(deviceId, summaryOnly = true)
+                tunnelId = openedTunnelId
+                if (dev.modeHint == "encrypted") {
+                    activatedEncryptedDevices.add(deviceId)
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+                }
                 flow.collect { ev ->
-                    attempt = 0
+                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                        attempt = 0
+                    }
                     val res = SessionMerge.applyWatchEventTracked(mergeState, deviceId, ev)
                     mergeState = res.state
                     if (res.changed) {
@@ -721,19 +1033,238 @@ class AppState(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: MethodNotFoundException) {
-                // Connector doesn't support watch_sessions; stop reconnecting cleanly.
-                return
-            } catch (_: PairingException) {
-                return
-            } catch (_: PermissionDeniedException) {
-                return
             } catch (err: Throwable) {
+                if (DeviceSync.isMethodNotFoundError(err)) {
+                    // Older Connector doesn't support watch_sessions; stop reconnecting cleanly.
+                    return
+                }
+                if (err is PairingException) {
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    return
+                }
+                if (err is PermissionDeniedException) {
+                    return
+                }
                 Log.w(TAG, "watch_sessions($deviceId) dropped: ${err.message}")
-                delay((2_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
-                attempt += 1
+                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
+            }
+            if (!scope.isActive || !auth.isSignedIn || !isAppForegrounded) return
+            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                attempt = 0
+            }
+            delay((2_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
+            attempt += 1
+        }
+    }
+
+    /**
+     * Live `aa.v3.Device/watch` stream per accessible online device (PR #1046):
+     * - `snapshot` / `projects_updated`: immediately refreshes persistent projects (create/rename/pin/hide/restore/reorder/delete).
+     * - `snapshot` / `settings_updated`: patches `deviceInfoById` (preserving `runtimes` & `agentScratchDirs`),
+     *   updates `sortModeByDevice`, authoritative device name/color (including `null` clear), `trustStore` name hint,
+     *   open Device WebViews, and Live Updates.
+     * - `paired_clients_updated`: bumps `pairedClientsRevision` so open Remote & Encryption settings refresh live.
+     * - Legacy Connector `method_not_found`: exits gracefully without busy-looping.
+     */
+    private suspend fun runDeviceWatchLoop(deviceId: String) {
+        var attempt = 0
+        while (scope.isActive && auth.isSignedIn && isAppForegrounded) {
+            val dev = devices.firstOrNull { it.id == deviceId }
+            if (dev == null || !isDeviceAccessible(dev)) return
+            val streamStartedAt = System.currentTimeMillis()
+            var tunnelId: String? = null
+            try {
+                val (openedTunnelId, flow) = tunnelPool.openDeviceWatchStream(deviceId)
+                tunnelId = openedTunnelId
+                if (dev.modeHint == "encrypted") {
+                    activatedEncryptedDevices.add(deviceId)
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+                }
+                flow.collect { ev ->
+                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                        attempt = 0
+                    }
+                    when (ev.type) {
+                        "snapshot", "projects_updated" -> {
+                            ev.projects?.let { list ->
+                                projectsByDevice = projectsByDevice + (deviceId to list.map(SidebarProjectInput::fromRecord))
+                            }
+                            if (ev.type == "snapshot") {
+                                ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
+                            }
+                        }
+                        "settings_updated" -> {
+                            ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
+                        }
+                        "paired_clients_updated" -> {
+                            val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+                            deviceInfoById = deviceInfoById + (deviceId to current.bumpPairedClients())
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (DeviceSync.isMethodNotFoundError(err)) {
+                    Log.i(TAG, "Device/watch($deviceId) not supported by older Connector; using fallback polling")
+                    return
+                }
+                if (err is PairingException) {
+                    val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+                    deviceInfoById = deviceInfoById + (deviceId to current.withError(err.code.wire, err.message))
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    return
+                }
+                if (err is PermissionDeniedException) {
+                    return
+                }
+                Log.w(TAG, "Device/watch($deviceId) dropped: ${err.message}")
+                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
+            }
+            if (!scope.isActive || !auth.isSignedIn || !isAppForegrounded) return
+            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                attempt = 0
+            }
+            delay((1_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
+            attempt += 1
+        }
+    }
+
+    private fun applyLiveDeviceInfo(deviceId: String, info: DeviceWatchEventDeviceInfo) {
+        val currentDev = devices.firstOrNull { it.id == deviceId }
+        val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+        val patchedInfo = prevInfo.patchFromDeviceInfo(info, fallbackMode = currentDev?.modeHint)
+        if (patchedInfo !== prevInfo) {
+            deviceInfoById = deviceInfoById + (deviceId to patchedInfo)
+        }
+        sortModeByDevice = sortModeByDevice + (deviceId to SessionSortMode.fromWire(info.settings.sortMode))
+
+        val nextName = info.settings.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: info.deviceName.trim().takeIf { it.isNotEmpty() }
+        val nextColor = DeviceSync.normalizeDeviceColor(info.deviceColor ?: info.settings.deviceColor)
+
+        var appearanceChanged = false
+        if (currentDev != null) {
+            val resolvedName = nextName ?: currentDev.name
+            val colorChanged = DeviceSync.normalizeDeviceColor(currentDev.color) != nextColor
+            val nameChanged = currentDev.name != resolvedName
+            if (nameChanged || colorChanged) {
+                appearanceChanged = true
+                val nextDevices = devices.map { d ->
+                    if (d.id == deviceId) d.copy(name = resolvedName, color = nextColor) else d
+                }
+                devices = nextDevices
+                cache.saveDevices(nextDevices)
             }
         }
+        if (nextName != null && trustStore.updateNameHint(deviceId, nextName)) {
+            trustStoreRevision += 1
+        }
+        if (appearanceChanged) {
+            pushDevicesToActiveWebViews()
+            refreshLiveUpdatesForDeviceChange()
+        }
+    }
+
+    /**
+     * Subscribes to `aa.v3.Agents/watch` for [deviceId] (used by `NewSessionScreen` for live available agents).
+     * Gracefully exits on older Connectors returning `method_not_found`.
+     */
+    suspend fun watchAgentsForDevice(
+        deviceId: String,
+        onAgentsUpdated: (List<AgentsListResponseAgentInfo>) -> Unit,
+    ) {
+        var attempt = 0
+        val byId = LinkedHashMap<String, AgentsListResponseAgentInfo>()
+        while (scope.isActive && auth.isSignedIn && isAppForegrounded) {
+            val dev = devices.firstOrNull { it.id == deviceId }
+            if (dev == null || !isDeviceAccessible(dev)) return
+            val streamStartedAt = System.currentTimeMillis()
+            var tunnelId: String? = null
+            try {
+                val (openedTunnelId, flow) = tunnelPool.openAgentsWatchStream(deviceId)
+                tunnelId = openedTunnelId
+                flow.collect { ev ->
+                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                        attempt = 0
+                    }
+                    val updated = DeviceSync.applyAgentsWatchEvent(byId, ev)
+                    byId.clear()
+                    byId.putAll(updated)
+                    val list = byId.values.toList()
+                    deviceInfoById[deviceId]?.let { existing ->
+                        val synced = existing.syncAgentInfos(list)
+                        if (synced !== existing) {
+                            deviceInfoById = deviceInfoById + (deviceId to synced)
+                        }
+                    }
+                    onAgentsUpdated(list)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (DeviceSync.isMethodNotFoundError(err) || err is PairingException || err is PermissionDeniedException) {
+                    return
+                }
+                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
+            }
+            if (!scope.isActive || !auth.isSignedIn || !isAppForegrounded) return
+            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
+                attempt = 0
+            }
+            delay((2_000L shl attempt.coerceAtMost(3)).coerceAtMost(15_000L))
+            attempt += 1
+        }
+    }
+
+    /** Updates device name and/or color (passing `hasColor = true, color = null` clears color) with optimistic sync. */
+    suspend fun updateDeviceAppearance(
+        deviceId: String,
+        name: String? = null,
+        hasColor: Boolean = false,
+        color: String? = null,
+    ) {
+        val trimmedName = name?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedColor = if (hasColor) DeviceSync.normalizeDeviceColor(color) else null
+        val dev = devices.firstOrNull { it.id == deviceId }
+        if (dev != null && isDeviceAccessible(dev)) {
+            val payload = buildJsonObject {
+                if (trimmedName != null) put("device_name", trimmedName)
+                if (hasColor) {
+                    if (normalizedColor != null) put("device_color", normalizedColor)
+                    else put("device_color", JsonNull)
+                }
+            }
+            if (payload.isNotEmpty()) {
+                tunnelPool.invokeWhitelistedUnary(deviceId, "aa.v3.Device", "update_settings", payload)
+            }
+        } else {
+            if (trimmedName != null) control.renameDevice(deviceId, trimmedName)
+            if (hasColor) control.setDeviceColor(deviceId, normalizedColor)
+        }
+        val nextDevices = devices.map { d ->
+            if (d.id != deviceId) d
+            else d.copy(
+                name = trimmedName ?: d.name,
+                color = if (hasColor) normalizedColor else d.color,
+            )
+        }
+        devices = nextDevices
+        cache.saveDevices(nextDevices)
+        deviceInfoById[deviceId]?.let { existing ->
+            deviceInfoById = deviceInfoById + (
+                deviceId to existing.patchAppearance(
+                    name = trimmedName,
+                    hasColorPatch = hasColor,
+                    color = normalizedColor,
+                )
+            )
+        }
+        if (trimmedName != null && trustStore.updateNameHint(deviceId, trimmedName)) {
+            trustStoreRevision += 1
+        }
+        pushDevicesToActiveWebViews()
+        refreshLiveUpdatesForDeviceChange()
     }
 
     private fun scheduleSlicePersist(deviceId: String) {
@@ -755,14 +1286,12 @@ class AppState(
         scope.launch {
             runCatching {
                 val list = control.listDevices()
-                devices = list
                 devicesLoaded = true
                 devicesError = null
-                cache.saveDevices(list)
-                syncDeviceWatchers(forceRebuild = false)
+                applyDevicesSnapshot(list)
                 refreshAllSessions()
-                refreshAllDeviceProjects()
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 devicesError = err.message ?: "刷新设备失败"
             }
         }
@@ -829,8 +1358,11 @@ class AppState(
             val resp = tunnelPool.withDeviceClient(deviceId) { it.listProjects(includeArchived = true) }
             projectsByDevice = projectsByDevice + (deviceId to resp.projects.map(SidebarProjectInput::fromRecord))
             val info = runCatching { tunnelPool.withDeviceClient(deviceId) { it.info() } }.getOrNull()
-            info?.settings?.sortMode?.let { mode ->
-                sortModeByDevice = sortModeByDevice + (deviceId to SessionSortMode.fromWire(mode))
+            if (info != null) {
+                val dev = devices.firstOrNull { it.id == deviceId }
+                val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+                deviceInfoById = deviceInfoById + (deviceId to prevInfo.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
+                sortModeByDevice = sortModeByDevice + (deviceId to SessionSortMode.fromWire(info.settings.sortMode))
             }
         }
     }
@@ -1128,12 +1660,44 @@ class AppState(
 
     // ── Navigation ──
 
+    /** Serializes devices with explicit `"color": null` so WebView `MobileEmbedProviders` clears stale cached colors. */
     fun devicesJsonForBridge(): JsonElement =
-        AAJson.encodeToJsonElement(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), devices)
+        AAJsonExplicitNulls.encodeToJsonElement(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), devices)
+
+    private fun pushDevicesToActiveWebViews() {
+        val dest = destination
+        if (dest is PrimaryDestination.Device && webPool.main.isReady) {
+            val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
+            webPool.main.send(
+                NativeToWebMessage.ChromeRoute(
+                    BridgeRoute(
+                        kind = "device",
+                        deviceId = dest.deviceId,
+                        tab = dest.initialTab,
+                        encrypted = isEnc,
+                        paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
+                        me = auth.currentUser?.label,
+                        userId = auth.currentUser?.id,
+                        devices = devicesJsonForBridge(),
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun refreshLiveUpdatesForDeviceChange() {
+        val activeConv = destination as? PrimaryDestination.Conversation
+        if (activeConv != null && activeSession != null) {
+            syncLiveUpdateFromActive(activeConv.deviceId, activeConv.sessionId)
+        } else {
+            syncLiveUpdateFromMerged()
+        }
+    }
 
     fun openConversation(deviceId: String, sessionId: String) {
         activeMenu = null
         drawerOpen = false
+        activateEncryptedDevice(deviceId)
         destination = PrimaryDestination.Conversation(deviceId, sessionId)
         val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
         if (wasUnread) {
@@ -1172,9 +1736,10 @@ class AppState(
         clearActiveConversation()
         val device = devices.firstOrNull { it.id == deviceId }
         if (device != null && device.modeHint == "encrypted" && !isDevicePaired(deviceId)) {
-            sasPairingSheet = SasPairingUiState.Ready(deviceId, device.name)
+            sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
             return
         }
+        activateEncryptedDevice(deviceId)
         val isEncrypted = tunnelPool.requiresE2ee(deviceId)
         destination = PrimaryDestination.Device(deviceId, tab)
         webPool.main.navigate(
@@ -1371,8 +1936,7 @@ class AppState(
                 } catch (err: PairingException) {
                     activeConversationReconnecting = false
                     if (err.code == PairingErrorCode.E2E_NOT_PAIRED) {
-                        val name = devices.firstOrNull { it.id == deviceId }?.name ?: deviceId
-                        sasPairingSheet = SasPairingUiState.Ready(deviceId, name)
+                        sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
                     } else {
                         activeConversationErrorBanner = err.message
                     }
@@ -1826,7 +2390,7 @@ class AppState(
         val progress = checklistProgress
         liveUpdates.update(
             deviceId = deviceId,
-            deviceName = dev?.name ?: "工作设备",
+            deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
             deviceColor = dev?.color,
             sessionId = sessionId,
             agentId = session.agent.id,
@@ -1864,7 +2428,7 @@ class AppState(
         val dev = devices.firstOrNull { it.id == winner.deviceId }
         liveUpdates.update(
             deviceId = winner.deviceId,
-            deviceName = dev?.name ?: "工作设备",
+            deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(winner.deviceId),
             deviceColor = dev?.color,
             sessionId = winner.sessionId,
             agentId = summary.agent,
@@ -1940,11 +2504,14 @@ class AppState(
                 sasCoordinator.confirmAndVerify(
                     deviceId = current.deviceId,
                     devicePub = current.challenge.devicePub,
-                    deviceNameHint = current.deviceName,
+                    deviceNameHint = resolveDeviceName(current.deviceId),
                 ) {
                     tunnelPool.verifyPairedConnection(current.deviceId)
                 }
-                sasPairingSheet = SasPairingUiState.Paired(current.deviceId, current.deviceName)
+                activatedEncryptedDevices.add(current.deviceId)
+                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - current.deviceId
+                trustStoreRevision += 1
+                sasPairingSheet = SasPairingUiState.Paired(current.deviceId, resolveDeviceName(current.deviceId))
                 syncDeviceWatchers(forceRebuild = true)
                 refreshDeviceProjects(current.deviceId)
             } catch (err: Throwable) {
@@ -1968,8 +2535,20 @@ class AppState(
 
     fun removeDeviceTrust(deviceId: String) {
         trustStore.remove(deviceId)
+        trustStoreRevision += 1
+        activatedEncryptedDevices.remove(deviceId)
+        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         deviceSessionWatchers.remove(deviceId)?.cancel()
+        deviceWatchers.remove(deviceId)?.cancel()
+        slicePersistJobs.remove(deviceId)?.cancel()
         scope.launch { tunnelPool.invalidate(deviceId) }
+        val dev = devices.firstOrNull { it.id == deviceId }
+        if (dev?.modeHint == "encrypted") {
+            deviceInfoById = deviceInfoById - deviceId
+            projectsByDevice = projectsByDevice - deviceId
+            mergeState = SessionMerge.removeDevice(mergeState, deviceId)
+            cache.removeSessionSlice(deviceId)
+        }
         showToast("已移除该设备的加密配对记录")
     }
 
@@ -2021,27 +2600,17 @@ class AppState(
                 )
             }
             is WebToNativeMessage.UiImageViewer -> {
-                val initial = ActiveNativeOverlay.ImageViewer(
+                val resolvedDeviceId = msg.deviceId
+                    ?: panelSheet?.deviceId
+                    ?: (destination as? PrimaryDestination.Conversation)?.deviceId
+                    ?: (destination as? PrimaryDestination.Device)?.deviceId
+                    ?: deviceSettingsRequest?.deviceId
+                activeOverlay = ActiveNativeOverlay.ImageViewer(
                     title = msg.title,
                     dataBase64 = msg.dataBase64,
                     path = msg.path,
-                    deviceId = msg.deviceId,
+                    deviceId = resolvedDeviceId,
                 )
-                activeOverlay = initial
-                val devId = msg.deviceId
-                val imgPath = msg.path
-                if (msg.dataBase64 == null && devId != null && imgPath != null) {
-                    scope.launch {
-                        runCatching {
-                            val res = tunnelPool.withDeviceClient(devId) { it.fsRead(filePath = imgPath) }
-                            if (activeOverlay == initial) {
-                                activeOverlay = initial.copy(dataBase64 = res.content)
-                            }
-                        }.onFailure { err ->
-                            showToast(err.message ?: "无法加载图片", "danger")
-                        }
-                    }
-                }
             }
             is WebToNativeMessage.AapLoadOlder -> {
                 scope.launch {
@@ -2080,8 +2649,7 @@ class AppState(
             is WebToNativeMessage.NavOpenNewSession -> openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
             is WebToNativeMessage.NavOpenDeviceSettings -> openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
             is WebToNativeMessage.NavPairDevice -> {
-                val name = devices.firstOrNull { it.id == msg.deviceId }?.name ?: msg.deviceId
-                sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, name)
+                sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
             }
             is WebToNativeMessage.NavOpenSheet -> {
                 val route = BridgeRoute(
@@ -2683,5 +3251,6 @@ class AppState(
     companion object {
         private const val TAG = "AAv3State"
         private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
+        private const val HEALTHY_WATCH_RESET_MS = 10_000L
     }
 }

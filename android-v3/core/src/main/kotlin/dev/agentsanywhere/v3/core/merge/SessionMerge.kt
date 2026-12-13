@@ -159,6 +159,26 @@ object SessionMerge {
         )
     }
 
+    /**
+     * Marks [deviceId]'s slice `offline` & `stale = true` while preserving cached sessions/projects
+     * read-only and removing [deviceId] from [SessionMergeState.liveTunnelDevices].
+     */
+    fun markDeviceOffline(state: SessionMergeState, deviceId: String): SessionMergeState {
+        val prev = state.byDevice[deviceId]
+        val nextSlice = DeviceMergeState(
+            status = "offline",
+            stale = true,
+            errorCode = null,
+            errorMessage = null,
+            projects = prev?.projects.orEmpty(),
+            sessions = prev?.sessions.orEmpty(),
+        )
+        return SessionMergeState(
+            byDevice = state.byDevice + (deviceId to nextSlice),
+            liveTunnelDevices = state.liveTunnelDevices - deviceId,
+        )
+    }
+
     fun retainDevices(state: SessionMergeState, validDeviceIds: Set<String>): SessionMergeState {
         val filtered = state.byDevice.filterKeys { it in validDeviceIds }
         val filteredLive = state.liveTunnelDevices.intersect(validDeviceIds)

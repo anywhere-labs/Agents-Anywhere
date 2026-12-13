@@ -19,16 +19,19 @@ import io.github.t4wefan.meshcall.MeshOptions
 import io.github.t4wefan.meshcall.Router
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -67,23 +70,26 @@ class ControlPlaneClient(
     }
 
     private val stateMutex = Mutex()
-    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var active: ActiveControlMesh? = null
-    private var opening: Pair<String, CompletableDeferred<ActiveControlMesh>>? = null
+    private var opening: Pair<String, Deferred<ActiveControlMesh>>? = null
     private var lifecycleGeneration: Long = 0L
 
+    /**
+     * Acquires a fresh control-plane Mesh connection.
+     *
+     * Runs the actual handshake inside pool-owned [connectScope] (matching iOS Swift's unstructured
+     * `Task { try await self.openConnection() }`): cancelling one caller (e.g. a restarting watcher)
+     * NEVER aborts the shared single-flight handshake or poisons other waiting callers with
+     * `CancellationException("StandaloneCoroutine was cancelled")`.
+     */
     private suspend fun acquireConnection(): ActiveControlMesh {
         // Fast path
         active?.let { current ->
             if (current.isFresh(nowMs())) return current
         }
 
-        var deferredToAwait: CompletableDeferred<ActiveControlMesh>? = null
-        var shouldOpen = false
-        var opId = ""
-        var startGen = 0L
-
-        stateMutex.withLock {
+        val deferredToAwait: Deferred<ActiveControlMesh> = stateMutex.withLock {
             val current = active
             if (current != null && current.isFresh(nowMs())) {
                 return current
@@ -95,56 +101,48 @@ class ControlPlaneClient(
             }
             val inFlight = opening
             if (inFlight != null) {
-                deferredToAwait = inFlight.second
+                inFlight.second
             } else {
-                opId = UUID.randomUUID().toString()
-                startGen = lifecycleGeneration
-                val created = CompletableDeferred<ActiveControlMesh>()
-                opening = opId to created
-                deferredToAwait = created
-                shouldOpen = true
-            }
-        }
-
-        if (!shouldOpen) {
-            return deferredToAwait!!.await()
-        }
-
-        val deferred = deferredToAwait!!
-        return try {
-            val opened = openConnection()
-            var rejectedByGeneration = false
-            stateMutex.withLock {
-                if (opening?.first == opId) {
-                    opening = null
-                }
-                if (lifecycleGeneration != startGen) {
-                    rejectedByGeneration = true
-                } else {
-                    val previous = active
-                    if (previous != null && previous.id != opened.id) {
-                        retireAsync(previous.mesh)
+                val opId = UUID.randomUUID().toString()
+                val startGen = lifecycleGeneration
+                val created = connectScope.async {
+                    val opened = try {
+                        openConnection()
+                    } catch (err: Throwable) {
+                        stateMutex.withLock {
+                            if (opening?.first == opId) {
+                                opening = null
+                            }
+                        }
+                        throw err
                     }
-                    active = opened
+                    var rejectedByGeneration = false
+                    stateMutex.withLock {
+                        if (opening?.first == opId) {
+                            opening = null
+                        }
+                        if (lifecycleGeneration != startGen) {
+                            rejectedByGeneration = true
+                        } else {
+                            val previous = active
+                            if (previous != null && previous.id != opened.id) {
+                                retireAsync(previous.mesh)
+                            }
+                            active = opened
+                        }
+                    }
+                    if (rejectedByGeneration) {
+                        retireAsync(opened.mesh)
+                        throw UnavailableException("Client is closed")
+                    }
+                    opened
                 }
+                opening = opId to created
+                created
             }
-            if (rejectedByGeneration) {
-                retireAsync(opened.mesh)
-                val closedErr = UnavailableException("Client is closed")
-                deferred.completeExceptionally(closedErr)
-                throw closedErr
-            }
-            deferred.complete(opened)
-            opened
-        } catch (err: Throwable) {
-            stateMutex.withLock {
-                if (opening?.first == opId) {
-                    opening = null
-                }
-            }
-            deferred.completeExceptionally(err)
-            throw err
         }
+
+        return deferredToAwait.await()
     }
 
     private suspend fun openConnection(): ActiveControlMesh {
@@ -195,7 +193,7 @@ class ControlPlaneClient(
     }
 
     private fun retireAsync(mesh: Mesh) {
-        closeScope.launch { runCatching { mesh.close() } }
+        connectScope.launch { runCatching { mesh.close() } }
     }
 
     private suspend fun fetchRouterTokens(): List<RouterTokenEntry> {
@@ -305,7 +303,19 @@ class ControlPlaneClient(
         callUnary { it.pairingReveal(deviceId = deviceId, pairingId = pairingId, nonceC = nonceC) }
 
     suspend fun checkConnection(timeoutMs: Long = 3_000L): Boolean {
-        val current = active ?: return false
+        val current = active
+        if (current == null) {
+            val inFlight = stateMutex.withLock { opening?.second } ?: return false
+            return withTimeoutOrNull(timeoutMs) {
+                try {
+                    inFlight.await().isFresh(nowMs())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
+            } ?: false
+        }
         if (!current.isFresh(nowMs())) {
             invalidate(ifMatching = current.id)
             return false

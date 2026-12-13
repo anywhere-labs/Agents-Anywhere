@@ -202,7 +202,7 @@ fun Root(
                                 EmbeddedWebPage(
                                     state = state,
                                     ownerKey = "device:${dest.deviceId}",
-                                    defaultTitle = dev?.name ?: "设备",
+                                    defaultTitle = state.resolveDeviceName(dest.deviceId),
                                     defaultSubtitle = if (online) "在线" else "离线",
                                     deviceDotColor = if (online) semanticDeviceColor(dest.deviceId, dev.color) else AA.colors.tertiaryLabel,
                                     showGreenLock = encrypted && paired,
@@ -277,7 +277,7 @@ fun Root(
                     val conv = state.destination as? PrimaryDestination.Conversation
                     SessionDetailsSheet(
                         visible = state.sessionDetailsOpen && conv != null,
-                        deviceName = state.devices.firstOrNull { it.id == conv?.deviceId }?.name ?: conv?.deviceId.orEmpty(),
+                        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) }.orEmpty(),
                         sessionId = conv?.sessionId.orEmpty(),
                         session = state.activeSession,
                         onCopy = { label, value ->
@@ -290,7 +290,7 @@ fun Root(
                         visible = state.exportContextOpen && conv != null,
                         snapshot = state.activeSnapshotRaw,
                         session = state.activeSession,
-                        deviceName = state.devices.firstOrNull { it.id == conv?.deviceId }?.name ?: conv?.deviceId,
+                        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) },
                         onHandoffNewSession = { state.handoffContextToNewSession(it) },
                         onCopyMarkdown = {
                             state.copyToClipboard(it.content)

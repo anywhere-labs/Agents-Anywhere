@@ -4,11 +4,16 @@
 
 package dev.agentsanywhere.v3.core.generated
 
+import io.github.t4wefan.meshcall.CallHandle
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.MeshCallRpc
+import io.github.t4wefan.meshcall.StreamObserver
 import io.github.t4wefan.meshcall.future
+import io.github.t4wefan.meshcall.observe
+import io.github.t4wefan.meshcall.serverStream
 import io.github.t4wefan.meshcall.unary
 import java.util.concurrent.CompletableFuture
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -458,7 +463,37 @@ public data class RevokePairedClientResponse(
     val revoked: Boolean,
 )
 
-/** Device info, global settings, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management. */
+@Serializable
+public class DeviceServiceWatchRequest()
+
+@Serializable
+public data class DeviceWatchEventDeviceInfo(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("device_color") val deviceColor: String?,
+    val platform: String,
+    val arch: String,
+    val hostname: String,
+    @SerialName("os_release") val osRelease: String,
+    @SerialName("node_version") val nodeVersion: String,
+    @SerialName("uptime_seconds") val uptimeSeconds: Long,
+    @SerialName("max_rpc_file_bytes") val maxRpcFileBytes: Long,
+    @SerialName("connector_version") val connectorVersion: String,
+    val mode: String?,
+    @SerialName("allow_mcp") val allowMcp: Boolean,
+    @SerialName("scratch_root") val scratchRoot: String,
+    val settings: DeviceInfoDeviceSettings,
+)
+
+@Serializable
+public data class DeviceWatchEvent(
+    val type: String,
+    val info: DeviceWatchEventDeviceInfo? = null,
+    val projects: List<ProjectsListResponseProjectRecord>? = null,
+    @SerialName("paired_clients") val pairedClients: List<PairedClientInfo>? = null,
+)
+
+/** Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management. */
 public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
     /** A view of this client with [options] applied to every call. */
     public fun withOptions(options: CallOptions): DeviceClient = DeviceClient(rpc.withOptions(options), boundInstance)
@@ -723,6 +758,15 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun revokePairedClientAsync(clientPubKey: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RevokePairedClientResponse> =
         rpc.future { revokePairedClient(clientPubKey, options) }
+
+    /** Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events. */
+    public fun watch(options: CallOptions = CallOptions.DEFAULT): Flow<DeviceWatchEvent> =
+        rpc.serverStream(SERVICE_NAME, "watch", DeviceServiceWatchRequest(), serializer<DeviceServiceWatchRequest>(), serializer<DeviceWatchEvent>(), options.withInstance(boundInstance))
+
+    /** [watch] for Java: items go to [observer]. */
+    @JvmOverloads
+    public fun watchAsync(observer: StreamObserver<DeviceWatchEvent>, options: CallOptions = CallOptions.DEFAULT): CallHandle =
+        rpc.observe(watch(options), observer)
 
     public companion object {
         /** The service these calls address. */
