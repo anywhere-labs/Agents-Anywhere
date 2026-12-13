@@ -4,6 +4,7 @@
 
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import type {
+  AcceptShareInviteResponse,
   AdminDrivePolicyResponse,
   AssistantConversationDetail,
   AssistantConversationMeta,
@@ -13,11 +14,14 @@ import type {
   AuthConfigResponse,
   AuthTokenResponse,
   ClientRouterTokenResponse,
+  CreateShareInviteRequest,
+  CreateShareInviteResponse,
   DeviceAuthClaimResponse,
   DeviceAuthPreview,
   DeviceMode,
   DevicePlatform,
   DeviceRouterTokenResponse,
+  DeviceSharesListResponse,
   DriveConflictPolicy,
   DriveEncryptionMode,
   DriveEntriesResponse,
@@ -38,6 +42,8 @@ import type {
   MobileLoginStatusResponse,
   PresignedHttpTarget,
   RegisterDeviceResponse,
+  RevokeShareResponse,
+  ShareInvitePreviewResponse,
   TokensModelOverrides,
   UserProviderRecordView,
   UserView,
@@ -1709,5 +1715,96 @@ export async function deleteWebPushSubscription(
       method: "DELETE",
       token,
     }
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)
+// ---------------------------------------------------------------------------
+
+export async function listDeviceShares(
+  serverUrl: string,
+  token: string,
+  deviceId: string
+): Promise<DeviceSharesListResponse> {
+  return requestJson<DeviceSharesListResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares`,
+    { method: "GET", token }
+  )
+}
+
+export async function createDeviceShareInvite(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  req: CreateShareInviteRequest
+): Promise<CreateShareInviteResponse> {
+  return requestJson<CreateShareInviteResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/invites`,
+    { method: "POST", token, body: JSON.stringify(req) }
+  )
+}
+
+export async function revokeDeviceShareInvite(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  inviteId: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/invites/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function revokeDeviceShare(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  shareId: string
+): Promise<RevokeShareResponse> {
+  return requestJson<RevokeShareResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/${encodeURIComponent(shareId)}`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function leaveSharedDevice(
+  serverUrl: string,
+  token: string,
+  deviceId: string
+): Promise<RevokeShareResponse> {
+  return requestJson<RevokeShareResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/me`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function previewShareInvite(
+  serverUrl: string,
+  token: string,
+  inviteToken: string
+): Promise<ShareInvitePreviewResponse> {
+  return requestJson<ShareInvitePreviewResponse>(
+    serverUrl,
+    `/shares/invites/${encodeURIComponent(inviteToken)}`,
+    { method: "GET", token }
+  )
+}
+
+export async function acceptShareInvite(
+  serverUrl: string,
+  token: string,
+  inviteToken: string
+): Promise<AcceptShareInviteResponse> {
+  return requestJson<AcceptShareInviteResponse>(
+    serverUrl,
+    `/shares/invites/${encodeURIComponent(inviteToken)}/accept`,
+    { method: "POST", token }
   )
 }

@@ -43,12 +43,13 @@ import {
   type DriftChangeKind,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
-import type {
-  DeviceProviderBindings,
-  DeviceRecord,
-  ProviderApiFormat,
-  ProviderBindingAgentState,
-  ProviderBindingInfo,
+import {
+  isSharedDevice,
+  type DeviceProviderBindings,
+  type DeviceRecord,
+  type ProviderApiFormat,
+  type ProviderBindingAgentState,
+  type ProviderBindingInfo,
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -129,7 +130,7 @@ export function ModelGatewayApplyDialog({
 
   const sortedOnlineDevices = useMemo(() => {
     return devices
-      .filter((d) => d.presence === "online")
+      .filter((d) => !isSharedDevice(d) && d.presence === "online")
       .sort((a, b) => {
         if (a.id === preferredDeviceId) return -1
         if (b.id === preferredDeviceId) return 1
@@ -138,7 +139,10 @@ export function ModelGatewayApplyDialog({
   }, [devices, preferredDeviceId])
 
   const offlineDevices = useMemo(
-    () => devices.filter((d) => d.presence !== "online").sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      devices
+        .filter((d) => !isSharedDevice(d) && d.presence !== "online")
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [devices]
   )
 

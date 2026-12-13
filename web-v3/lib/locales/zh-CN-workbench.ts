@@ -170,6 +170,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.authorMcp": "MCP",
   "conv.authorLocal": "本机",
   "conv.authorLocalAdmin": "本机管理",
+  "conv.authorCollaborator": "协作者",
 
   // 输入框
   "composer.placeholder": "给 {agent} 发消息…",

@@ -362,6 +362,8 @@ export function mapSlotStatus(
 function readResolvedByExt(raw: unknown): {
   label?: string
   platform?: string
+  userId?: string
+  userName?: string
   actionId?: string
   at?: string
 } | null {
@@ -379,13 +381,19 @@ function readResolvedByExt(raw: unknown): {
         : undefined
   const platform =
     typeof obj.platform === "string" && obj.platform.trim() ? obj.platform.trim() : undefined
+  const userId =
+    typeof obj.user_id === "string" && obj.user_id.trim() ? obj.user_id.trim() : undefined
+  const userName =
+    typeof obj.user_name === "string" && obj.user_name.trim() ? obj.user_name.trim() : undefined
   const actionId =
     typeof obj.action_id === "string" && obj.action_id.trim() ? obj.action_id.trim() : undefined
   const at = typeof obj.at === "string" && obj.at.trim() ? obj.at.trim() : undefined
-  if (!label && !platform) return null
+  if (!label && !platform && !userId && !userName) return null
   return {
     ...(label ? { label } : {}),
     ...(platform ? { platform } : {}),
+    ...(userId ? { userId } : {}),
+    ...(userName ? { userName } : {}),
     ...(actionId ? { actionId } : {}),
     ...(at ? { at } : {}),
   }
@@ -407,6 +415,10 @@ export function mapAapItemToMessage(
       typeof ext["aa/author_label"] === "string" ? ext["aa/author_label"] : undefined
     const authorPlatform =
       typeof ext["aa/author_platform"] === "string" ? ext["aa/author_platform"] : undefined
+    const authorUserId =
+      typeof ext["aa/author_user_id"] === "string" ? ext["aa/author_user_id"] : undefined
+    const authorName =
+      typeof ext["aa/author_name"] === "string" ? ext["aa/author_name"] : undefined
     const firstUser = turn.items.find((entry) => entry.type === "user")
     const steered = firstUser != null && firstUser.id !== item.id
     const msg: UserMessage = {
@@ -418,6 +430,8 @@ export function mapAapItemToMessage(
       created_at: turn.started_at,
       ...(author ? { author } : {}),
       ...(authorPlatform ? { author_platform: authorPlatform } : {}),
+      ...(authorUserId ? { author_user_id: authorUserId } : {}),
+      ...(authorName ? { author_name: authorName } : {}),
       ...(item.client_msg_id ? { client_msg_id: item.client_msg_id } : {}),
       ...(steered ? { steered: true } : {}),
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
@@ -664,6 +678,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
           request_id: item.id,
           by: resolvedMeta.label ?? "",
           ...(resolvedMeta.platform ? { by_platform: resolvedMeta.platform } : {}),
+          ...(resolvedMeta.userId ? { by_user_id: resolvedMeta.userId } : {}),
+          ...(resolvedMeta.userName ? { by_user_name: resolvedMeta.userName } : {}),
           option_id: optionId,
           at: resolvedMeta.at ?? turn.ended_at ?? turn.started_at,
         },

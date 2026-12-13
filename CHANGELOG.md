@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
 - v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
 - 统一模型凭据与多协议分发同步需要 Server v3 执行 `v3_7` 与 `v3_8` 数据库迁移（新增 `user_model_providers` 表及多协议端点、结构化模型目录与 Tokens 模型覆盖列，不改写已有数据）。
 - 公告跨设备已读同步需要 Server v3 执行 `v3_6` 数据库迁移（仅在 `users` 表新增可空 `announcement_read_at` 列，不改写已有数据）。
@@ -15,6 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 新增「分享设备」跨账号协作功能：设备所有者可在「设备设置 › 分享」创建可设有效期、使用次数与可选邮箱限定的邀请链接并随时管理或移除协作者（移除后立即断开活跃通道，端到端加密设备会本机撤销对方密钥，离线设备上线后自动补清）；收到链接的成员打开 `/share/accept` 确认后，共享设备以专属多人图标配可本地自定义的彩色圆点显示在侧边栏「工作设备」中，点击进入独立二级侧边栏查看该项目与对话，不混入个人主列表；端到端加密共享设备需在宿主桌面端经带「协作者接入」标识与请求人信息的 8 位安全码核验后方可连接；协作者可使用对话、文件、终端与私有端口预览，不可修改设备设置、查看运行日志、管理 Agent 或推送模型凭据，共享对话中其他成员发出的消息与审批始终显示发送人名称。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)、[#1065](https://github.com/anywhere-labs/Agents-Anywhere/pull/1065)）
 - 扩充设备标识色可选项至 16 种配色（在原有 8 色基础上新增青瓷、湖青、晴空、靛蓝、丁香紫、品红、青柠与明黄，以双行 8 列整齐排布并显示当前颜色名称；未手动设置颜色的已有设备保持原默认配色不变），并全端同步至 Web、桌面端、服务端推送与 iOS 通知徽标。（[#1061](https://github.com/anywhere-labs/Agents-Anywhere/pull/1061)）
 - 优化订阅用量加载与缓存体验：打开模型选择器或 Agent 设置查看订阅用量时优先直接展示设备端与本地缓存的用量快照（10 分钟内复用缓存不再重复发起耗时查询，超期时先立即展示缓存并在后台静默更新）；即使用户因等待较久关闭弹窗或取消等待，设备端仍会在后台把该次用量请求跑完并写入本机缓存供后续秒开，且异常失败不会覆盖已有可用缓存；整体视觉保持不变，仅在刷新按钮旁以文字标明快照距今时间（如「刚刚」「8分钟前」）。（[#1060](https://github.com/anywhere-labs/Agents-Anywhere/pull/1060)、[#1066](https://github.com/anywhere-labs/Agents-Anywhere/pull/1066)）
 - 网页端「添加设备 › Agents Anywhere Desktop」新增一键唤起本机桌面端登录（Deep Link）：点击「打开本机桌面端并登录」即可通过 `dev.agentsanywhere.desktop.v3://` 唤起本机离线桌面端，并在网页端点击「批准登录」双向确认后完成账号登录与上线引导（若本机已登录其他账号会先提示确认切换）。（[#1058](https://github.com/anywhere-labs/Agents-Anywhere/pull/1058)）

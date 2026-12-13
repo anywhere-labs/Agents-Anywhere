@@ -133,10 +133,12 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const env = useMemo<ThreadEnv>(
     () => ({
       me: route.me ?? "",
-      whoIs: (author, authorPlatform) =>
+      whoIs: (author, authorPlatform, authorUserId, authorName) =>
         resolveMessageAuthorLabel({
           author,
           authorPlatform,
+          authorUserId,
+          authorName,
           currentPlatform,
           myUserId: route.user_id ?? null,
           t,

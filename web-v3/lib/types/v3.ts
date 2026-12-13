@@ -198,6 +198,10 @@ export interface NormalDeviceSummary {
   pending_approvals: number
 }
 
+export type DeviceOwnership = "owned" | "shared"
+export type ShareRole = "collaborator"
+export type ShareStatus = "active" | "revoked"
+
 export interface DeviceRecord {
   id: string
   name: string
@@ -212,6 +216,84 @@ export interface DeviceRecord {
   e2e_public_key_hint?: string | null
   /** True when this device is the local machine running Desktop's Connector (always local tunnel, zero pairing). */
   is_local?: boolean
+  ownership?: DeviceOwnership | null
+  share_id?: string | null
+  share_role?: ShareRole | null
+  shared_at?: string | null
+  owner_user_id?: string | null
+  owner_display_name?: string | null
+}
+
+export function isSharedDevice(device?: Pick<DeviceRecord, "ownership"> | null): boolean {
+  return device?.ownership === "shared"
+}
+
+export interface DeviceShareMemberView {
+  share_id: string
+  device_id: string
+  guest_user_id: string
+  guest_email?: string | null
+  guest_display_name: string
+  guest_avatar?: string | null
+  role: ShareRole
+  status: ShareStatus
+  created_at: string
+}
+
+export interface DeviceShareInviteView {
+  invite_id: string
+  device_id: string
+  invitee_email?: string | null
+  role: ShareRole
+  max_uses: number
+  use_count: number
+  expires_at: string
+  created_at: string
+}
+
+export interface DeviceSharesListResponse {
+  device_id: string
+  shares: DeviceShareMemberView[]
+  invites: DeviceShareInviteView[]
+}
+
+export interface CreateShareInviteRequest {
+  invitee_email?: string | null
+  expires_in_hours?: number
+  max_uses?: number
+}
+
+export interface CreateShareInviteResponse {
+  invite: DeviceShareInviteView
+  token: string
+  share_url: string
+}
+
+export interface ShareInvitePreviewResponse {
+  invite_id: string
+  device_id: string
+  device_name: string
+  device_platform: DevicePlatform
+  device_mode_hint: DeviceMode
+  device_presence: PresenceState
+  owner_display_name: string
+  invitee_email?: string | null
+  role: ShareRole
+  expires_at: string
+  requires_host_pairing: boolean
+  already_accepted: boolean
+}
+
+export interface AcceptShareInviteResponse {
+  share: DeviceShareMemberView
+  device: DeviceRecord
+  requires_host_pairing: boolean
+}
+
+export interface RevokeShareResponse {
+  ok: boolean
+  revoked_tunnels: number
+  device_notified: boolean
 }
 
 export type WatchDevicesEvent =
@@ -404,6 +486,10 @@ export interface PairedClientEntry {
   platform: "ios" | "android" | "desktop" | "web" | "cli"
   paired_at: Instant
   last_seen_at?: Instant
+  role?: "owner" | "collaborator"
+  share_id?: string | null
+  user_id?: string | null
+  user_display_name?: string | null
 }
 
 // ---------------------------------------------------------------------------
@@ -877,6 +963,8 @@ export interface UserMessage {
   created_at: Instant
   author?: string
   author_platform?: string
+  author_user_id?: string
+  author_name?: string
   client_msg_id?: string
   steered?: true
   rewindable?: boolean
@@ -924,6 +1012,8 @@ export interface AnsweredRequest {
   request_id: ID
   by: string
   by_platform?: string
+  by_user_id?: string
+  by_user_name?: string
   device?: string
   option_id: ID
   at: Instant
