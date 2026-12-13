@@ -24,6 +24,7 @@ from aa_control.api import mcp as mcp_api
 from aa_control.api import previews as previews_api
 from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
+from aa_control.api import shares as shares_api
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
 from aa_control.core.utc import utc_now_iso
@@ -52,6 +53,7 @@ from aa_control.services.fanout_service import FanoutService
 from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewCleanupWorker, PreviewService
 from aa_control.services.push_service import PushService
+from aa_control.services.share_service import ShareService
 from aa_control.services.tunnel_service import TunnelService
 
 
@@ -148,6 +150,7 @@ def create_app(
         oidc_verifier=verifier,
     )
     device_service = DeviceService(repo=repo, redis_store=redis_store, router_pool=pool)
+    share_service = ShareService(settings=cfg, repo=repo, redis_store=redis_store, router_pool=pool)
     drive_service = DriveService(
         settings=cfg,
         repo=repo,
@@ -364,6 +367,7 @@ def create_app(
     app.state.tokens_client = tc
     app.state.auth_service = auth_service
     app.state.device_service = device_service
+    app.state.share_service = share_service
     app.state.drive_service = drive_service
     app.state.assistant_service = assistant_service
     app.state.tunnel_service = tunnel_service
@@ -385,6 +389,7 @@ def create_app(
     app.include_router(health_api.router)
     app.include_router(auth_api.router)
     app.include_router(devices_api.router)
+    app.include_router(shares_api.router)
     app.include_router(previews_api.router)
     app.include_router(drive_api.router)
     app.include_router(assistant_api.router)
