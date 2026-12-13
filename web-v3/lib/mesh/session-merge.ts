@@ -2,6 +2,7 @@
 // contracts/aa-v3/1.0/README.md and verified against contracts/aa-v3/1.0/fixtures/session-merge.json.
 
 import type { AapSession, SessionsWatchEvent } from "@/lib/aap/web-client"
+import { isInitialTitle } from "@/lib/workbench/title"
 import type {
   DeviceResultStatus,
   DeviceSessionResult,
@@ -11,6 +12,8 @@ import type {
 
 export type MergeEventSource = "control_plane" | "client_tunnel"
 
+type TitlePreview = { placeholder: string; preview: string }
+
 export interface DeviceMergeState {
   status: DeviceResultStatus
   stale: boolean
@@ -18,6 +21,8 @@ export interface DeviceMergeState {
   error_message?: string
   projects: string[]
   sessions: SessionSummary[]
+  /** Local first lines for just-created chats, kept out of session metadata and the offline cache. */
+  titlePreviews?: ReadonlyMap<string, TitlePreview>
 }
 
 export interface SessionMergeState {
@@ -49,6 +54,16 @@ export function normalizeSessionAgentId(raw: unknown): string {
 function normalizeSummary(session: SessionSummary): SessionSummary {
   const agent = normalizeSessionAgentId(session.agent)
   return agent === session.agent ? session : { ...session, agent }
+}
+
+function retainTitlePreviews(prev: DeviceMergeState | undefined, sessions: SessionSummary[]) {
+  if (!prev?.titlePreviews?.size) return {}
+  const titlePreviews = new Map<string, TitlePreview>()
+  for (const session of sessions) {
+    const entry = prev.titlePreviews.get(session.id)
+    if (entry && session.title === entry.placeholder) titlePreviews.set(session.id, entry)
+  }
+  return titlePreviews.size ? { titlePreviews } : {}
 }
 
 export function createSessionMergeState(
@@ -120,6 +135,7 @@ export function applySessionMergeEvent(
           error_message: "This device is locally locked to end-to-end encryption.",
           projects: prev ? [...prev.projects] : [],
           sessions: prev ? [...prev.sessions] : [],
+          titlePreviews: prev?.titlePreviews,
         },
       },
     }
@@ -151,6 +167,7 @@ export function applySessionMergeEvent(
           stale: false,
           projects: [...result.value.projects],
           sessions: result.value.sessions.map(normalizeSummary),
+          ...retainTitlePreviews(prev, result.value.sessions),
         },
       },
     }
@@ -167,6 +184,7 @@ export function applySessionMergeEvent(
         ...(result.error?.message ? { error_message: result.error.message } : {}),
         projects: prev ? [...prev.projects] : [],
         sessions: prev ? [...prev.sessions] : [],
+        titlePreviews: prev?.titlePreviews,
       },
     },
   }
@@ -203,6 +221,7 @@ export function applyDeviceSessionsWatchEvent(
         stale: false,
         projects: prev?.projects ?? [],
         sessions,
+        ...retainTitlePreviews(prev, sessions),
       },
     },
   }
@@ -211,11 +230,20 @@ export function applyDeviceSessionsWatchEvent(
 /** Insert a newly created session at the head of its device's local list without touching other devices. */
 export function prependDeviceSession(
   state: SessionMergeState,
-  session: SessionSummary
+  session: SessionSummary,
+  previewTitle?: string
 ): SessionMergeState {
   const next = normalizeSummary({ ...session, pinned: false })
   const prev = state.byDevice[next.device_id]
   const base = prev?.sessions ?? []
+  const titlePreviews = new Map(prev?.titlePreviews)
+  titlePreviews.delete(next.id)
+  if (isInitialTitle(next.title)) {
+    // A fast agent can publish its title before the create RPC returns.
+    const known = base.find((s) => s.id === next.id)
+    if (known && !isInitialTitle(known.title)) next.title = known.title
+    else if (previewTitle) titlePreviews.set(next.id, { placeholder: next.title, preview: previewTitle })
+  }
   const projects =
     next.cwd && !(prev?.projects ?? []).includes(next.cwd)
       ? [...(prev?.projects ?? []), next.cwd]
@@ -230,6 +258,7 @@ export function prependDeviceSession(
         ...(prev?.error_message ? { error_message: prev.error_message } : {}),
         projects,
         sessions: [next, ...base.filter((s) => s.id !== next.id)],
+        ...(titlePreviews.size ? { titlePreviews } : {}),
       },
     },
   }
@@ -278,7 +307,10 @@ function compareAscii(a: string, b: string): number {
 export function getMergedSessions(state: SessionMergeState): SessionSummary[] {
   const all: SessionSummary[] = []
   for (const slice of Object.values(state.byDevice)) {
-    all.push(...slice.sessions)
+    for (const session of slice.sessions) {
+      const preview = slice.titlePreviews?.get(session.id)?.preview
+      all.push(preview ? { ...session, title: preview } : session)
+    }
   }
   return all.sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1

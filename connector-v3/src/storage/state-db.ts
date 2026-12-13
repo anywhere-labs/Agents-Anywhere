@@ -80,6 +80,8 @@ export interface AgentConfigRecord {
   scratchDirs: string[] | null;
   /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
   agyAppDataDir: AgyAppDataDir | null;
+  /** Inherit the agent's default when unset. */
+  autoTitle: boolean | null;
   updatedAt: string;
 }
 
@@ -406,6 +408,9 @@ export class StateDb {
     }
     if (!agentConfigCols.some((c) => String(c.name) === "agy_app_data_dir")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_app_data_dir TEXT;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "auto_title")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN auto_title INTEGER;");
     }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
@@ -757,6 +762,7 @@ export class StateDb {
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
+      autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
       updatedAt: String(row.updated_at),
     };
   }
@@ -791,12 +797,13 @@ export class StateDb {
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
+      autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, auto_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -806,6 +813,7 @@ export class StateDb {
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
            agy_app_data_dir = excluded.agy_app_data_dir,
+           auto_title = excluded.auto_title,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -818,6 +826,7 @@ export class StateDb {
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.agyAppDataDir,
+        merged.autoTitle === null ? null : Number(merged.autoTitle),
         merged.updatedAt,
       );
     return merged;
@@ -1136,6 +1145,10 @@ export class StateDb {
       layout: parseNullableJson<SessionLayout>(row.layout_json),
       ...(row.forked_from !== null ? { forked_from: String(row.forked_from) } : {}),
     };
+  }
+
+  canAutoTitleSession(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM sessions_meta WHERE id = ? AND custom_title IS NULL").get(id);
   }
 
   setSessionCustomTitle(id: string, customTitle: string): WorkbenchSessionMeta | null {

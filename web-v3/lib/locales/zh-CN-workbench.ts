@@ -431,6 +431,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "agent.customized": "已修改",
   "agent.unmanaged": "当前设备版本暂不支持管理此设置。",
   "agent.enabled": "启用",
+  "agent.autoTitle": "自动生成对话标题",
+  "agent.autoTitleHint": "新对话首次回复完成后，额外调用一次当前模型生成标题。手动命名的对话会保留原名。",
   "agent.enabledHint": "停用后不可新建或继续对话。",
   "agent.approvals": "权限控制",
   "agent.approvalsHint": "开启后在对话中可控制文件与命令权限。",

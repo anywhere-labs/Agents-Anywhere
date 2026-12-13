@@ -1,6 +1,6 @@
 # v3 会话标题
 
-新建普通对话时省略 `aap.v1.Sessions.create` 的 `title`，包括先创建、再上传附件的流程。显式传入的标题表示调用方已命名。首句预览只用于显示。Agent 提供标题后，列表与会话通过现有的 `session_upsert` 同步，用户手动改名优先。
+前端调用 `aap.v1.Sessions.create` 时省略 `title` 和 `auto_title`，包括先创建、再上传附件的流程。首句预览只用于本地显示。Connector 创建任何 Agent 的对话时都不传标题。若 CLI、MCP 或其他 API 调用方显式指定了名字，Connector 在创建后、发送首条消息前将它保存为 AA 自定义标题。Agent 提供标题后，列表与会话通过现有的 `session_upsert` 同步，用户手动改名优先。
 
 ## 工作设备上的自动命名设置
 

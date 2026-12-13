@@ -71,7 +71,7 @@ export interface WorkbenchContextValue {
   signOutAllAccounts: () => Promise<void>
   refreshDevices: () => Promise<void>
   refreshSessions: () => Promise<void>
-  prependLocalSession: (session: SessionSummary) => void
+  prependLocalSession: (session: SessionSummary, previewTitle?: string) => void
   refreshDeviceProjects: (deviceId?: string) => Promise<void>
   ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
   updateDeviceProject: (
