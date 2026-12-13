@@ -25,6 +25,8 @@ export interface TimelineState {
   initialMessageIds?: ReadonlySet<string>
   /** True while the first snapshot for this session was an empty `load.state === "loading"` placeholder awaiting hydration. */
   initialLoadPending?: boolean
+  /** Upper seq boundary of the most recently prepended older-history batch so seam-adjacent turns mount eagerly on frame 0. */
+  recentPrependedBeforeSeq?: number
 }
 
 export const EMPTY_TIMELINE: TimelineState = {
@@ -227,6 +229,7 @@ export function prependOlderMessages(
   hasMore: boolean
 ): TimelineState {
   if (!older.length) return { ...s, has_more: hasMore, loadingOlder: false }
+  const prevFirstSeq = s.messages[0]?.seq
   const seen = new Set(s.messages.map((m) => m.id))
   const merged = [...older.filter((m) => !seen.has(m.id)), ...s.messages].sort(
     (a, b) => a.seq - b.seq
@@ -237,6 +240,7 @@ export function prependOlderMessages(
     has_more: hasMore,
     floorSeq: merged[0]?.seq,
     loadingOlder: false,
+    ...(prevFirstSeq !== undefined ? { recentPrependedBeforeSeq: prevFirstSeq } : {}),
   }
 }
 

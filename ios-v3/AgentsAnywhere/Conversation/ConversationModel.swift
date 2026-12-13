@@ -1046,7 +1046,7 @@ final class ConversationModel {
                     sessionID: targetSessionID,
                     epoch: resolvedEpoch,
                     beforeTurnSeq: beforeTurnSeq,
-                    maxTurns: 10
+                    maxTurns: 6
                 )
             }
             webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: slice))

@@ -121,16 +121,31 @@ export function Thread({
         const last = i === turns.length - 1
         const live = last && running
         const pinned = live || (waiting.size > 0 && t.items.some((m) => waiting.has(m.id)))
+        // On mobile embed, mount newly prepended older turns eagerly on frame 0 so `settle()` measures
+        // their exact real height in the same layout pass (eliminating blank placeholder flashes and
+        // 1-frame-later IntersectionObserver ±800px height jumps); far off-screen turns still dehydrate
+        // right after recording their exact 0.01px height in `threadMemory`.
+        const isRecentlyPrepended =
+          isMobileEmbed &&
+          state.recentPrependedBeforeSeq !== undefined &&
+          t.firstSeq < state.recentPrependedBeforeSeq
         return (
           <Item key={t.key} id={t.key} anchor={!!t.user}>
             <LazyTurn
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - initialNearTail}
+              initiallyNear={i >= turns.length - initialNearTail || isRecentlyPrepended}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
-              <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />
+              <Turn
+                turn={t}
+                live={live}
+                last={last}
+                control={last ? control : null}
+                ctx={ctx}
+                eagerSegments={isRecentlyPrepended}
+              />
             </LazyTurn>
           </Item>
         )
@@ -187,12 +202,28 @@ function estimateSegmentHeight(s: Segment, rem: number): number {
  * One turn. Memoised: a push changes one turn's TurnData, so only that turn re-renders. `control` is passed to the
  * last turn only (its working line and error).
  */
-const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
+const Turn = memo(function Turn({
+  turn,
+  live,
+  last,
+  control,
+  ctx,
+  eagerSegments = false,
+}: {
+  turn: TurnData
+  live: boolean
+  last: boolean
+  control: Control | null
+  ctx: StepContext
+  eagerSegments?: boolean
+}) {
   const showReply = turn.items.length > 0 || live || (last && control?.state === 'error')
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {turn.user && <UserTurn message={turn.user} outgoing={turn.outgoing} />}
-      {showReply && <AgentTurn turn={turn} live={live} last={last} control={control} ctx={ctx} />}
+      {showReply && (
+        <AgentTurn turn={turn} live={live} last={last} control={control} ctx={ctx} eagerSegments={eagerSegments} />
+      )}
     </div>
   )
 })
@@ -581,7 +612,21 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
 
 // ── The agent's reply ──────────────────────────────────────────────────────────────────────────────────────────────
 
-function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
+function AgentTurn({
+  turn,
+  live,
+  last,
+  control,
+  ctx: base,
+  eagerSegments = false,
+}: {
+  turn: TurnData
+  live: boolean
+  last: boolean
+  control: Control | null
+  ctx: StepContext
+  eagerSegments?: boolean
+}) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const segments = useMemo(() => segmentsOf(turn.items), [turn.items])
@@ -685,7 +730,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               key={segId}
               id={segId}
               pinned={segPinned || (live && segIdx === segments.length - 1)}
-              initiallyNear={segIdx < 2 || segIdx >= segments.length - 3}
+              initiallyNear={eagerSegments || segIdx < 2 || segIdx >= segments.length - 3}
               anchorable={segAnchorable}
               estimate={estimateSegmentHeight(s, remPx)}
             >

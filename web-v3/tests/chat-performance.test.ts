@@ -359,5 +359,47 @@ describe("Chat rendering performance regressions", () => {
     const controller = readFileSync(path.join(root, "lib/mobile-embed/aap-chat-controller.ts"), "utf8")
     expect(controller).toContain("sameMessageContent")
     expect(controller).toContain('snapshot.load.state === "loading"')
+
+    // Prepending older turns must record `recentPrependedBeforeSeq` so mobile-embed mounts the newly
+    // prepended batch eagerly on frame 0 (no blank placeholder flash or 1-frame-later height jump).
+    const store = new TimelineStore()
+    store.apply({
+      type: "snapshot",
+      session: makeSession(),
+      messages: [makeUser("u2", 20000, "second"), makeAssistant("a2", 20001, "reply 2", true, "u2")],
+      has_more: true,
+      control: { state: "idle", steer: "interrupt", pending: [], queued: [] },
+    })
+    store.prependOlder([makeUser("u1", 10000, "first"), makeAssistant("a1", 10001, "reply 1", true, "u1")], false)
+    expect(store.snapshot().recentPrependedBeforeSeq).toBe(20000)
+    expect(thread).toContain("recentPrependedBeforeSeq")
+    expect(thread).toContain("eagerSegments={isRecentlyPrepended}")
+
+    // Container-relative anchor resolution stays 100% immune to iOS top rubber-band overscroll
+    // where `scrollTop` clamps to 0 while both container and turn shift downward by +90px.
+    const savedOffsetInContainer = 184 - 112 // 72px (pt-4 + spinner + gap)
+    const afterPrepend = resolveAnchoredScrollTarget({
+      currentScrollTop: 0,
+      savedTurnContentTop: savedOffsetInContainer,
+      currentTurnViewportTop: 2784,
+      currentContainerViewportTop: 112,
+    })
+    expect(afterPrepend).toEqual({ delta: 2600, nextScrollTop: 2600 })
+
+    // Even if WKWebView reports negative scrollTop during top bounce alongside +90px shifted rects,
+    // container-relative offset yields the exact prepend delta without +90px anchor corruption.
+    const rubberBandPrepend = resolveAnchoredScrollTarget({
+      currentScrollTop: -90,
+      savedTurnContentTop: savedOffsetInContainer,
+      currentTurnViewportTop: 2784 + 90,
+      currentContainerViewportTop: 112 + 90,
+    })
+    expect(rubberBandPrepend).toEqual({ delta: 2600, nextScrollTop: 2600 })
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("currentContainerViewportTop")
+    expect(embedView).toContain("prependGuardTargetRef")
+    expect(embedView).toContain("prependCooldownUntilRef")
+    expect(embedView).toContain("!props.loadingOlder")
   })
 })
