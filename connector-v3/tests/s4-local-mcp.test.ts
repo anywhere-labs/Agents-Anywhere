@@ -704,6 +704,16 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   assert.equal(existsSync(discPath), true);
 });
 
+test("wait_session keeps waiting past optional questions but stops for a blocking or legacy request", () => {
+  const question = { id: "async", blocking: false };
+  const running = { session: { status: "running" }, interactions: [question] };
+  assert.deepEqual(evaluateWaitSnapshot(running, undefined), { settled: false, status: "running" });
+  assert.deepEqual(evaluateWaitSnapshot({ ...running, session: { status: "idle" } }, undefined), { settled: true, status: "idle" });
+  for (const approval of [{ id: "legacy" }, { id: "approval", blocking: true }]) {
+    assert.deepEqual(evaluateWaitSnapshot({ ...running, interactions: [question, approval] }, undefined), { settled: true, status: "waiting" });
+  }
+});
+
 test("Local MCP distinguishes turn_running (queue/steer capable) from true read_only locks in headers and wait_session", () => {
   // 1. Running Antigravity / Codex / Claude session: send is unavailable due to turn_running, queue & steer available.
   const runningAgySession = {

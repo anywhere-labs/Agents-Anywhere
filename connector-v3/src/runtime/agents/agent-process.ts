@@ -202,6 +202,7 @@ export function resolveClaudeExecutableForSpec(
 export function createDefaultAgentHandlerFactory(
   deps: {
     findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
+    hasInteractionReceipt?: (agentId: string, sessionId: string, interactionId: string) => boolean;
   } = {},
 ): AgentHandlerFactory {
   const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
@@ -271,6 +272,7 @@ export function createDefaultAgentHandlerFactory(
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
+        hasInteractionReceipt: (sessionId, id) => deps.hasInteractionReceipt?.(spec.agentId, sessionId, id) ?? false,
         ...(codexExecutable ? { codexExecutable } : {}),
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
         defaultCwd,

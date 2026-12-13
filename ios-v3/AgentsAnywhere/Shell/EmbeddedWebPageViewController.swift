@@ -910,7 +910,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let nextStatus: ChatHeaderStatus?
             if !deviceOnline && device != nil {
                 nextStatus = .deviceOffline
-            } else if !(conversationModel?.interactions.isEmpty ?? true) || conversationModel?.session?.status == "waiting_interaction" {
+            } else if conversationModel?.isWaitingInteraction == true {
                 nextStatus = .waitingForResponse
             } else if conversationModel?.isStreaming == true {
                 nextStatus = .working

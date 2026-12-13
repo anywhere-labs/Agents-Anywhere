@@ -90,6 +90,7 @@
 
 ### Codex 与 Claude
 
+- Codex 的异步提问现在会显示为可回答的表单，任务继续运行时、结束后或重新打开会话时都能补答，已回答或跳过的问题不会重复弹出。（[#1072](https://github.com/anywhere-labs/Agents-Anywhere/pull/1072)）
 - 修复浏览或重新打开 Codex 历史对话时侧边栏排序异常跳动的问题：不再仅因查看历史对话而改写 Codex 本机记录或抢占写锁，并改用 Codex 对话实际活跃时间排序，升级后也会自动修正此前受影响的对话时间。（[#1059](https://github.com/anywhere-labs/Agents-Anywhere/pull/1059)）
 - 当 Codex 对话正被其他 Codex 客户端占用（写锁冲突）时，打开会话不再直接报错，而是自动降级为只读浏览并在底部提示占用状态，提供「重试接管」按钮且在前台自动轮询同步最新历史与解锁。
 - 打开 Claude Code 的历史会话时可以直接选择模型，并显示这条会话已用的上下文。（[6e5eca3e](https://github.com/anywhere-labs/Agents-Anywhere/commit/6e5eca3e0f759dce03a1a04f689f4052f110a9a4)）
