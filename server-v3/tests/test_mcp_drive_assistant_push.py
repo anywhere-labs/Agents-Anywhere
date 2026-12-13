@@ -350,8 +350,10 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
                     "has_more": False,
                 }
             wait_polls["count"] += 1
+            questions = [{"id": "async", "role": "question", "blocking": False}]
             if wait_polls["count"] == 1:
                 return {
+                    "interactions": questions,
                     "session": {
                         "id": "codex:new1",
                         "title": "Test Run",
@@ -369,6 +371,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
                 }
             return {
                 "session": {"id": "codex:new1", "title": "Test Run", "agent": {"id": "codex"}, "cwd": "/tmp/scratch", "status": "idle"},
+                "interactions": questions,
                 "turns": [
                     {
                         "seq": 1,
@@ -448,6 +451,8 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert wait_res["settled"] is True
     assert wait_res["timed_out"] is False
     assert wait_res["status"] == "idle"
+    assert wait_res["pending_interactions"][0]["blocking"] is False
+    assert "waiting for user interaction" not in wait_res.get("hint", "")
     assert wait_res["latest_turn_seq"] == 1
     assert wait_polls["count"] == 2
 

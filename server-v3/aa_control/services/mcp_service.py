@@ -1767,7 +1767,7 @@ class McpService:
             wait_hints.append(
                 "Session is still running; call wait_session again to continue waiting or stop_session to interrupt."
             )
-        elif compacted.get("pending_interactions"):
+        elif status == "waiting" and compacted.get("pending_interactions"):
             wait_hints.append(
                 "Session is waiting for user interaction; inspect pending_interactions and call answer_approval if authorized."
             )
@@ -2089,7 +2089,9 @@ def _evaluate_wait_snapshot(raw: dict[str, Any], *, after_turn_seq: int | None) 
     session = raw.get("session") if isinstance(raw.get("session"), dict) else {}
     status = _normalize_session_state(session.get("status") or session.get("state"))
     interactions = raw.get("interactions")
-    if isinstance(interactions, list) and len(interactions) > 0:
+    if isinstance(interactions, list) and any(
+        not isinstance(item, dict) or item.get("blocking") is not False for item in interactions
+    ):
         return True, "waiting"
     if status == "waiting":
         return True, "waiting"

@@ -474,6 +474,56 @@ function itemTexts(snapshot: Snapshot): string[] {
 
 // ── 1. composite ids, AAP round trip, overlays, sidecar, no bodies ───────────────────────────────────────────────
 
+test("Codex async questions survive restart, but answers and local skips stay closed", { timeout: 30_000 }, async (t) => {
+  const script = path.join(makeTempDir(t, "aa-codex-questions-"), "app-server.mjs");
+  // Serve the same historical questions after every restart, including one the user has skipped locally.
+  writeFileSync(script, `
+    import { createInterface } from "node:readline";
+    const thread = { id: "thread", cwd: process.cwd(), preview: "Test" };
+    const items = ["answered", "skipped", "open"].map(id => ({
+      type: "agentMessage", id, delivery: "async", text: "Name?", questions: [{ title: "Name?", options: null }]
+    }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line);
+      if (id === undefined) continue;
+      const result = {
+        "model/list": { data: [] }, "permissionProfile/list": { data: [] },
+        "thread/list": { data: [thread] },
+        "thread/read": { thread: { ...thread, turns: [{ id: "t1", status: "completed", items }] } },
+        "thread/resume": { thread },
+        "turn/start": { turn: { id: "t2" } },
+      }[method] ?? {};
+      console.log(JSON.stringify({ id, result }));
+      if (method === "turn/start") console.log(JSON.stringify({
+        method: "turn/completed", params: { threadId: thread.id, turn: { id: "t2", status: "completed" } }
+      }));
+    }
+  `);
+  const codex = AGENT_CATALOG.find((entry) => entry.id === "codex")!;
+  const { hub, stateDb, caller } = makeHarness(t, { hubOptions: {
+    handlerFactory: undefined,
+    catalog: [{ ...codex, args: [script] }],
+    probeBinary: noProbe({ n: 0 }, { codex: process.execPath }),
+  } });
+  const { aap } = await mountMesh(t, createAapMeshServices(withCaller(hub, caller)));
+  await hub.enableAgent("codex");
+  const session_id = "codex:thread";
+  const first = await aap.getSnapshot({ session_id });
+  assert.equal(first.session.status, "idle");
+  assert.deepEqual(first.interactions.map((q) => q.blocking), [false, false, false]);
+  const [answer, skip, open] = first.interactions;
+  const form = answer!.actions[0]!;
+  assert.ok(form.kind === "form");
+  await aap.interact({ session_id, interaction_id: skip!.id, action_id: "decline" });
+  await aap.interact({ session_id, interaction_id: answer!.id, action_id: form.id, input: { [form.fields[0]!.id]: SECRET_BODY } });
+  assert.equal(stateDb.listSidecarItems(session_id).length, 2);
+  assert.ok(!rawDbBytes(stateDb.dbPath).includes(SECRET_BODY));
+  await hub.restartAgent("codex");
+  const restored = await aap.getSnapshot({ session_id });
+  assert.deepEqual(restored.interactions.map((q) => q.id), [open!.id]);
+  await expectCode(aap.interact({ session_id, interaction_id: answer!.id, action_id: form.id }), "interaction_closed");
+});
+
 test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), overlays, sidecar attribution and no bodies on disk", { timeout: 60_000 }, async (t) => {
   enableStrictMode(t);
   const h = makeHarness(t);

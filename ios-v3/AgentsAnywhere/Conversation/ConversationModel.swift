@@ -178,7 +178,7 @@ final class ConversationModel {
     }
 
     var isWaitingInteraction: Bool {
-        !interactions.isEmpty || session?.status == "waiting_interaction"
+        hasBlockingInteraction || session?.status == "waiting_interaction"
     }
 
     var isSessionActive: Bool {
@@ -211,10 +211,6 @@ final class ConversationModel {
     /// Non-blocking interaction (`blocking == false`) floats cleanly above `ChatComposer`.
     var primaryNonBlockingInteraction: AAPInteraction? {
         interactions.first(where: { !$0.blocking })
-    }
-
-    var activeInteraction: AAPInteraction? {
-        primaryBlockingInteraction ?? primaryNonBlockingInteraction
     }
 
     var hasBlockingInteraction: Bool {
