@@ -209,6 +209,8 @@ def test_build_jpush_payload_android_and_ios_including_encrypted_redline() -> No
     assert enc_apns["aa"]["device_color"] == "rose"
     assert enc_apns["aps"]["mutable-content"] == 1
     assert resolve_device_color_id("dev_abc", "crimson") == "crimson"
+    assert resolve_device_color_id("dev_abc", "teal") == "teal"
+    assert resolve_device_color_id("dev_abc", "yellow") == "yellow"
     assert resolve_device_color_id("dev_abc", None) in {
         "emerald", "blue", "violet", "amber", "rose", "orange", "green", "crimson"
     }

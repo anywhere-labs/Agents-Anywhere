@@ -14,6 +14,14 @@ export const DEVICE_COLOR_HEX: Readonly<Record<string, string>> = {
   orange: "#eb6834",
   green: "#22a559",
   crimson: "#e66767",
+  teal: "#14b8a6",
+  cyan: "#06b6d4",
+  sky: "#0ea5e9",
+  indigo: "#6366f1",
+  purple: "#a855f7",
+  fuchsia: "#d946ef",
+  lime: "#84cc16",
+  yellow: "#eab308",
 }
 
 export interface NotificationIconSpec {

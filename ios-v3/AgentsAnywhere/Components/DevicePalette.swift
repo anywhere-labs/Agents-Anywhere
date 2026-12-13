@@ -1,9 +1,11 @@
 import AAClientCore
 import SwiftUI
 
-/// 8-color semantic categorical device palette matching `web-v3/components/workbench/device-status.tsx`
-/// byte-for-byte (identical color IDs and deterministic UTF-16 `* 31` hash fallback).
+/// 16-color semantic categorical device palette matching `web-v3/components/workbench/device-status.tsx`
+/// byte-for-byte (identical color IDs and deterministic UTF-16 `* 31` primary-8 hash fallback).
 enum DevicePalette {
+    static let defaultFallbackCount = 8
+
     struct Swatch: Identifiable, Hashable, Sendable {
         let id: String
         let label: String
@@ -18,43 +20,43 @@ enum DevicePalette {
     static let all: [Swatch] = [
         Swatch(
             id: "emerald",
-            label: "翡翠绿",
+            label: "翠绿",
             lightColor: Color(red: 0.06, green: 0.65, blue: 0.46),
             darkColor: Color(red: 0.20, green: 0.83, blue: 0.60)
         ),
         Swatch(
             id: "blue",
-            label: "海天蓝",
+            label: "海蓝",
             lightColor: Color(red: 0.15, green: 0.47, blue: 0.92),
             darkColor: Color(red: 0.38, green: 0.65, blue: 0.98)
         ),
         Swatch(
             id: "violet",
-            label: "鸢尾紫",
+            label: "紫罗兰",
             lightColor: Color(red: 0.49, green: 0.33, blue: 0.91),
             darkColor: Color(red: 0.65, green: 0.54, blue: 0.98)
         ),
         Swatch(
             id: "amber",
-            label: "琥珀黄",
+            label: "琥珀",
             lightColor: Color(red: 0.85, green: 0.55, blue: 0.06),
             darkColor: Color(red: 0.98, green: 0.75, blue: 0.18)
         ),
         Swatch(
             id: "rose",
-            label: "珊瑚粉",
+            label: "玫红",
             lightColor: Color(red: 0.88, green: 0.28, blue: 0.42),
             darkColor: Color(red: 0.96, green: 0.44, blue: 0.55)
         ),
         Swatch(
             id: "orange",
-            label: "暖阳橙",
+            label: "暖橙",
             lightColor: Color(red: 0.91, green: 0.43, blue: 0.12),
             darkColor: Color(red: 0.98, green: 0.57, blue: 0.24)
         ),
         Swatch(
             id: "green",
-            label: "青草绿",
+            label: "青绿",
             lightColor: Color(red: 0.13, green: 0.68, blue: 0.29),
             darkColor: Color(red: 0.30, green: 0.85, blue: 0.44)
         ),
@@ -63,6 +65,54 @@ enum DevicePalette {
             label: "绯红",
             lightColor: Color(red: 0.82, green: 0.18, blue: 0.24),
             darkColor: Color(red: 0.95, green: 0.36, blue: 0.40)
+        ),
+        Swatch(
+            id: "teal",
+            label: "青瓷",
+            lightColor: Color(red: 0.05, green: 0.58, blue: 0.53),
+            darkColor: Color(red: 0.18, green: 0.83, blue: 0.75)
+        ),
+        Swatch(
+            id: "cyan",
+            label: "湖青",
+            lightColor: Color(red: 0.03, green: 0.57, blue: 0.70),
+            darkColor: Color(red: 0.13, green: 0.83, blue: 0.93)
+        ),
+        Swatch(
+            id: "sky",
+            label: "晴空",
+            lightColor: Color(red: 0.01, green: 0.52, blue: 0.78),
+            darkColor: Color(red: 0.22, green: 0.74, blue: 0.97)
+        ),
+        Swatch(
+            id: "indigo",
+            label: "靛蓝",
+            lightColor: Color(red: 0.31, green: 0.27, blue: 0.90),
+            darkColor: Color(red: 0.51, green: 0.55, blue: 0.97)
+        ),
+        Swatch(
+            id: "purple",
+            label: "丁香紫",
+            lightColor: Color(red: 0.58, green: 0.20, blue: 0.92),
+            darkColor: Color(red: 0.75, green: 0.52, blue: 0.99)
+        ),
+        Swatch(
+            id: "fuchsia",
+            label: "品红",
+            lightColor: Color(red: 0.75, green: 0.15, blue: 0.83),
+            darkColor: Color(red: 0.91, green: 0.47, blue: 0.98)
+        ),
+        Swatch(
+            id: "lime",
+            label: "青柠",
+            lightColor: Color(red: 0.40, green: 0.64, blue: 0.05),
+            darkColor: Color(red: 0.64, green: 0.90, blue: 0.21)
+        ),
+        Swatch(
+            id: "yellow",
+            label: "明黄",
+            lightColor: Color(red: 0.79, green: 0.54, blue: 0.02),
+            darkColor: Color(red: 0.98, green: 0.80, blue: 0.08)
         ),
     ]
 
@@ -75,7 +125,7 @@ enum DevicePalette {
         for codeUnit in deviceID.utf16 {
             hash = hash &* 31 &+ UInt32(codeUnit)
         }
-        return all[Int(hash % UInt32(all.count))]
+        return all[Int(hash % UInt32(defaultFallbackCount))]
     }
 }
 

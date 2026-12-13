@@ -39,7 +39,7 @@ private func pixelAt(_ decoded: (width: Int, height: Int, rgba: [UInt8]), x: Int
     )
 }
 
-@Test("8 semantic device colors and 31-base UTF-16 hash match web-v3 notification-icon.ts 1:1")
+@Test("16 semantic device colors and 31-base UTF-16 primary-8 hash match web-v3 notification-icon.ts 1:1")
 func notificationDeviceColorHexAndHashParity() {
     let expected: [(NotificationDeviceColor, String)] = [
         (.emerald, "#199e70"),
@@ -50,6 +50,14 @@ func notificationDeviceColorHexAndHashParity() {
         (.orange, "#eb6834"),
         (.green, "#22a559"),
         (.crimson, "#e66767"),
+        (.teal, "#14b8a6"),
+        (.cyan, "#06b6d4"),
+        (.sky, "#0ea5e9"),
+        (.indigo, "#6366f1"),
+        (.purple, "#a855f7"),
+        (.fuchsia, "#d946ef"),
+        (.lime, "#84cc16"),
+        (.yellow, "#eab308"),
     ]
     #expect(NotificationDeviceColor.paletteOrder.map(\.rawValue) == expected.map { $0.0.rawValue })
     for (color, hex) in expected {
