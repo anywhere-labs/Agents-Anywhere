@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.ui
 
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,34 +46,46 @@ fun WebViewHost(
         onDispose { if (bridge.host == owner) bridge.host = null }
     }
 
-    val webModifier = Modifier
-        .fillMaxSize()
-        .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
-
-    // IMPORTANT: `layerBackdrop(backdrop)` MUST wrap ONLY the AndroidView layer — never wrap
-    // `Phase.Failed`'s `.glass()` overlay, or Kyant's backdrop creates a cyclic RenderNode graph
-    // that overflows HWUI's `RenderNode::prepareTreeImpl` stack.
+    // IMPORTANT:
+    // 1. `layerBackdrop(backdrop)` MUST wrap ONLY the WebView canvas — never wrap `Phase.Failed`'s
+    //    `.glass()` overlay, or Kyant's backdrop creates a cyclic RenderNode graph that overflows
+    //    HWUI's `RenderNode::prepareTreeImpl` stack.
+    // 2. `.background(AA.colors.background)` MUST sit INSIDE `.layerBackdrop(backdrop)` because
+    //    `NativeWebViewBridge` sets `WebView` transparent (for zero-flash theme switches). Without an
+    //    opaque background inside the recorded GraphicsLayer, `backdrop` records alpha=0 pixels around
+    //    every letter, causing `TopEdge` variable blur and Liquid Glass capsules (`Composer`, `[+]`,
+    //    `[↓ 到底部]`, toolbar buttons) to composite semi-transparently and leak the sharp live WebView
+    //    straight through!
     Box(modifier) {
-        AndroidView(
-            factory = { context -> FrameLayout(context) },
-            modifier = webModifier.graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
-            update = { frame ->
-                val view = bridge.webView
-                @Suppress("UNUSED_VARIABLE") val gen = bridge.generation
-                if (bridge.host == owner && view != null && view.parent !== frame) {
-                    (view.parent as? ViewGroup)?.removeView(view)
-                    frame.removeAllViews()
-                    frame.addView(
-                        view,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        ),
-                    )
-                    bridge.onHostAttached()
-                }
-            },
-        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
+                .background(AA.colors.background),
+        ) {
+            AndroidView(
+                factory = { context -> FrameLayout(context).apply { clipChildren = true } },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
+                update = { frame ->
+                    val view = bridge.webView
+                    @Suppress("UNUSED_VARIABLE") val gen = bridge.generation
+                    if (bridge.host == owner && view != null && view.parent !== frame) {
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        frame.removeAllViews()
+                        frame.addView(
+                            view,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            ),
+                        )
+                        bridge.onHostAttached()
+                    }
+                },
+            )
+        }
         when (val phase = bridge.phase) {
             NativeWebViewBridge.Phase.Ready -> Unit
             NativeWebViewBridge.Phase.Loading -> {

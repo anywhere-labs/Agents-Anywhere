@@ -302,6 +302,7 @@ class AppState(
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
     var drawerOpen by mutableStateOf(false)
+    var splitSidebarOpen by mutableStateOf(true)
     var sortMode by mutableStateOf(prefs.getString("sort_mode", "recent") ?: "recent")
     var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
     var chatFontSize by mutableStateOf(prefs.getString("chat_font_size", "standard") ?: "standard")
@@ -3327,7 +3328,8 @@ class AppState(
         get() = when (chatFontSize) {
             "small" -> 0.88f
             "large" -> 1.12f
-            "xl" -> 1.25f
+            "extraLarge", "xl" -> 1.24f
+            "huge" -> 1.38f
             else -> 1.0f
         }
 

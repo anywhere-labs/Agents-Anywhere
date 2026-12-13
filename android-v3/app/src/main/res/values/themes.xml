@@ -13,6 +13,6 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <!-- iOS systemGroupedBackground. -->
-    <color name="aa_background">#FFF2F2F7</color>
+    <!-- Pure white light canvas matching AATheme. -->
+    <color name="aa_background">#FFFFFFFF</color>
 </resources>

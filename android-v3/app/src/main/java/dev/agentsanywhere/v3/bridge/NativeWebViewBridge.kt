@@ -88,7 +88,7 @@ class NativeWebViewBridge(
     private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var frameScheduled = false
 
-    @Volatile private var lastTheme: BridgeTheme = BridgeTheme(scheme = "light")
+    @Volatile private var lastTheme: BridgeTheme = BridgeTheme(scheme = "light", fontScale = BODY_ANCHORED_DEFAULT_SCALE)
     @Volatile private var lastLocale: String = "zh-CN"
     @Volatile private var lastRoute: BridgeRoute? = null
 
@@ -368,6 +368,7 @@ class NativeWebViewBridge(
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))
                 lastRoute?.let { outbox.enqueue(NativeToWebMessage.ChromeRoute(it)) }
                 val initial = outbox.markReady()
+                webView?.evaluateJavascript("document.documentElement.style.setProperty('--reading-size','1rem');", null)
                 if (initial != null) {
                     webView?.evaluateJavascript(BridgeOutboundQueue.javaScriptDispatchCall(initial), null)
                 }
@@ -406,6 +407,8 @@ class NativeWebViewBridge(
             append("r.dataset.mobileEmbed='true';r.dataset.aaPlatform='android';")
             append("r.style.colorScheme='").append(if (isDark) "dark" else "light").append("';")
             append("if(").append(isDark).append("){r.classList.add('dark');}else{r.classList.remove('dark');}")
+            append("r.style.setProperty('--reading-size','1rem');")
+            append("r.style.setProperty('--aa-font-scale','").append(theme.fontScale).append("');")
             append("r.style.setProperty('--aa-inset-top','").append(theme.insets.top.toInt()).append("px');")
             append("r.style.setProperty('--aa-inset-bottom','").append(theme.insets.bottom.toInt()).append("px');")
             append("r.style.setProperty('--aa-inset-left','").append(theme.insets.left.toInt()).append("px');")
@@ -478,5 +481,23 @@ class NativeWebViewBridge(
 
     companion object {
         private const val READY_TIMEOUT_MS = 15_000L
+        /** Default `17 / 16 = 1.0625` rounded to 3 decimals, matching iOS `WebViewPool.bodyAnchoredWebFontScale`. */
+        private const val BODY_ANCHORED_DEFAULT_SCALE = 1.063
+
+        /**
+         * 1:1 Android counterpart to iOS `NativeWebViewHost.bodyAnchoredWebFontScale`:
+         * Anchors Web's `1rem` (`16px` at scale `1.0`) to native `AAFonts.body` (`17sp`) so
+         * conversation body text (`--reading-size: 1rem`) matches native Sidebar, Composer, and
+         * Settings body text pixel-for-pixel (`17.0sp` at standard 100%).
+         */
+        fun bodyAnchoredWebFontScale(
+            systemFontScale: Float,
+            multiplier: Float = 1f,
+        ): Float {
+            val sys = if (systemFontScale.isFinite() && systemFontScale > 0f) systemFontScale else 1f
+            val mult = multiplier.coerceIn(0.75f, 1.6f)
+            val scaled = (17.0 / 16.0) * sys * mult
+            return (Math.round(scaled * 1000.0) / 1000.0).toFloat()
+        }
     }
 }

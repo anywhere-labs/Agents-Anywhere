@@ -90,93 +90,104 @@ import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.delay
 
 /**
- * iOS's soft scroll edge under the status bar and toolbar, as a fade of the page colour (blurring it would mean
- * recording the WebView). Top only; the bottom has none.
+ * Progressive top-edge blur + Web-aligned continuous ease-out scrim spanning the ENTIRE height
+ * from the bottom of the fade band (`y = start`, 0%) evenly up to the very top edge of the
+ * screen (`y = 0`, 100%) — including through the status bar with NO flat opaque slab:
+ * - Blur (Android 13+ AGSL separable variable Gaussian): continuous `pow(x, 1.85)` curve
+ *   (`x = 1 - y / h`) starting at `0px` (zero slope = zero seam) at the bottom and growing
+ *   smoothly and evenly all the way up to `maxRadius` (`~20–26dp`, `σ ≈ 6.7–8.7dp`) at `y = 0`.
+ * - Scrim: 24-stop pure ease-out `(1 - t)^power` reaching `100%` right at the top pixel (`t = 0`)
+ *   while distributing translucency evenly across status bar, toolbar, and lower skirt (`power = 1.95`
+ *   with blur, `1.75` without blur), eliminating both dead opaque shelves and OLED Mach banding.
  */
 @Composable
 fun TopEdge(start: androidx.compose.ui.unit.Dp, exportTo: com.kyant.backdrop.backdrops.LayerBackdrop? = null) {
     val c = AA.colors
     val web = LocalWebBackdrop.current
-    // iOS 26's scroll edge effect, from just below the header up to the screen top: two independent eased ramps that
-    // both start at 0 at the band's bottom and grow to the top: the veil's opacity, and the blur radius.
     if (web == null) {
-        // No blur (glass off, power saver, Android < 12): the page colour along the same range and curve.
-        Box(Modifier.fillMaxWidth().height(start).background(easedRamp(c.toolbarEdgeTint, 1f, easeOut = true)))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(start)
+                .background(webEasedScrimRamp(c.toolbarEdgeTint, maxAlpha = 1.0f, power = 1.75f)),
+        )
         return
     }
-    val maxRadius = AAMetrics.topEdgeMaxBlur
+    val frost = dev.agentsanywhere.v3.design.LocalGlassFrost.current
+    // Gaussian kernel uses `exp(-k^2 * 4.5)` -> sigma = radius / 3.
+    // `~20.2dp` at default frost (up to `26dp`) gives `σ ≈ 6.7–8.7dp` at `y = 0`, tapering smoothly to `0` at `y = h`.
+    val maxRadius = 26.dp * (0.55f + 0.45f * frost)
+    val scrim = webEasedScrimRamp(c.toolbarEdgeTint, maxAlpha = 1.0f, power = 1.95f)
     Box(Modifier.fillMaxWidth().height(start)) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            // A truly variable blur: radius r(y) = maxRadius × ease(1 − y / h), separable (a horizontal pass, exact
-            // because r is constant along a row, then a vertical pass with r(y)). r = 0 at the band's bottom, so the
-            // blurred thread meets the sharp one without an edge.
             Box(Modifier.fillMaxSize().drawBackdrop(web, shape = { androidx.compose.ui.graphics.RectangleShape }, effects = {
                 val w = size.width; val h = size.height; val r = maxRadius.toPx()
                 runtimeShaderEffect("aa-vblur-h", VARIABLE_BLUR, "content") { setFloatUniform("size", w, h); setFloatUniform("maxRadius", r); setFloatUniform("dir", 1f, 0f) }
                 runtimeShaderEffect("aa-vblur-v", VARIABLE_BLUR, "content") { setFloatUniform("size", w, h); setFloatUniform("maxRadius", r); setFloatUniform("dir", 0f, 1f) }
             }, highlight = null, shadow = null, exportedBackdrop = exportTo,
-                // The veil is drawn as this backdrop's surface, so the exported result (what the toolbar buttons
-                // sample) already has it.
-                onDrawSurface = { drawRect(headerVeilRamp(c.toolbarEdgeTint, 0.96f)) }))
+                onDrawSurface = { drawRect(scrim) }))
         } else {
-            // Android 12: no runtime shaders. Fixed-radius layers, each faded in by an eased ramp over the whole band
-            // (bigger radius ramps in later), so the strength still rises smoothly towards the top.
-            listOf(maxRadius * 0.25f to 1f, maxRadius * 0.5f to 0.66f, maxRadius to 0.33f).forEach { (radius, reach) ->
+            // Android 12 fallback: cumulative smoothstep blur layers anchored flush to y=0.
+            listOf(maxRadius * 0.28f to 1.0f, maxRadius * 0.56f to 0.74f, maxRadius to 0.52f).forEach { (radius, reach) ->
                 Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            drawRect(easedRamp(Color.Black, 1f, reach), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                            drawRect(quinticMaskRamp(Color.Black, reach), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
                         }
                         .drawBackdrop(web, shape = { androidx.compose.ui.graphics.RectangleShape }, effects = { blur(radius.toPx()) },
                             highlight = null, shadow = null),
                 )
             }
-            Box(Modifier.fillMaxSize().background(headerVeilRamp(c.toolbarEdgeTint, 0.96f)))
+            Box(Modifier.fillMaxSize().background(scrim))
         }
     }
 }
 
 /**
- * Smooth iOS 26 header veil: holds crisp legibility behind the status bar & title (`0..0.56`),
- * then dissolves smoothly to transparent across the soft scroll-under skirt (`0.56..1.0`).
+ * Pure Web-style continuous ease-out scrim `maxAlpha * (1 - t)^power` (matching
+ * `web-v3/components/ui/progressive-blur.tsx` `buildEasedScrimGradient` without any flat top plateau):
+ * reaches exact `maxAlpha` (`1.0f` = 100%) right at the top pixel (`t = 0`), distributes translucency
+ * evenly across the full band (`t ∈ [0, 1]`), and eases smoothly to `0` with vanishing slope at `t = 1`.
  */
-private fun headerVeilRamp(color: Color, maxAlpha: Float): Brush {
+internal fun webEasedScrimRamp(
+    color: Color,
+    maxAlpha: Float = 1.0f,
+    power: Float = 1.95f,
+    fromBottom: Boolean = false,
+): Brush {
     val steps = 24
-    val plateau = 0.54f
     val stops = (0..steps).map { i ->
-        val t = i / steps.toFloat()
-        val a = if (t <= plateau) {
-            maxAlpha
-        } else {
-            val u = ((t - plateau) / (1f - plateau)).coerceIn(0f, 1f)
-            val smooth = 1f - u * u * (3f - 2f * u)
-            maxAlpha * smooth
-        }
-        t to color.copy(alpha = color.alpha * a)
+        val pos = i / steps.toFloat() // 0 = top, 1 = bottom
+        val t = if (fromBottom) 1f - pos else pos
+        val base = (1f - t).coerceAtLeast(0f)
+        val raw = maxAlpha * java.lang.Math.pow(base.toDouble(), power.toDouble()).toFloat()
+        val a = if (raw <= 0.002f) 0f else raw.coerceIn(0f, 1f)
+        pos to color.copy(alpha = color.alpha * a)
+    }
+    return Brush.verticalGradient(*stops.toTypedArray())
+}
+
+/** Quintic smootherstep (`6u^5 - 15u^4 + 10u^3`) alpha mask for Android 12 fallback layers. */
+private fun quinticMaskRamp(color: Color, reach: Float): Brush {
+    val steps = 24
+    val stops = (0..steps).map { i ->
+        val pos = i / steps.toFloat()
+        val u = (pos / reach).coerceIn(0f, 1f)
+        val eased = u * u * u * (u * (u * 6f - 15f) + 10f)
+        pos to color.copy(alpha = (1f - eased).coerceIn(0f, 1f))
     }
     return Brush.verticalGradient(*stops.toTypedArray())
 }
 
 /**
- * [color] transparent at the bottom, rising along smoothstep to [alpha] at the top; with [reach] < 1 it is only
- * non-zero in the top [reach] of the height. Enough stops that the curve shows no bands.
+ * Separable variable-radius Gaussian along `dir` distributed continuously across the full height
+ * `[0, size.y]`: `r(y) = maxRadius * pow(1 - y / size.y, 1.85)`.
+ * - At bottom (`x = 0`): `r = 0` and `dr/dx = 0` (C1 smooth entry, zero horizontal seam).
+ * - Across the entire band up to `y = 0` (including status bar): blur grows smoothly and continuously
+ *   without any flat plateau, melting underlying scrolled text cleanly into ambient mist at the top edge.
  */
-private fun easedRamp(color: Color, alpha: Float, reach: Float = 1f, easeOut: Boolean = false): Brush {
-    val steps = 24
-    val stops = (0..steps).map { i ->
-        val t = i / steps.toFloat()                       // 0 = top, 1 = bottom
-        val x = ((1f - t) / reach).coerceIn(0f, 1f)        // 1 at the top, 0 at reach and below
-        // smoothstep stays near 0 over the bottom third; the veil uses ease-out instead, so its opacity already
-        // changes visibly right from where the band starts and levels off towards the top.
-        val e = if (easeOut) 1f - (1f - x) * (1f - x) else x * x * (3f - 2f * x)
-        t to color.copy(alpha = color.alpha * alpha * e)
-    }
-    return Brush.verticalGradient(*stops.toTypedArray())
-}
-
-/** Separable variable-radius Gaussian along `dir`; radius eased from 0 at the bottom to `maxRadius` at the top. */
 private const val VARIABLE_BLUR = """
 uniform shader content;
 uniform float2 size;
@@ -184,8 +195,9 @@ uniform float maxRadius;
 uniform float2 dir;
 half4 main(float2 p) {
     float x = clamp(1.0 - p.y / size.y, 0.0, 1.0);
-    float r = maxRadius * x * x * (3.0 - 2.0 * x);
-    if (r < 0.5) return content.eval(p);
+    if (x <= 0.002) return content.eval(p);
+    float r = maxRadius * pow(x, 1.85);
+    if (r < 0.4) return content.eval(p);
     half4 acc = half4(0.0);
     float total = 0.0;
     for (int i = 0; i < 25; i++) {

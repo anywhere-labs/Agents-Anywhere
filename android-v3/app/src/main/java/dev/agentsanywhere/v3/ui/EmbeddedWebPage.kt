@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,8 +60,9 @@ import dev.agentsanywhere.v3.design.claimTouches
 fun EmbeddedWebPage(
     state: AppState,
     ownerKey: String,
-    defaultTitle: String,
+    defaultTitle: String = "",
     defaultSubtitle: String? = null,
+    showTitle: Boolean = false,
     deviceDotColor: androidx.compose.ui.graphics.Color? = null,
     showGreenLock: Boolean = false,
     isSplitLayout: Boolean,
@@ -87,7 +89,7 @@ fun EmbeddedWebPage(
             dark = dark,
             topDp = headerHeight.value,
             bottomDp = navBottom.value,
-            fontScale = config.fontScale,
+            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
             reduceMotion = reduceMotion,
             highContrast = false,
         )
@@ -114,68 +116,75 @@ fun EmbeddedWebPage(
                 backdrop = backdrop,
             )
 
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
-                OnGlass(topBarBackdrop) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
-                            .claimTouches(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
-                    ) {
-                        if (bridge.canGoBack) {
-                            GlassCircleButton(
-                                symbol = "ChevronLeft",
-                                label = "返回",
-                                onClick = { bridge.triggerAction("nav.back") },
-                            )
-                        } else if (!isSplitLayout) {
-                            GlassCircleButton(
-                                symbol = "TextAlignStart",
-                                label = "打开侧栏",
-                                onClick = onOpenDrawer,
-                            )
-                        }
-
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (deviceDotColor != null) {
-                                    Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
-                                }
-                                AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                                if (showGreenLock) {
-                                    AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
-                                }
+            if (!bridge.chromeModalOpen) {
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                    OnGlass(topBarBackdrop) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                                .claimTouches(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                        ) {
+                            if (bridge.canGoBack) {
+                                GlassCircleButton(
+                                    symbol = "ChevronLeft",
+                                    label = "返回",
+                                    onClick = { bridge.triggerAction("nav.back") },
+                                )
+                            } else {
+                                GlassCircleButton(
+                                    symbol = "TextAlignStart",
+                                    label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                                    onClick = onOpenDrawer,
+                                )
                             }
-                            if (!subtitle.isNullOrBlank()) {
-                                AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
-                            }
-                        }
 
-                        if (trailingToolbar != null) {
-                            trailingToolbar()
-                        } else if (actions.size == 1) {
-                            val act = actions[0]
-                            GlassCircleButton(
-                                symbol = act.symbol,
-                                label = act.label,
-                                onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                            )
-                        } else if (actions.size > 1) {
-                            GlassToolbarGroup { interaction ->
-                                for (act in actions.take(3)) {
-                                    GlassToolbarAction(
-                                        symbol = act.symbol,
-                                        label = act.label,
-                                        interaction = interaction,
-                                        onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                                    )
+                            if (showTitle) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (deviceDotColor != null) {
+                                            Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
+                                        }
+                                        AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                        if (showGreenLock) {
+                                            AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                        }
+                                    }
+                                    if (!subtitle.isNullOrBlank()) {
+                                        AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+
+                            if (trailingToolbar != null) {
+                                trailingToolbar()
+                            } else if (actions.size == 1) {
+                                val act = actions[0]
+                                GlassCircleButton(
+                                    symbol = act.symbol,
+                                    label = act.label,
+                                    onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                                )
+                            } else if (actions.size > 1) {
+                                GlassToolbarGroup { interaction ->
+                                    for (act in actions.take(3)) {
+                                        GlassToolbarAction(
+                                            symbol = act.symbol,
+                                            label = act.label,
+                                            interaction = interaction,
+                                            enabled = act.disabled != true,
+                                            onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                                        )
+                                    }
                                 }
                             }
                         }

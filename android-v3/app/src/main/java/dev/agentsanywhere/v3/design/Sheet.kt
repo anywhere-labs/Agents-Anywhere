@@ -107,6 +107,7 @@ class AASheetPortalEntry(
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
+    tabletWide: Boolean,
     onDetentChanged: ((Boolean) -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -117,6 +118,7 @@ class AASheetPortalEntry(
     var opaqueCanvas by mutableStateOf(opaqueCanvas)
     var showGrabberHeader by mutableStateOf(showGrabberHeader)
     var initialLarge by mutableStateOf(initialLarge)
+    var tabletWide by mutableStateOf(tabletWide)
     var onDetentChanged by mutableStateOf(onDetentChanged)
     var content by mutableStateOf(content)
 }
@@ -152,6 +154,7 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
                     opaqueCanvas = entry.opaqueCanvas,
                     showGrabberHeader = entry.showGrabberHeader,
                     initialLarge = entry.initialLarge,
+                    tabletWide = entry.tabletWide,
                     onDetentChanged = entry.onDetentChanged,
                     onHidden = { portal.remove(entry.id) },
                     content = entry.content,
@@ -177,6 +180,7 @@ fun AASheet(
     showGrabberHeader: Boolean = true,
     initialLarge: Boolean = false,
     allowsMedium: Boolean = !initialLarge,
+    tabletWide: Boolean = !allowsMedium,
     onDetentChanged: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -192,6 +196,7 @@ fun AASheet(
                 opaqueCanvas = opaqueCanvas,
                 showGrabberHeader = showGrabberHeader,
                 initialLarge = initialLarge,
+                tabletWide = tabletWide,
                 onDetentChanged = onDetentChanged,
                 content = content,
             )
@@ -204,6 +209,7 @@ fun AASheet(
             entry.opaqueCanvas = opaqueCanvas
             entry.showGrabberHeader = showGrabberHeader
             entry.initialLarge = initialLarge
+            entry.tabletWide = tabletWide
             entry.onDetentChanged = onDetentChanged
             entry.content = content
             if (visible) portal.add(entry)
@@ -221,6 +227,7 @@ fun AASheet(
         opaqueCanvas = opaqueCanvas,
         showGrabberHeader = showGrabberHeader,
         initialLarge = initialLarge,
+        tabletWide = tabletWide,
         onDetentChanged = onDetentChanged,
         onHidden = {},
         content = content,
@@ -236,6 +243,7 @@ private fun AASheetOverlay(
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
+    tabletWide: Boolean,
     onDetentChanged: ((Boolean) -> Unit)?,
     onHidden: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -273,10 +281,13 @@ private fun AASheetOverlay(
             }
             val p = cardProgress.value.coerceIn(0f, 1f)
             val cardShape = RoundedCornerShape(28.dp)
-            val isExpandedSheet = initialLarge || !allowsMedium
-            val cardMaxWidth = if (isExpandedSheet) 620.dp else 540.dp
-            val availableH = (maxHeight - statusTopDp - navBottomDp - 48.dp).coerceAtLeast(360.dp)
-            val cardHeight = if (isExpandedSheet) availableH.coerceAtMost(780.dp) else (availableH * 0.80f).coerceAtMost(640.dp)
+            val isWideSheet = tabletWide || !allowsMedium
+            val safeW = (maxWidth - 64.dp).coerceAtLeast(360.dp)
+            val safeH = (maxHeight - statusTopDp - navBottomDp - 32.dp).coerceAtLeast(360.dp)
+            // Generous tablet presentation: wide workspace/settings sheets scale up to 980dp × 920dp
+            // (~76% × 92% on a 1280×800dp landscape tablet); compact forms/pickers cap at 660dp × 740dp.
+            val cardWidth = if (isWideSheet) safeW.coerceAtMost(980.dp) else safeW.coerceAtMost(660.dp)
+            val cardHeight = if (isWideSheet) safeH.coerceAtMost(920.dp) else (safeH * 0.88f).coerceAtMost(740.dp)
 
             Box(
                 Modifier
@@ -288,9 +299,8 @@ private fun AASheetOverlay(
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 24.dp, vertical = 24.dp)
-                    .widthIn(max = cardMaxWidth)
-                    .fillMaxWidth()
+                    .padding(top = statusTopDp + 16.dp, bottom = navBottomDp + 16.dp)
+                    .width(cardWidth)
                     .height(cardHeight)
                     .graphicsLayer {
                         val s = 0.94f + 0.06f * cardProgress.value

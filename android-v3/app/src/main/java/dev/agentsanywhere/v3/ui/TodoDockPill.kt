@@ -1,7 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -236,12 +235,13 @@ fun ConversationFloatingPillRow(
         }
 
         // Trigger row: Todo pill + Scroll-to-Bottom (shrinks to 36dp circle when coexisting with Todo!)
+        // NOTE: Do NOT apply `animateContentSize()` here — it enforces `clipToBounds()`, which slices off
+        // the top, bottom, and right arcs of the circular `[↓]` button during `Press.Scale` swell and transitions.
         if (showsTodo || showsScrollToBottom) {
             Row(
                 Modifier
                     .padding(bottom = 2.dp)
-                    .claimTouches()
-                    .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
+                    .claimTouches(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -285,7 +285,11 @@ fun ConversationFloatingPillRow(
                     }
                 }
 
-                if (showsScrollToBottom) {
+                AnimatedVisibility(
+                    visible = showsScrollToBottom,
+                    enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.80f),
+                    exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.80f),
+                ) {
                     val compactCircle = showsTodo && progress != null
                     if (compactCircle) {
                         Box(

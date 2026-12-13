@@ -159,11 +159,20 @@ fun Root(
 
                     SidebarDrawer(
                         open = state.drawerOpen,
+                        splitSidebarOpen = state.splitSidebarOpen,
                         gestureEnabled = drawerGestureAllowed,
                         isUnfoldedPosture = isUnfoldedPosture,
                         onOpenChange = { state.drawerOpen = it },
+                        onSplitSidebarOpenChange = { state.splitSidebarOpen = it },
                         sidebar = { Sidebar(state) },
                     ) { isSplitLayout ->
+                        val toggleSidebar = {
+                            if (isSplitLayout) {
+                                state.splitSidebarOpen = !state.splitSidebarOpen
+                            } else {
+                                state.drawerOpen = true
+                            }
+                        }
                         when (val dest = state.destination) {
                             is PrimaryDestination.NewSession -> NewSessionScreen(
                                 state = state,
@@ -171,7 +180,7 @@ fun Root(
                                 presetAgentId = dest.agentId,
                                 presetCwd = dest.cwd,
                                 isSplitLayout = isSplitLayout,
-                                onOpenDrawer = { state.drawerOpen = true },
+                                onOpenDrawer = toggleSidebar,
                                 onPickPhotos = {
                                     photoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -185,7 +194,7 @@ fun Root(
                                 deviceId = dest.deviceId,
                                 sessionId = dest.sessionId,
                                 isSplitLayout = isSplitLayout,
-                                onOpenDrawer = { state.drawerOpen = true },
+                                onOpenDrawer = toggleSidebar,
                                 onPickPhotos = {
                                     photoPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -196,22 +205,23 @@ fun Root(
 
                             is PrimaryDestination.Device -> {
                                 val dev = state.devices.firstOrNull { it.id == dest.deviceId }
-                                val online = dev?.presence == "online"
-                                val paired = state.isDevicePaired(dest.deviceId)
-                                val encrypted = dev?.modeHint == "encrypted" || paired
+                                val canCreateSession = dev == null || (dev.presence == "online" && state.isDeviceAccessible(dev))
                                 EmbeddedWebPage(
                                     state = state,
                                     ownerKey = "device:${dest.deviceId}",
-                                    defaultTitle = state.resolveDeviceName(dest.deviceId),
-                                    defaultSubtitle = if (online) "在线" else "离线",
-                                    deviceDotColor = if (online) semanticDeviceColor(dest.deviceId, dev.color) else AA.colors.tertiaryLabel,
-                                    showGreenLock = encrypted && paired,
+                                    showTitle = false,
                                     isSplitLayout = isSplitLayout,
-                                    onOpenDrawer = { state.drawerOpen = true },
+                                    onOpenDrawer = toggleSidebar,
                                     trailingToolbar = {
                                         // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
                                         GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction("Plus", "新对话", interaction, iconSize = 20.dp) {
+                                            GlassToolbarAction(
+                                                symbol = "Plus",
+                                                label = "新对话",
+                                                interaction = interaction,
+                                                iconSize = 20.dp,
+                                                enabled = canCreateSession,
+                                            ) {
                                                 state.openNewConversation(deviceId = dest.deviceId)
                                             }
                                             GlassToolbarAction("Settings2", "设备设置", interaction, iconSize = 19.dp) {
@@ -225,24 +235,33 @@ fun Root(
                             is PrimaryDestination.Drive -> {
                                 var uploadAnchor by remember { mutableStateOf(Rect.Zero) }
                                 val currentFolder = app.webPool.main.barSubtitle?.takeIf { it.isNotBlank() } ?: dest.path
+                                val barActions = app.webPool.main.barActions
+                                val newFolderEnabled = barActions.firstOrNull { it.id == "drive.new_folder" }?.let { it.disabled != true } ?: false
+                                val uploadEnabled = barActions.firstOrNull { it.id == "drive.upload" }?.let { it.disabled != true } ?: false
                                 EmbeddedWebPage(
                                     state = state,
                                     ownerKey = "drive",
-                                    defaultTitle = "云盘",
-                                    defaultSubtitle = dest.path,
+                                    showTitle = false,
                                     isSplitLayout = isSplitLayout,
-                                    onOpenDrawer = { state.drawerOpen = true },
+                                    onOpenDrawer = toggleSidebar,
                                     trailingToolbar = {
                                         // 1:1 iOS Drive top-right bar: [新建文件夹 | 上传菜单]
                                         GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction("FolderPlus", "新建文件夹", interaction, iconSize = 19.dp) {
+                                            GlassToolbarAction(
+                                                symbol = "FolderPlus",
+                                                label = "新建文件夹",
+                                                interaction = interaction,
+                                                iconSize = 19.dp,
+                                                enabled = newFolderEnabled,
+                                            ) {
                                                 app.webPool.main.triggerAction("drive.new_folder")
                                             }
                                             GlassToolbarAction(
-                                                "Upload",
-                                                "上传",
-                                                interaction,
+                                                symbol = "Upload",
+                                                label = "上传",
+                                                interaction = interaction,
                                                 iconSize = 19.dp,
+                                                enabled = uploadEnabled,
                                                 modifier = Modifier.onGloballyPositioned { uploadAnchor = it.boundsInRoot() },
                                             ) {
                                                 state.activeMenu = MenuRequest(

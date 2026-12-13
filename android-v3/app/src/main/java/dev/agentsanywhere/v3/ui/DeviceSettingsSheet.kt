@@ -326,7 +326,7 @@ fun DeviceSettingsSheet(
                             dark = dark,
                             topDp = 0f,
                             bottomDp = 0f,
-                            fontScale = config.fontScale,
+                            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
                             reduceMotion = false,
                             highContrast = false,
                         )

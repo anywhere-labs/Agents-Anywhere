@@ -147,7 +147,7 @@ class LiveUpdateManager(private val context: Context) {
         val title = if (hasActiveTerminal) "远程终端保持连接中" else "任务连接保持中"
         val body = if (hasActiveTerminal) "切回应用可继续终端操作，关闭终端后自动停止" else "任务空闲 1 分钟后将自动暂停后台连接"
         return NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pending)
@@ -194,7 +194,7 @@ class LiveUpdateManager(private val context: Context) {
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
             .setLargeIcon(largeIcon)
             .setContentTitle(state.title)
             .setSubText("${ctx.deviceName} · $statusLabel")

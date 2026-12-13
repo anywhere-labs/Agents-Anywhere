@@ -138,7 +138,10 @@ fun ConversationScreen(
             dark = dark,
             topDp = headerHeight.value,
             bottomDp = bottomChromeDp,
-            fontScale = config.fontScale * state.chatFontScaleMultiplier,
+            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
+                systemFontScale = config.fontScale,
+                multiplier = state.chatFontScaleMultiplier,
+            ),
             reduceMotion = reduceMotion,
             highContrast = false,
         )
@@ -219,13 +222,11 @@ fun ConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
                         ) {
-                            if (!isSplitLayout) {
-                                GlassCircleButton(
-                                    symbol = "TextAlignStart",
-                                    label = "打开侧栏",
-                                    onClick = onOpenDrawer,
-                                )
-                            }
+                            GlassCircleButton(
+                                symbol = "TextAlignStart",
+                                label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                                onClick = onOpenDrawer,
+                            )
                             // 1:1 iOS `PageLeadingTitleView`
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Row(
@@ -634,6 +635,7 @@ fun ConversationPanelSheet(
         onDismiss = { state.closePanelSheet() },
         allowsLarge = true,
         allowsMedium = true,
+        tabletWide = true,
         opaqueCanvas = true,
         showGrabberHeader = false,
         initialLarge = state.panelSheetPrefersLarge,
@@ -660,7 +662,7 @@ fun ConversationPanelSheet(
                 dark = dark,
                 topDp = panelTopDp,
                 bottomDp = navBottom.value + extraBarDp,
-                fontScale = config.fontScale,
+                fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
                 reduceMotion = false,
                 highContrast = false,
             )

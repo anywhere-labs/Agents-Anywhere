@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.design
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -87,6 +90,9 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
         val y = if (opensUp) (menu.anchor.top - height - with(density) { 8.dp.toPx() }).coerceAtLeast(margin) else below
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { onDismiss() }
             .graphicsLayer { alpha = appear.value }.background(AA.colors.sheetScrim.copy(alpha = AA_MENU_DIM)))
+        val dark = LocalDark.current
+        val menuShape = continuousRect(AAMetrics.menuCornerRadius)
+        val menuRim = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
         Column(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
@@ -98,17 +104,26 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
                     scaleX = 0.6f + 0.4f * p; scaleY = 0.6f + 0.4f * p
                     transformOrigin = TransformOrigin(if (menu.alignEnd) 1f else 0f, if (opensUp) 1f else 0f)
                 }
-                .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Regular)
+                .shadow(
+                    elevation = if (dark) 20.dp else 16.dp,
+                    shape = menuShape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = if (dark) 0.50f else 0.14f),
+                    spotColor = Color.Black.copy(alpha = if (dark) 0.55f else 0.18f),
+                )
+                // Pure monochrome context menu surface (`#000000` in dark / `#FFFFFF` in light) aligned with `AASheet`.
+                .background(AA.colors.sheetBackgroundOpaque, menuShape)
+                .border(0.75.dp, menuRim, menuShape)
+                .clip(menuShape)
                 .verticalScroll(rememberScrollState()),
         ) {
-            val dark = LocalDark.current
             menu.items.forEachIndexed { idx, item ->
                 if (item.divider) {
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(7.dp)
-                            .background(if (dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)),
+                            .background(if (dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.04f)),
                     )
                 } else if (idx > 0) {
                     AAHairline()

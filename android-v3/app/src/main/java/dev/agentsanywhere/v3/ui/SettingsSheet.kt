@@ -507,7 +507,7 @@ private fun SettingsProvidersWebPage(state: AppState, tab: String) {
             dark = dark,
             topDp = 0f,
             bottomDp = 0f,
-            fontScale = config.fontScale,
+            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
             reduceMotion = false,
             highContrast = false,
         )
@@ -719,9 +719,10 @@ private fun SettingsGeneralPage(
         else -> "已开启 · ${(glass.frost * 100).roundToInt()}%"
     }
     val fontSizeLabel = when (state.chatFontSize) {
-        "small" -> "小 · 88%"
-        "large" -> "大 · 112%"
-        "xl" -> "特大 · 125%"
+        "small" -> "偏小 · 88%"
+        "large" -> "偏大 · 112%"
+        "extraLarge", "xl" -> "较大 · 124%"
+        "huge" -> "特大 · 138%"
         else -> "标准 · 100%"
     }
     val placementLabel = when (state.composerPlacement) {
@@ -1082,16 +1083,18 @@ private fun SettingsChatFontSizePage(state: AppState) {
     val c = AA.colors
     val haptics = LocalHapticFeedback.current
     val mult = state.chatFontScaleMultiplier
-    val bodySize = 16f * mult
-    val codeSize = 13.5f * mult
+    val bodySize = AAFonts.body.size * mult
+    val codeSize = 14f * mult
 
     val options = listOf(
-        Triple("small", "小", "88%"),
+        Triple("small", "偏小", "88%"),
         Triple("standard", "标准", "100%"),
-        Triple("large", "大", "112%"),
-        Triple("xl", "特大", "125%"),
+        Triple("large", "偏大", "112%"),
+        Triple("extraLarge", "较大", "124%"),
+        Triple("huge", "特大", "138%"),
     )
-    val currentMeta = options.firstOrNull { it.first == state.chatFontSize } ?: options[1]
+    val normalizedSize = if (state.chatFontSize == "xl") "extraLarge" else state.chatFontSize
+    val currentMeta = options.firstOrNull { it.first == normalizedSize } ?: options[1]
 
     Column(
         Modifier
@@ -1142,7 +1145,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((key, label, _) in options) {
-                        val selected = state.chatFontSize == key
+                        val selected = normalizedSize == key
                         Box(
                             Modifier
                                 .weight(1f)

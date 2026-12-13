@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
@@ -27,8 +28,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.continuousRect
@@ -63,37 +67,122 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Surface palette for [Sidebar]: iOS `#202020`/`#F3F3F5` grey on tablets (expanded split layout), pure monochrome `#000000`/`#FFFFFF` on phone slide-over drawer. */
+data class SidebarSurface(
+    val background: Color,
+    val selectionFill: Color,
+    val isElevatedGrey: Boolean,
+)
+
+val LocalSidebarSurface = staticCompositionLocalOf<SidebarSurface?> { null }
+
 /**
  * Capability-driven adaptive shell mirroring iOS `ShellViewController`:
  * - **Expanded / unfolded foldable** (`maxWidth >= 840.dp` or vertical `FoldingFeature` ≥ 600dp):
- *   permanent 2-column split layout (`Sidebar` 320dp + 0.5dp separator + primary content),
- *   NEVER mounting the slide-over drawer.
- * - **Compact** (phones / folded outer screen): sidebar sits underneath; opening slides the page
- *   card right by 75% with continuous screen corners and iOS-measured Gaussian card shadow.
- *   - Pauses all sidebar spinners (`LocalSpinnersActive = false`) whenever the drawer is closed
- *     (zero offscreen GPU wakeups).
- *   - Tapping ANYWHERE on the shifted content strip (including top toolbar area) closes the drawer
- *     immediately without firing underlying buttons.
+ *   collapsible 2-column split layout (`Sidebar` 312dp in iOS `#202020`/`#F3F3F5` grey, ZERO vertical
+ *   divider line against `#000000`/`#FFFFFF` primary content), toggled smoothly via the leading Liquid
+ *   Glass sidebar button or left-edge swipe when collapsed.
+ * - **Compact** (phones / folded outer screen): pure `#000000`/`#FFFFFF` sidebar sits underneath (unchanged);
+ *   opening slides the page card right by 75% with continuous screen corners and iOS-measured Gaussian shadow.
+ *   - Pauses all sidebar spinners (`LocalSpinnersActive = false`) whenever closed or collapsed.
+ *   - Tapping ANYWHERE on the shifted content strip closes the drawer immediately without firing buttons.
  */
 @Composable
 fun SidebarDrawer(
     open: Boolean,
+    splitSidebarOpen: Boolean = true,
     gestureEnabled: Boolean = true,
     isUnfoldedPosture: Boolean = false,
     onOpenChange: (Boolean) -> Unit,
+    onSplitSidebarOpenChange: (Boolean) -> Unit = {},
     sidebar: @Composable () -> Unit,
     content: @Composable (isSplitLayout: Boolean) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(AA.colors.background)) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
         val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
+        val density = LocalDensity.current
+        val spring = iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
         if (isExpandedLayout) {
-            Row(Modifier.fillMaxSize()) {
-                CompositionLocalProvider(LocalSpinnersActive provides !overlayCovering) {
-                    Box(Modifier.width(320.dp).fillMaxHeight()) { sidebar() }
+            val tabletSurface = SidebarSurface(
+                background = c.sidebarBackground,
+                selectionFill = c.sidebarSelectionFill,
+                isElevatedGrey = true,
+            )
+            val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
+            LaunchedEffect(splitSidebarOpen) {
+                splitProgress.animateTo(if (splitSidebarOpen) 1f else 0f, spring)
+            }
+            val sidebarWidth = 312.dp
+            val sidebarWidthPx = with(density) { sidebarWidth.toPx() }
+            val p = splitProgress.value.coerceIn(0f, 1f)
+            val currentWidth = sidebarWidth * p
+
+            Box(Modifier.fillMaxSize().background(c.background)) {
+                Row(Modifier.fillMaxSize()) {
+                    if (p > 0.002f) {
+                        CompositionLocalProvider(
+                            LocalSpinnersActive provides (!overlayCovering && p > 0.05f),
+                            LocalSidebarSurface provides tabletSurface,
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(currentWidth)
+                                    .fillMaxHeight()
+                                    .clipToBounds()
+                                    .background(c.sidebarBackground),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .requiredWidth(sidebarWidth)
+                                        .fillMaxHeight()
+                                        .offset { IntOffset((-sidebarWidthPx * (1f - p)).roundToInt(), 0) },
+                                ) {
+                                    sidebar()
+                                }
+                            }
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight().background(c.background)) {
+                        content(true)
+                    }
                 }
-                Box(Modifier.width(0.5.dp).fillMaxHeight().background(AA.colors.separator))
-                Box(Modifier.weight(1f).fillMaxHeight()) { content(true) }
+                // Left-edge swipe right re-opens collapsed tablet sidebar cleanly.
+                if (gestureEnabled && !splitSidebarOpen && p < 0.01f) {
+                    val slop = LocalViewConfiguration.current.touchSlop
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(y = 60.dp)
+                            .width(AAMetrics.sidebarEdgeActivationWidth)
+                            .height(200.dp)
+                            .systemGestureExclusion()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var dx = 0f
+                                    var dy = 0f
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val delta = change.positionChange()
+                                        dx += delta.x
+                                        dy += delta.y
+                                        if (dx > slop * 1.5f && abs(dx) > abs(dy)) {
+                                            change.consume()
+                                            onSplitSidebarOpenChange(true)
+                                            return@awaitEachGesture
+                                        } else if (abs(dy) > slop) {
+                                            return@awaitEachGesture
+                                        }
+                                    }
+                                }
+                            },
+                    )
+                }
             }
             return@BoxWithConstraints
         }
@@ -102,14 +191,12 @@ fun SidebarDrawer(
         var dragging by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
-        val spring = iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
 
         LaunchedEffect(open) {
             if (!dragging) progress.animateTo(if (open) 1f else 0f, spring)
         }
         BackHandler(enabled = open) { onOpenChange(false) }
 
-        val density = LocalDensity.current
         // Cap slide-over drawer width on portrait tablets (`600..839dp`) so it never stretches to 540dp+.
         val revealDp = minOf(maxWidth * AAMetrics.sidebarRevealFraction, 340.dp)
         val revealPx = with(density) { revealDp.toPx() }
@@ -165,10 +252,19 @@ fun SidebarDrawer(
             }
         }
 
+        val phoneSurface = SidebarSurface(
+            background = c.background,
+            selectionFill = if (dark) Color(0xFF191919) else Color(0xFFE6E6E6),
+            isElevatedGrey = false,
+        )
+
         Box(Modifier.fillMaxSize()) {
             // Sidebar layer underneath — pause all spinners when closed OR covered by a modal sheet
             // (zero offscreen GPU wakeups & prevents background RenderThread saturation).
-            CompositionLocalProvider(LocalSpinnersActive provides (sidebarVisible && !overlayCovering)) {
+            CompositionLocalProvider(
+                LocalSpinnersActive provides (sidebarVisible && !overlayCovering),
+                LocalSidebarSurface provides phoneSurface,
+            ) {
                 Box(
                     Modifier.width(revealDp).fillMaxHeight()
                         .graphicsLayer {
@@ -183,7 +279,7 @@ fun SidebarDrawer(
                     Box(
                         Modifier.fillMaxSize()
                             .graphicsLayer { alpha = AAMetrics.sidebarOverlayOpacity * (1f - p) }
-                            .background(AA.colors.background),
+                            .background(c.background),
                     )
                 }
             }

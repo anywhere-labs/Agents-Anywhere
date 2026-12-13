@@ -154,6 +154,12 @@ private fun partitionRegularProjects(
 @Composable
 fun Sidebar(state: AppState) {
     val c = AA.colors
+    val dark = LocalDark.current
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(
+        background = c.background,
+        selectionFill = c.sidebarSelectionFill,
+        isElevatedGrey = false,
+    )
     val frosted = remember { FrostedSource() }
     val haptics = LocalHapticFeedback.current
 
@@ -311,7 +317,7 @@ fun Sidebar(state: AppState) {
         state.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(c.background).clipToBounds()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(surface.background).clipToBounds()) {
         val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         // ── Pane 1: Home Workbench Pane (slides full-width `-paneWidthPx`, 1:1 Web `-translate-x-1/2` & iOS `SidebarDrillTrack`) ──
         if (drillProgress < 0.995f) {
@@ -340,8 +346,16 @@ fun Sidebar(state: AppState) {
                                 .fillMaxWidth()
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(if (isNewSelected) c.sidebarSelectionFill else Color.Transparent)
-                                .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                .background(if (isNewSelected) surface.selectionFill else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (surface.isElevatedGrey) {
+                                        if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+                                    } else {
+                                        c.secondaryControlStroke.copy(alpha = 0.72f)
+                                    },
+                                    RoundedCornerShape(50),
+                                )
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.openNewConversation()
@@ -834,7 +848,7 @@ fun Sidebar(state: AppState) {
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(50))
-                                .background(if (devActive) c.sidebarSelectionFill else Color.Transparent)
+                                .background(if (devActive) surface.selectionFill else Color.Transparent)
                                 .pressable(Press.Dim) { state.openDevice(dev.id) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -906,8 +920,16 @@ fun Sidebar(state: AppState) {
                                     .padding(top = 4.dp)
                                     .height(42.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (isNewOnDev) c.sidebarSelectionFill else Color.Transparent)
-                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                    .background(if (isNewOnDev) surface.selectionFill else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (surface.isElevatedGrey) {
+                                            if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+                                        } else {
+                                            c.secondaryControlStroke.copy(alpha = 0.72f)
+                                        },
+                                        RoundedCornerShape(50),
+                                    )
                                     .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1113,39 +1135,27 @@ fun Sidebar(state: AppState) {
             }
         }
 
-        // Top floating Caveat Wordmark stays pinned cleanly across BOTH Pane 1 & Pane 2 (1:1 Web & iOS `SidebarView.swift`).
+        // Top floating Caveat Wordmark stays pinned cleanly across BOTH Pane 1 & Pane 2 with Web-aligned ease-out scrim.
         Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        0f to c.background,
-                        0.72f to c.background.copy(alpha = 0.92f),
-                        1f to Color.Transparent,
-                    ),
-                )
+                .background(webEasedScrimRamp(surface.background, maxAlpha = 1.0f, power = 1.85f))
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
                 .height(44.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             AAWordmark(fontSize = 24f)
         }
 
-        // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` with soft bottom fade (1:1 `SidebarView.swift:1161`)
+        // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` with Web-aligned soft bottom scrim.
         CompositionLocalProvider(LocalFrostedSource provides frosted) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.35f to c.background.copy(alpha = 0.85f),
-                            1f to c.background,
-                        ),
-                    ),
+                    .background(webEasedScrimRamp(surface.background, maxAlpha = 1.0f, power = 2.1f, fromBottom = true)),
             ) {
                 Row(
                     Modifier
@@ -1270,12 +1280,13 @@ private fun SidebarCapsuleRow(
     onClick: () -> Unit,
 ) {
     val c = AA.colors
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     Row(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) c.sidebarSelectionFill else Color.Transparent)
+            .background(if (selected) surface.selectionFill else Color.Transparent)
             .pressable(Press.Dim, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1329,6 +1340,7 @@ private fun SidebarDeviceRow(
     onLongClick: (Rect) -> Unit,
 ) {
     val c = AA.colors
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     val online = device.presence == "online"
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
 
@@ -1338,7 +1350,7 @@ private fun SidebarDeviceRow(
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
             .clip(RoundedCornerShape(50))
-            .background(if (selected) c.sidebarSelectionFill else Color.Transparent)
+            .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1376,6 +1388,7 @@ private fun SidebarProjectRow(
     onLongClick: (Rect) -> Unit,
 ) {
     val c = AA.colors
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     Row(
         Modifier
@@ -1402,7 +1415,7 @@ private fun SidebarProjectRow(
                         .align(Alignment.BottomEnd)
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(c.background)
+                        .background(surface.background)
                         .padding(1.dp)
                         .clip(CircleShape)
                         .background(semanticDeviceColor(project.deviceId, deviceColor)),
@@ -1438,6 +1451,7 @@ private fun SidebarSessionRow(
 ) {
     val c = AA.colors
     val dark = LocalDark.current
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     var ellipsisBounds by remember { mutableStateOf(Rect.Zero) }
     val isActiveState = session.state in setOf("running", "waiting", "waiting_interaction", "error", "disconnected") || session.unread
@@ -1448,7 +1462,7 @@ private fun SidebarSessionRow(
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
             .clip(RoundedCornerShape(50))
-            .background(if (selected) c.sidebarSelectionFill else Color.Transparent)
+            .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1468,7 +1482,7 @@ private fun SidebarSessionRow(
                         .align(Alignment.BottomEnd)
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(c.background)
+                        .background(if (selected) surface.selectionFill else surface.background)
                         .padding(1.dp)
                         .clip(CircleShape)
                         .background(semanticDeviceColor(session.deviceId, deviceColor)),

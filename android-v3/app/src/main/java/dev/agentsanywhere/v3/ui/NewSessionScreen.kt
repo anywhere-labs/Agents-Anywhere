@@ -394,7 +394,8 @@ fun NewSessionScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars),
         ) {
-            // 1:1 iOS NewSession Top Bar (`round12_01`): [☰] + Caveat Wordmark (clean, no extra avatar clutter)
+            // 1:1 iOS NewSession Top Bar: always show leading Liquid Glass sidebar toggle;
+            // show Caveat Wordmark when sidebar is collapsed or on compact screens (avoid duplicate wordmarks in split view).
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -402,15 +403,15 @@ fun NewSessionScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
             ) {
-                if (!isSplitLayout) {
-                    GlassCircleButton(
-                        symbol = "TextAlignStart",
-                        label = "打开侧栏",
-                        onClick = onOpenDrawer,
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    AAWordmark()
+                GlassCircleButton(
+                    symbol = "TextAlignStart",
+                    label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                    onClick = onOpenDrawer,
+                )
+                if (!isSplitLayout || !state.splitSidebarOpen) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        AAWordmark()
+                    }
                 }
             }
 

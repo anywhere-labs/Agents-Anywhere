@@ -486,15 +486,20 @@ fun GlassToolbarAction(
     label: String,
     interaction: MutableInteractionSource,
     iconSize: Dp = 19.dp,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val baseTint = LocalContentColor.current
+    val tint = if (enabled) baseTint else baseTint.copy(alpha = 0.35f)
     Box(
         modifier
             .size(width = AAMetrics.toolbarButtonDiameter, height = AAMetrics.toolbarButtonDiameter)
-            .pressable(Press.None, label = label, interaction = interaction, onClick = onClick),
+            .let { base ->
+                if (enabled) base.pressable(Press.None, label = label, interaction = interaction, onClick = onClick) else base
+            },
         contentAlignment = Alignment.Center,
-    ) { AASymbol(symbol, size = iconSize) }
+    ) { AASymbol(symbol, size = iconSize, tint = tint) }
 }
 
 /** A glass capsule label (到底部, toasts). */
