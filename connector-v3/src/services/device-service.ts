@@ -67,10 +67,10 @@ export const DeviceInfoSchema = z
     connector_version: z.string(),
     mode: DeviceModeSchema.nullable(),
     allow_mcp: z.boolean(),
-    /** Whether loopback (`127.0.0.1`) Local MCP is enabled on this device. */
-    allow_local_mcp: z.boolean(),
-    /** Whether Cloud (`/mcp`) access to this device is enabled (`false` offline or in `encrypted` mode). */
-    allow_cloud_mcp: z.boolean(),
+    /** Whether loopback (`127.0.0.1`) Local MCP is enabled on this device (optional on wire for <=3.0.0-beta.5 Connectors). */
+    allow_local_mcp: z.boolean().optional(),
+    /** Whether Cloud (`/mcp`) access to this device is enabled (`false` offline or in `encrypted` mode; optional on wire for <=3.0.0-beta.5 Connectors). */
+    allow_cloud_mcp: z.boolean().optional(),
     /** Root directory under AA's user directory where no-project temporary conversations get their cwd. */
     scratch_root: z.string(),
     settings: DeviceSettingsSchema,

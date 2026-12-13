@@ -9691,8 +9691,6 @@
                 "connector_version",
                 "mode",
                 "allow_mcp",
-                "allow_local_mcp",
-                "allow_cloud_mcp",
                 "scratch_root",
                 "settings"
               ],
@@ -13906,8 +13904,6 @@
                     "connector_version",
                     "mode",
                     "allow_mcp",
-                    "allow_local_mcp",
-                    "allow_cloud_mcp",
                     "scratch_root",
                     "settings"
                   ]

@@ -52,12 +52,12 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     public var connectorVersion: String
     public var mode: String?
     public var allowMcp: Bool
-    public var allowLocalMcp: Bool
-    public var allowCloudMcp: Bool
+    public var allowLocalMcp: Bool?
+    public var allowCloudMcp: Bool?
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool, allowCloudMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -112,8 +112,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         try container.encode(connectorVersion, forKey: .connectorVersion)
         try container.encode(mode, forKey: .mode)
         try container.encode(allowMcp, forKey: .allowMcp)
-        try container.encode(allowLocalMcp, forKey: .allowLocalMcp)
-        try container.encode(allowCloudMcp, forKey: .allowCloudMcp)
+        try container.encodeIfPresent(allowLocalMcp, forKey: .allowLocalMcp)
+        try container.encodeIfPresent(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
     }
@@ -1276,12 +1276,12 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
     public var connectorVersion: String
     public var mode: String?
     public var allowMcp: Bool
-    public var allowLocalMcp: Bool
-    public var allowCloudMcp: Bool
+    public var allowLocalMcp: Bool?
+    public var allowCloudMcp: Bool?
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool, allowCloudMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -1336,8 +1336,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         try container.encode(connectorVersion, forKey: .connectorVersion)
         try container.encode(mode, forKey: .mode)
         try container.encode(allowMcp, forKey: .allowMcp)
-        try container.encode(allowLocalMcp, forKey: .allowLocalMcp)
-        try container.encode(allowCloudMcp, forKey: .allowCloudMcp)
+        try container.encodeIfPresent(allowLocalMcp, forKey: .allowLocalMcp)
+        try container.encodeIfPresent(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
     }
