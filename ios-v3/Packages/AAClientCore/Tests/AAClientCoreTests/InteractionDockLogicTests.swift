@@ -183,6 +183,57 @@ struct InteractionDockLogicTests {
         #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: true, slot: todos, progress: doneProgress, entries: allDoneEntries) == false)
     }
 
+    @Test("A running checklist with unknown counts is expandable, an empty one is hidden")
+    func checklistUnknownAndEmpty() {
+        func visible(_ slot: AAPSlotSummary, entries: [AAPChecklistEntry]? = nil) -> Bool {
+            AAPChecklistLogic.shouldDisplayPill(
+                sessionRunning: true, slot: slot,
+                progress: AAPChecklistLogic.readProgress(slot: slot, entries: entries), entries: entries
+            )
+        }
+        var slot = AAPSlotSummary(id: "todos", kind: "checklist", status: "running")
+        #expect(visible(slot))
+        slot.summary = "Preparing"
+        #expect(visible(slot))
+        #expect(!visible(slot, entries: []))
+        slot.status = "ready"
+        #expect(!visible(slot))
+        slot.status = "running"
+        slot.summary = "0 / 0"
+        #expect(!visible(slot))
+        slot.summary = "0 / 3"
+        #expect(visible(slot))
+        slot.ext = ["aap/checklist_total": .int(0)]
+        #expect(!visible(slot))
+        slot.ext = ["aap/checklist_total": .double(0), "aap/checklist_done": .int(0)]
+        #expect(!visible(slot))
+        #expect(visible(slot, entries: [AAPChecklistEntry(id: "1", text: "Build", status: "pending")]))
+    }
+
+    @Test("An empty snapshot only hides its own checklist until the summary changes")
+    func checklistSnapshotFreshness() throws {
+        let slot = AAPSlotSummary(id: "todos", kind: "checklist", updatedAt: "2026-12-12T00:00:00Z")
+        let raw: JSONValue = .object([
+            "kind": .string("checklist"),
+            "slot": .object(["id": .string(slot.id), "updated_at": .string(slot.updatedAt)]),
+            "entries": .array([]),
+        ])
+        for event in [raw, .object(["type": .string("slot_snapshot"), "snapshot": raw])] {
+            let snapshot = try #require(AAPChecklistSnapshot(event, for: slot))
+            #expect(snapshot.entries(for: slot) == [])
+            var next = slot
+            next.id = "other"
+            #expect(snapshot.entries(for: next) == nil)
+            next = slot
+            next.updatedAt = "2026-12-12T00:00:01Z"
+            next.summary = "0/2"
+            #expect(snapshot.entries(for: next) == nil)
+            let progress = AAPChecklistLogic.readProgress(slot: next, entries: snapshot.entries(for: next))
+            #expect(progress.total == 2)
+            #expect(AAPChecklistLogic.shouldDisplayPill(sessionRunning: true, slot: next, progress: progress))
+        }
+    }
+
     @Test("BridgeFoundationCodec converts NSNumber booleans, ints, doubles, arrays, and dicts without double JSON")
     func foundationCodecZeroDoubleSerialization() {
         let raw: [String: Any] = [

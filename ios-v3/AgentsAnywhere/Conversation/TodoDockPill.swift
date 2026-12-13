@@ -95,7 +95,7 @@ struct ConversationFloatingPillRow: View {
                 }
                 .frame(width: 15, height: 15)
 
-                Text(progress.total > 0 ? "待办 \(progress.done)/\(progress.total)" : "待办事项")
+                Text(progress.total.map { "待办 \(progress.done)/\($0)" } ?? "待办")
                     .font(.footnote.weight(.medium).monospacedDigit())
                     .foregroundStyle(AppTheme.primaryText(colorScheme))
                     .lineLimit(1)
@@ -111,7 +111,7 @@ struct ConversationFloatingPillRow: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(progress.total > 0 ? "待办事项，已完成 \(progress.done) 项，共 \(progress.total) 项" : "待办事项")
+        .accessibilityLabel(progress.total.map { "待办事项，已完成 \(progress.done) 项，共 \($0) 项" } ?? "待办事项")
         .accessibilityHint(effectiveExpanded ? "轻点收起清单" : "轻点展开清单")
     }
 
@@ -159,8 +159,8 @@ struct ConversationFloatingPillRow: View {
                     .foregroundStyle(AppTheme.primaryText(colorScheme))
                     .lineLimit(1)
 
-                if progress.total > 0 {
-                    Text("\(progress.done)/\(progress.total)")
+                if let total = progress.total, total > 0 {
+                    Text("\(progress.done)/\(total)")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                         .padding(.horizontal, 8)
@@ -186,7 +186,7 @@ struct ConversationFloatingPillRow: View {
             .padding(.vertical, 12)
 
             // Progress hairline
-            if progress.total > 0 {
+            if let total = progress.total, total > 0 {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Rectangle()
@@ -195,7 +195,7 @@ struct ConversationFloatingPillRow: View {
                             .fill(
                                 progress.hasFailed
                                     ? Color.red
-                                    : (progress.done >= progress.total ? Color.green : AppTheme.primaryText(colorScheme).opacity(0.72))
+                                    : (progress.done >= total ? Color.green : AppTheme.primaryText(colorScheme).opacity(0.72))
                             )
                             .frame(width: proxy.size.width * progress.fraction)
                             .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: progress.fraction)

@@ -852,6 +852,7 @@ export const enV3 = {
   "conv.planTitle": "Plan",
   "conv.planDoneCount": "{done} / {total} completed",
   "conv.todoPill": "Todo {done}/{total}",
+  "conv.todoPillUnknown": "Todo",
   "conv.todoTitle": "Tasks",
   "conv.todoLoadFailed": "Couldn't load tasks",
   "conv.subagentFallback": "Subagent",
