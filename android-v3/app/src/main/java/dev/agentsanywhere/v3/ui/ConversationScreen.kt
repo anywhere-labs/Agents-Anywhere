@@ -66,6 +66,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
@@ -171,7 +172,7 @@ fun ConversationScreen(
     val device = state.devices.firstOrNull { it.id == deviceId }
     val session = state.activeSession
     val summary = state.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
-    val title = session?.title ?: summary?.title ?: "对话"
+    val title = SessionTitles.conversationTitle(session?.title, summary?.title)?.takeIf { it.isNotBlank() } ?: "对话"
     val agentId = session?.agent?.id?.takeIf { it.isNotBlank() } ?: summary?.agent?.takeIf { it.isNotBlank() }
     val agentLabel = session?.agent?.title?.takeIf { it.isNotBlank() } ?: agentId ?: "Agent"
     val deviceSwatchColor = semanticDeviceColor(deviceId, state.resolveDeviceColor(deviceId))

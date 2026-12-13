@@ -45,6 +45,7 @@ fun SessionDetailsSheet(
     deviceName: String,
     sessionId: String,
     session: AapSession?,
+    summaryTitle: String? = null,
     onCopy: (label: String, value: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -63,7 +64,11 @@ fun SessionDetailsSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             DetailGroupCard {
-                DetailInfoRow("标题", session?.title?.takeIf { it.isNotBlank() } ?: "未命名对话")
+                val resolvedTitle = dev.agentsanywhere.v3.core.merge.SessionTitles
+                    .conversationTitle(session?.title, summaryTitle)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "未命名对话"
+                DetailInfoRow("标题", resolvedTitle)
                 DetailSeparator()
                 DetailCopyRow("对话 ID", sessionId, mono = true) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

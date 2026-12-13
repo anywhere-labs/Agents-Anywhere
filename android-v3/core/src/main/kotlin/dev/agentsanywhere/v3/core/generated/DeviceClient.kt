@@ -29,6 +29,14 @@ public data class DeviceInfoDeviceSettings(
     @SerialName("default_cwd") val defaultCwd: String?,
     @SerialName("device_name") val deviceName: String?,
     @SerialName("device_color") val deviceColor: String?,
+    @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettings? = null,
+)
+
+@Serializable
+public data class TerminalProxySettings(
+    val mode: String,
+    val url: String?,
+    @SerialName("no_proxy") val noProxy: String?,
 )
 
 @Serializable
@@ -53,12 +61,20 @@ public data class DeviceInfo(
 )
 
 @Serializable
+public data class TerminalProxySettingsInput(
+    val mode: String,
+    val url: String? = null,
+    @SerialName("no_proxy") val noProxy: String? = null,
+)
+
+@Serializable
 public data class DeviceServiceUpdateSettingsRequest(
     @SerialName("idle_sleep_seconds") val idleSleepSeconds: Long? = null,
     @SerialName("sort_mode") val sortMode: String? = null,
     @SerialName("default_cwd") val defaultCwd: String? = null,
     @SerialName("device_name") val deviceName: String? = null,
     @SerialName("device_color") val deviceColor: String? = null,
+    @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettingsInput? = null,
 )
 
 @Serializable
@@ -68,6 +84,7 @@ public data class DeviceSettings(
     @SerialName("default_cwd") val defaultCwd: String?,
     @SerialName("device_name") val deviceName: String?,
     @SerialName("device_color") val deviceColor: String?,
+    @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettings? = null,
 )
 
 @Serializable
@@ -426,6 +443,8 @@ public data class DeviceServicePushDriveFileRequest(
     @SerialName("file_path") val filePath: String,
     @SerialName("upload_url") val uploadUrl: String,
     val headers: Map<String, String>? = null,
+    @SerialName("file_id") val fileId: String? = null,
+    @SerialName("expected_sha256") val expectedSha256: String? = null,
 )
 
 @Serializable
@@ -470,6 +489,63 @@ public data class RevokePairedClientResponse(
 )
 
 @Serializable
+public class DeviceServiceGetUpdateStateRequest()
+
+@Serializable
+public data class DeviceRemoteUpdateState(
+    val supported: Boolean,
+    @SerialName("can_auto_install") val canAutoInstall: Boolean,
+    val status: String,
+    @SerialName("current_version") val currentVersion: String,
+    @SerialName("latest_version") val latestVersion: String?,
+    @SerialName("release_notes") val releaseNotes: String?,
+    @SerialName("release_date") val releaseDate: String?,
+    @SerialName("progress_percent") val progressPercent: Long?,
+    @SerialName("downloaded_bytes") val downloadedBytes: Long,
+    @SerialName("total_bytes") val totalBytes: Long?,
+    @SerialName("bytes_per_second") val bytesPerSecond: Long?,
+    @SerialName("last_checked_at") val lastCheckedAt: String?,
+    val error: String?,
+    @SerialName("error_detail") val errorDetail: String?,
+)
+
+@Serializable
+public class DeviceServiceCheckUpdateRequest()
+
+@Serializable
+public class DeviceServiceStartUpdateRequest()
+
+@Serializable
+public class DeviceServiceCancelUpdateRequest()
+
+@Serializable
+public class DeviceServiceInstallUpdateRequest()
+
+@Serializable
+public data class DeviceInstallUpdateResponseDeviceRemoteUpdateState(
+    val supported: Boolean,
+    @SerialName("can_auto_install") val canAutoInstall: Boolean,
+    val status: String,
+    @SerialName("current_version") val currentVersion: String,
+    @SerialName("latest_version") val latestVersion: String?,
+    @SerialName("release_notes") val releaseNotes: String?,
+    @SerialName("release_date") val releaseDate: String?,
+    @SerialName("progress_percent") val progressPercent: Long?,
+    @SerialName("downloaded_bytes") val downloadedBytes: Long,
+    @SerialName("total_bytes") val totalBytes: Long?,
+    @SerialName("bytes_per_second") val bytesPerSecond: Long?,
+    @SerialName("last_checked_at") val lastCheckedAt: String?,
+    val error: String?,
+    @SerialName("error_detail") val errorDetail: String?,
+)
+
+@Serializable
+public data class DeviceInstallUpdateResponse(
+    val accepted: Boolean,
+    val state: DeviceInstallUpdateResponseDeviceRemoteUpdateState,
+)
+
+@Serializable
 public class DeviceServiceWatchRequest()
 
 @Serializable
@@ -499,6 +575,7 @@ public data class DeviceWatchEvent(
     val info: DeviceWatchEventDeviceInfo? = null,
     val projects: List<ProjectsListResponseProjectRecord>? = null,
     @SerialName("paired_clients") val pairedClients: List<PairedClientInfo>? = null,
+    val update: DeviceInstallUpdateResponseDeviceRemoteUpdateState? = null,
 )
 
 /** Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management. */
@@ -515,14 +592,14 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun infoAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInfo> =
         rpc.future { info(options) }
 
-    /** Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color. */
-    public suspend fun updateSettings(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, options: CallOptions = CallOptions.DEFAULT): DeviceSettings =
-        rpc.unary(SERVICE_NAME, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds = idleSleepSeconds, sortMode = sortMode, defaultCwd = defaultCwd, deviceName = deviceName, deviceColor = deviceColor), serializer<DeviceServiceUpdateSettingsRequest>(), serializer<DeviceSettings>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy. */
+    public suspend fun updateSettings(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): DeviceSettings =
+        rpc.unary(SERVICE_NAME, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds = idleSleepSeconds, sortMode = sortMode, defaultCwd = defaultCwd, deviceName = deviceName, deviceColor = deviceColor, terminalProxy = terminalProxy), serializer<DeviceServiceUpdateSettingsRequest>(), serializer<DeviceSettings>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceSettings> =
-        rpc.future { updateSettings(idleSleepSeconds, sortMode, defaultCwd, deviceName, deviceColor, options) }
+    public fun updateSettingsAsync(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceSettings> =
+        rpc.future { updateSettings(idleSleepSeconds, sortMode, defaultCwd, deviceName, deviceColor, terminalProxy, options) }
 
     /** List device projects ordered by pinned status and either recent activity or manual fractional sort keys. */
     public suspend fun listProjects(includeArchived: Boolean? = null, sortMode: String? = null, options: CallOptions = CallOptions.DEFAULT): ProjectsListResponse =
@@ -741,13 +818,13 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.future { fetchDriveFile(downloadUrl, filename, sha256Hex, aesGcmKeyBase64url, ivBase64url, aad, options) }
 
     /** Upload a local regular file directly to a presigned cloud drive PUT URL and return its size, SHA-256, and ETag. */
-    public suspend fun pushDriveFile(filePath: String, uploadUrl: String, headers: Map<String, String>? = null, options: CallOptions = CallOptions.DEFAULT): PushedDriveFileResponse =
-        rpc.unary(SERVICE_NAME, "push_drive_file", DeviceServicePushDriveFileRequest(filePath = filePath, uploadUrl = uploadUrl, headers = headers), serializer<DeviceServicePushDriveFileRequest>(), serializer<PushedDriveFileResponse>(), options.withInstance(boundInstance))
+    public suspend fun pushDriveFile(filePath: String, uploadUrl: String, headers: Map<String, String>? = null, fileId: String? = null, expectedSha256: String? = null, options: CallOptions = CallOptions.DEFAULT): PushedDriveFileResponse =
+        rpc.unary(SERVICE_NAME, "push_drive_file", DeviceServicePushDriveFileRequest(filePath = filePath, uploadUrl = uploadUrl, headers = headers, fileId = fileId, expectedSha256 = expectedSha256), serializer<DeviceServicePushDriveFileRequest>(), serializer<PushedDriveFileResponse>(), options.withInstance(boundInstance))
 
     /** [pushDriveFile] for Java. */
     @JvmOverloads
-    public fun pushDriveFileAsync(filePath: String, uploadUrl: String, headers: Map<String, String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PushedDriveFileResponse> =
-        rpc.future { pushDriveFile(filePath, uploadUrl, headers, options) }
+    public fun pushDriveFileAsync(filePath: String, uploadUrl: String, headers: Map<String, String>? = null, fileId: String? = null, expectedSha256: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PushedDriveFileResponse> =
+        rpc.future { pushDriveFile(filePath, uploadUrl, headers, fileId, expectedSha256, options) }
 
     /** List paired E2E client public keys authorized for the active device profile. */
     public suspend fun listPairedClients(options: CallOptions = CallOptions.DEFAULT): PairedClientsListResponse =
@@ -767,7 +844,52 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun revokePairedClientAsync(clientPubKey: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RevokePairedClientResponse> =
         rpc.future { revokePairedClient(clientPubKey, options) }
 
-    /** Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events. */
+    /** Read the attached Desktop host's current update state and download progress (owner-only; returns supported=false on standalone CLI devices). */
+    public suspend fun getUpdateState(options: CallOptions = CallOptions.DEFAULT): DeviceRemoteUpdateState =
+        rpc.unary(SERVICE_NAME, "get_update_state", DeviceServiceGetUpdateStateRequest(), serializer<DeviceServiceGetUpdateStateRequest>(), serializer<DeviceRemoteUpdateState>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [getUpdateState] for Java. */
+    @JvmOverloads
+    public fun getUpdateStateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceRemoteUpdateState> =
+        rpc.future { getUpdateState(options) }
+
+    /** Ask the attached Desktop host to check for application updates (owner-only). */
+    public suspend fun checkUpdate(options: CallOptions = CallOptions.DEFAULT): DeviceRemoteUpdateState =
+        rpc.unary(SERVICE_NAME, "check_update", DeviceServiceCheckUpdateRequest(), serializer<DeviceServiceCheckUpdateRequest>(), serializer<DeviceRemoteUpdateState>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [checkUpdate] for Java. */
+    @JvmOverloads
+    public fun checkUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceRemoteUpdateState> =
+        rpc.future { checkUpdate(options) }
+
+    /** Trigger a remote update on the attached Desktop host: checks if needed and starts downloading the installer (owner-only). */
+    public suspend fun startUpdate(options: CallOptions = CallOptions.DEFAULT): DeviceRemoteUpdateState =
+        rpc.unary(SERVICE_NAME, "start_update", DeviceServiceStartUpdateRequest(), serializer<DeviceServiceStartUpdateRequest>(), serializer<DeviceRemoteUpdateState>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [startUpdate] for Java. */
+    @JvmOverloads
+    public fun startUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceRemoteUpdateState> =
+        rpc.future { startUpdate(options) }
+
+    /** Cancel an in-progress update download on the attached Desktop host (owner-only). */
+    public suspend fun cancelUpdate(options: CallOptions = CallOptions.DEFAULT): DeviceRemoteUpdateState =
+        rpc.unary(SERVICE_NAME, "cancel_update", DeviceServiceCancelUpdateRequest(), serializer<DeviceServiceCancelUpdateRequest>(), serializer<DeviceRemoteUpdateState>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [cancelUpdate] for Java. */
+    @JvmOverloads
+    public fun cancelUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceRemoteUpdateState> =
+        rpc.future { cancelUpdate(options) }
+
+    /** Restart the attached Desktop host into the already-downloaded latest version (owner-only; responds before the host quits). */
+    public suspend fun installUpdate(options: CallOptions = CallOptions.DEFAULT): DeviceInstallUpdateResponse =
+        rpc.unary(SERVICE_NAME, "install_update", DeviceServiceInstallUpdateRequest(), serializer<DeviceServiceInstallUpdateRequest>(), serializer<DeviceInstallUpdateResponse>(), options.withInstance(boundInstance))
+
+    /** [installUpdate] for Java. */
+    @JvmOverloads
+    public fun installUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInstallUpdateResponse> =
+        rpc.future { installUpdate(options) }
+
+    /** Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events. */
     public fun watch(options: CallOptions = CallOptions.DEFAULT): Flow<DeviceWatchEvent> =
         rpc.serverStream(SERVICE_NAME, "watch", DeviceServiceWatchRequest(), serializer<DeviceServiceWatchRequest>(), serializer<DeviceWatchEvent>(), options.withInstance(boundInstance))
 

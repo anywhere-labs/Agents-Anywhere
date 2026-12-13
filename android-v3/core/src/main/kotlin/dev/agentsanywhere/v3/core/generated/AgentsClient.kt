@@ -48,6 +48,7 @@ public data class AgentsListResponseAgentInfo(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
 )
@@ -95,6 +96,13 @@ public data class AgentsServiceGetSettingsRequest(
 )
 
 @Serializable
+public data class ProxySettings(
+    val mode: String,
+    val url: String?,
+    @SerialName("no_proxy") val noProxy: String?,
+)
+
+@Serializable
 public data class AgentSettings(
     @SerialName("agent_id") val agentId: String,
     val kind: String,
@@ -109,7 +117,16 @@ public data class AgentSettings(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("auto_title") val autoTitle: Boolean? = null,
+    val proxy: ProxySettings? = null,
     @SerialName("updated_at") val updatedAt: String?,
+)
+
+@Serializable
+public data class ProxySettingsInput(
+    val mode: String,
+    val url: String? = null,
+    @SerialName("no_proxy") val noProxy: String? = null,
 )
 
 @Serializable
@@ -123,6 +140,8 @@ public data class AgentsServiceUpdateSettingsRequest(
     @SerialName("restart_if_running") val restartIfRunning: Boolean? = null,
     @SerialName("scratch_dirs") val scratchDirs: List<String>? = null,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String? = null,
+    @SerialName("auto_title") val autoTitle: Boolean? = null,
+    val proxy: ProxySettingsInput? = null,
 )
 
 @Serializable
@@ -140,6 +159,8 @@ public data class AgentSettingsResultAgentSettings(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("auto_title") val autoTitle: Boolean? = null,
+    val proxy: ProxySettings? = null,
     @SerialName("updated_at") val updatedAt: String?,
 )
 
@@ -159,6 +180,7 @@ public data class AgentsServiceAddCustomRequest(
     val args: List<String>? = null,
     val env: Map<String, String>? = null,
     val enabled: Boolean? = null,
+    val proxy: ProxySettingsInput? = null,
 )
 
 @Serializable
@@ -188,6 +210,7 @@ public data class AgentInfo(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
 )
@@ -233,6 +256,51 @@ public data class InstallAgentResponse(
     val error: String?,
     val output: String,
     val installed: Boolean,
+)
+
+@Serializable
+public data class AgentsServiceCheckUpdatesRequest(
+    @SerialName("agent_id") val agentId: String? = null,
+    val force: Boolean? = null,
+)
+
+@Serializable
+public data class AgentUpdateInfo(
+    @SerialName("agent_id") val agentId: String,
+    val supported: Boolean,
+    val status: String,
+    @SerialName("current_version") val currentVersion: String?,
+    @SerialName("latest_version") val latestVersion: String?,
+    @SerialName("update_available") val updateAvailable: Boolean,
+    @SerialName("can_update") val canUpdate: Boolean,
+    @SerialName("update_method") val updateMethod: String?,
+    @SerialName("update_command") val updateCommand: String?,
+    @SerialName("checked_at") val checkedAt: String?,
+    val cached: Boolean,
+    val error: String?,
+)
+
+@Serializable
+public data class CheckAgentUpdatesResponse(
+    val updates: List<AgentUpdateInfo>,
+)
+
+@Serializable
+public data class AgentsServiceUpdateRequest(
+    @SerialName("agent_id") val agentId: String,
+)
+
+@Serializable
+public data class UpdateAgentResponse(
+    @SerialName("agent_id") val agentId: String,
+    val method: String,
+    val state: String,
+    @SerialName("exit_code") val exitCode: Long?,
+    val error: String?,
+    val output: String,
+    @SerialName("previous_version") val previousVersion: String?,
+    val version: String?,
+    val restarted: Boolean,
 )
 
 @Serializable
@@ -536,7 +604,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun refreshSessionsAsync(agentId: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RefreshSessionsResponse> =
         rpc.future { refreshSessions(agentId, options) }
 
-    /** Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir. */
+    /** Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported. */
     public suspend fun getSettings(agentId: String, options: CallOptions = CallOptions.DEFAULT): AgentSettings =
         rpc.unary(SERVICE_NAME, "get_settings", AgentsServiceGetSettingsRequest(agentId = agentId), serializer<AgentsServiceGetSettingsRequest>(), serializer<AgentSettings>(), options.withInstance(boundInstance).withIdempotent(true))
 
@@ -545,23 +613,23 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun getSettingsAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettings> =
         rpc.future { getSettings(agentId, options) }
 
-    /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
-    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
-        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
+    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
+        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
-        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, options) }
+    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
+        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, options) }
 
     /** Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true. */
-    public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =
-        rpc.unary(SERVICE_NAME, "add_custom", AgentsServiceAddCustomRequest(agentId = agentId, name = name, protocol = protocol, command = command, args = args, env = env, enabled = enabled), serializer<AgentsServiceAddCustomRequest>(), serializer<AgentInfo>(), options.withInstance(boundInstance))
+    public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =
+        rpc.unary(SERVICE_NAME, "add_custom", AgentsServiceAddCustomRequest(agentId = agentId, name = name, protocol = protocol, command = command, args = args, env = env, enabled = enabled, proxy = proxy), serializer<AgentsServiceAddCustomRequest>(), serializer<AgentInfo>(), options.withInstance(boundInstance))
 
     /** [addCustom] for Java. */
     @JvmOverloads
-    public fun addCustomAsync(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentInfo> =
-        rpc.future { addCustom(agentId, name, protocol, command, args, env, enabled, options) }
+    public fun addCustomAsync(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentInfo> =
+        rpc.future { addCustom(agentId, name, protocol, command, args, env, enabled, proxy, options) }
 
     /** Remove a custom agent for good: stop its process, delete its settings and forget its sessions on this device. Built-in agents cannot be removed. */
     public suspend fun removeCustom(agentId: String, options: CallOptions = CallOptions.DEFAULT): RemoveCustomAgentResponse =
@@ -599,7 +667,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun restartAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentInfo> =
         rpc.future { restart(agentId, options) }
 
-    /** Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output. */
+    /** Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output. */
     public suspend fun install(agentId: String, method: String? = null, options: CallOptions = CallOptions.DEFAULT): InstallAgentResponse =
         rpc.unary(SERVICE_NAME, "install", AgentsServiceInstallRequest(agentId = agentId, method = method), serializer<AgentsServiceInstallRequest>(), serializer<InstallAgentResponse>(), options.withInstance(boundInstance))
 
@@ -607,6 +675,24 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun installAsync(agentId: String, method: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<InstallAgentResponse> =
         rpc.future { install(agentId, method, options) }
+
+    /** Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy. */
+    public suspend fun checkUpdates(agentId: String? = null, force: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CheckAgentUpdatesResponse =
+        rpc.unary(SERVICE_NAME, "check_updates", AgentsServiceCheckUpdatesRequest(agentId = agentId, force = force), serializer<AgentsServiceCheckUpdatesRequest>(), serializer<CheckAgentUpdatesResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [checkUpdates] for Java. */
+    @JvmOverloads
+    public fun checkUpdatesAsync(agentId: String? = null, force: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<CheckAgentUpdatesResponse> =
+        rpc.future { checkUpdates(agentId, force, options) }
+
+    /** One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running. */
+    public suspend fun update(agentId: String, options: CallOptions = CallOptions.DEFAULT): UpdateAgentResponse =
+        rpc.unary(SERVICE_NAME, "update", AgentsServiceUpdateRequest(agentId = agentId), serializer<AgentsServiceUpdateRequest>(), serializer<UpdateAgentResponse>(), options.withInstance(boundInstance))
+
+    /** [update] for Java. */
+    @JvmOverloads
+    public fun updateAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<UpdateAgentResponse> =
+        rpc.future { update(agentId, options) }
 
     /** Sign in to an agent. With a method id of the agent (from aap.v1.Agents/get_agents) it authenticates through the agent; with 'aa:program' (or when the agent offers none and the catalog knows its login command) it returns the terminal command to run on the device. */
     public suspend fun signIn(agentId: String, methodId: String? = null, input: Map<String, String>? = null, options: CallOptions = CallOptions.DEFAULT): SignInResult =

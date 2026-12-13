@@ -73,6 +73,7 @@ import dev.agentsanywhere.v3.core.merge.MergeEventSource
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.merge.SessionSortMode
+import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.merge.SidebarSections
 import dev.agentsanywhere.v3.core.merge.SidebarTree
@@ -307,7 +308,11 @@ class AppState(
         private set
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
-    var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(auth, tunnelPool)
+    var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(
+        auth = auth,
+        tunnels = tunnelPool,
+        onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
+    )
         private set
     val pushCoordinator = PushCoordinator(
         registrar = AuthSessionPushRegistrar(auth),
@@ -581,7 +586,11 @@ class AppState(
                 )
                 wireTunnelPoolRevocation()
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
-                attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
+                attachmentTransfer = AttachmentTransferService(
+                    auth = auth,
+                    tunnels = tunnelPool,
+                    onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
+                )
                 subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
                 observeSubscriptionUsageStore()
                 deviceInfoById = emptyMap()
@@ -2856,6 +2865,7 @@ class AppState(
                                 deviceId = conv.deviceId,
                                 sessionId = conv.sessionId,
                                 cwd = activeSession?.cwd,
+                                sourceDeviceName = resolveDeviceName(conv.deviceId),
                             )
                             parts += saved.toAapContentPart()
                         }
@@ -3223,6 +3233,7 @@ class AppState(
                             AttachmentUploadInput(att.filename, att.mimeType, att.bytes),
                             deviceId = deviceId,
                             cwd = cwd,
+                            sourceDeviceName = resolveDeviceName(deviceId),
                         )
                         parts.add(uploaded.toAapContentPart())
                     }
@@ -3241,7 +3252,8 @@ class AppState(
             )
         }
         val summary = SessionMerge.fromAapSession(deviceId, created.session)
-        mergeState = SessionMerge.prependSession(mergeState, summary)
+        val previewTitle = SessionTitles.titleFromMessage(initialPrompt)
+        mergeState = SessionMerge.prependSession(mergeState, summary, previewTitle = previewTitle)
         scheduleSlicePersist(deviceId)
         newConversationOpen = false
         openConversation(deviceId, created.session.id)
@@ -3267,6 +3279,7 @@ class AppState(
             return
         }
         val progress = checklistProgress
+        val mergedTitle = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }?.title
         liveUpdates.update(
             deviceId = deviceId,
             deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
@@ -3276,7 +3289,7 @@ class AppState(
             agentName = session.agent.title,
             encrypted = tunnelPool.requiresE2ee(deviceId),
             phase = phase,
-            rawTitle = session.title,
+            rawTitle = SessionTitles.conversationTitle(session.title, mergedTitle).orEmpty(),
             rawDetail = progress?.activeText,
             todoDone = progress?.done ?: 0,
             todoTotal = progress?.total ?: 0,

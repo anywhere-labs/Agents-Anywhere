@@ -345,11 +345,15 @@ fun Root(
                     SasPairingSheet(state = state, pairing = state.sasPairingSheet)
                     ShareAcceptSheet(state = state, token = state.shareAcceptToken)
                     val conv = state.destination as? PrimaryDestination.Conversation
+                    val convSummaryTitle = conv?.let { c ->
+                        state.mergedSessions.firstOrNull { it.deviceId == c.deviceId && it.id == c.sessionId }?.title
+                    }
                     SessionDetailsSheet(
                         visible = state.sessionDetailsOpen && conv != null,
                         deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) }.orEmpty(),
                         sessionId = conv?.sessionId.orEmpty(),
                         session = state.activeSession,
+                        summaryTitle = convSummaryTitle,
                         onCopy = { label, value ->
                             state.copyToClipboard(value)
                             state.showToast("已复制$label", "success")

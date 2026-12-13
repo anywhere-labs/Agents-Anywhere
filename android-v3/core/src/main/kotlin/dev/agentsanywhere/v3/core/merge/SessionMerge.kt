@@ -70,6 +70,15 @@ data class MergeDeviceResult(
     val error: MergeDeviceError? = null,
 )
 
+/**
+ * In-memory-only first-message title preview (PR #1074).
+ * Intentionally NOT `@Serializable` and never written into [DeviceSessionSlicePayload] or offline cache.
+ */
+data class TitlePreview(
+    val placeholder: String,
+    val preview: String,
+)
+
 data class DeviceMergeState(
     val status: String,
     val stale: Boolean,
@@ -77,6 +86,7 @@ data class DeviceMergeState(
     val errorMessage: String? = null,
     val projects: List<String> = emptyList(),
     val sessions: List<MergedSessionSummary> = emptyList(),
+    val titlePreviews: Map<String, TitlePreview> = emptyMap(),
 )
 
 data class SessionMergeState(
@@ -159,6 +169,22 @@ object SessionMerge {
         )
     }
 
+    private fun retainTitlePreviews(
+        prev: DeviceMergeState?,
+        sessions: List<MergedSessionSummary>,
+    ): Map<String, TitlePreview> {
+        val existing = prev?.titlePreviews
+        if (existing.isNullOrEmpty()) return emptyMap()
+        val retained = LinkedHashMap<String, TitlePreview>()
+        for (session in sessions) {
+            val entry = existing[session.id]
+            if (entry != null && session.title == entry.placeholder) {
+                retained[session.id] = entry
+            }
+        }
+        return retained
+    }
+
     /**
      * Marks [deviceId]'s slice `offline` & `stale = true` while preserving cached sessions/projects
      * read-only and removing [deviceId] from [SessionMergeState.liveTunnelDevices].
@@ -172,6 +198,7 @@ object SessionMerge {
             errorMessage = null,
             projects = prev?.projects.orEmpty(),
             sessions = prev?.sessions.orEmpty(),
+            titlePreviews = prev?.titlePreviews.orEmpty(),
         )
         return SessionMergeState(
             byDevice = state.byDevice + (deviceId to nextSlice),
@@ -213,6 +240,7 @@ object SessionMerge {
                         errorMessage = "This device is locally locked to end-to-end encryption.",
                         projects = prev?.projects.orEmpty(),
                         sessions = prev?.sessions.orEmpty(),
+                        titlePreviews = prev?.titlePreviews.orEmpty(),
                     )
                 ),
             )
@@ -240,13 +268,15 @@ object SessionMerge {
             } else {
                 state.liveTunnelDevices
             }
+            val normalizedSessions = result.value.sessions.map(::normalize)
             return SessionMergeState(
                 byDevice = state.byDevice + (
                     deviceId to DeviceMergeState(
                         status = "ok",
                         stale = false,
                         projects = result.value.projects.toList(),
-                        sessions = result.value.sessions.map(::normalize),
+                        sessions = normalizedSessions,
+                        titlePreviews = retainTitlePreviews(prev, normalizedSessions),
                     )
                 ),
                 liveTunnelDevices = nextLive,
@@ -263,6 +293,7 @@ object SessionMerge {
                     errorMessage = result.error?.message,
                     projects = prev?.projects.orEmpty(),
                     sessions = prev?.sessions.orEmpty(),
+                    titlePreviews = prev?.titlePreviews.orEmpty(),
                 )
             ),
         )
@@ -311,8 +342,12 @@ object SessionMerge {
             stale = false,
             projects = nextProjects,
             sessions = nextSessions,
+            titlePreviews = retainTitlePreviews(prev, nextSessions),
         )
-        val changed = prev == null || prev.projects != nextDeviceState.projects || prev.sessions != nextDeviceState.sessions
+        val changed = prev == null ||
+            prev.projects != nextDeviceState.projects ||
+            prev.sessions != nextDeviceState.sessions ||
+            prev.titlePreviews != nextDeviceState.titlePreviews
         val nextState = SessionMergeState(
             byDevice = state.byDevice + (deviceId to nextDeviceState),
             liveTunnelDevices = state.liveTunnelDevices + deviceId,
@@ -327,11 +362,31 @@ object SessionMerge {
         event: AapSessionsWatchEvent,
     ): SessionMergeState = applyWatchEventTracked(state, deviceId, event).state
 
-    /** Immediately inserts a newly created session at the head of its device slice (0-frame sidebar latency). */
-    fun prependSession(state: SessionMergeState, summary: MergedSessionSummary): SessionMergeState {
-        val next = normalize(summary)
+    /**
+     * Immediately inserts a newly created session at the head of its device slice (0-frame sidebar latency).
+     * When [summary.title] is still an adapter placeholder and no live real title arrived before `create`
+     * returned, records [previewTitle] in memory-only `titlePreviews` until the Agent replaces the placeholder.
+     */
+    fun prependSession(
+        state: SessionMergeState,
+        summary: MergedSessionSummary,
+        previewTitle: String? = null,
+    ): SessionMergeState {
+        var next = normalize(summary)
         val prev = state.byDevice[next.deviceId]
         val base = prev?.sessions.orEmpty()
+        val titlePreviews = prev?.titlePreviews.orEmpty().toMutableMap()
+        titlePreviews.remove(next.id)
+        val cleanPreview = previewTitle?.takeIf { it.isNotEmpty() }
+        if (SessionTitles.isInitialTitle(next.title)) {
+            // A fast agent can publish its real title via watch_sessions before the create RPC returns.
+            val known = base.firstOrNull { it.id == next.id }
+            if (known != null && !SessionTitles.isInitialTitle(known.title)) {
+                next = next.copy(title = known.title)
+            } else if (cleanPreview != null) {
+                titlePreviews[next.id] = TitlePreview(placeholder = next.title, preview = cleanPreview)
+            }
+        }
         val existingProjects = prev?.projects.orEmpty()
         val projects = if (next.cwd.isNotBlank() && next.cwd !in existingProjects) {
             (existingProjects + next.cwd).sorted()
@@ -347,6 +402,7 @@ object SessionMerge {
                     errorMessage = prev?.errorMessage,
                     projects = projects,
                     sessions = listOf(next) + base.filterNot { it.id == next.id },
+                    titlePreviews = titlePreviews,
                 )
             ),
         )
@@ -374,7 +430,10 @@ object SessionMerge {
         )
         if (patched == current) return state
         val updated = prev.sessions.toMutableList().apply { this[idx] = patched }
-        return state.copy(byDevice = state.byDevice + (deviceId to prev.copy(sessions = updated)))
+        val nextPreviews = retainTitlePreviews(prev, updated)
+        return state.copy(
+            byDevice = state.byDevice + (deviceId to prev.copy(sessions = updated, titlePreviews = nextPreviews)),
+        )
     }
 
     /** Optimistically bumps `updatedAt` on a single conversation in memory. */
@@ -406,7 +465,16 @@ object SessionMerge {
         sortMode: SessionSortMode = SessionSortMode.RECENT,
     ): List<MergedSessionSummary> =
         state.byDevice.values
-            .flatMap { it.sessions }
+            .flatMap { slice ->
+                if (slice.titlePreviews.isEmpty()) {
+                    slice.sessions
+                } else {
+                    slice.sessions.map { session ->
+                        val preview = slice.titlePreviews[session.id]?.preview
+                        if (preview != null) session.copy(title = preview) else session
+                    }
+                }
+            }
             .sortedWith { a, b ->
                 if (a.pinned != b.pinned) return@sortedWith if (a.pinned) -1 else 1
                 val useManualKey = (sortMode == SessionSortMode.MANUAL) || a.pinned
