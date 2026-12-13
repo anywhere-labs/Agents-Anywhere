@@ -93,6 +93,44 @@ public final class TrustStore: @unchecked Sendable {
         }
     }
 
+    /// Refreshes the human-readable `deviceNameHint` for an already-trusted device without touching
+    /// `devicePub`, `requireE2EE`, `trustTier`, or `pairedAt`. Returns `true` if persisted state changed.
+    @discardableResult
+    public func updateDeviceNameHint(deviceID: String, name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return lock.withLock {
+            guard var existing = records[deviceID], existing.deviceNameHint != trimmed else {
+                return false
+            }
+            existing.deviceNameHint = trimmed
+            records[deviceID] = existing
+            try? store.setValue(records, for: Self.storageKey)
+            return true
+        }
+    }
+
+    /// Batch-syncs `deviceNameHint` from a live `watch_devices` list in a single atomic persistence write.
+    @discardableResult
+    public func syncDeviceNameHints(from devices: [ListDevicesResponseDeviceRecord]) -> Bool {
+        lock.withLock {
+            var changed = false
+            for dev in devices {
+                let trimmed = dev.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, var existing = records[dev.id], existing.deviceNameHint != trimmed else {
+                    continue
+                }
+                existing.deviceNameHint = trimmed
+                records[dev.id] = existing
+                changed = true
+            }
+            if changed {
+                try? store.setValue(records, for: Self.storageKey)
+            }
+            return changed
+        }
+    }
+
     public func clearAll() throws {
         try lock.withLock {
             records = [:]

@@ -380,6 +380,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         ]
     }
 
+    private var lastSyncedDeviceRouteRecord: ListDevicesResponseDeviceRecord?
+    private var lastSyncedDeviceRoutePaired: Bool?
+
+    private func encodedDevicesJSON() -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(model.devices),
+              let val = try? JSONValue(json: data)
+        else { return nil }
+        return val
+    }
+
     private func observeAppModelDevices() {
         withObservationTracking {
             _ = model.devices
@@ -388,11 +398,30 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.syncActiveDeviceRouteIfNeeded()
                 self.updateNavigationBar()
                 self.pushThemeAndInsets()
                 self.observeAppModelDevices()
             }
         }
+    }
+
+    private func syncActiveDeviceRouteIfNeeded() {
+        guard case .device(let deviceID) = currentDestination else { return }
+        let device = model.devices.first(where: { $0.id == deviceID })
+        let isEncrypted = device?.modeHint == "encrypted"
+        let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+        guard device != lastSyncedDeviceRouteRecord || paired != lastSyncedDeviceRoutePaired else { return }
+        lastSyncedDeviceRouteRecord = device
+        lastSyncedDeviceRoutePaired = paired
+        webHost.send(.chromeRoute(BridgeRoute(
+            kind: "device",
+            deviceID: deviceID,
+            encrypted: isEncrypted,
+            paired: paired,
+            userID: model.currentUser?.id,
+            devices: encodedDevicesJSON()
+        )))
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -558,11 +587,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             setWebViewCoveredByNativeCanvas(false)
             let device = model.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
+            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+            lastSyncedDeviceRouteRecord = device
+            lastSyncedDeviceRoutePaired = paired
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
                 encrypted: isEncrypted,
-                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil
+                paired: paired,
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON()
             )))
 
         case .drive(let path):

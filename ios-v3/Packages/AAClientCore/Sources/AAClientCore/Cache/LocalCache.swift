@@ -108,6 +108,21 @@ public actor LocalCache {
         read(DeviceSessionSlice.self, from: "slices/\(Self.safeKey(deviceID)).json")
     }
 
+    public func deleteSessionSlice(deviceID: String) {
+        try? FileManager.default.removeItem(at: fileURL("slices/\(Self.safeKey(deviceID)).json"))
+    }
+
+    public func pruneSessionSlices(keeping validDeviceIDs: Set<String>) {
+        let slicesDir = fileURL("slices")
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: slicesDir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        let validFilenames = Set(validDeviceIDs.map { "\(Self.safeKey($0)).json" })
+        for url in entries where !validFilenames.contains(url.lastPathComponent) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     public func allSessionSlices(deviceIDs: [String]) -> [String: DeviceSessionSlice] {
         var out: [String: DeviceSessionSlice] = [:]
         for id in deviceIDs {

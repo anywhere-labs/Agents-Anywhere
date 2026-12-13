@@ -230,6 +230,7 @@ public struct SessionMerger: Sendable {
                 liveTunnelDevices.insert(deviceID)
             }
         case "offline", "timeout":
+            liveTunnelDevices.remove(deviceID)
             deviceStates[deviceID] = DeviceSliceStatus(
                 status: event.status,
                 stale: slices[deviceID] != nil,
@@ -322,6 +323,17 @@ public struct SessionMerger: Sendable {
         slices.removeValue(forKey: deviceID)
         deviceStates.removeValue(forKey: deviceID)
         liveTunnelDevices.remove(deviceID)
+    }
+
+    /// Drops cached state for any device no longer present in `validIDs` (1:1 with Web `retainDeviceSessions`).
+    public mutating func retainDevices(_ validIDs: Set<String>) {
+        for id in Array(slices.keys) where !validIDs.contains(id) {
+            slices.removeValue(forKey: id)
+        }
+        for id in Array(deviceStates.keys) where !validIDs.contains(id) {
+            deviceStates.removeValue(forKey: id)
+        }
+        liveTunnelDevices = liveTunnelDevices.intersection(validIDs)
     }
 
     /// Optimistically patches `archived` / `pinned` metadata for a single session in memory.

@@ -25,8 +25,7 @@ struct ModelAndThinkingSheet: View {
     @State private var usageError: String?
     @State private var loadingQuota = false
     @State private var usageExpanded = false
-    @State private var didCheckUsageSupport = false
-    @State private var usageSupported = true
+    @State private var rpcUsageSupportedOverride: Bool?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -46,8 +45,22 @@ struct ModelAndThinkingSheet: View {
         return "aa.v3.pickerUsageExpanded.\(deviceID):\(agentID)"
     }
 
+    private var knownUsageSupported: Bool? {
+        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        return appModel.subscriptionUsageSupported(deviceID: deviceID, agentID: agentID)
+    }
+
     private var showsUsageSection: Bool {
-        deviceOnlineAndAccessible && !(agentID ?? "").isEmpty && (!didCheckUsageSupport || usageSupported)
+        guard deviceOnlineAndAccessible,
+              let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty
+        else { return false }
+        // Match Web v3 `PickerUsageSection`: strictly capability-driven (`usage_supported == true`
+        // from `aa.v3.Agents/list` / `Agents/watch`), never defaulting to visible for agents without
+        // subscription quota support.
+        if let rpcOverride = rpcUsageSupportedOverride {
+            return rpcOverride
+        }
+        return knownUsageSupported == true
     }
 
     private var showsDirectModelList: Bool {
@@ -154,8 +167,17 @@ struct ModelAndThinkingSheet: View {
                 usageExpanded = UserDefaults.standard.bool(forKey: key)
             }
         }
-        .task(id: "\(deviceID ?? ""):\(agentID ?? ""):\(usageExpanded)") {
-            guard usageExpanded else { return }
+        .task(id: "\(deviceID ?? ""):\(agentID ?? "")") {
+            rpcUsageSupportedOverride = nil
+            subscriptionUsage = nil
+            usageError = nil
+            guard let deviceID, !deviceID.isEmpty, deviceOnlineAndAccessible else { return }
+            if knownUsageSupported == nil {
+                await appModel.ensureAgentUsageCapabilities(deviceID: deviceID)
+            }
+        }
+        .task(id: "\(deviceID ?? ""):\(agentID ?? ""):\(showsUsageSection):\(usageExpanded)") {
+            guard showsUsageSection, usageExpanded else { return }
             await loadSubscriptionQuota(refresh: false)
         }
     }
@@ -553,8 +575,8 @@ struct ModelAndThinkingSheet: View {
             let res = try await appModel.tunnels.withAgentsClient(for: deviceID) { client in
                 try await client.subscriptionUsage(agentID: agentID, refresh: refresh ? true : nil)
             }
-            didCheckUsageSupport = true
-            usageSupported = res.supported
+            rpcUsageSupportedOverride = res.supported
+            appModel.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: res.supported)
             if res.supported {
                 subscriptionUsage = res
             } else {

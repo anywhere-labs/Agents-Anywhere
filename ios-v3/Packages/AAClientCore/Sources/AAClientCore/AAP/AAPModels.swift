@@ -49,6 +49,12 @@ public struct AAPAgentAuthInfo: Codable, Sendable, Hashable {
     public var accountLabel: String?
     public var methods: [JSONValue]
 
+    public init(status: String = "unknown", accountLabel: String? = nil, methods: [JSONValue] = []) {
+        self.status = status
+        self.accountLabel = accountLabel
+        self.methods = methods
+    }
+
     enum CodingKeys: String, CodingKey {
         case status
         case accountLabel = "account_label"
@@ -66,6 +72,28 @@ public struct AAPAgentDescriptor: Codable, Sendable, Hashable, Identifiable {
     public var auth: AAPAgentAuthInfo
     public var capabilities: [String: AAPCapabilityState]
     public var ext: [String: JSONValue]?
+
+    public init(
+        id: String,
+        title: String,
+        version: String? = nil,
+        protocolVersion: String = "0.1",
+        status: String = "ready",
+        errorMessage: String? = nil,
+        auth: AAPAgentAuthInfo = AAPAgentAuthInfo(),
+        capabilities: [String: AAPCapabilityState] = [:],
+        ext: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.version = version
+        self.protocolVersion = protocolVersion
+        self.status = status
+        self.errorMessage = errorMessage
+        self.auth = auth
+        self.capabilities = capabilities
+        self.ext = ext
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, title, version, status, auth, capabilities, ext

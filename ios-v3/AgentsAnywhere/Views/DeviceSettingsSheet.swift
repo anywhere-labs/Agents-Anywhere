@@ -71,7 +71,7 @@ struct DeviceSettingsSheet: View {
     }
 
     private var deviceName: String {
-        device?.name ?? "当前设备"
+        model.resolveDeviceDisplayName(deviceID: request.deviceID)
     }
 
     private var isEncrypted: Bool {

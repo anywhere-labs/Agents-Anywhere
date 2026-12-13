@@ -191,6 +191,7 @@ final class AppModel {
     private var devicesWatchTask: Task<Void, Never>?
     private var sessionsTask: Task<Void, Never>?
     private var deviceSessionWatchTasks: [String: Task<Void, Never>] = [:]
+    private var deviceWatchTasks: [String: Task<Void, Never>] = [:]
     private var sessionCacheSaveTasks: [String: Task<Void, Never>] = [:]
     private var isAppInForeground = true
     private var lastSidebarProjectsRefreshAt: Date = .distantPast
@@ -238,6 +239,10 @@ final class AppModel {
     var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:]
     var deviceSortModes: [String: SessionSortMode] = [:]
     var deviceScratchRoots: [String: String] = [:]
+    var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:]
+    var devicePairedClientsRevision: [String: Int] = [:]
+    var deviceUsageSupportedAgents: [String: Set<String>] = [:]
+    var deviceAgentMetadataLoaded: Set<String> = []
 
     var destination: MainDestination = .newSession() {
         didSet {
@@ -615,6 +620,10 @@ final class AppModel {
         self.deviceProjects = [:]
         self.deviceSortModes = [:]
         self.deviceScratchRoots = [:]
+        self.deviceInfos = [:]
+        self.devicePairedClientsRevision = [:]
+        self.deviceUsageSupportedAgents = [:]
+        self.deviceAgentMetadataLoaded = []
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil
@@ -736,11 +745,74 @@ final class AppModel {
         device.presence == "online" && !isDeviceDowngraded(device) && (device.modeHint != "encrypted" || isDevicePaired(device.id))
     }
 
+    func resolveTrustedDeviceLabel(for record: DeviceTrustRecord) -> String {
+        DeviceSync.resolveTrustedDeviceLabel(trust: record, devices: devices)
+    }
+
+    func resolveDeviceDisplayName(deviceID: String) -> String {
+        let dev = devices.first(where: { $0.id == deviceID })
+        let info = deviceInfos[deviceID]
+        return DeviceSync.resolveDeviceDisplayName(
+            settingsName: info?.settings.deviceName,
+            deviceName: dev?.name,
+            statusName: info?.deviceName,
+            hostname: info?.hostname,
+            deviceID: deviceID
+        )
+    }
+
+    /// Returns `true` when `agentID` on `deviceID` explicitly supports `subscription_usage`,
+    /// `false` when known unsupported, or `nil` if agent metadata hasn't been fetched yet.
+    func subscriptionUsageSupported(deviceID: String, agentID: String) -> Bool? {
+        guard deviceAgentMetadataLoaded.contains(deviceID) else { return nil }
+        return deviceUsageSupportedAgents[deviceID]?.contains(agentID) ?? false
+    }
+
+    func updateAgentUsageCapabilities(deviceID: String, agents: [AgentsListResponseAgentInfo]) {
+        let supported = Set(agents.filter(\.usageSupported).map(\.agentID))
+        if deviceUsageSupportedAgents[deviceID] != supported {
+            deviceUsageSupportedAgents[deviceID] = supported
+        }
+        deviceAgentMetadataLoaded.insert(deviceID)
+    }
+
+    func recordAgentUsageSupport(deviceID: String, agentID: String, supported: Bool) {
+        var set = deviceUsageSupportedAgents[deviceID] ?? []
+        if supported {
+            set.insert(agentID)
+        } else {
+            set.remove(agentID)
+        }
+        if deviceUsageSupportedAgents[deviceID] != set {
+            deviceUsageSupportedAgents[deviceID] = set
+        }
+        deviceAgentMetadataLoaded.insert(deviceID)
+    }
+
+    func ensureAgentUsageCapabilities(deviceID: String) async {
+        guard !deviceAgentMetadataLoaded.contains(deviceID),
+              let dev = devices.first(where: { $0.id == deviceID }),
+              isDeviceAccessible(dev)
+        else { return }
+        do {
+            let resp = try await tunnels.withAgentsClient(for: deviceID) { client in
+                try await client.list()
+            }
+            updateAgentUsageCapabilities(deviceID: deviceID, agents: resp.agents)
+        } catch {
+            // Leave unknown on transient errors; sheet stays clean without spurious usage section.
+        }
+    }
+
     func removeDevicePairing(_ deviceID: String) async {
         stopDeviceSessionWatcher(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
         merger.localE2EEDevices = trust.pinnedDeviceIDs()
+        if let dev = devices.first(where: { $0.id == deviceID }), dev.modeHint == "encrypted" {
+            clearCachedDeviceState(deviceID: deviceID)
+            await cache?.deleteSessionSlice(deviceID: deviceID)
+        }
     }
 
     func clearCache() async {
@@ -1145,6 +1217,13 @@ final class AppModel {
         if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
             devices[idx].name = trimmed
         }
+        if var info = deviceInfos[deviceID] {
+            info.deviceName = trimmed
+            info.settings.deviceName = trimmed
+            deviceInfos[deviceID] = info
+        }
+        trust.updateDeviceNameHint(deviceID: deviceID, name: trimmed)
+        syncLiveActivity()
         _ = try await control.renameDevice(deviceID: deviceID, name: trimmed)
         if let dev = devices.first(where: { $0.id == deviceID }), isDeviceAccessible(dev) {
             if let client = try? await tunnels.deviceClient(for: deviceID) {
@@ -1158,11 +1237,21 @@ final class AppModel {
         if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
             devices[idx].color = color
         }
+        if var info = deviceInfos[deviceID] {
+            info.deviceColor = color
+            info.settings.deviceColor = color
+            deviceInfos[deviceID] = info
+        }
+        syncLiveActivity()
         _ = try await control.setDeviceColor(deviceID: deviceID, color: color)
         if let dev = devices.first(where: { $0.id == deviceID }), isDeviceAccessible(dev) {
-            if let client = try? await tunnels.deviceClient(for: deviceID) {
-                _ = try? await client.updateSettings(deviceColor: color)
-            }
+            // Send explicit `"device_color": null` when clearing color (generated Encodable omits nil).
+            _ = try? await tunnels.invokeWhitelistedUnary(
+                deviceID: deviceID,
+                service: "aa.v3.Device",
+                method: "update_settings",
+                payload: .object(["device_color": color.map(JSONValue.string) ?? .null])
+            )
         }
         await cache?.saveDevices(devices)
     }
@@ -1171,15 +1260,30 @@ final class AppModel {
         try await control.deleteDevice(deviceID: deviceID)
         stopDeviceSessionWatcher(deviceID: deviceID)
         devices.removeAll { $0.id == deviceID }
-        deviceProjects.removeValue(forKey: deviceID)
-        merger.removeDevice(deviceID)
-        mergedSessions = merger.mergedSessions(sortMode: sortMode)
+        clearCachedDeviceState(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
+        await cache?.deleteSessionSlice(deviceID: deviceID)
         if case .device(let currentID) = destination, currentID == deviceID {
             destination = .newSession()
         }
         await cache?.saveDevices(devices)
+        syncLiveActivity()
+    }
+
+    private func clearCachedDeviceState(deviceID: String) {
+        deviceProjects.removeValue(forKey: deviceID)
+        deviceSortModes.removeValue(forKey: deviceID)
+        deviceScratchRoots.removeValue(forKey: deviceID)
+        deviceInfos.removeValue(forKey: deviceID)
+        devicePairedClientsRevision.removeValue(forKey: deviceID)
+        deviceUsageSupportedAgents.removeValue(forKey: deviceID)
+        deviceAgentMetadataLoaded.remove(deviceID)
+        merger.removeDevice(deviceID)
+        let nextMerged = merger.mergedSessions(sortMode: sortMode)
+        if mergedSessions != nextMerged {
+            mergedSessions = nextMerged
+        }
     }
 
     func refreshDeviceProjects(deviceID: String) async {
@@ -1187,7 +1291,9 @@ final class AppModel {
             let resp = try await tunnels.withDeviceClient(for: deviceID) { client in
                 try await client.listProjects(includeArchived: true)
             }
-            deviceProjects[deviceID] = resp.projects
+            if deviceProjects[deviceID] != resp.projects {
+                deviceProjects[deviceID] = resp.projects
+            }
         } catch {
             // Keep existing project list on transient offline state.
         }
@@ -1195,34 +1301,81 @@ final class AppModel {
 
     func refreshDeviceMetadata(deviceID: String) async {
         do {
-            let (info, projResp) = try await tunnels.withDeviceClient(for: deviceID) { client in
-                async let infoTask = client.info()
-                async let projectsTask = client.listProjects(includeArchived: true)
-                return (try? await infoTask, try await projectsTask)
+            let (info, projResp, agentsResp) = try await tunnels.withTunnel(for: deviceID) { pooled in
+                let deviceClient = DeviceClient(pooled.mesh, instance: deviceID)
+                let agentsClient = AgentsClient(pooled.mesh, instance: deviceID)
+                async let infoTask = deviceClient.info()
+                async let projectsTask = deviceClient.listProjects(includeArchived: true)
+                async let agentsTask = agentsClient.list()
+                return (try? await infoTask, try await projectsTask, try? await agentsTask)
             }
             if let info {
-                if deviceScratchRoots[deviceID] != info.scratchRoot {
-                    deviceScratchRoots[deviceID] = info.scratchRoot
-                }
-                let parsedMode: SessionSortMode = (info.settings.sortMode == "manual") ? .manual : .recent
-                if deviceSortModes[deviceID] != parsedMode {
-                    deviceSortModes[deviceID] = parsedMode
-                }
-                if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
-                    var updated = devices[idx]
-                    if !info.deviceName.isEmpty { updated.name = info.deviceName }
-                    if let c = info.deviceColor { updated.color = c }
-                    if devices[idx] != updated { devices[idx] = updated }
-                }
-                if parsedMode == .manual {
+                let watchInfo = DeviceWatchEventDeviceInfo(
+                    deviceID: info.deviceID,
+                    deviceName: info.deviceName,
+                    deviceColor: info.deviceColor,
+                    platform: info.platform,
+                    arch: info.arch,
+                    hostname: info.hostname,
+                    osRelease: info.osRelease,
+                    nodeVersion: info.nodeVersion,
+                    uptimeSeconds: info.uptimeSeconds,
+                    maxRpcFileBytes: info.maxRpcFileBytes,
+                    connectorVersion: info.connectorVersion,
+                    mode: info.mode,
+                    allowMcp: info.allowMcp,
+                    scratchRoot: info.scratchRoot,
+                    settings: info.settings
+                )
+                applyDeviceInfoUpdate(deviceID: deviceID, info: watchInfo, propagateAppearanceToDeviceList: true)
+                if deviceSortModes[deviceID] == .manual {
                     Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
                 }
             }
             if deviceProjects[deviceID] != projResp.projects {
                 deviceProjects[deviceID] = projResp.projects
             }
+            if let agentsResp {
+                updateAgentUsageCapabilities(deviceID: deviceID, agents: agentsResp.agents)
+            }
         } catch {
             // Keep existing metadata on transient offline state.
+        }
+    }
+
+    private func applyDeviceInfoUpdate(
+        deviceID: String,
+        info: DeviceWatchEventDeviceInfo,
+        propagateAppearanceToDeviceList: Bool
+    ) {
+        if deviceInfos[deviceID] != info {
+            deviceInfos[deviceID] = info
+        }
+        if deviceScratchRoots[deviceID] != info.scratchRoot {
+            deviceScratchRoots[deviceID] = info.scratchRoot
+        }
+        let parsedMode: SessionSortMode = (info.settings.sortMode == "manual") ? .manual : .recent
+        if deviceSortModes[deviceID] != parsedMode {
+            deviceSortModes[deviceID] = parsedMode
+        }
+        guard propagateAppearanceToDeviceList else { return }
+        if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
+            var updated = devices[idx]
+            let explicitName = info.settings.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = (explicitName?.isEmpty == false ? explicitName : nil)
+                ?? (!info.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? info.deviceName : nil)
+            if let resolvedName {
+                updated.name = resolvedName
+            }
+            // Overwrite color unconditionally (including `nil` when cleared) so stale cached colors never resurrect.
+            updated.color = info.deviceColor ?? info.settings.deviceColor
+            if devices[idx] != updated {
+                devices[idx] = updated
+                trust.updateDeviceNameHint(deviceID: deviceID, name: updated.name)
+                let snapshot = devices
+                Task { await self.cache?.saveDevices(snapshot) }
+                syncLiveActivity()
+            }
         }
     }
 
@@ -1297,21 +1450,45 @@ final class AppModel {
         switch event.type {
         case "snapshot":
             if let list = event.devices {
+                let prevMap = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+                let validIDs = Set(list.map(\.id))
+
+                for oldID in prevMap.keys where !validIDs.contains(oldID) {
+                    stopDeviceSessionWatcher(deviceID: oldID)
+                    clearCachedDeviceState(deviceID: oldID)
+                    await tunnels.invalidate(deviceID: oldID)
+                    await cache?.deleteSessionSlice(deviceID: oldID)
+                }
+
                 if devices != list { devices = list }
                 if !devicesLoaded { devicesLoaded = true }
+                merger.retainDevices(validIDs)
+                trust.syncDeviceNameHints(from: list)
                 await tunnels.updateModeHints(list)
                 await cache?.saveDevices(list)
+                await cache?.pruneSessionSlices(keeping: validIDs)
+
+                if !prevMap.isEmpty {
+                    for dev in list {
+                        await applyDeviceTransitionEffects(
+                            previous: prevMap[dev.id],
+                            next: dev,
+                            skipNormalRefresh: true
+                        )
+                    }
+                }
+
                 refreshSessionLists()
                 syncDeviceSessionWatchers()
                 for device in list where isDeviceAccessible(device) {
                     Task { await self.refreshDeviceMetadata(deviceID: device.id) }
                 }
+                syncLiveActivity()
                 connectivityEpoch &+= 1
             }
         case "upsert":
             if let updated = event.device {
                 let previous = devices.first(where: { $0.id == updated.id })
-                let wasOnline = previous?.presence == "online"
                 let deviceRecordChanged: Bool
                 if let idx = devices.firstIndex(where: { $0.id == updated.id }) {
                     deviceRecordChanged = (devices[idx] != updated)
@@ -1320,6 +1497,7 @@ final class AppModel {
                     deviceRecordChanged = true
                     devices.append(updated)
                 }
+                trust.updateDeviceNameHint(deviceID: updated.id, name: updated.name)
                 let modeChanged = previous?.modeHint != updated.modeHint
                 if modeChanged {
                     await tunnels.updateModeHint(deviceID: updated.id, modeHint: updated.modeHint)
@@ -1327,7 +1505,14 @@ final class AppModel {
                 if deviceRecordChanged {
                     await cache?.saveDevices(devices)
                 }
-                let becameOnline = !wasOnline && updated.presence == "online"
+
+                await applyDeviceTransitionEffects(
+                    previous: previous,
+                    next: updated,
+                    skipNormalRefresh: false
+                )
+
+                let becameOnline = (previous?.presence != "online" && updated.presence == "online")
                 let needsMetadataRefresh = (previous == nil || becameOnline || modeChanged || deviceProjects[updated.id] == nil)
                 if needsMetadataRefresh && isDeviceAccessible(updated) {
                     Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
@@ -1341,14 +1526,83 @@ final class AppModel {
             if let removedID = event.deviceID {
                 stopDeviceSessionWatcher(deviceID: removedID)
                 devices.removeAll { $0.id == removedID }
-                deviceProjects.removeValue(forKey: removedID)
-                merger.removeDevice(removedID)
-                mergedSessions = merger.mergedSessions(sortMode: sortMode)
+                clearCachedDeviceState(deviceID: removedID)
                 await tunnels.invalidate(deviceID: removedID)
+                await cache?.deleteSessionSlice(deviceID: removedID)
                 await cache?.saveDevices(devices)
+                syncLiveActivity()
             }
         default:
             break
+        }
+    }
+
+    /// Mirrors `applyDeviceTransitionEffects` in `web-v3/lib/state/workbench-provider.tsx`.
+    private func applyDeviceTransitionEffects(
+        previous: ListDevicesResponseDeviceRecord?,
+        next: ListDevicesResponseDeviceRecord,
+        skipNormalRefresh: Bool
+    ) async {
+        let hasTrust = isDevicePaired(next.id)
+        let transition = DeviceSync.classifyDeviceUpsertTransition(
+            previous: previous,
+            next: next,
+            hasTrust: hasTrust,
+            // Paired encrypted devices on iOS stay auto-activated in foreground so reconnect is seamless.
+            isActivatedEncrypted: hasTrust
+        )
+
+        if transition.wentOffline {
+            stopDeviceSessionWatcher(deviceID: next.id)
+            await tunnels.invalidate(deviceID: next.id)
+            merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: next.id, status: "offline"))
+            let nextMerged = merger.mergedSessions(sortMode: sortMode)
+            if mergedSessions != nextMerged {
+                mergedSessions = nextMerged
+            }
+            syncLiveActivity()
+        }
+
+        if transition.switchedToEncryptedUnpaired {
+            // Strict E2EE zero-plaintext-residual invariant: drop all plaintext sessions, projects & offline cache.
+            stopDeviceSessionWatcher(deviceID: next.id)
+            await tunnels.invalidate(deviceID: next.id)
+            clearCachedDeviceState(deviceID: next.id)
+            await cache?.deleteSessionSlice(deviceID: next.id)
+            syncLiveActivity()
+        }
+
+        if transition.switchedToNormal {
+            stopDeviceSessionWatcher(deviceID: next.id)
+            await tunnels.invalidate(deviceID: next.id)
+            // Keep `trust` record intact so existing anti-downgrade badge & unlock confirmation stay enforced.
+        }
+
+        if transition.shouldAutoReconnectEncrypted {
+            stopDeviceSessionWatcher(deviceID: next.id)
+            await tunnels.invalidate(deviceID: next.id)
+            Task {
+                await self.refreshEncryptedDeviceSessions(deviceID: next.id)
+                await self.refreshDeviceMetadata(deviceID: next.id)
+            }
+        }
+
+        if transition.shouldRefreshNormalOnline && !skipNormalRefresh {
+            Task {
+                await self.refreshDeviceSessionsDirect(deviceID: next.id)
+                await self.refreshDeviceMetadata(deviceID: next.id)
+            }
+        }
+
+        if transition.appearanceChanged {
+            if var info = deviceInfos[next.id] {
+                info.deviceName = next.name
+                info.deviceColor = next.color
+                info.settings.deviceName = next.name
+                info.settings.deviceColor = next.color
+                deviceInfos[next.id] = info
+            }
+            syncLiveActivity()
         }
     }
 
@@ -1405,8 +1659,9 @@ final class AppModel {
 
     // MARK: - Live Per-Device `watch_sessions` Subscriptions (1:1 with Web / Desktop v3)
 
-    /// Reconciles live `aap.v1.Sessions/watch_sessions` streams against the current set of online accessible devices.
-    /// Streams stay active only while signed in and in the foreground so sidebar state updates in real time
+    /// Reconciles live per-device `aap.v1.Sessions/watch_sessions` and `aa.v3.Device/watch` streams
+    /// against the current set of online accessible devices. Streams stay active only while signed in
+    /// and in the foreground so sidebar, projects, settings, and paired-client state stay fresh
     /// without background socket/battery drain.
     func syncDeviceSessionWatchers(forceRestart: Bool = false) {
         guard isSignedIn, isAppInForeground else {
@@ -1418,18 +1673,25 @@ final class AppModel {
         if forceRestart {
             stopAllDeviceSessionWatchers()
         } else {
-            for existingID in Array(deviceSessionWatchTasks.keys) where !targetIDs.contains(existingID) {
+            let activeIDs = Set(deviceSessionWatchTasks.keys).union(deviceWatchTasks.keys)
+            for existingID in activeIDs where !targetIDs.contains(existingID) {
                 stopDeviceSessionWatcher(deviceID: existingID)
             }
         }
 
-        for deviceID in targetIDs where deviceSessionWatchTasks[deviceID] == nil {
-            startDeviceSessionWatcher(deviceID: deviceID)
+        for deviceID in targetIDs {
+            if deviceSessionWatchTasks[deviceID] == nil {
+                startDeviceSessionWatcher(deviceID: deviceID)
+            }
+            if deviceWatchTasks[deviceID] == nil {
+                startDeviceWatcher(deviceID: deviceID)
+            }
         }
     }
 
     private func stopDeviceSessionWatcher(deviceID: String) {
         deviceSessionWatchTasks.removeValue(forKey: deviceID)?.cancel()
+        deviceWatchTasks.removeValue(forKey: deviceID)?.cancel()
     }
 
     private func stopAllDeviceSessionWatchers() {
@@ -1437,6 +1699,92 @@ final class AppModel {
             task.cancel()
         }
         deviceSessionWatchTasks.removeAll()
+        for task in deviceWatchTasks.values {
+            task.cancel()
+        }
+        deviceWatchTasks.removeAll()
+    }
+
+    private func startDeviceWatcher(deviceID: String) {
+        deviceWatchTasks[deviceID]?.cancel()
+        deviceWatchTasks[deviceID] = Task { [weak self] in
+            var backoffSeconds: Double = 1.0
+            while !Task.isCancelled {
+                guard let self, self.isSignedIn, self.isAppInForeground else { return }
+                guard let dev = self.devices.first(where: { $0.id == deviceID }),
+                      self.isDeviceAccessible(dev)
+                else {
+                    self.deviceWatchTasks.removeValue(forKey: deviceID)
+                    return
+                }
+
+                let streamStartedAt = Date()
+                var activeTunnelID: UUID?
+                do {
+                    let pooled = try await self.tunnels.tunnel(for: deviceID)
+                    activeTunnelID = pooled.id
+                    let deviceClient = DeviceClient(pooled.mesh, instance: deviceID)
+                    let stream = try await deviceClient.watch()
+                    for try await event in stream {
+                        if Task.isCancelled { return }
+                        if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
+                            backoffSeconds = 1.0
+                        }
+                        self.applyDeviceStreamEvent(deviceID: deviceID, event: event)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    if Self.isTerminalSessionWatchError(error) {
+                        // Older Connector without `aa.v3.Device/watch` (`method_not_found`) or revoked/unpaired E2EE:
+                        // stop cleanly and keep existing polling/metadata refresh fallback.
+                        self.deviceWatchTasks.removeValue(forKey: deviceID)
+                        return
+                    }
+                    if let failedTunnelID = activeTunnelID,
+                       let mc = error as? MeshCallError,
+                       mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
+                    {
+                        await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
+                    }
+                }
+
+                if Task.isCancelled { return }
+                if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
+                    backoffSeconds = 1.0
+                }
+                let jitter = Double.random(in: 0...0.35)
+                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+                backoffSeconds = min(30.0, backoffSeconds * 2.0)
+            }
+        }
+    }
+
+    private func applyDeviceStreamEvent(deviceID: String, event: DeviceWatchEvent) {
+        switch event.type {
+        case "snapshot":
+            if let projects = event.projects, deviceProjects[deviceID] != projects {
+                deviceProjects[deviceID] = projects
+            }
+            if let info = event.info {
+                applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
+            }
+        case "projects_updated":
+            if let projects = event.projects, deviceProjects[deviceID] != projects {
+                deviceProjects[deviceID] = projects
+            }
+        case "settings_updated":
+            if let info = event.info {
+                let prevSortMode = deviceSortModes[deviceID]
+                applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
+                if prevSortMode != .manual && deviceSortModes[deviceID] == .manual {
+                    Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
+                }
+            }
+        case "paired_clients_updated":
+            devicePairedClientsRevision[deviceID, default: 0] &+= 1
+        default:
+            break
+        }
     }
 
     private func startDeviceSessionWatcher(deviceID: String) {

@@ -320,6 +320,100 @@ final class NewSessionController {
         }
     }
 
+    /// Streams `aa.v3.Agents/watch` while the selected device is online and accessible so enabling or
+    /// disabling an Agent from Web/Desktop immediately updates the New Session Agent picker &
+    /// `usage_supported` capability cache. Gracefully exits on older Connectors (`method_not_found`).
+    func watchSelectedDeviceAgents() async {
+        let deviceID = selectedDeviceID
+        guard !deviceID.isEmpty,
+              let device = appModel.devices.first(where: { $0.id == deviceID }),
+              appModel.isDeviceAccessible(device)
+        else { return }
+
+        var byID: [String: AgentsListResponseAgentInfo] = [:]
+        var orderedIDs: [String] = []
+        do {
+            let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+            let client = AgentsClient(pooled.mesh, instance: deviceID)
+            let stream = try await client.watch()
+            for try await event in stream {
+                if Task.isCancelled || selectedDeviceID != deviceID { return }
+                if event.type == "snapshot" {
+                    byID.removeAll()
+                    orderedIDs.removeAll()
+                    for info in event.agents ?? [] {
+                        byID[info.agentID] = info
+                        orderedIDs.append(info.agentID)
+                    }
+                } else if let info = event.agent {
+                    if byID[info.agentID] == nil {
+                        orderedIDs.append(info.agentID)
+                    }
+                    byID[info.agentID] = info
+                } else {
+                    continue
+                }
+                let allAgents = orderedIDs.compactMap { byID[$0] }
+                await applyLiveAgentInfos(deviceID: deviceID, agents: allAgents)
+            }
+        } catch {
+            // Older Connector without `aa.v3.Agents/watch` (`method_not_found`) or transient drop:
+            // preserve the inventory fetched via `aap.v1.Agents/get_agents`.
+        }
+    }
+
+    private func applyLiveAgentInfos(deviceID: String, agents: [AgentsListResponseAgentInfo]) async {
+        appModel.updateAgentUsageCapabilities(deviceID: deviceID, agents: agents)
+
+        let activeInfos = agents.filter { $0.installed && $0.enabled }
+        let existingByID = Dictionary(
+            uniqueKeysWithValues: (inventories[deviceID] ?? []).map { ($0.id, $0) }
+        )
+        var addedNewAgent = false
+        let nextDescriptors: [AAPAgentDescriptor] = activeInfos.map { info in
+            if var existing = existingByID[info.agentID] {
+                if !info.name.isEmpty { existing.title = info.name }
+                if let version = info.version { existing.version = version }
+                existing.status = info.status
+                return existing
+            }
+            addedNewAgent = true
+            return AAPAgentDescriptor(
+                id: info.agentID,
+                title: info.name.isEmpty ? SessionAgentIcon.displayName(for: info.agentID) : info.name,
+                version: info.version,
+                status: info.status
+            )
+        }
+
+        if inventories[deviceID] != nextDescriptors {
+            inventories[deviceID] = nextDescriptors
+        }
+        inventoryErrors.removeValue(forKey: deviceID)
+
+        if deviceID == selectedDeviceID {
+            let prevSelected = selectedAgentID
+            if selectedAgentID.isEmpty || !nextDescriptors.contains(where: { $0.id == selectedAgentID }) {
+                let remembered = lastStart.agentByDevice[deviceID]
+                if let remembered, nextDescriptors.contains(where: { $0.id == remembered }) {
+                    selectedAgentID = remembered
+                } else {
+                    selectedAgentID = nextDescriptors.first(where: { $0.status == "ready" })?.id
+                        ?? nextDescriptors.first?.id
+                        ?? ""
+                }
+            }
+            if selectedAgentID != prevSelected {
+                baselineSelections = []
+                baselineKey = ""
+                loadPersistedSelectionOverrides()
+                await refreshInspectContext()
+            } else if addedNewAgent {
+                Task { await self.loadInventory(deviceID: deviceID) }
+            }
+        }
+    }
+
     private static func friendlyTransportError(_ error: Error) -> String {
         if let mc = error as? MeshCallError, mc.code == .unavailable {
             return "与设备的连接暂时中断，请重试。"
@@ -546,9 +640,19 @@ struct NewSessionView: View {
         controller.appModel.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
     }
 
+    private var agentsWatchTaskKey: String {
+        let devID = controller.selectedDeviceID
+        let presence = controller.selectedDevice?.presence ?? ""
+        let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
+        return "\(devID):\(presence):\(accessible):\(controller.appModel.connectivityEpoch)"
+    }
+
     var body: some View {
         mainCanvas
             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
+            .task(id: agentsWatchTaskKey) {
+                await controller.watchSelectedDeviceAgents()
+            }
             .onAppear {
                 #if DEBUG
                 let env = ProcessInfo.processInfo.environment

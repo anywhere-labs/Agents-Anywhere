@@ -356,11 +356,23 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
           const next = { ...prev }
           for (const d of syncedDevices) {
             if (d && typeof d.id === "string" && d.id) {
-              next[d.id] = { ...next[d.id], ...d }
+              next[d.id] = {
+                ...next[d.id],
+                ...d,
+                color: d.color ?? null,
+              }
             }
           }
           return next
         })
+        for (const d of syncedDevices) {
+          if (d && typeof d.id === "string" && d.id) {
+            deviceInfoCache.patchAppearance(tunnelManager, d.id, {
+              name: d.name,
+              color: d.color ?? null,
+            })
+          }
+        }
       }
       if (nextRoute.kind === "chat" && nextRoute.device_id && nextRoute.session_id) {
         chatController.resetForSession(nextRoute.device_id, nextRoute.session_id)
@@ -398,7 +410,68 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       offPrefs()
       offRoute()
     }
-  }, [applyTheme, bridge, chatController])
+  }, [applyTheme, bridge, chatController, tunnelManager])
+
+  // Subscribe to `aa.v3.Device/watch` while viewing an embedded Device or Device Settings route so
+  // remote rename, color clear, project mutations, and paired-client revocations update immediately.
+  const watchedDeviceId =
+    route && (route.kind === "device" || route.kind === "device_settings") && route.device_id
+      ? route.device_id
+      : null
+  const watchedDeviceEncrypted = Boolean(route?.encrypted)
+  const watchedDevicePaired = route?.paired !== false
+  const watchedDevicePresence = watchedDeviceId ? (deviceMap[watchedDeviceId]?.presence ?? "online") : "offline"
+
+  useEffect(() => {
+    if (!watchedDeviceId) return
+    if (watchedDevicePresence !== "online") return
+    if (watchedDeviceEncrypted && !watchedDevicePaired) return
+
+    const abort = new AbortController()
+    const target = {
+      id: watchedDeviceId,
+      mode_hint: watchedDeviceEncrypted ? ("encrypted" as const) : ("normal" as const),
+      presence: "online" as const,
+    }
+    void (async () => {
+      try {
+        for await (const ev of tunnelManager.watchDevice(target, abort.signal)) {
+          if (abort.signal.aborted) return
+          if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
+            setDeviceProjectsMap((prev) => ({ ...prev, [watchedDeviceId]: ev.projects! }))
+          }
+          if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
+            const info = ev.info
+            deviceInfoCache.patchFromDeviceInfo(tunnelManager, watchedDeviceId, info, target.mode_hint)
+            if (ev.type === "settings_updated") {
+              const nextName = info.device_name?.trim() || undefined
+              const nextColor = info.device_color ?? info.settings.device_color ?? null
+              setDeviceMap((prev) => {
+                const cur = prev[watchedDeviceId]
+                if (!cur) return prev
+                if ((!nextName || cur.name === nextName) && (cur.color ?? null) === nextColor) return prev
+                return {
+                  ...prev,
+                  [watchedDeviceId]: {
+                    ...cur,
+                    ...(nextName ? { name: nextName } : {}),
+                    color: nextColor,
+                  },
+                }
+              })
+            }
+          }
+          if (ev.type === "paired_clients_updated") {
+            deviceInfoCache.bumpPairedClients(tunnelManager, watchedDeviceId)
+          }
+        }
+      } catch {
+        // Older Connector without `aa.v3.Device/watch` or transient disconnect: keep existing cached state.
+      }
+    })()
+
+    return () => abort.abort()
+  }, [tunnelManager, watchedDeviceEncrypted, watchedDeviceId, watchedDevicePaired, watchedDevicePresence])
 
   const devices = useMemo(() => Object.values(deviceMap), [deviceMap])
 
