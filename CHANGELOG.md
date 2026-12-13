@@ -16,6 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 Windows 上一键安装或更新 Codex 及其他 npm 作用域包 Agent 必定失败的问题：PowerShell 执行安装/更新命令时启用 `-ExecutionPolicy Bypass`、改用 `npm.cmd`/`pnpm.cmd` 并对 `@scope/pkg@latest` 与含逗号参数做单引号转义避免触发 PowerShell `@` 展开语法报错；同时补全 Windows 下 `nvm4w`/`nodejs`/自定义全局目录/`pnpm`/`bun` 及 `.cmd` shim 识别，更新 Codex 前自动停止后台 `codex app-server daemon` 并在遇到瞬时文件锁（`EBUSY`/`EPERM`）时自动重试。（[#1081](https://github.com/anywhere-labs/Agents-Anywhere/pull/1081)）
 - 修复曾手动添加与新内置 Agent（如 `workbuddy`）同名自定义 Agent 的设备升级后无法读取 Agent 列表的问题：内置 Agent 现自动优先于历史同名自定义记录并完成扫描去重，不再触发主键冲突或劫持内置适配器。
 - 新增独立「帮助中心」（`/help`），可在工作台左下角菜单、登录界面与 `⌘K` 命令面板直接打开，离线可用并支持站内关键词搜索；提供深浅色真实界面配图，系统说明设置功能分工、三处独立网络代理、标准保护与端到端加密（及官方云隐私承诺）、设备共享与常见排障，并为 Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy 以及更多 ACP / 原生 AAP Agent 分别撰写独立指南。
 - 重构 Orches 页面为面向日常用户的「一键安装并启用」与 `@` 协同互动教程：点一次即可同时安装命令并同步 Agent Skill，通过「@对话 接力」「@电脑 派活」「多 Agent 互审」「跨电脑取文件」四个对话示例直观演示 `@` 引用胶囊用法，无界面服务器命令收进折叠问答。

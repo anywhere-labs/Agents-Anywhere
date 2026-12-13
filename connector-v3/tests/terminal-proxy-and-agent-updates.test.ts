@@ -9,11 +9,15 @@ import type { RpcContext } from "meshcall";
 import { applyTerminalProxyEnv, type DetectedSystemProxy } from "../src/common/network-proxy.js";
 import { AGENT_CATALOG, findCatalogAgent, type AgentScanEntry } from "../src/runtime/agents/agent-catalog.js";
 import {
+  buildCodexDaemonStopCommand,
   checkAgentUpdate,
   compareAgentVersions,
+  detectCodexExternalManagerFromOutput,
   detectInstallOrigin,
   extractAgentSemver,
+  isWindowsFileLockOutput,
   parseGitHubAtomLatestSemver,
+  prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
   runAgentUpdatePlan,
 } from "../src/runtime/agents/agent-updater.js";
@@ -435,6 +439,216 @@ test("AgentsService uses serviceProxy for install/update, caches check_updates f
     assert.equal(checkerCalls, 3);
     assert.equal(afterUpd.updates[0]!.status, "up_to_date");
     assert.equal(afterUpd.updates[0]!.update_available, false);
+  } finally {
+    cacheDb.close();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Windows agent install/update safely quotes scoped npm packages, uses .cmd shims, detects nvm4w/pnpm/bun/custom shims, stops Codex daemon, and retries on file lock", async () => {
+  // 1. PowerShell @-splatting & comma-splitting protection + .cmd rewrite on Windows (POSIX untouched)
+  assert.equal(
+    prepareInstallCommandForPlatform("npm install -g @openai/codex@latest", "npm", "windows"),
+    "npm.cmd install -g '@openai/codex@latest'",
+  );
+  assert.equal(
+    prepareInstallCommandForPlatform("npm install -g @openai/codex@latest", "npm", "macos"),
+    "npm install -g @openai/codex@latest",
+  );
+  assert.equal(
+    prepareInstallCommandForPlatform(
+      "npm install -g --allow-scripts=@minimax-ai/code,better-sqlite3 @minimax-ai/code",
+      "npm",
+      "windows",
+    ),
+    "npm.cmd install -g '--allow-scripts=@minimax-ai/code,better-sqlite3' '@minimax-ai/code'",
+  );
+
+  // 2. Windows install origin detection across npm, nvm4w, Program Files\nodejs, custom global prefix, pnpm, bun, and shims
+  assert.equal(detectInstallOrigin("codex", "C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd", "windows", (p) => p, () => ""), "npm");
+  assert.equal(detectInstallOrigin("codex", "C:\\nvm4w\\nodejs\\codex.cmd", "windows", (p) => p, () => ""), "npm");
+  assert.equal(detectInstallOrigin("codex", "C:\\Program Files\\nodejs\\codex.cmd", "windows", (p) => p, () => ""), "npm");
+  assert.equal(detectInstallOrigin("codex", "D:\\nodejs\\node_global\\codex.cmd", "windows", (p) => p, () => ""), "npm");
+  assert.equal(
+    detectInstallOrigin("codex", "C:\\Tools\\bin\\codex.cmd", "windows", (p) => p, () => `"%~dp0\\node.exe" "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js"`),
+    "npm",
+  );
+  assert.equal(detectInstallOrigin("codex", "C:\\Users\\dev\\AppData\\Local\\pnpm\\codex.cmd", "windows", (p) => p, () => ""), "pnpm");
+  assert.equal(detectInstallOrigin("codex", "C:\\Users\\dev\\.bun\\bin\\codex.exe", "windows", (p) => p, () => ""), "bun");
+  assert.equal(detectInstallOrigin("codex", "C:\\Users\\dev\\.codex\\bin\\codex.exe", "windows", (p) => p, () => ""), "native");
+
+  const codex = findCatalogAgent(AGENT_CATALOG, "codex")!;
+  const winNpmPlan = resolveAgentUpdatePlan({
+    agent: codex,
+    program: "C:\\nvm4w\\nodejs\\codex.cmd",
+    platform: "windows",
+    availableMethods: [{ id: "npm", command: "npm install -g @openai/codex", available: true }],
+    realpathFn: (p) => p,
+    readTextFn: () => "",
+    hasExecutableFn: () => false,
+  });
+  assert.equal(winNpmPlan?.method, "npm");
+  assert.equal(winNpmPlan?.command, "npm.cmd install -g '@openai/codex@latest'");
+
+  const winPnpmPlan = resolveAgentUpdatePlan({
+    agent: codex,
+    program: "C:\\Users\\dev\\AppData\\Local\\pnpm\\codex.cmd",
+    platform: "windows",
+    availableMethods: [{ id: "npm", command: "npm install -g @openai/codex", available: true }],
+    realpathFn: (p) => p,
+    readTextFn: () => "",
+    hasExecutableFn: (name) => name === "pnpm",
+  });
+  assert.equal(winPnpmPlan?.method, "npm");
+  assert.equal(winPnpmPlan?.command, "pnpm.cmd add -g '@openai/codex@latest'");
+
+  assert.equal(
+    buildCodexDaemonStopCommand("C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd", "windows"),
+    "& 'C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd' app-server daemon stop",
+  );
+  assert.equal(isWindowsFileLockOutput({ exitCode: 1, output: "npm error EBUSY: resource busy or locked, unlink codex.exe" }), true);
+  assert.equal(isWindowsFileLockOutput({ exitCode: 1, output: "the daemon or updater is starting or running; both must be stopped" }), true);
+  assert.equal(detectCodexExternalManagerFromOutput("Codex is managed by npm: run npm install -g @openai/codex"), "npm");
+
+  // 3. End-to-end Windows AgentsService update: drops runtime, stops Codex daemon, quotes @openai/codex@latest, retries once on EBUSY, restarts agent
+  const dir = makeTempDir("aa-win-codex-upd-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  let version = "codex-cli 0.177.3";
+  let dropCalls = 0;
+  let restartCalls = 0;
+  const fakeHub = {
+    noteActivity() {},
+    isKnownAgent: (id: string) => id === "codex",
+    lastScanEntries: (): AgentScanEntry[] => [
+      {
+        agent_id: "codex",
+        name: "Codex",
+        kind: "builtin",
+        protocol: "aap",
+        installed: true,
+        program: "C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd",
+        missing: null,
+        version,
+        website: "https://learn.chatgpt.com/docs/codex/cli",
+        login: ["login"],
+        install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+      },
+    ],
+    scan: async () => fakeHub.lastScanEntries(),
+    runtimeInfo: () => ({
+      agent_id: "codex",
+      name: "Codex",
+      kind: "builtin" as const,
+      protocol: "aap" as const,
+      enabled: true,
+      status: "running" as const,
+      sleeping: false,
+      restart_required: false,
+      last_error: null,
+      protocol_version: 1,
+      started_at: new Date().toISOString(),
+      session_count: 0,
+    }),
+    dropRuntime: async () => {
+      dropCalls += 1;
+    },
+    restartAgent: async () => {
+      restartCalls += 1;
+      return fakeHub.runtimeInfo("codex");
+    },
+    notifyAgentChanged: () => {},
+  } as unknown as MultiAgentAapHub;
+
+  const seenCommands: string[] = [];
+  let npmAttempts = 0;
+  const service = new AgentsService({
+    hub: fakeHub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+    platform: "windows",
+    windowsUpdateSettleMs: 0,
+    windowsUpdateRetryDelayMs: 0,
+    installRunner: async (cmd) => {
+      seenCommands.push(cmd);
+      if (cmd.includes("app-server daemon stop")) {
+        return { exitCode: 0, output: "daemon stopped" };
+      }
+      if (cmd === "npm.cmd install -g '@openai/codex@latest'") {
+        npmAttempts += 1;
+        if (npmAttempts === 1) {
+          return { exitCode: 1, output: "npm error code EBUSY\nnpm error EBUSY: resource busy or locked, unlink 'codex.exe'" };
+        }
+        version = "codex-cli 0.177.4";
+        return { exitCode: 0, output: "changed 1 package" };
+      }
+      return { exitCode: 0, output: "ok" };
+    },
+  });
+
+  try {
+    // Also verify install() quotes scoped npm package on Windows
+    const inst = await service.install("codex", "npm", fakeCtx());
+    assert.equal(inst.state, "succeeded");
+    assert.equal(seenCommands[0], "npm.cmd install -g '@openai/codex'");
+
+    seenCommands.length = 0;
+    const upd = await service.update("codex", fakeCtx());
+    assert.equal(upd.state, "succeeded");
+    assert.equal(upd.version, "codex-cli 0.177.4");
+    assert.equal(dropCalls, 1);
+    assert.equal(restartCalls, 1);
+    assert.deepEqual(seenCommands, [
+      "& 'C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd' app-server daemon stop",
+      "npm.cmd install -g '@openai/codex@latest'",
+      "& 'C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd' app-server daemon stop",
+      "npm.cmd install -g '@openai/codex@latest'",
+    ]);
+
+    // 4. Native `codex.exe update` refusal reporting `managed by npm` automatically falls back to `npm.cmd`
+    const nativeService = new AgentsService({
+      hub: {
+        ...fakeHub,
+        lastScanEntries: (): AgentScanEntry[] => [
+          {
+            agent_id: "codex",
+            name: "Codex",
+            kind: "builtin",
+            protocol: "aap",
+            installed: true,
+            program: "C:\\Users\\dev\\.codex\\bin\\codex.exe",
+            missing: null,
+            version: "codex-cli 0.177.3",
+            website: "https://learn.chatgpt.com/docs/codex/cli",
+            login: ["login"],
+            install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+          },
+        ],
+      } as unknown as MultiAgentAapHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+      platform: "windows",
+      windowsUpdateSettleMs: 0,
+      windowsUpdateRetryDelayMs: 0,
+      installRunner: async (cmd) => {
+        if (cmd.includes("app-server daemon stop")) return { exitCode: 0, output: "" };
+        if (cmd.endsWith(" update")) {
+          return { exitCode: 1, output: "This installation is managed by npm: run npm install -g @openai/codex" };
+        }
+        if (cmd === "npm.cmd install -g '@openai/codex@latest'") {
+          return { exitCode: 0, output: "updated via npm fallback" };
+        }
+        return { exitCode: 1, output: `unexpected command: ${cmd}` };
+      },
+    });
+    const fallbackUpd = await nativeService.update("codex", fakeCtx());
+    assert.equal(fallbackUpd.state, "succeeded");
+    assert.equal(fallbackUpd.method, "npm");
   } finally {
     cacheDb.close();
     stateDb.close();

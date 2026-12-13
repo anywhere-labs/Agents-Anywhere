@@ -7,9 +7,10 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
+import { findExecutable } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
 import { installMethods } from "./agent-catalog.js";
 
@@ -159,7 +160,7 @@ export function compareAgentVersions(a: string, b: string): number | null {
 
 // ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
 
-type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "npm" | "native";
+type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "npm" | "native";
 
 function safeRealpath(filePath: string): string {
   try {
@@ -169,11 +170,20 @@ function safeRealpath(filePath: string): string {
   }
 }
 
+function safeReadShimHead(filePath: string): string {
+  try {
+    return readFileSync(filePath, "utf8").slice(0, 2048);
+  } catch {
+    return "";
+  }
+}
+
 export function detectInstallOrigin(
   agentId: string,
   program: string | null | undefined,
   platform: AgentPlatform,
   realpathFn: (p: string) => string = safeRealpath,
+  readTextFn: (p: string) => string = safeReadShimHead,
 ): DetectedOrigin {
   if (!program) return "native";
   const resolved = realpathFn(program);
@@ -193,24 +203,102 @@ export function detectInstallOrigin(
   if (agentId === "pi" && /\/\.pi\/agent\/install\//iu.test(joined)) {
     return "native";
   }
+
+  const isWinShim = platform === "windows" && /\.(?:cmd|ps1|bat)$/iu.test(program);
+  const shimText = isWinShim ? readTextFn(program) : "";
+
+  if (/(?:^|\/)(?:pnpm|pnpm-global)\//iu.test(joined) || (shimText && /[\\/]\.pnpm[\\/]|pnpm/iu.test(shimText))) {
+    return "pnpm";
+  }
+  if (/(?:^|\/)\.?bun\//iu.test(joined)) {
+    return "bun";
+  }
+  if (/(?:^|\/)yarn\/(?:bin|global)\//iu.test(joined) || /\/AppData\/Local\/Yarn\//iu.test(joined)) {
+    return "yarn";
+  }
   if (
     /(?:^|\/)node_modules\//iu.test(joined) ||
-    /(?:^|\/)(?:npm|nvm|fnm|volta|asdf|mise|nodenv|corepack)\//iu.test(joined) ||
-    (platform === "windows" && /\/npm\/[^/]+\.(?:cmd|ps1)$/iu.test(joined))
+    /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
+    (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
+    // Native standalone Codex on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
+    (isWinShim && agentId === "codex")
   ) {
     return "npm";
   }
   return "native";
 }
 
-function shellQuote(value: string, platform: AgentPlatform): string {
+export function shellQuote(value: string, platform: AgentPlatform): string {
   if (platform === "windows") {
     return `'${value.replace(/'/gu, "''")}'`;
   }
   return `'${value.replace(/'/gu, "'\\''")}'`;
 }
 
-function toNpmUpgradeCommand(installCommand: string): string {
+function isAlreadyQuoted(token: string): boolean {
+  return (
+    (token.startsWith("'") && token.endsWith("'") && token.length >= 2) ||
+    (token.startsWith('"') && token.endsWith('"') && token.length >= 2)
+  );
+}
+
+/**
+ * Prepares a package-manager command for the target platform shell.
+ *
+ * On Windows, `defaultInstallRunner` executes via `powershell.exe -Command`:
+ * 1. Bare `npm`/`pnpm`/`yarn` resolves to `.ps1` before `.cmd` and fails under `Restricted`/GPO policies;
+ *    rewriting to `npm.cmd`/`pnpm.cmd`/`yarn.cmd` bypasses `.ps1` completely.
+ * 2. Unquoted `@scope/pkg@latest` triggers PowerShell's `@` splatting operator and `,` triggers array splitting,
+ *    causing scoped npm packages like `@openai/codex@latest` to fail 100% of the time unless single-quoted.
+ */
+export function prepareInstallCommandForPlatform(
+  command: string,
+  method: AgentInstallMethod["id"] | AgentUpdateMethodKind,
+  platform: AgentPlatform,
+): string {
+  if (platform !== "windows" || method !== "npm") return command;
+  const parts = command.trim().split(/\s+/u);
+  if (parts.length === 0) return command;
+  const head = parts[0]!.toLowerCase();
+  if (head === "npm" || head === "pnpm" || head === "yarn") {
+    parts[0] = `${head}.cmd`;
+  }
+  for (let i = 1; i < parts.length; i += 1) {
+    const tok = parts[i]!;
+    if (!isAlreadyQuoted(tok) && /[@,;&|$`'"\s]/u.test(tok)) {
+      parts[i] = shellQuote(tok, "windows");
+    }
+  }
+  return parts.join(" ");
+}
+
+function extractNpmPackageWithLatest(installCommand: string): string | null {
+  const parts = installCommand.trim().split(/\s+/u);
+  const last = parts[parts.length - 1];
+  if (!last) return null;
+  const unquoted = isAlreadyQuoted(last) ? last.slice(1, -1) : last;
+  const slashIdx = unquoted.indexOf("/");
+  const tagIdx = unquoted.indexOf("@", slashIdx >= 0 ? slashIdx + 1 : 1);
+  return tagIdx === -1 ? `${unquoted}@latest` : unquoted;
+}
+
+export function buildExternalNodeManagerUpgradeCommand(
+  manager: "npm" | "pnpm" | "bun" | "yarn",
+  pkgWithTag: string,
+  platform: AgentPlatform,
+): string {
+  const raw =
+    manager === "pnpm"
+      ? `pnpm add -g ${pkgWithTag}`
+      : manager === "bun"
+        ? `bun install -g ${pkgWithTag}`
+        : manager === "yarn"
+          ? `yarn global add ${pkgWithTag}`
+          : `npm install -g ${pkgWithTag}`;
+  return prepareInstallCommandForPlatform(raw, "npm", platform);
+}
+
+function toNpmUpgradeCommand(installCommand: string, platform: AgentPlatform): string {
   const parts = installCommand.trim().split(/\s+/u);
   if (parts.length === 0) return installCommand;
   const last = parts[parts.length - 1]!;
@@ -220,7 +308,32 @@ function toNpmUpgradeCommand(installCommand: string): string {
   if (tagIdx === -1) {
     parts[parts.length - 1] = `${last}@latest`;
   }
-  return parts.join(" ");
+  return prepareInstallCommandForPlatform(parts.join(" "), "npm", platform);
+}
+
+/** Detects transient Windows NTFS file-lock errors (e.g. `codex.exe` or daemon still releasing handles). */
+export function isWindowsFileLockOutput(result: AgentUpdateRunnerResult): boolean {
+  const combined = `${result.error ?? ""}\n${result.output}`;
+  return /\b(?:EBUSY|EPERM|EACCES)\b|being used by another process|access is denied|resource busy or locked|daemon or updater is starting or running|cannot access the file/iu.test(
+    combined,
+  );
+}
+
+/** Parses Codex's own "managed by npm/pnpm/bun" refusal output when `codex update` declines to self-update. */
+export function detectCodexExternalManagerFromOutput(output: string): "npm" | "pnpm" | "bun" | null {
+  if (/managed by pnpm|pnpm add -g @openai\/codex/iu.test(output)) return "pnpm";
+  if (/managed by bun|bun (?:install|add) -g @openai\/codex/iu.test(output)) return "bun";
+  if (/managed by npm|npm install -g @openai\/codex/iu.test(output)) return "npm";
+  return null;
+}
+
+/** Builds a best-effort command to stop Codex's background app-server daemon before replacing binaries on Windows. */
+export function buildCodexDaemonStopCommand(program: string | null | undefined, platform: AgentPlatform): string {
+  const exe = program?.trim() || "codex";
+  if (platform === "windows") {
+    return `& ${shellQuote(exe, "windows")} app-server daemon stop`;
+  }
+  return `${shellQuote(exe, platform)} app-server daemon stop`;
 }
 
 function toBrewUpgradeCommand(installCommand: string, preferCask: boolean): string {
@@ -246,10 +359,15 @@ export interface ResolveAgentUpdatePlanOptions {
   /** Availability of catalog install methods (e.g. from `AgentScanEntry.install_methods`). */
   availableMethods: ReadonlyArray<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>;
   realpathFn?: (p: string) => string;
+  readTextFn?: (p: string) => string;
+  hasExecutableFn?: (name: string) => boolean;
 }
 
 export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): AgentUpdatePlan | null {
-  const { agent, program, platform, availableMethods, realpathFn } = options;
+  const { agent, program, platform, availableMethods, realpathFn, readTextFn } = options;
+  const hasExecutableFn =
+    options.hasExecutableFn ??
+    ((name: string) => Boolean(findExecutable([name], { platform: platform === "windows" ? "win32" : process.platform })));
   if (!supportsAgentUpdateCheck(agent.id)) return null;
 
   const findMethod = (id: AgentInstallMethod["id"]) =>
@@ -289,7 +407,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     };
   }
 
-  const origin = detectInstallOrigin(agent.id, program, platform, realpathFn);
+  const origin = detectInstallOrigin(agent.id, program, platform, realpathFn, readTextFn);
 
   if (origin === "brew_cask" || origin === "brew_formula") {
     const brewMethod = effectiveMethod("brew");
@@ -311,12 +429,30 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     }
   }
 
+  if (origin === "pnpm" || origin === "bun" || origin === "yarn") {
+    const npmCatalog = catalogForPlatform.find((m) => m.id === "npm");
+    const pkgWithTag = npmCatalog ? extractNpmPackageWithLatest(npmCatalog.command) : null;
+    if (pkgWithTag && hasExecutableFn(origin)) {
+      return {
+        method: "npm",
+        command: buildExternalNodeManagerUpgradeCommand(origin, pkgWithTag, platform),
+      };
+    }
+    const npmMethod = effectiveMethod("npm");
+    if (npmMethod) {
+      return {
+        method: "npm",
+        command: toNpmUpgradeCommand(npmMethod.command, platform),
+      };
+    }
+  }
+
   if (origin === "npm") {
     const npmMethod = effectiveMethod("npm");
     if (npmMethod) {
       return {
         method: "npm",
-        command: toNpmUpgradeCommand(npmMethod.command),
+        command: toNpmUpgradeCommand(npmMethod.command, platform),
       };
     }
   }
@@ -346,7 +482,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   if (npmMethod) {
     return {
       method: "npm",
-      command: toNpmUpgradeCommand(npmMethod.command),
+      command: toNpmUpgradeCommand(npmMethod.command, platform),
     };
   }
 
