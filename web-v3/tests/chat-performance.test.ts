@@ -396,10 +396,21 @@ describe("Chat rendering performance regressions", () => {
     })
     expect(rubberBandPrepend).toEqual({ delta: 2600, nextScrollTop: 2600 })
 
+    // Subsequent ResizeObserver settle in the same frame (after captureAnchor refreshed the
+    // container-relative offset to 2672) must compute delta = 0 so it never double-adds +2600px.
+    const secondSettleSameFrame = resolveAnchoredScrollTarget({
+      currentScrollTop: 2600,
+      savedTurnContentTop: 2784 - 112,
+      currentTurnViewportTop: 2784 - 2600,
+      currentContainerViewportTop: 112 - 2600,
+    })
+    expect(secondSettleSameFrame).toEqual({ delta: 0, nextScrollTop: 2600 })
+
     const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
     expect(embedView).toContain("currentContainerViewportTop")
-    expect(embedView).toContain("prependGuardTargetRef")
     expect(embedView).toContain("prependCooldownUntilRef")
     expect(embedView).toContain("!props.loadingOlder")
+    expect(embedView).toContain("scrolledDown && curTop > 16")
+    expect(embedView).not.toContain("prependGuardTargetRef")
   })
 })

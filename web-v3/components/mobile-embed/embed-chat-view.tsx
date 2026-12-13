@@ -463,8 +463,6 @@ function useDocumentChatScroller({
   const isTouchActiveRef = useRef(false)
   const anchorRef = useRef<ScrollAnchor | null>(null)
   const anchorRafRef = useRef<number | null>(null)
-  const prependGuardRafRef = useRef<number | null>(null)
-  const prependGuardTargetRef = useRef<number | null>(null)
   const prependCooldownUntilRef = useRef<number>(0)
   const postSnapRafRef = useRef<number | null>(null)
   const smoothScrollTokenRef = useRef(0)
@@ -474,7 +472,6 @@ function useDocumentChatScroller({
     sessionKey: "",
     seq: undefined,
   })
-  const userTouchedSincePrependRef = useRef(false)
   const autoFillRef = useRef<{
     sessionKey: string
     attempts: number
@@ -514,14 +511,6 @@ function useDocumentChatScroller({
     anchorRafRef.current = null
   }, [])
 
-  const cancelPrependGuard = useCallback(() => {
-    if (prependGuardRafRef.current !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(prependGuardRafRef.current)
-    }
-    prependGuardRafRef.current = null
-    prependGuardTargetRef.current = null
-  }, [])
-
   const cancelSmoothTracking = useCallback(() => {
     smoothScrollTokenRef.current += 1
     smoothScrollingToEndRef.current = false
@@ -538,7 +527,6 @@ function useDocumentChatScroller({
       stickRef.current = next
       if (next) {
         cancelAnchorCapture()
-        cancelPrependGuard()
         anchorRef.current = null
       }
       const el = scroller()
@@ -546,20 +534,18 @@ function useDocumentChatScroller({
         el.dataset.stickToEnd = next ? "true" : "false"
       }
     },
-    [cancelAnchorCapture, cancelPrependGuard]
+    [cancelAnchorCapture]
   )
 
-  const writeScrollTop = useCallback((el: HTMLElement, nextTop: number): boolean => {
+  const writeScrollTop = useCallback((el: HTMLElement, nextTop: number) => {
     const clamped = Math.max(0, nextTop)
     el.scrollTop = clamped
     if (Math.abs(el.scrollTop - clamped) > 2) {
       window.scrollTo(0, clamped)
     }
     const actual = el.scrollTop
-    const landed = Math.abs(actual - clamped) <= 2
-    lastScrollTopRef.current = landed ? actual : clamped
-    programmaticTargetRef.current = clamped
-    return landed
+    lastScrollTopRef.current = actual
+    programmaticTargetRef.current = actual
   }, [])
 
   // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(1) when the existing anchor
@@ -672,7 +658,6 @@ function useDocumentChatScroller({
     (smooth: boolean) => {
       const el = scroller()
       cancelAnchorCapture()
-      cancelPrependGuard()
       cancelSmoothTracking()
       setStick(true)
 
@@ -785,7 +770,7 @@ function useDocumentChatScroller({
         launchSmoothGlide()
       }
     },
-    [cancelAnchorCapture, cancelPrependGuard, cancelSmoothTracking, report, setStick, writeScrollTop]
+    [cancelAnchorCapture, cancelSmoothTracking, report, setStick, writeScrollTop]
   )
 
   const onUserScrollUpIntent = useCallback(() => {
@@ -870,47 +855,17 @@ function useDocumentChatScroller({
           })
 
           const minDelta = isTouchActiveRef.current && !didPrependOlder ? 2 : 1
-          let scrollLanded = true
           if (resolved && Math.abs(resolved.delta) >= minDelta) {
-            scrollLanded = writeScrollTop(el, resolved.nextScrollTop)
-
-            // On iOS WKWebView, an active top rubber-band bounce or async UIProcess sync can delay
-            // or momentarily emit a stale `scrollTop = 0` event before the programmatic scroll
-            // commits; guard across 2 frames and block cascading auto-loadOlder during settle.
-            if (didPrependOlder || !scrollLanded) {
+            writeScrollTop(el, resolved.nextScrollTop)
+            if (didPrependOlder) {
               prependCooldownUntilRef.current =
                 typeof performance !== "undefined" ? performance.now() + 280 : 0
-              if (typeof requestAnimationFrame === "function") {
-                cancelPrependGuard()
-                userTouchedSincePrependRef.current = false
-                const targetTop = resolved.nextScrollTop
-                prependGuardTargetRef.current = targetTop
-                let remainingFrames = 2
-                const verifyPrependLanding = () => {
-                  prependGuardRafRef.current = null
-                  if (userTouchedSincePrependRef.current || stickRef.current) {
-                    prependGuardTargetRef.current = null
-                    return
-                  }
-                  const curEl = scroller()
-                  if (Math.abs(curEl.scrollTop - targetTop) > 4) {
-                    writeScrollTop(curEl, targetTop)
-                  }
-                  remainingFrames -= 1
-                  if (remainingFrames > 0) {
-                    prependGuardRafRef.current = requestAnimationFrame(verifyPrependLanding)
-                  } else {
-                    prependGuardTargetRef.current = null
-                    captureAnchor()
-                  }
-                }
-                prependGuardRafRef.current = requestAnimationFrame(verifyPrependLanding)
-              }
             }
           }
-          if (scrollLanded && prependGuardTargetRef.current === null) {
-            captureAnchor()
-          }
+          // ALWAYS refresh the anchor immediately after compensating (1:1 with Web v3 MessageScroller):
+          // ResizeObserver runs right after useLayoutEffect in the same frame; skipping captureAnchor()
+          // would leave stale pre-prepend offsets and re-apply +delta repeatedly straight to the bottom.
+          captureAnchor()
         } else {
           captureAnchor()
         }
@@ -966,7 +921,6 @@ function useDocumentChatScroller({
     }
   }, [
     cancelAnchorCapture,
-    cancelPrependGuard,
     captureAnchor,
     contentRef,
     controller,
@@ -1007,9 +961,7 @@ function useDocumentChatScroller({
   useEffect(() => {
     const onTouchStart = (e: TouchEvent) => {
       isTouchActiveRef.current = true
-      userTouchedSincePrependRef.current = true
       prependCooldownUntilRef.current = 0
-      cancelPrependGuard()
       // Touching the WebView thread directly while a smooth scroll-to-bottom is in flight catches
       // and halts the scroll where the user tapped (tapping native's bottom pill hits chromeLayer, not window).
       if (smoothScrollingToEndRef.current) {
@@ -1042,19 +994,6 @@ function useDocumentChatScroller({
       const prevTop = lastScrollTopRef.current
       const dist = distanceFromBottom()
 
-      // Ignore stale pre-commit scroll events (e.g. a coalesced `curTop = 0` from UIProcess right
-      // after `didPrependOlder` wrote `scrollTop = 2600`) so they never poison `anchorRef` or
-      // cascade a second `requestLoadOlder()`.
-      const guardTarget = prependGuardTargetRef.current
-      if (guardTarget !== null && !userTouchedSincePrependRef.current) {
-        if (Math.abs(curTop - guardTarget) > 4) {
-          return
-        }
-        lastScrollTopRef.current = curTop
-        programmaticTargetRef.current = null
-        return
-      }
-
       const programmaticTarget = programmaticTargetRef.current
       programmaticTargetRef.current = null
       const isProgrammatic =
@@ -1068,7 +1007,7 @@ function useDocumentChatScroller({
         const scrolledDown = curTop > prevTop + 0.5
         if (scrolledUp && dist > 1) {
           setStick(false)
-        } else if (scrolledDown && dist <= STICK_REENGAGE_PX) {
+        } else if (scrolledDown && curTop > 16 && dist <= STICK_REENGAGE_PX) {
           setStick(true)
         } else if (dist > AT_BOTTOM_PX) {
           setStick(false)
@@ -1115,13 +1054,11 @@ function useDocumentChatScroller({
       window.removeEventListener("scroll", onScroll)
       window.removeEventListener("resize", settle)
       cancelAnchorCapture()
-      cancelPrependGuard()
       cancelSmoothTracking()
     }
   }, [
     bridge,
     cancelAnchorCapture,
-    cancelPrependGuard,
     cancelSmoothTracking,
     captureAnchor,
     controller,
