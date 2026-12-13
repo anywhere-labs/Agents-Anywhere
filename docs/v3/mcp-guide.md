@@ -77,7 +77,7 @@ Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接
 3. **一步派发 + 有界等待**：`create_session(..., prompt="...")` → `wait_session(after_turn_seq=0)`；或在已有会话上先确认非只读后 `send_message` → `wait_session(after_turn_seq=<上一轮 seq>)`。
 4. **正确处理锁与审批**：
    - 遇到 `session.read_only: true` 且 `read_only_reason: "locked_by_other_writer"`（例如该 Codex 对话正被终端里的另一个 Codex 进程占用）时，不要重复调用 `send_message`，应向用户说明当前为只读状态或新建会话。
-   - 遇到 `pending_interactions` 时，向用户确认或按授权传入精确的 `action_id` 与 `answers`/`reason`。
+   - `pending_interactions` 中标有 `blocking: false` 的问题可以稍后回答，`wait_session` 会继续等待当前任务完成；只有阻塞式请求才让会话进入 `waiting`。回答前先向用户确认，或按已有授权传入精确的 `action_id` 与 `answers`/`reason`。
 
 ---
 

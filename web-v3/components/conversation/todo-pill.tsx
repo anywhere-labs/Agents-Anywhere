@@ -28,10 +28,17 @@ import { cn } from "@/lib/utils"
 
 export interface ChecklistProgress {
   done: number
-  total: number
+  /** null means the summary omitted counts. Zero is a confirmed empty checklist. */
+  total: number | null
   hasInProgress: boolean
   hasFailed: boolean
   activeText?: string
+}
+
+function currentChecklist(slot: SlotSummary, snapshot?: SlotSnapshot | null) {
+  if (snapshot?.kind !== "checklist" || snapshot.slot.id !== slot.id) return null
+  // A collapsed pill can retain its last snapshot until a newer summary arrives.
+  return snapshot.slot.updated_at < slot.updated_at ? null : snapshot
 }
 
 /** Pick the primary checklist slot for the conversation (prefers `todos`, otherwise newest checklist slot). */
@@ -49,8 +56,8 @@ export function readChecklistSlotProgress(
   slot: SlotSummary,
   snapshot?: SlotSnapshot | null
 ): ChecklistProgress {
-  if (snapshot && snapshot.kind === "checklist") {
-    const entries = snapshot.entries
+  const entries = currentChecklist(slot, snapshot)?.entries
+  if (entries) {
     const done = entries.filter((e) => e.status === "completed").length
     const active = entries.find((e) => e.status === "in_progress")?.text
     return {
@@ -62,11 +69,17 @@ export function readChecklistSlotProgress(
     }
   }
   const ext = slot.ext ?? {}
-  const extDone = typeof ext["aap/checklist_done"] === "number" ? ext["aap/checklist_done"] : null
-  const extTotal = typeof ext["aap/checklist_total"] === "number" ? ext["aap/checklist_total"] : null
+  const extDone = ext["aap/checklist_done"]
+  const extTotal = ext["aap/checklist_total"]
   const extActive = typeof ext["aap/checklist_active"] === "string" ? ext["aap/checklist_active"] : undefined
   const extFailed = ext["aap/checklist_failed"] === true || slot.status === "failed"
-  if (extDone !== null && extTotal !== null) {
+  if (extTotal === 0) {
+    return { done: 0, total: 0, hasInProgress: false, hasFailed: extFailed }
+  }
+  if (
+    typeof extDone === "number" && Number.isSafeInteger(extDone) && extDone >= 0 &&
+    typeof extTotal === "number" && Number.isSafeInteger(extTotal) && extDone <= extTotal
+  ) {
     return {
       done: extDone,
       total: extTotal,
@@ -79,16 +92,18 @@ export function readChecklistSlotProgress(
   if (match) {
     const done = Number(match[1])
     const total = Number(match[2])
-    return {
-      done,
-      total,
-      hasInProgress: slot.status === "running" && done < total,
-      hasFailed: extFailed,
+    if (Number.isSafeInteger(total) && done <= total) {
+      return {
+        done,
+        total,
+        hasInProgress: slot.status === "running" && done < total,
+        hasFailed: extFailed,
+      }
     }
   }
   return {
     done: 0,
-    total: 0,
+    total: null,
     hasInProgress: slot.status === "running",
     hasFailed: extFailed,
   }
@@ -184,9 +199,10 @@ export function ConversationFloatingBottomRow({
     [device, sessionId, tunnelManager]
   )
 
-  const { snapshot, error, reconnecting } = useSlotWatch({
+  const { snapshot, error, reconnecting, deleted } = useSlotWatch({
     slotId: slot?.id ?? "",
     enabled: Boolean(sessionRunning && slot && open && watchSlotFn),
+    preserveWhileDisabled: true,
     watchSlot: watchSlotFn,
     getSlot: getSlotFn,
     resetKey: `${device?.id ?? ""}:${sessionId}:${slot?.id ?? ""}:${retryNonce}`,
@@ -196,19 +212,25 @@ export function ConversationFloatingBottomRow({
     () => (slot ? readChecklistSlotProgress(slot, snapshot) : null),
     [slot, snapshot]
   )
+  const entries = slot ? currentChecklist(slot, snapshot)?.entries : undefined
+  const total = progress?.total
+  const hasCounts = total != null && total > 0
   const allCompleted = Boolean(
     progress &&
       !progress.hasFailed &&
       !progress.hasInProgress &&
-      progress.total > 0 &&
-      (progress.done >= progress.total ||
-        (snapshot?.kind === "checklist" &&
-          snapshot.entries.length > 0 &&
-          snapshot.entries.every((e) => e.status === "completed" || e.status === "skipped")))
+      hasCounts &&
+      (progress.done >= total || entries?.every((e) => e.status === "completed" || e.status === "skipped"))
   )
   const hasTodo = Boolean(
-    sessionRunning && slot && progress && !allCompleted && (progress.total > 0 || slot.status === "running")
+    sessionRunning && slot && !allCompleted && (total == null ? slot.status === "running" : hasCounts)
   )
+  // The session stream owns slot existence. Drop a terminated detail stream so the
+  // next checklist can reuse the same ID without inheriting its deletion.
+  if (open && (!hasTodo || deleted)) {
+    setOpen(false)
+    if (deleted) setRetryNonce((n) => n + 1)
+  }
   const isOpen = open && hasTodo
 
   useEffect(() => {
@@ -229,7 +251,7 @@ export function ConversationFloatingBottomRow({
     }
   }, [isOpen])
 
-  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
+  const pct = progress && hasCounts ? Math.min(100, Math.round((progress.done / total) * 100)) : 0
   const toneBorder = progress?.hasFailed
     ? "border-destructive/35 dark:border-destructive/45"
     : undefined
@@ -254,7 +276,7 @@ export function ConversationFloatingBottomRow({
               <div className="flex min-w-0 items-center gap-2">
                 <ListTodoIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                 <span className="truncate text-xs font-medium text-foreground">{t("conv.todoTitle")}</span>
-                {progress.total > 0 && (
+                {hasCounts && (
                   <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-secondary px-1.5 text-[11px] font-medium text-foreground tabular-nums">
                     {progress.done}/{progress.total}
                   </span>
@@ -269,7 +291,7 @@ export function ConversationFloatingBottomRow({
                 <XIcon className="size-3.5" />
               </button>
             </div>
-            {progress.total > 0 && (
+            {hasCounts && (
               <div className="h-0.5 w-full bg-border/60">
                 <div
                   className={cn(
@@ -281,8 +303,8 @@ export function ConversationFloatingBottomRow({
               </div>
             )}
             <div className="max-h-64 overflow-y-auto overscroll-contain px-3 py-1.5">
-              {snapshot && snapshot.kind === "checklist" ? (
-                <ChecklistEntriesList entries={snapshot.entries} />
+              {entries ? (
+                <ChecklistEntriesList entries={entries} />
               ) : error && !reconnecting ? (
                 <div className="flex items-center justify-between gap-2 py-2.5 text-xs text-muted-foreground">
                   <span className="flex min-w-0 items-center gap-1.5">
@@ -335,7 +357,7 @@ export function ConversationFloatingBottomRow({
                 <ListTodoIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               )}
               <span className="truncate tabular-nums text-foreground">
-                {t("conv.todoPill", { done: progress.done, total: progress.total })}
+                {total == null ? t("conv.todoPillUnknown") : t("conv.todoPill", { done: progress.done, total })}
               </span>
               <ChevronUpIcon
                 className={cn(

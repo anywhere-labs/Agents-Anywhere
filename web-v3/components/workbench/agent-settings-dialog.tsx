@@ -177,6 +177,7 @@ function AgentSettingsBody({
   const [env, setEnv] = useState(NO_ENV_CHANGES)
   const [newScratchDir, setNewScratchDir] = useState("")
   const [savingScratch, setSavingScratch] = useState(false)
+  const [pendingAutoTitle, setPendingAutoTitle] = useState<boolean | null>(null)
   const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
   const [savingAgyStorageDir, setSavingAgyStorageDir] = useState(false)
   const [pendingAgyStorageDir, setPendingAgyStorageDir] = useState<AgyAppDataDir | null>(null)
@@ -307,6 +308,7 @@ function AgentSettingsBody({
   const savedArgs = loadedSettings !== null ? (loadedSettings.args ?? []) : (entry?.args ?? [])
   const effectiveScratchDirs = loadedSettings?.scratch_dirs ?? entry?.scratch_dirs ?? []
   const defaultScratchDirs = loadedSettings?.default_scratch_dirs ?? entry?.default_scratch_dirs ?? []
+  const autoTitle = pendingAutoTitle ?? entry?.auto_title ?? loadedSettings?.auto_title
   const effectiveAgyStorageDir: AgyAppDataDir =
     pendingAgyStorageDir ??
     loadedSettings?.agy_app_data_dir ??
@@ -379,6 +381,12 @@ function AgentSettingsBody({
     deviceInfoCache.patchAgentScratchDirs(tunnelManager, device.id, agent.id, resolvedDirs)
     void refreshDeviceProjects(device.id)
     toast.success(t("common.saved"))
+  }
+
+  const saveAutoTitle = async (enabled: boolean) => {
+    setPendingAutoTitle(enabled)
+    await update({ auto_title: enabled })
+    setPendingAutoTitle(null)
   }
 
   const addScratchDir = async (rawPath: string) => {
@@ -670,6 +678,16 @@ function AgentSettingsBody({
                         aria-label={t("agent.enabled")}
                       />
                     </Row>
+                    {typeof autoTitle === "boolean" && (
+                      <Row label={t("agent.autoTitle")} hint={t("agent.autoTitleHint")}>
+                        <Switch
+                          checked={autoTitle}
+                          disabled={!online || pendingAutoTitle !== null}
+                          onCheckedChange={(enabled) => void saveAutoTitle(enabled)}
+                          aria-label={t("agent.autoTitle")}
+                        />
+                      </Row>
+                    )}
                   </Card>
                 </Group>
               )}

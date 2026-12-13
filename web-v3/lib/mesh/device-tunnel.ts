@@ -301,6 +301,7 @@ export function mapGeneratedAgentToEntry(
     scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
     default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
     agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
+    auto_title: settings?.auto_title ?? info.auto_title,
   }
 }
 
@@ -1205,7 +1206,6 @@ export class DeviceTunnelManager {
     payload: {
       agent: string
       cwd?: string
-      title?: string
       config?: Record<string, SelectionValue>
       prepared_id?: string
       initial_send?: {
@@ -1239,7 +1239,6 @@ export class DeviceTunnelManager {
         client_request_id: `req_${randomUuid()}`,
         agent: payload.agent,
         ...(payload.cwd ? { cwd: payload.cwd } : {}),
-        ...(payload.title ? { title: payload.title } : {}),
         ...(payload.config && Object.keys(payload.config).length > 0
           ? { selections: payload.config }
           : {}),
@@ -2185,6 +2184,7 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.auto_title !== undefined ||
           update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
@@ -2200,6 +2200,7 @@ export class DeviceTunnelManager {
             update.restart_if_running ?? false,
             update.scratch_dirs,
             update.agy_app_data_dir,
+            update.auto_title,
             update.proxy
           )
           latestSettings = res.settings

@@ -323,6 +323,11 @@ export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: stri
   return catalog.find((agent) => agent.id === agentId);
 }
 
+/** Absent for agents that manage their own titles. */
+export function agentAutoTitle(agent: CatalogAgent | undefined, config: AgentConfigRecord | null): boolean | undefined {
+  return agent?.native === "codex" ? (config?.autoTitle ?? true) : undefined;
+}
+
 /** Resolved built-in temporary conversation subdirectories for a catalog agent (`[]` for unknown/custom). */
 export function defaultScratchDirsForAgent(
   catalog: readonly CatalogAgent[],

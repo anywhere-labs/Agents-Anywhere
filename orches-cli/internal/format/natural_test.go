@@ -5,6 +5,27 @@ import (
 	"testing"
 )
 
+func TestOptionalQuestionsDoNotHideFollowUps(t *testing.T) {
+	question := map[string]any{"id": "q1", "title": "Which database?", "blocking": false}
+	session := map[string]any{"id": "codex:live", "status": "running"}
+	snapshot := map[string]any{"session": session, "pending_interactions": []any{question}}
+	out := SessionTranscript(snapshot, Style{})
+	if strings.Contains(out, "Action required") || !strings.Contains(out, "orches sessions wait codex:live") ||
+		!strings.Contains(out, "orches sessions approve codex:live q1") {
+		t.Fatalf("expected an optional question and the running hint:\n%s", out)
+	}
+	session["status"] = "idle"
+	if out = SessionTranscript(snapshot, Style{}); !strings.Contains(out, "orches sessions send codex:live") {
+		t.Fatalf("expected the idle follow-up hint:\n%s", out)
+	}
+	snapshot["pending_interactions"] = []any{question, map[string]any{"id": "legacy"}}
+	out = SessionTranscript(snapshot, Style{})
+	if !strings.Contains(out, "Action required") || !strings.Contains(out, "Which database? (can respond later)") ||
+		strings.Contains(out, "orches sessions send codex:live") {
+		t.Fatalf("expected only the legacy approval to block:\n%s", out)
+	}
+}
+
 func TestSessionTranscriptReadOnlyVsTurnRunning(t *testing.T) {
 	st := Style{Color: false}
 

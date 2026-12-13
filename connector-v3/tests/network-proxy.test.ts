@@ -459,12 +459,14 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
             undefined,
             undefined,
             undefined,
+            undefined,
             { mode: "direct" },
           );
           assert.deepEqual(afterDirect.settings.proxy, { mode: "direct", url: null, no_proxy: null });
 
           const afterCustom = await agents.update_settings(
             "claude",
+            undefined,
             undefined,
             undefined,
             undefined,
@@ -493,6 +495,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
                 undefined,
                 undefined,
                 undefined,
+                undefined,
                 { mode: "custom", url: "not-a-url" },
               ),
             /http:\/\/, https:\/\/, or socks5:\/\//i,
@@ -500,6 +503,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
 
           const reset = await agents.update_settings(
             "claude",
+            undefined,
             undefined,
             undefined,
             undefined,

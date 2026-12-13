@@ -4985,6 +4985,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5265,6 +5268,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5531,6 +5537,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5792,6 +5801,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "proxy": {
                   "$ref": "#/$defs/ProxySettings"
                 },
@@ -5858,7 +5870,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -5954,6 +5966,12 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "proxy": {
                   "anyOf": [
                     {
@@ -6010,6 +6028,7 @@
             "restart_if_running",
             "scratch_dirs",
             "agy_app_data_dir",
+            "auto_title",
             "proxy"
           ],
           "response": {
@@ -6120,6 +6139,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "proxy": {
                       "$ref": "#/$defs/ProxySettings"
                     },
@@ -6186,7 +6208,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -6455,6 +6477,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"
@@ -6776,6 +6801,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -7040,6 +7068,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -7303,6 +7334,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"

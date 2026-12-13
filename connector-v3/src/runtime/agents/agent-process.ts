@@ -217,6 +217,8 @@ export function createDefaultAgentHandlerFactory(
   deps: {
     findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
     detectSystemProxy?: () => Promise<DetectedSystemProxy>;
+    hasInteractionReceipt?: (agentId: string, sessionId: string, interactionId: string) => boolean;
+    shouldAutoTitle?: (agentId: string, sessionId: string) => boolean;
   } = {},
 ): AgentHandlerFactory {
   const resolveSystemProxy = deps.detectSystemProxy ?? (() => detectSystemProxy({ forceRefresh: true }));
@@ -293,6 +295,8 @@ export function createDefaultAgentHandlerFactory(
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
+        hasInteractionReceipt: (sessionId, id) => deps.hasInteractionReceipt?.(spec.agentId, sessionId, id) ?? false,
+        shouldAutoTitle: (sessionId) => deps.shouldAutoTitle?.(spec.agentId, sessionId) ?? false,
         ...(codexExecutable ? { codexExecutable } : {}),
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
         defaultCwd,
