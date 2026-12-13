@@ -747,7 +747,7 @@ describe("agents of a device", () => {
   it("have marks that fill a square box", () => {
     expect(Object.keys(AGENT_MARKS).sort()).toEqual([
       "amp", "antigravity", "auggie", "claude", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
-      "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode",
+      "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy",
     ])
     for (const [id, mark] of Object.entries(AGENT_MARKS)) {
       const [, , width, height] = mark.viewBox.split(" ").map(Number)
@@ -756,6 +756,8 @@ describe("agents of a device", () => {
     }
     expect(agentLabel("minimax")).toBe("MiniMax Code")
     expect(agentLabel("mcode")).toBe("MiniMax Code")
+    expect(agentLabel("workbuddy")).toBe("WorkBuddy")
+    expect(agentLabel("wb")).toBe("WorkBuddy")
   })
 
   it("count as installed when a Connector does not say", () => {

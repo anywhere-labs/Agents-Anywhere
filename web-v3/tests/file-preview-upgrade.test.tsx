@@ -14,6 +14,14 @@ import {
   JsonTreeViewer,
   PdfFileViewer,
 } from "@/components/workbench/media-file-viewers"
+import {
+  clampImageZoom,
+  computeFocalRatio,
+  computeScrollCorrection,
+  measureTouchPair,
+  stepImageZoom,
+  wheelDeltaToScaleFactor,
+} from "@/lib/workbench/image-zoom"
 import { classifyPreviewFile, HTML_EXT, languageForPath, mimeOfPath } from "@/lib/workbench/file-lang"
 import {
   DOWNLOAD_MAX_BYTES,
@@ -185,6 +193,9 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
   it("renders ImageFileViewer, CsvTableViewer, JsonTreeViewer, and guarded HighlightedText cleanly", () => {
     const imgHtml = renderToStaticMarkup(<ImageFileViewer blobUrl="blob:test" name="logo.svg" path="/a/logo.svg" />)
     expect(imgHtml).toContain('src="blob:test"')
+    expect(imgHtml).toContain('data-slot="image-viewer-stage"')
+    expect(imgHtml).toContain("data-base-ui-swipe-ignore")
+    expect(imgHtml).toContain("touch-action:pan-x pan-y")
 
     const csvHtml = renderToStaticMarkup(<CsvTableViewer text={"a,b\n1,2\n3,4"} path="/a/data.csv" />)
     expect(csvHtml).toContain("<table")
@@ -420,5 +431,60 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
     expect(drivePreviewKind(makeDriveRow("big.html", "text/html", 2 * 1024 * 1024))).toBe("tooLarge")
     expect(drivePreviewKind(makeDriveRow("secret.html", "text/html", 1024, true))).toBe("encrypted")
     expect(drivePreviewKind(makeDriveRow("spec.pdf", "application/pdf", 5 * 1024 * 1024))).toBe("pdf")
+  })
+})
+
+describe("image preview trackpad & touch pinch zoom math", () => {
+  it("tracks small trackpad wheel deltas continuously and normalizes coarse mouse wheel ticks", () => {
+    const gentleOut = wheelDeltaToScaleFactor(-4, 0)
+    expect(gentleOut).toBeGreaterThan(1.03)
+    expect(gentleOut).toBeLessThan(1.05)
+
+    const gentleIn = wheelDeltaToScaleFactor(4, 0)
+    expect(gentleIn).toBeLessThan(0.97)
+    expect(gentleIn).toBeGreaterThan(0.95)
+    expect(gentleOut * gentleIn).toBeCloseTo(1, 6)
+
+    // Discrete mouse wheel tick (~100px or 3 lines) steps cleanly ~25% without exploding.
+    const mouseStep = wheelDeltaToScaleFactor(-120, 0)
+    expect(mouseStep).toBeGreaterThan(1.2)
+    expect(mouseStep).toBeLessThan(1.3)
+    const lineStep = wheelDeltaToScaleFactor(4, 1) // 64px in line mode
+    expect(lineStep).toBeLessThan(0.85)
+    expect(lineStep).toBeGreaterThan(0.75)
+  })
+
+  it("handles fitScale smaller than 25% without jumping upward when zooming out", () => {
+    const fitScale = 0.18 // e.g., 2400px image fitted into a ~430px right sidebar
+    const zoomedOut = stepImageZoom(fitScale, "out", fitScale)
+    expect(zoomedOut).toBeLessThan(fitScale)
+    expect(zoomedOut).toBeGreaterThanOrEqual(0.05)
+
+    const zoomedIn = stepImageZoom(fitScale, "in", fitScale)
+    expect(zoomedIn).toBeGreaterThan(fitScale)
+    expect(zoomedIn).toBeLessThanOrEqual(0.3)
+
+    expect(clampImageZoom(0.01, fitScale)).toBeCloseTo(0.09, 4)
+    expect(clampImageZoom(99, fitScale)).toBe(8)
+  })
+
+  it("computes two-finger pinch distance/midpoint and exact focal-point scroll corrections", () => {
+    const start = measureTouchPair({ clientX: 100, clientY: 200 }, { clientX: 200, clientY: 200 })
+    const spread = measureTouchPair({ clientX: 60, clientY: 210 }, { clientX: 260, clientY: 210 })
+    expect(start.distance).toBe(100)
+    expect(start.midX).toBe(150)
+    expect(spread.distance).toBe(200)
+    expect(spread.midX).toBe(160)
+    expect(spread.midY).toBe(210)
+
+    const focal = computeFocalRatio(150, 200, { left: 50, top: 100, width: 200, height: 200 })
+    expect(focal).toEqual({ u: 0.5, v: 0.5 })
+    // After 2x zoom (width 200 -> 400 at same left=50, top=100), point (0.5, 0.5) moves to (250, 300).
+    // Anchoring it at the moved midpoint (160, 210) requires scrolling (+90, +90).
+    const correction = computeScrollCorrection(
+      { u: focal!.u, v: focal!.v, targetX: spread.midX, targetY: spread.midY },
+      { left: 50, top: 100, width: 400, height: 400 },
+    )
+    expect(correction).toEqual({ dx: 90, dy: 90 })
   })
 })

@@ -3,10 +3,11 @@
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect } from "react"
-import { ArrowLeftIcon } from "lucide-react"
+import { ArrowLeftIcon, BookOpenIcon } from "lucide-react"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { BrandWordmark } from "@/components/brand-wordmark"
+import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
 import { AuthHeaderActions, SignInShell, StepHeading } from "@/components/sign-in/sign-in-shell"
@@ -65,6 +66,20 @@ function SignInInner() {
       homeHref={nextPath}
       headerEnd={
         <AuthHeaderActions>
+          <Button
+            variant="ghost"
+            size="sm"
+            nativeButton={false}
+            render={
+              <Link
+                href="/help"
+                onClick={() => rememberHelpReturnPath("/sign-in")}
+              />
+            }
+          >
+            <BookOpenIcon className="size-3.5" />
+            {t("signIn.helpLink")}
+          </Button>
           {activeAccount && isAddingAccount && (
             <Button
               variant="ghost"
@@ -77,6 +92,18 @@ function SignInInner() {
             </Button>
           )}
         </AuthHeaderActions>
+      }
+      footer={
+        <p className="text-center text-xs text-muted-foreground">
+          {t("signIn.helpFooterPrompt")}{" "}
+          <Link
+            href="/help"
+            onClick={() => rememberHelpReturnPath("/sign-in")}
+            className="font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          >
+            {t("signIn.helpFooterLink")}
+          </Link>
+        </p>
       }
     >
       <div className="w-full max-w-sm space-y-4">

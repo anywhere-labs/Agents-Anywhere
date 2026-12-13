@@ -16,6 +16,7 @@ import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 import { inheritedEnv } from "../../common/child-env.js";
 import { agentCanSignOut, type CatalogAgent } from "./agent-catalog.js";
 import { readSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
+import { readWorkBuddyAccountViaWbipc } from "./workbuddy/index.js";
 
 export type AgentAuthState = "authenticated" | "unauthenticated" | "unknown";
 
@@ -338,6 +339,24 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
       return finish({ status: "authenticated", account_label: formatProviderNames(keys), auth_method: "auth.json", error: null });
     }
     return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
+  }
+
+  if (agentId === "workbuddy") {
+    if (runtimeAuth?.status === "authenticated" && runtimeAuth.account_label) {
+      return finish({ status: "authenticated", account_label: runtimeAuth.account_label, auth_method: "workbuddy_desktop", error: null });
+    }
+    const wb = await readWorkBuddyAccountViaWbipc({
+      env,
+      timeoutMs: STATUS_TIMEOUT_MS,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (wb.status === "authenticated") {
+      return finish({ status: "authenticated", account_label: wb.accountLabel, auth_method: "workbuddy_desktop", error: null });
+    }
+    if (wb.status === "unauthenticated") {
+      return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: wb.error });
+    }
+    return finish({ status: "unknown", account_label: null, auth_method: null, error: wb.error });
   }
 
   if (runtimeAuth) {

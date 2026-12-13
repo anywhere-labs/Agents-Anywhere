@@ -174,5 +174,6 @@ enum AppSymbolAssets {
         "qwen": "aa-AgentQwen",
         "vibe": "aa-AgentVibe",
         "vtcode": "aa-AgentVtcode",
+        "workbuddy": "aa-AgentWorkbuddy",
     ]
 }

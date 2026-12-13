@@ -23,11 +23,12 @@ import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
+import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "workbuddy";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -158,6 +159,17 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
     native: "dsh",
     scratchDirs: ["~/.dsh"],
+    install: [],
+  },
+  {
+    id: "workbuddy",
+    name: "WorkBuddy",
+    website: "https://www.workbuddy.cn",
+    protocol: "aap",
+    programs: ["workbuddy"],
+    native: "workbuddy",
+    supportsArgs: false,
+    scratchDirs: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
     install: [],
   },
   {
@@ -605,7 +617,12 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
               platform: nodePlatformOf(platform),
               dirCache,
             }).catch(() => ({ path: undefined, version: null }))
-          : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
+          : !options.probeBinary && agent.native === "workbuddy"
+            ? await probeWorkBuddyInstallation({
+                env,
+                platform: nodePlatformOf(platform),
+              }).catch(() => ({ path: undefined, version: null }))
+            : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
       return scanEntryOfCatalog(agent, probed, platform, toolAvail);
     }),
     ...options.customAgents.map(async (agent) =>

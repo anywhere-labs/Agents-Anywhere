@@ -42,6 +42,7 @@ struct SessionAgentIcon: View {
         if id.hasPrefix("antigravity") || id == "agy" { return AppSymbolAssets.agentMarks["antigravity"] ?? "aa-Bot" }
         if id.hasPrefix("dsh") || id == "deepseek" { return "aa-AgentDeepSeek" }
         if id.hasPrefix("minimax") || id == "mcode" { return AppSymbolAssets.agentMarks["minimax"] ?? "aa-Bot" }
+        if id.hasPrefix("workbuddy") || id == "wb" { return AppSymbolAssets.agentMarks["workbuddy"] ?? "aa-Bot" }
         if id.hasPrefix("pi-") { return "aa-AgentPi" }
         return "aa-Bot"
     }
@@ -83,6 +84,7 @@ struct SessionAgentIcon: View {
         case "dirac": return "Dirac"
         case "vibe": return "Mistral Vibe"
         case "vtcode": return "VT Code"
+        case "workbuddy", "wb": return "WorkBuddy"
         default: return agent.isEmpty ? "Agent" : agent
         }
     }

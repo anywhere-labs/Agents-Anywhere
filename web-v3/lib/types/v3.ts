@@ -496,7 +496,7 @@ export interface PairedClientEntry {
 // Device Timeline & Session RPC (aa.v3.Sessions / Device / Terminals)
 // ---------------------------------------------------------------------------
 
-export type AgentKind = "codex" | "claude" | "dsh" | (string & {})
+export type AgentKind = "codex" | "claude" | "dsh" | "workbuddy" | (string & {})
 export type ToolKind =
   | "read"
   | "edit"
