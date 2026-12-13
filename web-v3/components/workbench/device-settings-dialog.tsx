@@ -563,9 +563,12 @@ export function DeviceSettingsDialog({
                   </div>
                   {device && (
                     <div className="space-y-2.5 py-3">
-                      <div>
-                        <div className="text-sm text-foreground">{t("device.color")}</div>
-                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("device.colorHint")}</p>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div>
+                          <div className="text-sm text-foreground">{t("device.color")}</div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("device.colorHint")}</p>
+                        </div>
+                        <span className="shrink-0 text-xs text-muted-foreground">{t(activeColor.labelKey)}</span>
                       </div>
                       <DeviceColorSwatchGroup
                         value={activeColor.id}
