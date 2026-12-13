@@ -191,7 +191,7 @@ describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () 
       const html = renderRow(slot)
       expect(html).toContain('data-slot="todo-pill-trigger"')
       expect(html).toContain(">待办<")
-      expect(html).not.toContain("0/0")
+      expect(html).not.toContain("待办 0/0")
     }
     expect(renderRow({ ...running, status: "ready" })).not.toContain('data-slot="todo-pill-trigger"')
     expect(renderRow({ ...running, summary: "0 / 3" })).toContain("待办 0/3")

@@ -141,7 +141,8 @@ final class ConversationModel {
     var interactions: [AAPInteraction] = []
     var queued: [AAPQueuedMessage] = []
     var slots: [AAPSlotSummary] = []
-    var todoEntries: [AAPChecklistEntry]? = nil
+    private var todoSnapshot: AAPChecklistSnapshot?
+    var todoEntries: [AAPChecklistEntry]? { todoSnapshot?.entries(for: primaryChecklistSlot) }
     var isLoadingTodo = false
     var todoError: String? = nil
     /// Live index of AAP v0.1 `tool` items keyed by `item.id`, so `ApprovalDock` renders the
@@ -363,6 +364,7 @@ final class ConversationModel {
     /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
     /// (zero extra RPCs while collapsed, 1:1 with Web v3 `todo-pill.tsx`).
     func startWatchingTodo(slotID: String, forceRestart: Bool = false) {
+        guard let slot = primaryChecklistSlot, slot.id == slotID else { return }
         if !forceRestart, watchedTodoSlotID == slotID, todoWatchTask != nil {
             return
         }
@@ -385,13 +387,13 @@ final class ConversationModel {
                         backoffSeconds = 1.0
                         let eventType = event["type"]?.stringValue ?? ""
                         if eventType == "slot_deleted" {
-                            self.todoEntries = nil
+                            self.todoSnapshot = nil
                             self.isLoadingTodo = false
                             self.todoError = nil
                             return
                         }
-                        if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: event) {
-                            self.todoEntries = parsed
+                        if let snapshot = AAPChecklistSnapshot(event, for: slot) {
+                            self.todoSnapshot = snapshot
                             self.isLoadingTodo = false
                             self.todoError = nil
                         }
@@ -406,12 +408,12 @@ final class ConversationModel {
                             let snap = try await self.withFreshTunnelRetry { sessions in
                                 try await sessions.getSlotRaw(sessionID: self.sessionID, slotID: slotID)
                             }
-                            if let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: snap) {
-                                self.todoEntries = parsed
-                            }
+                            guard !Task.isCancelled else { return }
+                            self.todoSnapshot = AAPChecklistSnapshot(snap, for: slot)
                             self.isLoadingTodo = false
                             self.todoError = nil
                         } catch {
+                            guard !Task.isCancelled else { return }
                             self.isLoadingTodo = false
                             self.todoError = error.localizedDescription
                         }

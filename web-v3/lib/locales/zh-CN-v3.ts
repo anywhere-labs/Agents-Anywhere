@@ -854,6 +854,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "conv.planTitle": "计划",
   "conv.planDoneCount": "{done} / {total} 已完成",
   "conv.todoPill": "待办 {done}/{total}",
+  "conv.todoPillUnknown": "待办",
   "conv.todoTitle": "任务清单",
   "conv.todoLoadFailed": "任务清单加载失败",
   "conv.subagentFallback": "子 Agent",
