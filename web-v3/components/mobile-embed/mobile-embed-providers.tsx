@@ -464,6 +464,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
               })
             }
           }
+          if ((ev.type === "snapshot" || ev.type === "update_updated") && ev.update) {
+            deviceInfoCache.patchRemoteUpdate(tunnelManager, watchedDeviceId, ev.update)
+          }
           if (ev.type === "paired_clients_updated") {
             deviceInfoCache.bumpPairedClients(tunnelManager, watchedDeviceId)
           }

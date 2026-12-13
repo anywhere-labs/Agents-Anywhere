@@ -626,9 +626,9 @@ final class AppModel {
 
     private static let isoFormatter = ISO8601DateFormatter()
 
-    func prependSession(_ session: AAPSession, deviceID: String) {
+    func prependSession(_ session: AAPSession, deviceID: String, previewTitle: String? = nil) {
         let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
-        merger.prependSession(item)
+        merger.prependSession(item, previewTitle: previewTitle)
         let nextMerged = merger.mergedSessions(sortMode: sortMode)
         if mergedSessions != nextMerged {
             mergedSessions = nextMerged
@@ -668,6 +668,7 @@ final class AppModel {
         self.currentUser = nil
         self.devices = []
         self.remoteSharedDeviceColors = [:]
+        self.merger = SessionMerger()
         self.mergedSessions = []
         self.deviceProjects = [:]
         self.deviceSortModes = [:]

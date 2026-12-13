@@ -910,6 +910,7 @@ final class ConversationModel {
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: deviceID,
+                            deviceName: appModel.resolveDeviceDisplayName(deviceID: deviceID),
                             sessionID: sessionID,
                             cwd: session?.cwd
                         )

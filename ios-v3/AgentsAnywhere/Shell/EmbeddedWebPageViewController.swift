@@ -871,6 +871,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = conv.interactions.count
             _ = conv.errorBanner
             _ = model.connectivityEpoch
+            _ = model.mergedSessions
         } onChange: { [weak self, weak conv] in
             DispatchQueue.main.async {
                 guard let self, let conv, self.conversationModel === conv else { return }
@@ -1020,8 +1021,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
             let device = model.devices.first { $0.id == deviceID }
             let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
-            let rawTitle = conversationModel?.session?.title ?? summary?.title ?? ""
-            let nextTitle = rawTitle.isEmpty ? "对话" : rawTitle
+            let resolvedTitle = SessionTitles.conversationTitle(
+                live: conversationModel?.session?.title,
+                summary: summary?.title
+            )
+            let nextTitle = (resolvedTitle?.isEmpty == false) ? resolvedTitle! : "对话"
             if headerModel.title != nextTitle { headerModel.title = nextTitle }
 
             let agentID = conversationModel?.session?.agent.id ?? summary?.agent ?? ""
@@ -1212,7 +1216,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                         filename: item.filename,
                         mimeType: item.mimeType,
                         data: item.data,
-                        folder: folder
+                        folder: folder,
+                        onUploadCreated: { [weak self] _ in
+                            Task { @MainActor [weak self] in
+                                self?.webHost.send(.chromeActionTrigger(actionID: "drive.transfers_refresh"))
+                            }
+                        }
                     )
                     succeeded += 1
                 } catch {
@@ -1221,6 +1230,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if succeeded > 0 {
                 self.webHost.send(.chromeActionTrigger(actionID: "drive.refresh"))
+            } else {
+                self.webHost.send(.chromeActionTrigger(actionID: "drive.transfers_refresh"))
             }
             if let lastError, succeeded == 0 {
                 self.overlays.presentToast(message: "上传失败：\(lastError)", tone: "error")

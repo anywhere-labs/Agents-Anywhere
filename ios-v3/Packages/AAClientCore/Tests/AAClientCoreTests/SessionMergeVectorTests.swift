@@ -194,3 +194,164 @@ private func repoRootURL() -> URL {
     #expect(!merger.hasLiveTunnelSlice(for: "dev-1"))
     #expect(merger.mergedSessions().isEmpty)
 }
+
+@Test func sessionTitleHelpersMatchWebV3Rules() {
+    // titleFromMessage: first non-empty line, collapsed whitespace, grapheme-safe truncation at 40 chars.
+    #expect(SessionTitles.titleFromMessage("") == nil)
+    #expect(SessionTitles.titleFromMessage("   \n\t\r\n  ") == nil)
+    #expect(SessionTitles.titleFromMessage("\n\n  帮我   看看\t这个 bug  \n第二行忽略") == "帮我 看看 这个 bug")
+    let fortyOne = String(repeating: "字", count: 41)
+    #expect(SessionTitles.titleFromMessage(fortyOne) == String(repeating: "字", count: 40) + "…")
+    let exactForty = String(repeating: "a", count: 40)
+    #expect(SessionTitles.titleFromMessage(exactForty) == exactForty)
+    // Trailing whitespace before cut is trimmed before adding `…`.
+    #expect(SessionTitles.titleFromMessage("hello   world", max: 6) == "hello…")
+
+    // isInitialTitle: nil, empty, whitespace, and exact adapter placeholder set.
+    for placeholder in [nil, "", "   ", "Untitled", "Untitled session", "New session", "New conversation", "新对话", "  Untitled  "] {
+        #expect(SessionTitles.isInitialTitle(placeholder), "expected initial title for \(String(describing: placeholder))")
+    }
+    #expect(!SessionTitles.isInitialTitle("修复登录状态"))
+    #expect(!SessionTitles.isInitialTitle("Untitled draft"))
+
+    // conversationTitle: prefers non-placeholder live, else summary, else live.
+    #expect(SessionTitles.conversationTitle(live: "正式标题", summary: "用户首句") == "正式标题")
+    #expect(SessionTitles.conversationTitle(live: "Untitled", summary: "用户首句") == "用户首句")
+    #expect(SessionTitles.conversationTitle(live: "新对话", summary: "用户首句") == "用户首句")
+    #expect(SessionTitles.conversationTitle(live: "", summary: "用户首句") == "用户首句")
+    #expect(SessionTitles.conversationTitle(live: nil, summary: "用户首句") == "用户首句")
+    #expect(SessionTitles.conversationTitle(live: "Untitled", summary: nil) == "Untitled")
+    #expect(SessionTitles.conversationTitle(live: "", summary: "") == nil)
+}
+
+@Test func sessionMergerKeepsLocalTitlePreviewUntilAgentReplacesPlaceholder() {
+    for placeholder in ["Untitled session", "New conversation", "新对话", ""] {
+        var merger = SessionMerger()
+        let raw = MergedSessionItem(
+            id: "codex:new",
+            title: placeholder,
+            agent: "codex",
+            deviceID: "dev-1",
+            cwd: "/work",
+            state: "running",
+            pinned: true, // prependSession must force pinned = false
+            updatedAt: "2026-12-14T01:00:00Z"
+        )
+        merger.prependSession(raw, previewTitle: "用户首句")
+
+        // Raw slice keeps the original placeholder (never written to offline cache), while merged view shows preview.
+        #expect(merger.slices["dev-1"]?.sessions.first?.title == placeholder)
+        #expect(merger.slices["dev-1"]?.sessions.first?.pinned == false)
+        #expect(merger.mergedSessions().first?.title == "用户首句")
+
+        // Full snapshot & watch upsert carrying the same placeholder retain the local preview.
+        merger.apply(
+            SessionMergeEvent(
+                source: .clientTunnel,
+                deviceID: "dev-1",
+                status: "ok",
+                value: DeviceSessionSlice(projects: ["/work"], sessions: [raw])
+            )
+        )
+        let samePlaceholderSession = AAPSession(
+            id: "codex:new",
+            agent: AAPAgentRef(id: "codex"),
+            title: placeholder,
+            cwd: "/work",
+            status: "running",
+            createdAt: "2026-12-14T01:00:00Z",
+            updatedAt: "2026-12-14T01:00:01Z"
+        )
+        merger.applyWatchEvent(
+            deviceID: "dev-1",
+            event: AAPSessionsWatchEvent(type: "session_upsert", session: samePlaceholderSession)
+        )
+        #expect(merger.slices["dev-1"]?.sessions.first?.title == placeholder)
+        #expect(merger.mergedSessions().first?.title == "用户首句")
+        #expect(SessionTitles.conversationTitle(live: placeholder, summary: merger.mergedSessions().first?.title) == "用户首句")
+
+        // Once Agent publishes a real title, preview is immediately dropped and real title is shown.
+        var titledSession = samePlaceholderSession
+        titledSession.title = "正式标题"
+        let changed = merger.applyWatchEvent(
+            deviceID: "dev-1",
+            event: AAPSessionsWatchEvent(type: "session_upsert", session: titledSession)
+        )
+        #expect(changed)
+        #expect(merger.mergedSessions().first?.title == "正式标题")
+        #expect(SessionTitles.conversationTitle(live: placeholder, summary: merger.mergedSessions().first?.title) == "正式标题")
+
+        // Subsequent rename back to a placeholder does NOT resurrect the dropped preview.
+        var backToPlaceholder = titledSession
+        backToPlaceholder.title = "新对话"
+        merger.applyWatchEvent(
+            deviceID: "dev-1",
+            event: AAPSessionsWatchEvent(type: "session_upsert", session: backToPlaceholder)
+        )
+        #expect(merger.mergedSessions().first?.title == "新对话")
+    }
+}
+
+@Test func sessionMergerDropsPreviewOnUserRenameToPlaceholderAndHonorsEarlyWatchTitle() {
+    // 1. User renames a session from "Untitled session" to "新对话": placeholder changed, so preview drops.
+    var renameMerger = SessionMerger()
+    let raw = MergedSessionItem(
+        id: "codex:1",
+        title: "Untitled session",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "idle",
+        updatedAt: "2026-12-14T01:00:00Z"
+    )
+    renameMerger.prependSession(raw, previewTitle: "用户首句")
+    #expect(renameMerger.mergedSessions().first?.title == "用户首句")
+    renameMerger.applyWatchEvent(
+        deviceID: "dev-1",
+        event: AAPSessionsWatchEvent(
+            type: "session_upsert",
+            session: AAPSession(
+                id: "codex:1",
+                agent: AAPAgentRef(id: "codex"),
+                title: "新对话",
+                cwd: "/work",
+                status: "idle",
+                createdAt: "2026-12-14T01:00:00Z",
+                updatedAt: "2026-12-14T01:00:02Z"
+            )
+        )
+    )
+    #expect(renameMerger.mergedSessions().first?.title == "新对话")
+
+    // 2. Fast Agent already published a real title via watch BEFORE prependSession runs with placeholder.
+    var raceMerger = SessionMerger(
+        initialCache: [
+            "dev-1": DeviceSessionSlice(
+                projects: ["/work"],
+                sessions: [
+                    MergedSessionItem(
+                        id: "codex:fast",
+                        title: "正式标题",
+                        agent: "codex",
+                        deviceID: "dev-1",
+                        cwd: "/work",
+                        state: "running",
+                        updatedAt: "2026-12-14T01:00:00Z"
+                    )
+                ]
+            )
+        ]
+    )
+    let placeholderReturn = MergedSessionItem(
+        id: "codex:fast",
+        title: "新对话",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "running",
+        updatedAt: "2026-12-14T01:00:00Z"
+    )
+    raceMerger.prependSession(placeholderReturn, previewTitle: "用户首句")
+    #expect(raceMerger.mergedSessions().first?.title == "正式标题")
+    #expect(raceMerger.slices["dev-1"]?.sessions.first?.title == "正式标题")
+}

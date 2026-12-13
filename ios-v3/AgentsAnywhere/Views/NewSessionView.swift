@@ -599,6 +599,7 @@ final class NewSessionController {
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: selectedDeviceID,
+                            deviceName: appModel.resolveDeviceDisplayName(deviceID: selectedDeviceID),
                             sessionID: nil,
                             cwd: targetCwd
                         )
@@ -630,7 +631,8 @@ final class NewSessionController {
             draft.clear()
             draftSaveTask?.cancel()
             ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
-            appModel.prependSession(created.session, deviceID: selectedDeviceID)
+            let previewTitle = SessionTitles.titleFromMessage(compiledPrompt)
+            appModel.prependSession(created.session, deviceID: selectedDeviceID, previewTitle: previewTitle)
             appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
             appModel.refreshSessionLists()
         } catch {
