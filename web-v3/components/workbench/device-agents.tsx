@@ -40,6 +40,7 @@ export function DeviceAgents({
   error,
   showErrorRetry = true,
   refreshing,
+  readOnly = false,
   onRefresh,
   onOpenTerminal,
 }: {
@@ -55,6 +56,8 @@ export function DeviceAgents({
   /** Hide the inline retry button when a page-level banner already exposes one. */
   showErrorRetry?: boolean
   refreshing: boolean
+  /** Collaborator read-only mode: hides install, add, toggle, restart, and settings controls. */
+  readOnly?: boolean
   onRefresh: () => void
   onOpenTerminal: () => void
 }) {
@@ -121,7 +124,7 @@ export function DeviceAgents({
               <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
               {t("common.refresh")}
             </Button>
-            {state.managed && (
+            {state.managed && !readOnly && (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -164,16 +167,27 @@ export function DeviceAgents({
               agent={a}
               online={online}
               restarting={restarting === a.id}
-              onOpen={() => (a.entry?.missing ? setInstallId(a.id) : setSettings({ id: a.id, name: a.name }))}
-              onSettings={() => setSettings({ id: a.id, name: a.name })}
-              onRestart={() => void restart(a.id)}
-              onToggle={(enabled) => void toggle(a.id, enabled)}
+              readOnly={readOnly}
+              onOpen={() => {
+                if (readOnly) return
+                if (a.entry?.missing) setInstallId(a.id)
+                else setSettings({ id: a.id, name: a.name })
+              }}
+              onSettings={() => {
+                if (!readOnly) setSettings({ id: a.id, name: a.name })
+              }}
+              onRestart={() => {
+                if (!readOnly) void restart(a.id)
+              }}
+              onToggle={(enabled) => {
+                if (!readOnly) void toggle(a.id, enabled)
+              }}
             />
           ))}
         </ul>
       )}
 
-      {online && !loading && more.length > 0 && (
+      {online && !loading && !readOnly && more.length > 0 && (
         <div className="mt-1">
           <button
             type="button"
@@ -281,9 +295,11 @@ function AgentListSkeleton() {
 }
 
 /** An agent that is there: its state, settings, a restart and its switch. */
-function UsableAgent({  agent: a,
+function UsableAgent({
+  agent: a,
   online,
   restarting,
+  readOnly = false,
   onOpen,
   onSettings,
   onRestart,
@@ -292,6 +308,7 @@ function UsableAgent({  agent: a,
   agent: ListedAgent
   online: boolean
   restarting: boolean
+  readOnly?: boolean
   onOpen: () => void
   onSettings: () => void
   onRestart: () => void
@@ -321,93 +338,128 @@ function UsableAgent({  agent: a,
 
   return (
     <li
-      onContextMenu={(e) =>
-        openContextMenu(e, [
-          {
-            id: "settings",
-            label: t("contextMenu.agentSettings"),
-            icon: "settings",
-            onSelect: onSettings,
-          },
-          entry && a.installed && a.enabled
-            ? {
-                id: "restart",
-                label: t("contextMenu.restartAgent"),
-                icon: "refresh",
-                disabled: !online || restarting,
-                onSelect: onRestart,
-              }
-            : null,
-          entry && a.installed
-            ? {
-                id: "toggle",
-                label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
-                icon: "power",
-                disabled: !online,
-                onSelect: () => onToggle(!entry.enabled),
-              }
-            : null,
-        ])
+      onContextMenu={
+        readOnly
+          ? undefined
+          : (e) =>
+              openContextMenu(e, [
+                {
+                  id: "settings",
+                  label: t("contextMenu.agentSettings"),
+                  icon: "settings",
+                  onSelect: onSettings,
+                },
+                entry && a.installed && a.enabled
+                  ? {
+                      id: "restart",
+                      label: t("contextMenu.restartAgent"),
+                      icon: "refresh",
+                      disabled: !online || restarting,
+                      onSelect: onRestart,
+                    }
+                  : null,
+                entry && a.installed
+                  ? {
+                      id: "toggle",
+                      label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
+                      icon: "power",
+                      disabled: !online,
+                      onSelect: () => onToggle(!entry.enabled),
+                    }
+                  : null,
+              ])
       }
-      className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover"
+      className={cn(
+        "group flex min-h-12 items-center gap-1 rounded-lg pr-2",
+        !readOnly && "transition-colors hover:bg-surface-hover"
+      )}
     >
-      <button
-        type="button"
-        onClick={onOpen}
-        title={isError && entry?.last_error ? entry.last_error : meta || undefined}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
-          (!a.enabled || !a.installed) && "opacity-60"
-        )}
-      >
-        <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
-          {meta && (
-            <span
-              className={cn(
-                "block truncate text-xs",
-                isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
-              )}
-            >
-              {meta}
-            </span>
+      {readOnly ? (
+        <div
+          title={isError && entry?.last_error ? entry.last_error : meta || undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left",
+            (!a.enabled || !a.installed) && "opacity-60"
           )}
-        </span>
-      </button>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {entry && a.installed && a.enabled && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={!online || restarting}
-            onClick={onRestart}
-            aria-label={t("device.agentRestartAction", { agent: a.name })}
-            title={t("device.agentRestartAction", { agent: a.name })}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            {restarting ? <LoaderCircleIcon className="size-4 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
-          </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onSettings}
-          aria-label={t("device.agentSettings", { agent: a.name })}
-          title={t("device.agentSettings", { agent: a.name })}
-          className="text-muted-foreground hover:text-foreground"
         >
-          <SettingsIcon className="size-4" />
-        </Button>
-      </div>
-      {entry && (
-        <Switch
-          checked={entry.enabled && a.installed}
-          disabled={!online || !a.installed || restarting}
-          onCheckedChange={(v) => onToggle(Boolean(v))}
-          aria-label={`${t("agent.enabled")} · ${a.name}`}
-          className="ml-1 shrink-0"
-        />
+          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
+            {meta && (
+              <span
+                className={cn(
+                  "block truncate text-xs",
+                  isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
+                )}
+              >
+                {meta}
+              </span>
+            )}
+          </span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onOpen}
+          title={isError && entry?.last_error ? entry.last_error : meta || undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+            (!a.enabled || !a.installed) && "opacity-60"
+          )}
+        >
+          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
+            {meta && (
+              <span
+                className={cn(
+                  "block truncate text-xs",
+                  isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
+                )}
+              >
+                {meta}
+              </span>
+            )}
+          </span>
+        </button>
+      )}
+      {!readOnly && (
+        <>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {entry && a.installed && a.enabled && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={!online || restarting}
+                onClick={onRestart}
+                aria-label={t("device.agentRestartAction", { agent: a.name })}
+                title={t("device.agentRestartAction", { agent: a.name })}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {restarting ? <LoaderCircleIcon className="size-4 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onSettings}
+              aria-label={t("device.agentSettings", { agent: a.name })}
+              title={t("device.agentSettings", { agent: a.name })}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <SettingsIcon className="size-4" />
+            </Button>
+          </div>
+          {entry && (
+            <Switch
+              checked={entry.enabled && a.installed}
+              disabled={!online || !a.installed || restarting}
+              onCheckedChange={(v) => onToggle(Boolean(v))}
+              aria-label={`${t("agent.enabled")} · ${a.name}`}
+              className="ml-1 shrink-0"
+            />
+          )}
+        </>
       )}
     </li>
   )

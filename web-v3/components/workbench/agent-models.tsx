@@ -10,7 +10,6 @@ import {
   ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
-  ClockIcon,
   LoaderCircleIcon,
   LockIcon,
   PencilIcon,
@@ -60,7 +59,6 @@ import { isGatewayUrl } from "@/lib/workbench/agents"
 import {
   formatUsageAge,
   formatUsageReset,
-  getUsageFreshness,
   subscriptionUsageCache,
   usageWindowKey,
   useSubscriptionUsage,
@@ -315,8 +313,6 @@ function UsageGroup({
   const hasValidUsage = Boolean(usage && usage.status === "ok")
   const clockNow = useUsageClock(hasValidUsage)
   const referenceNow = usage ? Math.max(clockNow, usage.queried_at, fetchedAt, liveAt) : Math.max(clockNow, fetchedAt)
-  const freshness = getUsageFreshness({ usage, liveAt }, referenceNow)
-  const isCached = freshness === "cached"
   const ageLabel =
     hasValidUsage && usage ? formatUsageAge(usage.queried_at, referenceNow, locale, t("models.usageAgeJustNow")) : null
 
@@ -356,52 +352,6 @@ function UsageGroup({
   else {
     body = (
       <>
-        <div
-          role="status"
-          aria-live="polite"
-          data-usage-freshness={freshness ?? undefined}
-          className={cn(
-            "-mx-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-4 py-2.5 text-xs",
-            isCached ? "bg-warning/[0.09] text-warning" : "bg-success/[0.08] text-success"
-          )}
-        >
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
-            <Badge
-              variant={isCached ? "warning" : "success"}
-              className={cn(
-                "gap-1.5 px-2 font-medium",
-                isCached ? "border-warning/35 bg-warning/15" : "border-success/30 bg-success/15"
-              )}
-            >
-              {isCached ? (
-                loading ? (
-                  <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ClockIcon className="size-3" aria-hidden="true" />
-                )
-              ) : (
-                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-              )}
-              <span>{isCached ? t("models.usageCached") : t("models.usageLive")}</span>
-            </Badge>
-            <span className="truncate font-medium tabular-nums">
-              {isCached
-                ? loading
-                  ? t("models.usageCachedUpdatingNotice", { when: ageLabel ?? t("models.usageAgeJustNow") })
-                  : ageLabel ?? t("models.usageAgeJustNow")
-                : t("models.usageJustNow")}
-            </span>
-          </span>
-          {isCached && online && !loading && (
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="shrink-0 cursor-pointer rounded-full bg-warning/15 px-2.5 py-0.5 text-[11px] font-medium text-warning transition-colors hover:bg-warning/25 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-            >
-              {t("models.usageRefreshNow")}
-            </button>
-          )}
-        </div>
         {usage.plan && (
           <Row label={t("models.plan")}>
             <span className="text-sm text-muted-foreground">{usage.plan}</span>
@@ -416,9 +366,7 @@ function UsageGroup({
           return (
             <div key={window.name} className="space-y-2 py-3">
               <div className="flex items-baseline justify-between gap-4 text-sm">
-                <span className={cn("text-foreground", isCached && "text-foreground/85")}>
-                  {key ? t(key) : window.name}
-                </span>
+                <span className="text-foreground">{key ? t(key) : window.name}</span>
                 <span className="text-xs tabular-nums text-muted-foreground">
                   {t("models.used", { percent: Math.round(percent) })}
                   {resets ? ` · ${resets}` : ""}
@@ -434,14 +382,8 @@ function UsageGroup({
               >
                 <div
                   className={cn(
-                    "h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none",
-                    percent >= 90
-                      ? isCached
-                        ? "bg-destructive/75"
-                        : "bg-destructive"
-                      : isCached
-                        ? "bg-warning/75"
-                        : "bg-foreground/80"
+                    "h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none",
+                    percent >= 90 ? "bg-destructive" : "bg-foreground/80"
                   )}
                   style={{ width: `${percent}%` }}
                 />
@@ -475,20 +417,19 @@ function UsageGroup({
     <Group
       title={t("models.usage")}
       action={
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
-          <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-        </Button>
+        <>
+          {ageLabel && (
+            <span className="text-xs tabular-nums text-muted-foreground" data-slot="usage-updated-age">
+              {ageLabel}
+            </span>
+          )}
+          <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+          </Button>
+        </>
       }
     >
-      <Card
-        className={cn(
-          hasValidUsage && "overflow-hidden",
-          hasValidUsage && isCached && "border border-dashed border-warning/45 bg-card/90",
-          hasValidUsage && !isCached && "border border-success/25"
-        )}
-      >
-        {body}
-      </Card>
+      <Card>{body}</Card>
     </Group>
   )
 }

@@ -962,7 +962,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
       : undefined
 
-    const tunnels = new DeviceTunnelManager(effectiveAccountId, control, localProvider)
+    const tunnels = new DeviceTunnelManager(
+      effectiveAccountId,
+      control,
+      localProvider,
+      undefined,
+      () => activeAccountRef.current?.user.display_name ?? null
+    )
     controlRef.current = control
     tunnelsRef.current = tunnels
     queueMicrotask(() => {

@@ -1065,6 +1065,11 @@ export interface LocalAdminPairing {
   created_at: string;
   expires_at: string;
   updated_at: string;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  requester_user_id?: string | null;
+  requester_display_name?: string | null;
+  requester_email?: string | null;
 }
 
 export interface LocalAdminPairingList {
@@ -1135,6 +1140,37 @@ export const LocalAdminPairingListSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1306,6 +1342,37 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1337,6 +1404,10 @@ export interface LocalAdminResolvePairingResponsePairedClientInfo {
   platform: string | null;
   paired_at: string;
   last_seen_at: string | null;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  user_id?: string | null;
+  user_display_name?: string | null;
 }
 
 export interface LocalAdminResolvePairingResponse {
@@ -1440,6 +1511,37 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1475,6 +1577,31 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
           "type": "string"
         },
         "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
           "type": [
             "string",
             "null"
@@ -1544,6 +1671,31 @@ export const PairedClientsListResponseSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1569,6 +1721,10 @@ export interface PairedClientInfo {
   platform: string | null;
   paired_at: string;
   last_seen_at: string | null;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  user_id?: string | null;
+  user_display_name?: string | null;
 }
 
 export const PairedClientInfoSchema: JsonSchema = {
@@ -1590,6 +1746,31 @@ export const PairedClientInfoSchema: JsonSchema = {
       "type": "string"
     },
     "last_seen_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "collaborator"
+      ]
+    },
+    "share_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_display_name": {
       "type": [
         "string",
         "null"

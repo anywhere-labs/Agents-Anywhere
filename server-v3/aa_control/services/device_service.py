@@ -13,6 +13,7 @@ from aa_control.core.errors import (
     DeviceOfflineError,
     ForbiddenError,
     NotFoundError,
+    RateLimitError,
     UnauthenticatedError,
     ValidationError,
 )
@@ -34,14 +35,19 @@ from aa_control.core.models import (
     WatchDevicesEvent,
 )
 from aa_control.core.utc import utc_now_iso
-from aa_control.infra.db.repositories import ControlRepository, DeviceRow
+from aa_control.infra.db.repositories import (
+    ControlRepository,
+    DeviceRow,
+    DeviceShareRow,
+    SharedDeviceRow,
+)
 from aa_control.infra.redis_store import PresenceSnapshot, RedisControlStore
 from aa_control.infra.router_pool import RouterPoolPort
 
 _DEVICE_COLOR_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 
-def _merge_device(row: DeviceRow, presence: PresenceSnapshot | None) -> DeviceRecord:
+def merge_owned_device(row: DeviceRow, presence: PresenceSnapshot | None) -> DeviceRecord:
     mode_hint = presence.mode_hint if presence is not None else row.mode_hint
     # Hard invariant: encrypted devices NEVER expose runtime/session summaries.
     summary = presence.summary if (presence is not None and mode_hint == "normal") else None
@@ -62,7 +68,41 @@ def _merge_device(row: DeviceRow, presence: PresenceSnapshot | None) -> DeviceRe
         last_seen_at=presence.last_seen_at if presence is not None else row.last_seen_at,
         summary=summary,
         e2e_public_key_hint=e2e_hint,
+        ownership="owned",
     )
+
+
+def merge_shared_device(shared: SharedDeviceRow, presence: PresenceSnapshot | None) -> DeviceRecord:
+    row = shared.device
+    mode_hint = presence.mode_hint if presence is not None else row.mode_hint
+    summary = presence.summary if (presence is not None and mode_hint == "normal") else None
+    e2e_hint = (
+        (presence.e2e_public_key_hint if presence is not None else None) or row.e2e_public_key_hint
+        if mode_hint == "encrypted"
+        else None
+    )
+    return DeviceRecord(
+        id=row.id,
+        name=row.name,
+        color=row.color,
+        platform=(presence.platform if presence is not None else row.platform),  # type: ignore[arg-type]
+        connector_version=presence.connector_version if presence is not None else row.connector_version,
+        mode_hint=mode_hint,  # type: ignore[arg-type]
+        presence="online" if presence is not None else "offline",
+        created_at=row.created_at,
+        last_seen_at=presence.last_seen_at if presence is not None else row.last_seen_at,
+        summary=summary,
+        e2e_public_key_hint=e2e_hint,
+        ownership="shared",
+        share_id=shared.share.id,
+        share_role=shared.share.role,  # type: ignore[arg-type]
+        shared_at=shared.share.created_at,
+        owner_user_id=shared.share.owner_user_id,
+        owner_display_name=shared.owner_display_name,
+    )
+
+
+_merge_device = merge_owned_device
 
 
 def _presence_to_digest(device_id: str, report: PresenceReport) -> SessionListPayload | None:
@@ -202,8 +242,7 @@ class DeviceService:
             await self._redis.set_presence(refreshed)
             presence = refreshed
 
-        record = _merge_device(updated, presence)
-        await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="upsert", device=record))
+        record = await self._publish_device_upsert_to_all(updated, presence)
         await self._repo.record_audit(
             user_id=user_id,
             actor=actor,
@@ -214,14 +253,29 @@ class DeviceService:
         return record
 
     async def list_devices(self, user_id: str) -> list[DeviceRecord]:
-        rows = await self._repo.list_devices_for_user(user_id)
-        presences = await self._redis.get_presences([r.id for r in rows])
-        return [_merge_device(r, presences.get(r.id)) for r in rows]
+        owned_rows = await self._repo.list_devices_for_user(user_id)
+        shared_rows = await self._repo.list_active_shared_devices_for_user(user_id)
+        all_ids = [r.id for r in owned_rows] + [s.device.id for s in shared_rows]
+        presences = await self._redis.get_presences(all_ids)
+        owned_records = [merge_owned_device(r, presences.get(r.id)) for r in owned_rows]
+        shared_records = [merge_shared_device(s, presences.get(s.device.id)) for s in shared_rows]
+        return owned_records + shared_records
 
     async def get_device(self, *, user_id: str, device_id: str) -> DeviceRecord:
-        row = await self._require_owned_device(user_id=user_id, device_id=device_id)
-        presence = await self._redis.get_presence(row.id)
-        return _merge_device(row, presence)
+        row = await self._repo.get_device(device_id)
+        if row is None:
+            raise NotFoundError(f"device {device_id} not found")
+        if row.user_id == user_id:
+            presence = await self._redis.get_presence(row.id)
+            return merge_owned_device(row, presence)
+        shared = await self._repo.get_active_shared_device_for_user(
+            device_id=device_id,
+            guest_user_id=user_id,
+        )
+        if shared is not None:
+            presence = await self._redis.get_presence(shared.device.id)
+            return merge_shared_device(shared, presence)
+        raise ForbiddenError("device belongs to another account")
 
     async def handle_presence_report(
         self,
@@ -241,6 +295,19 @@ class DeviceService:
         sanitized_summary = report.summary if is_normal else None
         sanitized_e2e_hint = report.e2e_public_key_hint if not is_normal else None
         last_seen = report.sent_at or utc_now_iso()
+
+        updated_row = await self._repo.update_device_heartbeat_meta(
+            device_id=authenticated_device_id,
+            platform=report.platform,
+            connector_version=report.connector_version,
+            mode_hint=report.mode_hint,
+            e2e_public_key_hint=sanitized_e2e_hint,
+            last_seen_at=last_seen,
+            color=report.color,
+            clear_color=report.clear_color,
+        )
+        row = updated_row or existing
+        await self._flush_pending_device_revocations(row.id)
 
         snapshot = PresenceSnapshot(
             device_id=authenticated_device_id,
@@ -269,19 +336,7 @@ class DeviceService:
                 device_id=authenticated_device_id,
             )
 
-        updated_row = await self._repo.update_device_heartbeat_meta(
-            device_id=authenticated_device_id,
-            platform=report.platform,
-            connector_version=report.connector_version,
-            mode_hint=report.mode_hint,
-            e2e_public_key_hint=sanitized_e2e_hint,
-            last_seen_at=last_seen,
-            color=report.color,
-            clear_color=report.clear_color,
-        )
-        row = updated_row or existing
-        record = _merge_device(row, snapshot)
-        await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="upsert", device=record))
+        record = await self._publish_device_upsert_to_all(row, snapshot)
         return record
 
     async def mark_device_offline(
@@ -296,8 +351,7 @@ class DeviceService:
         row = await self._repo.get_device(device_id)
         if row is None:
             return
-        record = _merge_device(row, None)
-        await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="upsert", device=record))
+        await self._publish_device_upsert_to_all(row, None)
 
     async def watch_devices(self, user_id: str) -> AsyncIterator[WatchDevicesEvent]:
         devices = await self.list_devices(user_id)
@@ -330,8 +384,7 @@ class DeviceService:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("DeviceAdmin/rename failed for device={} err={}", row.id, exc)
-        record = _merge_device(updated, presence)
-        await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="upsert", device=record))
+        record = await self._publish_device_upsert_to_all(updated, presence)
         await self._repo.record_audit(
             user_id=user_id,
             actor=actor,
@@ -370,8 +423,7 @@ class DeviceService:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("DeviceAdmin/set_color failed for device={} err={}", row.id, exc)
-        record = _merge_device(updated, presence)
-        await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="upsert", device=record))
+        record = await self._publish_device_upsert_to_all(updated, presence)
         await self._repo.record_audit(
             user_id=user_id,
             actor=actor,
@@ -390,6 +442,14 @@ class DeviceService:
     ) -> bool:
         row = await self._require_owned_device(user_id=user_id, device_id=device_id)
         presence = await self._redis.get_presence(row.id)
+        guest_ids = await self._repo.list_active_guest_user_ids_for_device(row.id)
+        for gid in guest_ids:
+            tids = await self._redis.pop_share_tunnels(device_id=row.id, guest_user_id=gid)
+            for tid in tids:
+                try:
+                    await self._routers.revoke_tunnel(tid)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("revoke_tunnel failed during delete_device device={} tunnel={} err={}", row.id, tid, exc)
         await self._redis.clear_presence(row.id)
         await self._redis.clear_normal_device_digest(user_id=user_id, device_id=row.id)
         await self._repo.close_all_previews_for_device(row.id)
@@ -405,7 +465,10 @@ class DeviceService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
-            await self._redis.publish_device_event(user_id, WatchDevicesEvent(type="remove", device_id=row.id))
+            remove_event = WatchDevicesEvent(type="remove", device_id=row.id)
+            await self._redis.publish_device_event(user_id, remove_event)
+            for gid in guest_ids:
+                await self._redis.publish_device_event(gid, remove_event)
             await self._repo.record_audit(
                 user_id=user_id,
                 actor=actor,
@@ -415,7 +478,7 @@ class DeviceService:
         return deleted
 
     async def ping_device(self, *, user_id: str, device_id: str) -> DeviceAdminPingResponse:
-        row = await self._require_owned_device(user_id=user_id, device_id=device_id)
+        row, _share = await self._require_accessible_device(user_id=user_id, device_id=device_id)
         if await self._redis.get_presence(row.id) is None:
             raise DeviceOfflineError(f"device {row.id} is offline")
         raw = await self._routers.call_device_admin(device_id=row.id, method="ping", payload={})
@@ -456,25 +519,51 @@ class DeviceService:
         req: PairingStartRequest,
         actor: str,
     ) -> PairingStartResponse:
-        row, presence = await self._require_online_owned_device(user_id=user_id, device_id=device_id)
+        row, presence, share = await self._require_online_accessible_device(user_id=user_id, device_id=device_id)
         mode = presence.mode_hint or row.mode_hint
         if mode != "encrypted":
             raise ValidationError(
                 "SAS pairing is only used for encrypted-mode devices",
                 code="pairing_not_required",
             )
+        payload = req.model_dump(exclude_none=True)
+        if share is not None:
+            allowed = await self._redis.check_rate_limit(
+                bucket=f"pairing-start:share:{user_id}:{row.id}",
+                limit=5,
+                window_seconds=60,
+            )
+            if not allowed:
+                raise RateLimitError("too many collaborator pairing attempts; please wait a moment")
+            requester = await self._repo.get_user_by_id(user_id)
+            requester_display = (
+                (requester.display_name if requester is not None else "")
+                or (requester.email if requester is not None else "")
+                or user_id
+            )
+            payload["role"] = "collaborator"
+            payload["share_id"] = share.id
+            payload["requester_user_id"] = user_id
+            payload["requester_display_name"] = requester_display
+            if requester is not None and requester.email:
+                payload["requester_email"] = requester.email
         raw = await self._routers.call_device_admin(
             device_id=row.id,
             method="pairing_start",
-            payload=req.model_dump(exclude_none=True),
+            payload=payload,
             timeout=10.0,
         )
         await self._repo.record_audit(
-            user_id=user_id,
+            user_id=row.user_id,
             actor=actor,
             action="device.pairing_start",
             device_id=row.id,
-            metadata={"pairing_id": req.pairing_id, "platform": req.platform},
+            metadata={
+                "pairing_id": req.pairing_id,
+                "platform": req.platform,
+                "role": "collaborator" if share is not None else "owner",
+                **({"share_id": share.id, "guest_user_id": user_id} if share is not None else {}),
+            },
         )
         return PairingStartResponse.model_validate(raw)
 
@@ -485,7 +574,7 @@ class DeviceService:
         device_id: str,
         req: PairingRevealRequest,
     ) -> PairingStatusResponse:
-        row, _presence = await self._require_online_owned_device(user_id=user_id, device_id=device_id)
+        row, _presence, _share = await self._require_online_accessible_device(user_id=user_id, device_id=device_id)
         raw = await self._routers.call_device_admin(
             device_id=row.id,
             method="pairing_reveal",
@@ -501,7 +590,7 @@ class DeviceService:
         device_id: str,
         req: PairingStatusRequest,
     ) -> PairingStatusResponse:
-        row, _presence = await self._require_online_owned_device(user_id=user_id, device_id=device_id)
+        row, _presence, _share = await self._require_online_accessible_device(user_id=user_id, device_id=device_id)
         raw = await self._routers.call_device_admin(
             device_id=row.id,
             method="pairing_status",
@@ -528,6 +617,65 @@ class DeviceService:
             update_push_token=True,
         )
 
+    async def _publish_device_upsert_to_all(
+        self,
+        row: DeviceRow,
+        presence: PresenceSnapshot | None,
+    ) -> DeviceRecord:
+        owner_record = merge_owned_device(row, presence)
+        await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="upsert", device=owner_record))
+        shares = await self._repo.list_active_shares_for_device(row.id)
+        if shares:
+            owner = await self._repo.get_user_by_id(row.user_id)
+            owner_display = (
+                (owner.display_name if owner is not None else "")
+                or (owner.email if owner is not None else "")
+                or ""
+            )
+            for member in shares:
+                shared_record = merge_shared_device(
+                    SharedDeviceRow(
+                        device=row,
+                        share=member.share,
+                        owner_display_name=owner_display,
+                    ),
+                    presence,
+                )
+                await self._redis.publish_device_event(
+                    member.share.guest_user_id,
+                    WatchDevicesEvent(type="upsert", device=shared_record),
+                )
+        return owner_record
+
+    async def _flush_pending_device_revocations(self, device_id: str) -> None:
+        pending = await self._repo.list_pending_device_share_revocations(device_id)
+        if not pending:
+            return
+        for share in pending:
+            backoff_key = f"aa:v3:share:revoke_backoff:{share.id}"
+            if await self._redis.client.get(backoff_key):
+                continue
+            try:
+                await self._routers.call_device_admin(
+                    device_id=device_id,
+                    method="revoke_collaborator_clients",
+                    payload={
+                        "share_id": share.id,
+                        "user_id": share.guest_user_id,
+                        "tunnel_ids": [],
+                    },
+                    timeout=3.0,
+                )
+                await self._repo.mark_share_device_revoked(share.id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "pending DeviceAdmin/revoke_collaborator_clients replay failed device={} share={} err={}",
+                    device_id,
+                    share.id,
+                    exc,
+                )
+                await self._redis.client.set(backoff_key, "1", ex=30)
+
     async def _require_owned_device(self, *, user_id: str, device_id: str) -> DeviceRow:
         row = await self._repo.get_device(device_id)
         if row is None:
@@ -536,14 +684,30 @@ class DeviceService:
             raise ForbiddenError("device belongs to another account")
         return row
 
-    async def _require_online_owned_device(
+    async def _require_accessible_device(
         self,
         *,
         user_id: str,
         device_id: str,
-    ) -> tuple[DeviceRow, PresenceSnapshot]:
-        row = await self._require_owned_device(user_id=user_id, device_id=device_id)
+    ) -> tuple[DeviceRow, DeviceShareRow | None]:
+        row = await self._repo.get_device(device_id)
+        if row is None:
+            raise NotFoundError(f"device {device_id} not found")
+        if row.user_id == user_id:
+            return row, None
+        share = await self._repo.get_active_share(device_id=device_id, guest_user_id=user_id)
+        if share is not None:
+            return row, share
+        raise ForbiddenError("device belongs to another account")
+
+    async def _require_online_accessible_device(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+    ) -> tuple[DeviceRow, PresenceSnapshot, DeviceShareRow | None]:
+        row, share = await self._require_accessible_device(user_id=user_id, device_id=device_id)
         presence = await self._redis.get_presence(row.id)
         if presence is None:
             raise DeviceOfflineError(f"device {row.id} is offline")
-        return row, presence
+        return row, presence, share

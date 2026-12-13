@@ -17,8 +17,14 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
     public var lastSeenAt: String
     public var summary: NormalDeviceSummary?
     public var e2ePublicKeyHint: String?
+    public var ownership: String?
+    public var shareID: String?
+    public var shareRole: String?
+    public var sharedAt: String?
+    public var ownerUserID: String?
+    public var ownerDisplayName: String?
 
-    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil) {
+    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
         self.id = id
         self.name = name
         self.color = color
@@ -30,6 +36,12 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
         self.lastSeenAt = lastSeenAt
         self.summary = summary
         self.e2ePublicKeyHint = e2ePublicKeyHint
+        self.ownership = ownership
+        self.shareID = shareID
+        self.shareRole = shareRole
+        self.sharedAt = sharedAt
+        self.ownerUserID = ownerUserID
+        self.ownerDisplayName = ownerDisplayName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -44,6 +56,12 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
         case lastSeenAt = "last_seen_at"
         case summary
         case e2ePublicKeyHint = "e2e_public_key_hint"
+        case ownership
+        case shareID = "share_id"
+        case shareRole = "share_role"
+        case sharedAt = "shared_at"
+        case ownerUserID = "owner_user_id"
+        case ownerDisplayName = "owner_display_name"
     }
 }
 
@@ -98,8 +116,14 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
     public var lastSeenAt: String
     public var summary: NormalDeviceSummary?
     public var e2ePublicKeyHint: String?
+    public var ownership: String?
+    public var shareID: String?
+    public var shareRole: String?
+    public var sharedAt: String?
+    public var ownerUserID: String?
+    public var ownerDisplayName: String?
 
-    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil) {
+    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
         self.id = id
         self.name = name
         self.color = color
@@ -111,6 +135,12 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
         self.lastSeenAt = lastSeenAt
         self.summary = summary
         self.e2ePublicKeyHint = e2ePublicKeyHint
+        self.ownership = ownership
+        self.shareID = shareID
+        self.shareRole = shareRole
+        self.sharedAt = sharedAt
+        self.ownerUserID = ownerUserID
+        self.ownerDisplayName = ownerDisplayName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -125,6 +155,12 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
         case lastSeenAt = "last_seen_at"
         case summary
         case e2ePublicKeyHint = "e2e_public_key_hint"
+        case ownership
+        case shareID = "share_id"
+        case shareRole = "share_role"
+        case sharedAt = "shared_at"
+        case ownerUserID = "owner_user_id"
+        case ownerDisplayName = "owner_display_name"
     }
 }
 

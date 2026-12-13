@@ -498,8 +498,8 @@ describe("mobile/PWA single-entry history guard", () => {
     expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
 
     const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online)}")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && project.deviceOnline}")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online) && !isSharedDeviceId(s.device_id)}")
+    expect(wbSidebarSrc).toContain("draggable={!isMobile && project.deviceOnline && !isSharedDeviceId(project.deviceId)}")
     // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
     const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
     expect(sidebarCloseIdx).toBeGreaterThan(0)

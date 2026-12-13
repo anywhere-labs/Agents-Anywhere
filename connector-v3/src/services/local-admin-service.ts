@@ -233,6 +233,11 @@ export const LocalAdminPairingSchema = z
     created_at: z.string(),
     expires_at: z.string(),
     updated_at: z.string(),
+    role: z.enum(["owner", "collaborator"]).optional(),
+    share_id: z.string().nullable().optional(),
+    requester_user_id: z.string().nullable().optional(),
+    requester_display_name: z.string().nullable().optional(),
+    requester_email: z.string().nullable().optional(),
   })
   .meta({ id: "LocalAdminPairing" });
 
@@ -476,6 +481,11 @@ function toPairingView(view: SasPairingView): z.infer<typeof LocalAdminPairingSc
     created_at: view.created_at,
     expires_at: view.expires_at,
     updated_at: view.updated_at,
+    role: view.role,
+    share_id: view.share_id,
+    requester_user_id: view.requester_user_id,
+    requester_display_name: view.requester_display_name,
+    requester_email: view.requester_email,
   };
 }
 
@@ -486,6 +496,10 @@ function toClientInfo(record: PairedClientRecord): z.infer<typeof PairedClientIn
     platform: record.platform,
     paired_at: record.pairedAt,
     last_seen_at: record.lastSeenAt,
+    role: record.role,
+    share_id: record.shareId,
+    user_id: record.userId,
+    user_display_name: record.userDisplayName,
   };
 }
 

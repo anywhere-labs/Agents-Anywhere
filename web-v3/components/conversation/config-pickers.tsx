@@ -11,7 +11,6 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ClipboardListIcon,
-  ClockIcon,
   EyeIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -46,7 +45,6 @@ import type { ConfigOption } from "@/lib/types/v3"
 import {
   formatUsageAge,
   formatUsageReset,
-  getUsageFreshness,
   usageWindowKey,
   usePickerUsageExpanded,
   useSubscriptionUsage,
@@ -532,8 +530,6 @@ function PickerUsageSection({
   if (!active) return null
 
   const referenceNow = usage ? Math.max(clockNow, usage.queried_at, fetchedAt, liveAt) : Math.max(clockNow, fetchedAt)
-  const freshness = getUsageFreshness({ usage, liveAt }, referenceNow)
-  const isCached = freshness === "cached"
   const ageLabel =
     hasValidUsage && usage ? formatUsageAge(usage.queried_at, referenceNow, locale, t("models.usageAgeJustNow")) : null
 
@@ -565,90 +561,50 @@ function PickerUsageSection({
       body = <p className="text-xs text-muted-foreground">{t("models.refreshPending", { agent: usageContext.agentId })}</p>
     } else if (usage.status === "error") {
       body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error: usage.error ?? "" })}</p>
+    } else if (usage.windows.length === 0) {
+      body = (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
+          {error && <p className="text-[11px] text-muted-foreground">{t("models.usageError", { error })}</p>}
+        </div>
+      )
     } else {
       body = (
-        <div
-          data-usage-freshness={freshness ?? undefined}
-          className={cn(
-            "space-y-2 rounded-xl border px-2.5 py-2",
-            isCached
-              ? "border-dashed border-warning/45 bg-warning/[0.06]"
-              : "border-success/25 bg-success/[0.05]"
-          )}
-        >
-          <div role="status" aria-live="polite" className="flex items-center justify-between gap-2">
-            <span
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                isCached ? "bg-warning/15 text-warning" : "bg-success/15 text-success"
-              )}
-            >
-              {isCached ? (
-                loading ? (
-                  <LoaderCircleIcon className="size-2.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <ClockIcon className="size-2.5" aria-hidden="true" />
-                )
-              ) : (
-                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-              )}
-              <span>{isCached ? t("models.usageCached") : t("models.usageLive")}</span>
-            </span>
-            <span
-              className={cn(
-                "min-w-0 truncate text-[11px] tabular-nums",
-                isCached ? "text-warning/90" : "text-success/90"
-              )}
-            >
-              {isCached ? (loading ? t("models.usageUpdating") : ageLabel) : t("models.usageJustNow")}
-            </span>
-          </div>
-          {usage.windows.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
-          ) : (
-            usage.windows.map((window) => {
-              const percent = Math.min(100, Math.max(0, window.used_percent))
-              const resets = window.resets_at
-                ? formatUsageReset(window.resets_at, referenceNow, locale, (when) => t("models.resetsIn", { when }))
-                : null
-              const key = usageWindowKey(window.name)
-              return (
-                <div key={window.name} className="space-y-1">
-                  <div className="flex items-baseline justify-between gap-2 text-xs">
-                    <span className={cn("min-w-0 truncate", isCached ? "text-foreground/85" : "text-foreground")}>
-                      {key ? t(key) : window.name}
-                    </span>
-                    <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                      {t("models.used", { percent: Math.round(percent) })}
-                      {resets ? ` · ${resets}` : ""}
-                    </span>
-                  </div>
-                  <div
-                    className="h-1 overflow-hidden rounded-full bg-muted"
-                    role="progressbar"
-                    aria-label={key ? t(key) : window.name}
-                    aria-valuenow={Math.round(percent)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                  >
-                    <div
-                      className={cn(
-                        "h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none",
-                        percent >= 90
-                          ? isCached
-                            ? "bg-destructive/75"
-                            : "bg-destructive"
-                          : isCached
-                            ? "bg-warning/75"
-                            : "bg-foreground/80"
-                      )}
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
+        <div className="space-y-2">
+          {usage.windows.map((window) => {
+            const percent = Math.min(100, Math.max(0, window.used_percent))
+            const resets = window.resets_at
+              ? formatUsageReset(window.resets_at, referenceNow, locale, (when) => t("models.resetsIn", { when }))
+              : null
+            const key = usageWindowKey(window.name)
+            return (
+              <div key={window.name} className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="min-w-0 truncate text-foreground/90">{key ? t(key) : window.name}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                    {t("models.used", { percent: Math.round(percent) })}
+                    {resets ? ` · ${resets}` : ""}
+                  </span>
                 </div>
-              )
-            })
-          )}
+                <div
+                  className="h-1 overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label={key ? t(key) : window.name}
+                  aria-valuenow={Math.round(percent)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none",
+                      percent >= 90 ? "bg-destructive" : "bg-foreground/80"
+                    )}
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+              </div>
+            )
+          })}
           {error && <p className="text-[11px] text-muted-foreground">{t("models.usageError", { error })}</p>}
         </div>
       )
@@ -680,21 +636,28 @@ function PickerUsageSection({
             {expanded && usage?.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
           </button>
           {expanded && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="mr-1 size-6 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label={t("common.refresh")}
-              disabled={loading}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                void refresh()
-              }}
-            >
-              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
-            </Button>
+            <div className="mr-1 flex shrink-0 items-center gap-1">
+              {ageLabel && (
+                <span className="text-[11px] tabular-nums text-muted-foreground" data-slot="usage-updated-age">
+                  {ageLabel}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label={t("common.refresh")}
+                disabled={loading}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void refresh()
+                }}
+              >
+                <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+              </Button>
+            </div>
           )}
         </div>
         <div

@@ -73,7 +73,17 @@ export function Thread({
           const remembered = state.requests[a.request_id]
           if (remembered) {
             return forThis(remembered)
-              ? [{ request: remembered, by: a.by, by_platform: a.by_platform, device: a.device, option_id: a.option_id }]
+              ? [
+                  {
+                    request: remembered,
+                    by: a.by,
+                    by_platform: a.by_platform,
+                    by_user_id: a.by_user_id,
+                    by_user_name: a.by_user_name,
+                    device: a.device,
+                    option_id: a.option_id,
+                  },
+                ]
               : []
           }
           // After a page reload, historical answered items are keyed by the tool item ID without an in-memory pending copy.
@@ -89,6 +99,8 @@ export function Thread({
                 },
                 by: a.by,
                 by_platform: a.by_platform,
+                by_user_id: a.by_user_id,
+                by_user_name: a.by_user_name,
                 device: a.device,
                 option_id: a.option_id,
               },
@@ -256,10 +268,10 @@ function UserTurn({
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const authorName =
-    !message.author && !message.author_platform
+    !message.author && !message.author_platform && !message.author_user_id && !message.author_name
       ? null
       : env.whoIs
-        ? env.whoIs(message.author ?? '', message.author_platform)
+        ? env.whoIs(message.author ?? '', message.author_platform, message.author_user_id, message.author_name)
         : message.author && message.author !== env.me
           ? message.author
           : null

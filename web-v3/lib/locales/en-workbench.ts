@@ -170,6 +170,7 @@ export const enWorkbench = {
   "conv.authorMcp": "MCP",
   "conv.authorLocal": "This machine",
   "conv.authorLocalAdmin": "Local admin",
+  "conv.authorCollaborator": "Collaborator",
 
   // Composer
   "composer.placeholder": "Message {agent}…",
@@ -526,13 +527,7 @@ export const enWorkbench = {
   "agent.models": "Models & plans",
   "models.usage": "Subscription usage",
   "models.usageHint": "",
-  "models.usageLive": "Live",
-  "models.usageCached": "Cached",
-  "models.usageUpdating": "Updating…",
-  "models.usageJustNow": "Updated just now",
   "models.usageAgeJustNow": "Just now",
-  "models.usageCachedUpdatingNotice": "Updating… · {when}",
-  "models.usageRefreshNow": "Refresh",
   "models.plan": "Plan",
   "models.used": "{percent}% used",
   "models.resetsIn": "resets {when}",

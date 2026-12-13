@@ -9,6 +9,9 @@ from aa_control.core.config import AuthMode
 from aa_control.core.entitlements import EntitlementValue
 
 DeviceMode = Literal["normal", "encrypted"]
+DeviceOwnership = Literal["owned", "shared"]
+ShareRole = Literal["collaborator"]
+ShareStatus = Literal["active", "revoked"]
 DevicePlatform = Literal["macos", "linux", "windows"]
 ClientPlatform = Literal["ios", "android", "desktop", "web"]
 MobilePushPlatform = Literal["ios", "android"]
@@ -106,6 +109,12 @@ class DeviceRecord(BaseModel):
     last_seen_at: str
     summary: NormalDeviceSummary | None = None
     e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+    ownership: DeviceOwnership | None = None
+    share_id: str | None = None
+    share_role: ShareRole | None = None
+    shared_at: str | None = None
+    owner_user_id: str | None = None
+    owner_display_name: str | None = None
 
 
 class PresenceReport(BaseModel):
@@ -294,6 +303,21 @@ class DeviceAdminForceLogoutResponse(BaseModel):
     ok: Literal[True] = True
 
 
+class DeviceAdminRevokeCollaboratorClientsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    share_id: str | None = Field(default=None, min_length=1, max_length=128)
+    user_id: str | None = Field(default=None, min_length=1, max_length=128)
+    tunnel_ids: list[str] = Field(default_factory=list)
+
+
+class DeviceAdminRevokeCollaboratorClientsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    revoked_clients: int = Field(default=0, ge=0)
+    closed_sessions: int = Field(default=0, ge=0)
+
+
 class PairingStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -302,6 +326,16 @@ class PairingStartRequest(BaseModel):
     client_label: str = Field(min_length=1, max_length=128)
     commit: str = Field(min_length=1, max_length=64)
     platform: str | None = Field(default=None, max_length=32)
+
+
+class DeviceAdminPairingStartRequest(PairingStartRequest):
+    """Server -> Connector `DeviceAdmin/pairing_start` payload with server-authoritative collaborator metadata."""
+
+    role: Literal["owner", "collaborator"] | None = None
+    share_id: str | None = Field(default=None, min_length=1, max_length=128)
+    requester_user_id: str | None = Field(default=None, min_length=1, max_length=128)
+    requester_display_name: str | None = Field(default=None, max_length=256)
+    requester_email: str | None = Field(default=None, max_length=320)
 
 
 class PairingStartResponse(BaseModel):
@@ -1640,4 +1674,80 @@ class AdminDrivePolicyListItem(BaseModel):
 class AdminDrivePolicyListResponse(BaseModel):
     policies: list[AdminDrivePolicyListItem]
     total: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Device Sharing REST models (`/devices/{id}/shares*`, `/shares/invites/*`)
+# ---------------------------------------------------------------------------
+
+
+class DeviceShareMemberView(BaseModel):
+    share_id: str
+    device_id: str
+    guest_user_id: str
+    guest_email: str | None = None
+    guest_display_name: str = ""
+    guest_avatar: str | None = None
+    role: ShareRole = "collaborator"
+    status: ShareStatus = "active"
+    created_at: str
+
+
+class DeviceShareInviteView(BaseModel):
+    invite_id: str
+    device_id: str
+    invitee_email: str | None = None
+    role: ShareRole = "collaborator"
+    max_uses: int = 1
+    use_count: int = 0
+    expires_at: str
+    created_at: str
+
+
+class DeviceSharesListResponse(BaseModel):
+    device_id: str
+    shares: list[DeviceShareMemberView] = Field(default_factory=list)
+    invites: list[DeviceShareInviteView] = Field(default_factory=list)
+
+
+class CreateShareInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invitee_email: str | None = Field(default=None, max_length=320)
+    expires_in_hours: int = Field(default=24, ge=1, le=24 * 30)
+    max_uses: int = Field(default=1, ge=1, le=20)
+
+
+class CreateShareInviteResponse(BaseModel):
+    invite: DeviceShareInviteView
+    token: str
+    share_url: str
+
+
+class ShareInvitePreviewResponse(BaseModel):
+    invite_id: str
+    device_id: str
+    device_name: str
+    device_platform: DevicePlatform
+    device_mode_hint: DeviceMode
+    device_presence: PresenceState
+    owner_display_name: str = ""
+    invitee_email: str | None = None
+    role: ShareRole = "collaborator"
+    expires_at: str
+    requires_host_pairing: bool = False
+    already_accepted: bool = False
+
+
+class AcceptShareInviteResponse(BaseModel):
+    share: DeviceShareMemberView
+    device: DeviceRecord
+    requires_host_pairing: bool = False
+
+
+class RevokeShareResponse(BaseModel):
+    ok: bool = True
+    revoked_tunnels: int = 0
+    device_notified: bool = False
+
 
