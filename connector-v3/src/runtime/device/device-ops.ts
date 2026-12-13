@@ -4,7 +4,7 @@ import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Readable, Transform } from "node:stream";
+import { ReadableStream } from "node:stream/web";
 import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
@@ -1597,28 +1597,18 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
   let transferredBytes = 0;
   let lastEmitAt = Date.now();
   let lastEmitBytes = 0;
-  const startedAt = lastEmitAt;
-  let streamConsumed = false;
 
-  const emitProgress = (force: boolean) => {
+  const emitProgress = () => {
     if (!opts.onProgress) return;
     const now = Date.now();
     const elapsedSinceLast = now - lastEmitAt;
-    if (!force && elapsedSinceLast < progressIntervalMs) return;
-    if (!force && transferredBytes === lastEmitBytes && transferredBytes === 0) return;
-
     const deltaBytes = transferredBytes - lastEmitBytes;
-    let bytesPerSecond: number | null = null;
-    if (elapsedSinceLast > 0 && deltaBytes > 0) {
-      bytesPerSecond = Math.round((deltaBytes * 1000) / elapsedSinceLast);
-    } else if (now > startedAt && transferredBytes > 0) {
-      bytesPerSecond = Math.round((transferredBytes * 1000) / (now - startedAt));
-    }
+    const bytesPerSecond = elapsedSinceLast > 0 ? Math.round((deltaBytes * 1000) / elapsedSinceLast) : null;
     lastEmitAt = now;
     lastEmitBytes = transferredBytes;
     try {
       opts.onProgress({
-        transferredBytes: Math.min(totalBytes, transferredBytes),
+        transferredBytes,
         totalBytes,
         bytesPerSecond,
       });
@@ -1627,73 +1617,57 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     }
   };
 
-  const fileReadStream = createReadStream(target);
-  const progressStream = new Transform({
-    transform(chunk, _encoding, callback) {
+  // Count chunks as fetch pulls them. A piped Node transform also counts buffered
+  // file reads, which can get ahead of a slow upload.
+  let fileReadStream: ReturnType<typeof createReadStream> | undefined;
+  async function* uploadChunks() {
+    fileReadStream = createReadStream(target);
+    for await (const chunk of fileReadStream) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       hash.update(buf);
       transferredBytes += buf.byteLength;
-      emitProgress(false);
-      callback(null, buf);
-    },
-    flush(callback) {
-      streamConsumed = true;
-      callback();
-    },
-  });
-  fileReadStream.on("error", (err) => {
-    progressStream.destroy(err);
-  });
-  progressStream.on("error", () => undefined);
-  fileReadStream.pipe(progressStream);
+      yield buf;
+    }
+  }
 
   const progressTimer = opts.onProgress
     ? setInterval(() => {
-        if (transferredBytes > lastEmitBytes) {
-          emitProgress(false);
-        }
+        // Reserve 100% for a successful PUT, even if the OS buffered the entire body.
+        if (transferredBytes > lastEmitBytes && transferredBytes < totalBytes) emitProgress();
       }, progressIntervalMs)
     : null;
   progressTimer?.unref();
-
-  const body = Readable.toWeb(progressStream) as unknown as BodyInit;
 
   let res: Response;
   try {
     res = await fetchFn(parsedUrl.toString(), {
       method: "PUT",
       headers,
-      body,
+      body: ReadableStream.from(uploadChunks()) as unknown as BodyInit,
       signal: transferAbort.signal,
       ...({ duplex: "half" } as Record<string, unknown>),
     });
   } catch (err) {
-    fileReadStream.destroy();
-    progressStream.destroy();
     throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
       cause: err,
     });
   } finally {
     if (progressTimer) clearInterval(progressTimer);
+    fileReadStream?.destroy();
     transferAbort.cleanup();
   }
 
   if (!res.ok) {
-    fileReadStream.destroy();
-    progressStream.destroy();
     await res.body?.cancel().catch(() => undefined);
     throw new DeviceOpsError("drive_failed", `upload failed with HTTP ${res.status}`);
   }
   await res.body?.cancel().catch(() => undefined);
 
-  if (transferredBytes > lastEmitBytes || (totalBytes > 0 && lastEmitBytes < totalBytes)) {
-    transferredBytes = totalBytes;
-    emitProgress(true);
-  }
-
   let digest: string;
-  if (streamConsumed) {
+  if (transferredBytes === totalBytes) {
     digest = hash.digest("hex");
+  } else if (transferredBytes > 0) {
+    throw new DeviceOpsError("drive_failed", "upload ended before the entire file was transferred");
   } else if (normalizedExpectedSha) {
     digest = normalizedExpectedSha;
   } else {
@@ -1704,6 +1678,8 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     }
   }
 
+  transferredBytes = totalBytes;
+  emitProgress();
   const rawEtag = res.headers.get("etag");
   const etag = rawEtag ? rawEtag.trim().replace(/^"+|"+$/g, "") || null : null;
 

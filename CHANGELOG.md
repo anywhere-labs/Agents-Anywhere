@@ -16,7 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-- 云盘「传输任务」现已统一汇总所有来源的上传与转存并每秒实时上报进度：无论从云盘页面上传、设备文件浏览器或 Git 改动转存、对话中发送大附件（端到端加密附件自动隐藏原文件名显示为「加密附件」），还是通过 `orches drive save` / Orches 转存，均会跨标签页与跨设备实时同步至云盘「传输任务」并每秒刷新传输字节数、百分比与实时速率（同时修复 `orches drive save --folder` 参数传递与引用输出问题）。（[#1070](https://github.com/anywhere-labs/Agents-Anywhere/pull/1070)）
+- 云盘「传输任务」可跨设备查看网页上传、设备文件和 Git 改动转存、对话大附件及 Orches 转存的进度和速率，传输中每秒刷新，设备直传在云盘确认接收后才显示 100%，加密附件隐藏原文件名，同时修复 `orches drive save --folder` 的目标目录和文件引用错误。（[#1070](https://github.com/anywhere-labs/Agents-Anywhere/pull/1070)）
 - 设备设置新增「应用更新」远程升级控制：设备所有者可在任意客户端远程查看在线桌面端设备的最新版本，一键触发后台下载并实时查看下载进度与速率、随时停止下载，下载完成后远程点击「重启到最新版」即可静默完成升级重连（纯命令行 Connector 与协作者不开放该入口）。（[#1070](https://github.com/anywhere-labs/Agents-Anywhere/pull/1070)）
 - 新增终端独立代理、Agent 安装/更新代理以及内置 Agent 版本检查与一键更新：在「设备设置 › 通用 › 终端网络代理」可单独为交互式终端与远程命令配置「跟随系统 / 自定义 / 保持默认（不注入代理环境变量）」；安装或更新 Agent 时自动复用本机服务代理；打开设备页自动在后台检查各内置 Agent 新版本（设备端缓存 6 小时）并在设备页 Agent 列表与「Agent 设置」中提供一键更新入口（暂不支持自动检测的 Agent 明确展示状态）。（[#1070](https://github.com/anywhere-labs/Agents-Anywhere/pull/1070)）
 - 新增本机服务代理与各 Agent 独立代理设置：在桌面端「设置 › 通用 › 网络代理」可单独设置本机连接 Agents Anywhere 服务时的网络方式（支持「跟随系统 / 自定义 / 不使用」，覆盖登录、远程连接、网盘与自动更新，且与各 Agent 进程完全隔离互不串扰）；在任意设备的「Agent 设置 › 通用 › 网络代理」可为每个 Agent 独立设置「跟随系统 / 自定义（HTTP/HTTPS/SOCKS5 及绕过列表）/ 不使用（显式屏蔽终端遗留代理变量）」，对应 Agent 的订阅用量查询同步遵循该 Agent 代理策略。（[#1070](https://github.com/anywhere-labs/Agents-Anywhere/pull/1070)）

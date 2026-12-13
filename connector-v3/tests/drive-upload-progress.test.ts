@@ -67,6 +67,41 @@ test("pushDriveFile reports only consumed bytes once per second and flushes the 
   assert.equal(progressEvents.at(-1)!.transferredBytes, payload.length);
 });
 
+test("pushDriveFile never reports completion on a failed or truncated PUT", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aa-v3-drive-failure-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, "payload.bin");
+  const payload = randomBytes(256 * 1024);
+  await fs.writeFile(filePath, payload);
+
+  for (const status of [503, 200]) {
+    const progressEvents: PushDriveFileProgress[] = [];
+    await assert.rejects(
+      pushDriveFile({
+        filePath,
+        uploadUrl: "https://example.test/upload",
+        expectedSha256: createHash("sha256").update(payload).digest("hex"),
+        fetchImpl: async (_, init) => {
+          assert.ok(init?.body instanceof ReadableStream);
+          if (status === 503) {
+            await new Response(init.body).arrayBuffer();
+          } else {
+            await init.body.getReader().read();
+          }
+          t.mock.timers.tick(1000);
+          return new Response(null, { status });
+        },
+        onProgress: (p) => progressEvents.push(p),
+      }),
+      status === 503 ? /HTTP 503/ : /entire file/,
+    );
+    t.mock.timers.tick(2000);
+    assert.equal(progressEvents.length, status === 503 ? 0 : 1);
+    assert.ok(progressEvents.every((p) => p.transferredBytes < p.totalBytes));
+  }
+});
+
 test("DeviceService.push_drive_file forwards file_id progress events to onDriveUploadProgress", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aa-v3-dev-push-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
