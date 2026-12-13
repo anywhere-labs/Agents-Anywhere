@@ -26,6 +26,7 @@ import {
   isExcludedConnectorPackage,
   syncMacUpdateManifest,
   verifyMacUpdateManifest,
+  withActoolOnPath,
 } from "./mac-release-utils.mjs";
 import {
   applyKeychainIdentity,
@@ -230,6 +231,22 @@ async function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact
     }
   }
 
+  // Verify standard Apple app icon compilation (Icon Composer Assets.car + fallback icon.icns).
+  const assetsCar = join(app, "Contents", "Resources", "Assets.car");
+  const icnsFile = join(app, "Contents", "Resources", "icon.icns");
+  const infoPlistPath = join(app, "Contents", "Info.plist");
+  if (!existsSync(assetsCar)) {
+    fail(`Packaged macOS app is missing compiled icon asset catalog: ${relative(app, assetsCar)}`);
+  }
+  if (!existsSync(icnsFile)) {
+    fail(`Packaged macOS app is missing fallback icon: ${relative(app, icnsFile)}`);
+  }
+  const plistDump = spawnSync("plutil", ["-p", infoPlistPath], { encoding: "utf8" });
+  if (plistDump.status !== 0 || !/"CFBundleIconName"\s*=>\s*"Icon"/.test(plistDump.stdout ?? "")) {
+    fail(`Packaged macOS Info.plist is missing CFBundleIconName => "Icon"`);
+  }
+  log(`Verified Apple app icon catalog (${relative(app, assetsCar)}) and fallback (${relative(app, icnsFile)})`);
+
   const connectorDir = join(app, "Contents", "Resources", "connector");
   const anthropicScopeDir = join(connectorDir, "node_modules", "@anthropic-ai");
   if (existsSync(anthropicScopeDir)) {
@@ -348,7 +365,8 @@ async function main() {
 
   rmSync(OUTPUT_DIR, { recursive: true, force: true });
 
-  const builderEnvironment = { ...credentials.environment };
+  const builderEnvironment =
+    platform === "mac" ? withActoolOnPath({ ...credentials.environment }) : { ...credentials.environment };
   electronBuilder(
     [
       ...(process.env.AA_ELECTRON_DIST ? [`--config.electronDist=${resolve(process.env.AA_ELECTRON_DIST)}`] : []),

@@ -117,7 +117,7 @@
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
-      "icon": "resources/icon.icns",
+      "icon": "resources/AppIcon.icon",
       "hardenedRuntime": true,
       "timestamp": "http://timestamp.apple.com/ts01",
       "entitlements": "resources/entitlements.mac.plist",
