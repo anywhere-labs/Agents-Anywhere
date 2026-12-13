@@ -10,6 +10,7 @@ import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/wor
 import { TurnCache } from "@/components/conversation/turns"
 import {
   computeContentTopDelta,
+  isBrowserShrinkClamp,
   resolveAnchoredScrollTarget,
   shouldLeapBeforeSmoothScrollToEnd,
 } from "@/components/mobile-embed/embed-chat-view"
@@ -412,5 +413,62 @@ describe("Chat rendering performance regressions", () => {
     expect(embedView).toContain("!props.loadingOlder")
     expect(embedView).toContain("scrolledDown && curTop > 16")
     expect(embedView).not.toContain("prependGuardTargetRef")
+  })
+
+  it("prevents post-loadOlder bottom teleport when a prepended prompt folds or content shrinks above viewport", () => {
+    // Reproduces the exact iOS WKWebView shrink-clamp sequence:
+    // Prepend wrote scrollTop=10891 into scrollHeight=15315 (viewport=834). Before ResizeObserver
+    // ran, content shrank by -6214px to scrollHeight=9101 so the browser clamped scrollTop down to
+    // maxScrollTop=8267 (dist=0, bottom of page).
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 15315,
+        currentScrollHeight: 9101,
+        prevScrollTop: 10891,
+        currentScrollTop: 8267,
+        clientHeight: 834,
+      })
+    ).toBe(true)
+
+    // Normal user upward scroll (scrollHeight unchanged) must NEVER be classified as shrink-clamp.
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 9101,
+        currentScrollHeight: 9101,
+        prevScrollTop: 8267,
+        currentScrollTop: 7200,
+        clientHeight: 834,
+      })
+    ).toBe(false)
+
+    // Shrinking content when scrollTop was NOT clamped to the new bottom is not a shrink-clamp.
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 15315,
+        currentScrollHeight: 9101,
+        prevScrollTop: 4000,
+        currentScrollTop: 4000,
+        clientHeight: 834,
+      })
+    ).toBe(false)
+
+    // Compensating from the pre-clamp scrollTop (10891) instead of clamped bottom (8267) restores
+    // the exact reading offset (4677, preserving distToEnd=3590) instead of stranding at bottom.
+    const recovered = resolveAnchoredScrollTarget({
+      currentScrollTop: 10891,
+      savedTurnContentTop: 10967,
+      currentTurnViewportTop: 4753 - 8267 + 98,
+      currentContainerViewportTop: 98 - 8267,
+    })
+    expect(recovered).toEqual({ delta: -6214, nextScrollTop: 4677 })
+
+    const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
+    expect(thread).toContain("mobileHeuristicLong")
+    expect(thread).toContain("el.style.maxHeight = `${collapsedMaxPx}px`")
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("isBrowserShrinkClamp")
+    expect(embedView).toContain("else if (!isProgrammatic && !stickRef.current && !smoothScrollingToEndRef.current && !suppressIntent)")
+    expect(embedView).toContain("didPrependOlder && container && turnNode && turnNode.isConnected")
   })
 })

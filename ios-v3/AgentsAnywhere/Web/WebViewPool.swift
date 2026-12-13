@@ -43,6 +43,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var pendingOlderDeliveries: [PendingOlderDelivery] = []
     @ObservationIgnored private var pendingOlderSettleTask: Task<Void, Never>?
     @ObservationIgnored private var pendingOlderRecheckTask: Task<Void, Never>?
+    @ObservationIgnored private var suppressBottomFollowUntil: CFAbsoluteTime = 0
 
     @ObservationIgnored private(set) var webView: WKWebView?
     private(set) var isReady = false
@@ -185,6 +186,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                        prevH > 0,
                        self.dynamicBottomInset > 0,
                        self.webReportedAtBottom,
+                       CFAbsoluteTimeGetCurrent() >= self.suppressBottomFollowUntil,
                        !self.isKeyboardTransitioning,
                        !sv.isTracking,
                        !sv.isDragging,
@@ -339,13 +341,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                     // Re-check scroll state after off-MainActor JSON encoding: if the user started
                     // dragging or hitting the top rubber-band during encoding, defer delivery until
                     // the scroll view comes cleanly to rest (preserving the already-encoded JSON).
-                    if Self.envelopeContainsOlderPrepend(envelope), self.shouldDeferOlderPrepend() {
-                        self.enqueueDeferredOlder(envelope: envelope, encodedJSON: jsonString, insertAtFront: true)
-                        self.inFlight = false
-                        if self.outboundQueue.hasPending {
-                            self.schedulePump()
+                    if Self.envelopeContainsOlderPrepend(envelope) {
+                        if self.shouldDeferOlderPrepend() {
+                            self.enqueueDeferredOlder(envelope: envelope, encodedJSON: jsonString, insertAtFront: true)
+                            self.inFlight = false
+                            if self.outboundQueue.hasPending {
+                                self.schedulePump()
+                            }
+                            return
                         }
-                        return
+                        self.suppressBottomFollowUntil = CFAbsoluteTimeGetCurrent() + 0.65
                     }
                     self.deliverJSONString(jsonString, on: activeWebView, epoch: epoch)
                 }
@@ -710,6 +715,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
         inFlight = true
         displayLink?.isPaused = true
+        suppressBottomFollowUntil = CFAbsoluteTimeGetCurrent() + 0.65
         deliverJSONString(jsonString, on: wv, epoch: pageEpoch)
     }
 

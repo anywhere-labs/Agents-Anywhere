@@ -268,14 +268,22 @@ function UserTurn({
   const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
   // Short messages (<= 100 chars and <= 4 explicit newlines) cannot wrap past 6 lines on any phone/tablet;
   // skipping DOM measurement & ResizeObserver eliminates forced synchronous layouts while scrolling.
-  const mayNeedMobileFold = isMobileEmbed && (text.length > 100 || text.split('\n').length > 4)
+  const newlineCount = isMobileEmbed ? text.split('\n').length - 1 : 0
+  const mayNeedMobileFold = isMobileEmbed && (text.length > 100 || newlineCount >= 4)
+  // Start clearly-long user prompts pre-collapsed on frame 0 (mirroring desktop's `desktopHeuristicLong`)
+  // so prepending an older turn with a huge prompt never spikes `scrollHeight` by +5,000px on frame 0 and
+  // collapses a frame later (which otherwise makes the browser clamp `scrollTop` straight to the bottom).
+  const mobileHeuristicLong =
+    mayNeedMobileFold && (text.length > 260 || newlineCount >= MOBILE_USER_FOLD_TRIGGER_LINES)
   const foldCacheKey = message.id
   const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>(() => {
     if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
-    return threadMemory.userFold.get(foldCacheKey) ?? { long: false, collapsedMaxPx: 145 }
+    return threadMemory.userFold.get(foldCacheKey) ?? { long: mobileHeuristicLong, collapsedMaxPx: 145 }
   })
   const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
 
   useLayoutEffect(() => {
     if (!text) return
@@ -290,6 +298,21 @@ function UserTurn({
         const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
         const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
         const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+        // Child `useLayoutEffect` runs BEFORE parent `EmbedChatView`'s `useLayoutEffect` (`settle()`).
+        // Syncing `maxHeight`/`overflow` synchronously on the DOM node guarantees `settle()` reads the
+        // exact final folded height on frame 0 even for borderline 6–7 line prompts.
+        if (!expandedRef.current) {
+          if (isLong) {
+            el.style.maxHeight = `${collapsedMaxPx}px`
+            el.style.overflow = 'hidden'
+          } else {
+            el.style.maxHeight = ''
+            el.style.overflow = ''
+          }
+        } else {
+          el.style.maxHeight = ''
+          el.style.overflow = ''
+        }
         const next = { long: isLong, collapsedMaxPx }
         threadMemory.setUserFold(foldCacheKey, next)
         setMobileFoldMetrics((prev) =>
@@ -307,7 +330,7 @@ function UserTurn({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [foldCacheKey, isMobileEmbed, mayNeedMobileFold, text])
+  }, [expanded, foldCacheKey, isMobileEmbed, mayNeedMobileFold, text])
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const authorName =
