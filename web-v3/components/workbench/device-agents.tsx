@@ -4,8 +4,8 @@
 // stop, settings. The ones the Connector knows that are not installed are apart from them, folded into one line until
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
-import { useState } from "react"
-import { ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
+import { useEffect, useState } from "react"
+import { ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -19,9 +19,10 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
+import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
@@ -71,6 +72,46 @@ export function DeviceAgents({
   const { usable, more } = splitAgents(agents)
   const open = unfolded ?? usable.length === 0
   const shownMore = open ? more : more.filter((a) => isInstalling(a.entry?.install?.job))
+  const updatesSnap = useDeviceAgentUpdates(device?.id)
+
+  // Silent background agent update check (6-hour device-side cache on Connector).
+  useEffect(() => {
+    if (!online || loading || readOnly || !state.managed || !tunnelManager || !device) return
+    if (usable.length === 0) return
+    if (updatesSnap.checkedOnce || updatesSnap.checkingAll) return
+    void agentUpdatesStore.checkDevice(tunnelManager, device)
+  }, [device, loading, online, readOnly, state.managed, tunnelManager, updatesSnap.checkedOnce, updatesSnap.checkingAll, usable.length])
+
+  const handleRefresh = () => {
+    onRefresh()
+    if (online && !readOnly && state.managed && tunnelManager && device) {
+      void agentUpdatesStore.checkDevice(tunnelManager, device, { force: true })
+    }
+  }
+
+  const runOneClickUpdate = async (id: string, agentName: string) => {
+    if (!tunnelManager || !device) return
+    try {
+      const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, id)
+      if (updated) state.put(updated)
+      if (result.state === "succeeded") {
+        const nextVer = result.version ?? updatesSnap.updates[id]?.latest_version ?? ""
+        toast.success(
+          result.restarted
+            ? t("agent.updateSuccessRestarted", { agent: agentName, version: nextVer })
+            : t("agent.updateSuccess", { agent: agentName, version: nextVer })
+        )
+      } else {
+        toast.error(
+          result.error
+            ? t("agent.updateFailedBecause", { error: result.error })
+            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
+        )
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
 
   const toggle = async (id: string, enabled: boolean) => {
     if (!tunnelManager || !device) return
@@ -118,7 +159,7 @@ export function DeviceAgents({
               variant="ghost"
               size="sm"
               disabled={refreshing || !online}
-              onClick={onRefresh}
+              onClick={handleRefresh}
               className="text-muted-foreground hover:text-foreground"
             >
               <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
@@ -167,6 +208,8 @@ export function DeviceAgents({
               agent={a}
               online={online}
               restarting={restarting === a.id}
+              updateInfo={updatesSnap.updates[a.id] ?? null}
+              updating={Boolean(updatesSnap.updatingAgentIds[a.id])}
               readOnly={readOnly}
               onOpen={() => {
                 if (readOnly) return
@@ -178,6 +221,9 @@ export function DeviceAgents({
               }}
               onRestart={() => {
                 if (!readOnly) void restart(a.id)
+              }}
+              onUpdate={() => {
+                if (!readOnly) void runOneClickUpdate(a.id, a.name)
               }}
               onToggle={(enabled) => {
                 if (!readOnly) void toggle(a.id, enabled)
@@ -299,19 +345,25 @@ function UsableAgent({
   agent: a,
   online,
   restarting,
+  updateInfo,
+  updating,
   readOnly = false,
   onOpen,
   onSettings,
   onRestart,
+  onUpdate,
   onToggle,
 }: {
   agent: ListedAgent
   online: boolean
   restarting: boolean
+  updateInfo: AgentUpdateInfo | null
+  updating: boolean
   readOnly?: boolean
   onOpen: () => void
   onSettings: () => void
   onRestart: () => void
+  onUpdate: () => void
   onToggle: (enabled: boolean) => void
 }) {
   const { t } = useI18n()
@@ -319,6 +371,8 @@ function UsableAgent({
   const status = entry?.status
   const isError = status === "error"
   const needsRestart = Boolean(entry?.restart_required && a.enabled)
+  const hasUpdate = Boolean(updateInfo?.update_available && updateInfo.latest_version)
+  const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
   const meta = [
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
@@ -349,6 +403,15 @@ function UsableAgent({
                   icon: "settings",
                   onSelect: onSettings,
                 },
+                canOneClickUpdate && updateInfo?.latest_version
+                  ? {
+                      id: "update",
+                      label: t("contextMenu.updateAgent", { version: `v${updateInfo.latest_version}` }),
+                      icon: "download",
+                      disabled: !online || updating || restarting,
+                      onSelect: onUpdate,
+                    }
+                  : null,
                 entry && a.installed && a.enabled
                   ? {
                       id: "restart",
@@ -425,7 +488,41 @@ function UsableAgent({
       )}
       {!readOnly && (
         <>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {hasUpdate && updateInfo?.latest_version && (
+              canOneClickUpdate ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  disabled={!online || updating || restarting}
+                  onClick={onUpdate}
+                  className="h-7 rounded-full px-2.5 text-xs font-medium"
+                  title={t("agent.updateToVersion", { version: `v${updateInfo.latest_version}` })}
+                >
+                  {updating ? (
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUpCircleIcon className="size-3.5" />
+                  )}
+                  <span className="max-w-28 truncate">
+                    {updating
+                      ? t("agent.updating")
+                      : t("agent.updateToVersion", { version: `v${updateInfo.latest_version}` })}
+                  </span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={onSettings}
+                  className="h-7 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("agent.updateBadgeNew", { version: `v${updateInfo.latest_version}` })}
+                </Button>
+              )
+            )}
             {entry && a.installed && a.enabled && (
               <Button
                 variant="ghost"

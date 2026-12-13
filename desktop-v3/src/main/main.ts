@@ -147,6 +147,7 @@ import { SIDE_BROWSER_PARTITION } from "./side-browser-utils.js";
 import {
   createElectronAutoUpdaterAdapter,
   DesktopUpdateService,
+  toDeviceRemoteUpdateState,
   type DesktopUpdateConfig,
 } from "./update-service.js";
 
@@ -1344,6 +1345,7 @@ function installIpc(): void {
     updates?.syncSession(typeof serverUrl === "string" ? serverUrl : null) ?? null,
   );
   handleIpc(IPC.updatesDownload, () => updates?.download({ silent: false }) ?? null);
+  handleIpc(IPC.updatesCancel, () => updates?.cancel() ?? null);
   handleIpc(IPC.updatesInstall, () => updates?.install() ?? null);
   handleIpc(IPC.updatesIgnore, () => updates?.ignore() ?? null);
   handleIpc(IPC.updatesOpenDialog, () => updates?.openDialog() ?? null);
@@ -1827,6 +1829,19 @@ if (!app.requestSingleInstanceLock()) {
         const plan = buildElectronProxyPlan(cur, { strict: false });
         return { mode: plan.mode, url: plan.url, no_proxy: plan.noProxy };
       },
+      getHostUpdateState: () => (updates ? toDeviceRemoteUpdateState(updates.getState()) : null),
+      onHostUpdateCommand: (cmd) => {
+        if (!updates) return;
+        if (cmd.action === "check") {
+          void updates.check({ manual: true, silent: true });
+        } else if (cmd.action === "start") {
+          void updates.startRemoteUpdate();
+        } else if (cmd.action === "cancel") {
+          updates.cancel();
+        } else if (cmd.action === "install") {
+          void updates.install({ silent: true });
+        }
+      },
       onConflict: (conflict) => void handleConflictPrompt(conflict),
       onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
       onPairingLockout: (ev) => handlePairingLockout(ev),
@@ -1895,6 +1910,7 @@ if (!app.requestSingleInstanceLock()) {
       autoUpdater: autoUpdaterAdapter,
       onState: (state: DesktopUpdateState) => {
         broadcast(IPC.updatesStateEvent, state);
+        supervisor?.reportHostUpdateState(toDeviceRemoteUpdateState(state));
         refreshTray();
         const quantizedPct =
           state.status === "downloading" && state.progressPercent !== null

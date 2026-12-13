@@ -343,6 +343,12 @@ class FakeController implements LocalAdminController {
   clearCache() {
     this.cacheCleared++;
   }
+  reportHostUpdateState(state: import("../src/services/local-admin-service.js").DeviceRemoteUpdateState) {
+    return state;
+  }
+  watchHostUpdateCommands() {
+    return () => undefined;
+  }
 }
 
 test("LocalAdmin: strict contract, lifecycle, account, mode rules, local access, pairing and clients", { timeout: 60_000 }, async (t) => {

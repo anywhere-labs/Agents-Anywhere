@@ -103,6 +103,7 @@ export const IPC = {
   updatesCheck: "aa:updates:check",
   updatesSyncSession: "aa:updates:sync-session",
   updatesDownload: "aa:updates:download",
+  updatesCancel: "aa:updates:cancel",
   updatesInstall: "aa:updates:install",
   updatesIgnore: "aa:updates:ignore",
   updatesOpenDialog: "aa:updates:open-dialog",
@@ -544,6 +545,7 @@ export interface DesktopBridge {
     check(): Promise<DesktopUpdateState>;
     syncSession(serverUrl: string | null): Promise<DesktopUpdateState>;
     download(): Promise<DesktopUpdateState>;
+    cancel(): Promise<DesktopUpdateState>;
     install(): Promise<DesktopUpdateState>;
     ignore(): Promise<DesktopUpdateState>;
     openDialog(): Promise<DesktopUpdateState>;

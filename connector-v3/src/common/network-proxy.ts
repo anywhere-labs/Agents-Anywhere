@@ -673,6 +673,16 @@ export function buildAgentProxyEnvOverlay(
   return overlay;
 }
 
+export function compactEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 export function applyAgentProxyEnv(
   baseEnv: NodeJS.ProcessEnv,
   config: ProxyConfig,
@@ -684,6 +694,30 @@ export function applyAgentProxyEnv(
     ...buildAgentProxyEnvOverlay(baseEnv, config, systemProxy),
     ...(explicitEnv ?? {}),
   };
+}
+
+/**
+ * Builds an environment map for newly opened interactive terminals (`aa.v3.Terminals/create`)
+ * and one-shot commands (`aa.v3.Terminals/exec_command`).
+ *
+ * Unlike `applyAgentProxyEnv`:
+ * - `"direct"` means "do not inject AA proxy (keep native shell default)" — it leaves the
+ *   inherited shell environment completely untouched instead of stripping shell rc variables.
+ * - `"system"` injects OS GUI proxy (`scutil` / Windows Registry / GNOME) when active, and
+ *   otherwise leaves the inherited shell environment untouched.
+ * - `"custom"` injects the configured proxy URL and bypass list across standard proxy keys.
+ * - Always returns a `Record<string, string>` (no `undefined` values) safe for `node-pty`.
+ */
+export function applyTerminalProxyEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  config: ProxyConfig,
+  systemProxy: DetectedSystemProxy,
+  explicitEnv?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  if (config.mode === "direct") {
+    return compactEnv({ ...baseEnv, ...(explicitEnv ?? {}) });
+  }
+  return compactEnv(applyAgentProxyEnv(baseEnv, config, systemProxy, explicitEnv));
 }
 
 // ── Zero-dependency HTTP CONNECT & SOCKS5 socket tunneling ────────────────────────────────────────────────────

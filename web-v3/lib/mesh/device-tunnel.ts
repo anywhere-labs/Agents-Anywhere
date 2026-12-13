@@ -1757,6 +1757,7 @@ export class DeviceTunnelManager {
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
         default_cwd: info.settings.default_cwd,
+        terminal_proxy: info.settings.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
       }
     })
   }
@@ -1772,10 +1773,41 @@ export class DeviceTunnelManager {
         patch.sort_mode,
         patch.default_cwd,
         patch.device_name,
-        patch.device_color
+        patch.device_color,
+        patch.terminal_proxy
       )
       return this.getDeviceSettings(device)
     })
+  }
+
+  getDeviceUpdateState(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_update_state())
+  }
+
+  checkDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).check_update())
+  }
+
+  startDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).start_update())
+  }
+
+  cancelDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).cancel_update())
+  }
+
+  installDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<{ accepted: true; state: import("@/lib/types/v3").DeviceRemoteUpdateState }> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
   }
 
   listProjects(
@@ -2045,6 +2077,36 @@ export class DeviceTunnelManager {
       )
       const list = await client.refresh_scan({ timeoutMs: 30_000 })
       const found = list.agents.find((a) => a.agent_id === id)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
+    })
+  }
+
+  async checkAgentUpdates(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    options?: { agentId?: string; force?: boolean }
+  ): Promise<import("@/lib/types/v3").AgentUpdateInfo[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const res = await client.check_updates(options?.agentId, options?.force, { timeoutMs: 30_000 })
+      return res.updates
+    })
+  }
+
+  async updateAgentPackage(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string
+  ): Promise<{
+    result: import("@/lib/types/v3").UpdateAgentPackageResult
+    entry: AgentEntry | null
+  }> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
+      const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
+      const found = list?.agents.find((a) => a.agent_id === agentId)
       return {
         result,
         entry: found ? mapGeneratedAgentToEntry(found) : null,

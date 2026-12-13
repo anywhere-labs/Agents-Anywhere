@@ -47,21 +47,24 @@ export const LocalAdminUserSchema = z
 
 export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
 export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
-export const ProxyModeSchema = z.enum(["system", "direct", "custom"]);
-export const ProxySettingsSchema = z
-  .object({
-    mode: ProxyModeSchema,
-    url: z.string().nullable(),
-    no_proxy: z.string().nullable(),
-  })
-  .meta({ id: "ProxySettings" });
-export const ProxySettingsInputSchema = z
-  .object({
-    mode: ProxyModeSchema,
-    url: z.string().nullable().optional(),
-    no_proxy: z.string().nullable().optional(),
-  })
-  .meta({ id: "ProxySettingsInput" });
+import { ProxyModeSchema, ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import {
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+  type LocalAdminHostUpdateCommand,
+} from "../common/remote-update-schemas.js";
+export {
+  ProxyModeSchema,
+  ProxySettingsInputSchema,
+  ProxySettingsSchema,
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+};
+export type { DeviceRemoteUpdateState, LocalAdminHostUpdateAction, LocalAdminHostUpdateCommand };
 
 export const LocalAdminStatusSchema = z
   .object({
@@ -382,6 +385,10 @@ export interface LocalAdminController {
   getServiceProxy(): ProxyConfig | Promise<ProxyConfig>;
   /** Persist and immediately apply the service proxy configuration (reconnects cloud tunnel if online). */
   setServiceProxy(input: ProxyConfig): ProxyConfig | Promise<ProxyConfig>;
+  /** Report the attached Desktop host's current update state so remote owners can observe progress. */
+  reportHostUpdateState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
+  /** Subscribe to remote-triggered Desktop host update commands (`check` | `start` | `cancel` | `install`). */
+  watchHostUpdateCommands(listener: (command: LocalAdminHostUpdateCommand) => void): () => void;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -1101,6 +1108,39 @@ export class LocalAdminService {
     }
     const saved = await this.controller.setServiceProxy(validated);
     return proxyConfigToWire(saved);
+  }
+
+  // ── host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.",
+    idempotent: true,
+    input: {
+      state: DeviceRemoteUpdateStateSchema,
+    },
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async report_host_update_state(state: DeviceRemoteUpdateState, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.reportHostUpdateState(state);
+  }
+
+  @stream({
+    description:
+      "Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.",
+    output: LocalAdminHostUpdateCommandSchema,
+  })
+  async *watch_host_update_commands(ctx: RpcContext): AsyncIterable<LocalAdminHostUpdateCommand> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    const queue = new EventQueue<LocalAdminHostUpdateCommand>();
+    const unsubscribe = this.controller.watchHostUpdateCommands((command) => queue.push(command));
+    try {
+      yield* queue.drain(ctx.signal);
+    } finally {
+      unsubscribe();
+    }
   }
 
   // ── cache ──────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -165,6 +165,7 @@ export interface CreateTerminalOptions {
   rows?: number;
   shell?: string;
   args?: string[];
+  baseEnv?: Record<string, string>;
   env?: Record<string, string>;
   title?: string;
   owner?: TerminalOwner;
@@ -721,7 +722,7 @@ export class TerminalManager {
     const owner: TerminalOwner = opts.owner ?? "user";
     const requestedMode: TerminalMode = opts.mode ?? "pty";
 
-    const baseEnv: Record<string, string> = inheritedEnv();
+    const baseEnv: Record<string, string> = opts.baseEnv ? { ...opts.baseEnv } : inheritedEnv();
     if (opts.env) {
       for (const [k, v] of Object.entries(opts.env)) {
         if (typeof v !== "string") {

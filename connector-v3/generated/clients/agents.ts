@@ -1327,6 +1327,217 @@ export const InstallAgentResponseSchema: JsonSchema = {
   ]
 };
 
+export interface AgentsServiceCheckUpdatesRequest {
+  agent_id?: string;
+  force?: boolean;
+}
+
+export interface AgentUpdateInfo {
+  agent_id: string;
+  supported: boolean;
+  status: "unsupported" | "up_to_date" | "update_available" | "error";
+  current_version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  can_update: boolean;
+  update_method: "native" | "script" | "npm" | "brew" | "winget" | null;
+  update_command: string | null;
+  checked_at: string | null;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CheckAgentUpdatesResponse {
+  updates: Array<AgentUpdateInfo>;
+}
+
+export const CheckAgentUpdatesResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "updates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentUpdateInfo"
+      }
+    }
+  },
+  "required": [
+    "updates"
+  ],
+  "$defs": {
+    "AgentUpdateInfo": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "up_to_date",
+            "update_available",
+            "error"
+          ]
+        },
+        "current_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_available": {
+          "type": "boolean"
+        },
+        "can_update": {
+          "type": "boolean"
+        },
+        "update_method": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "native",
+                "script",
+                "npm",
+                "brew",
+                "winget"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "update_command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cached": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supported",
+        "status",
+        "current_version",
+        "latest_version",
+        "update_available",
+        "can_update",
+        "update_method",
+        "update_command",
+        "checked_at",
+        "cached",
+        "error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceUpdateRequest {
+  agent_id: string;
+}
+
+export interface UpdateAgentResponse {
+  agent_id: string;
+  method: string;
+  state: "succeeded" | "failed";
+  exit_code: number | null;
+  error: string | null;
+  output: string;
+  previous_version: string | null;
+  version: string | null;
+  restarted: boolean;
+}
+
+export const UpdateAgentResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed"
+      ]
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "output": {
+      "type": "string"
+    },
+    "previous_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "method",
+    "state",
+    "exit_code",
+    "error",
+    "output",
+    "previous_version",
+    "version",
+    "restarted"
+  ]
+};
+
 export interface AgentsServiceSignInRequest {
   agent_id: string;
   method_id?: string;
@@ -2828,7 +3039,7 @@ export class AgentsClient {
   }
 
   /**
-   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.
+   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
    */
   public install(
     agent_id: string,
@@ -2843,6 +3054,42 @@ export class AgentsClient {
         method: method,
       },
       { ...options, instance: this.#instance, responseSchema: InstallAgentResponseSchema },
+    );
+  }
+
+  /**
+   * Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.
+   */
+  public check_updates(
+    agent_id?: string,
+    force?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<CheckAgentUpdatesResponse> {
+    return this.rpc.unary<AgentsServiceCheckUpdatesRequest, CheckAgentUpdatesResponse>(
+      "aa.v3.Agents",
+      "check_updates",
+      {
+        agent_id: agent_id,
+        force: force,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: CheckAgentUpdatesResponseSchema },
+    );
+  }
+
+  /**
+   * One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.
+   */
+  public update(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<UpdateAgentResponse> {
+    return this.rpc.unary<AgentsServiceUpdateRequest, UpdateAgentResponse>(
+      "aa.v3.Agents",
+      "update",
+      {
+        agent_id: agent_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: UpdateAgentResponseSchema },
     );
   }
 

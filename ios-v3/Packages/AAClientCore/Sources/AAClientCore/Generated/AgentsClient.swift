@@ -736,6 +736,151 @@ public struct InstallAgentResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentsServiceCheckUpdatesRequest: Codable, Sendable, Hashable {
+    public var agentID: String?
+    public var force: Bool?
+
+    public init(agentID: String? = nil, force: Bool? = nil) {
+        self.agentID = agentID
+        self.force = force
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case force
+    }
+}
+
+public struct AgentUpdateInfo: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var supported: Bool
+    public var status: String
+    public var currentVersion: String?
+    public var latestVersion: String?
+    public var updateAvailable: Bool
+    public var canUpdate: Bool
+    public var updateMethod: String?
+    public var updateCommand: String?
+    public var checkedAt: String?
+    public var cached: Bool
+    public var error: String?
+
+    public init(agentID: String, supported: Bool, status: String, currentVersion: String? = nil, latestVersion: String? = nil, updateAvailable: Bool, canUpdate: Bool, updateMethod: String? = nil, updateCommand: String? = nil, checkedAt: String? = nil, cached: Bool, error: String? = nil) {
+        self.agentID = agentID
+        self.supported = supported
+        self.status = status
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.updateAvailable = updateAvailable
+        self.canUpdate = canUpdate
+        self.updateMethod = updateMethod
+        self.updateCommand = updateCommand
+        self.checkedAt = checkedAt
+        self.cached = cached
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case supported
+        case status
+        case currentVersion = "current_version"
+        case latestVersion = "latest_version"
+        case updateAvailable = "update_available"
+        case canUpdate = "can_update"
+        case updateMethod = "update_method"
+        case updateCommand = "update_command"
+        case checkedAt = "checked_at"
+        case cached
+        case error
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(supported, forKey: .supported)
+        try container.encode(status, forKey: .status)
+        try container.encode(currentVersion, forKey: .currentVersion)
+        try container.encode(latestVersion, forKey: .latestVersion)
+        try container.encode(updateAvailable, forKey: .updateAvailable)
+        try container.encode(canUpdate, forKey: .canUpdate)
+        try container.encode(updateMethod, forKey: .updateMethod)
+        try container.encode(updateCommand, forKey: .updateCommand)
+        try container.encode(checkedAt, forKey: .checkedAt)
+        try container.encode(cached, forKey: .cached)
+        try container.encode(error, forKey: .error)
+    }
+}
+
+public struct CheckAgentUpdatesResponse: Codable, Sendable, Hashable {
+    public var updates: [AgentUpdateInfo]
+
+    public init(updates: [AgentUpdateInfo]) {
+        self.updates = updates
+    }
+}
+
+public struct AgentsServiceUpdateRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+
+    public init(agentID: String) {
+        self.agentID = agentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+    }
+}
+
+public struct UpdateAgentResponse: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var method: String
+    public var state: String
+    public var exitCode: Int?
+    public var error: String?
+    public var output: String
+    public var previousVersion: String?
+    public var version: String?
+    public var restarted: Bool
+
+    public init(agentID: String, method: String, state: String, exitCode: Int? = nil, error: String? = nil, output: String, previousVersion: String? = nil, version: String? = nil, restarted: Bool) {
+        self.agentID = agentID
+        self.method = method
+        self.state = state
+        self.exitCode = exitCode
+        self.error = error
+        self.output = output
+        self.previousVersion = previousVersion
+        self.version = version
+        self.restarted = restarted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case method
+        case state
+        case exitCode = "exit_code"
+        case error
+        case output
+        case previousVersion = "previous_version"
+        case version
+        case restarted
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(method, forKey: .method)
+        try container.encode(state, forKey: .state)
+        try container.encode(exitCode, forKey: .exitCode)
+        try container.encode(error, forKey: .error)
+        try container.encode(output, forKey: .output)
+        try container.encode(previousVersion, forKey: .previousVersion)
+        try container.encode(version, forKey: .version)
+        try container.encode(restarted, forKey: .restarted)
+    }
+}
+
 public struct AgentsServiceSignInRequest: Codable, Sendable, Hashable {
     public var agentID: String
     public var methodID: String?
@@ -1632,11 +1777,25 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "restart", AgentsServiceRestartRequest(agentID: agentID), as: AgentInfo.self, options: options)
     }
 
-    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.
+    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
     public func install(agentID: String, method: String? = nil, options: CallOptions = CallOptions()) async throws -> InstallAgentResponse {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "install", AgentsServiceInstallRequest(agentID: agentID, method: method), as: InstallAgentResponse.self, options: options)
+    }
+
+    /// Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.
+    public func checkUpdates(agentID: String? = nil, force: Bool? = nil, options: CallOptions = CallOptions()) async throws -> CheckAgentUpdatesResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "check_updates", AgentsServiceCheckUpdatesRequest(agentID: agentID, force: force), as: CheckAgentUpdatesResponse.self, options: options)
+    }
+
+    /// One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.
+    public func update(agentID: String, options: CallOptions = CallOptions()) async throws -> UpdateAgentResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "update", AgentsServiceUpdateRequest(agentID: agentID), as: UpdateAgentResponse.self, options: options)
     }
 
     /// Sign in to an agent. With a method id of the agent (from aap.v1.Agents/get_agents) it authenticates through the agent; with 'aa:program' (or when the agent offers none and the catalog knows its login command) it returns the terminal command to run on the device.

@@ -2,8 +2,34 @@ import os from "node:os";
 
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
-import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  collaboratorForbiddenError,
+  defaultResolveCaller,
+  mcpForbiddenError,
+  type CallerIdentity,
+} from "../common/caller.js";
 import { resolveOnlineDeviceName } from "../common/device-name.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
+import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import {
+  createUnsupportedRemoteUpdateState,
+  DeviceInstallUpdateResponseSchema,
+  DeviceRemoteUpdateStateSchema,
+  DeviceRemoteUpdateStatusSchema,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+} from "../common/remote-update-schemas.js";
+export {
+  DeviceInstallUpdateResponseSchema,
+  DeviceRemoteUpdateStateSchema,
+  DeviceRemoteUpdateStatusSchema,
+};
+export type { DeviceRemoteUpdateState };
 import { canonicalizePath, resolveScratchWorkspacesDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
@@ -49,6 +75,8 @@ export const DeviceSettingsSchema = z
     default_cwd: z.string().nullable(),
     device_name: z.string().nullable(),
     device_color: z.string().nullable(),
+    /** Outbound proxy policy for newly opened terminals and terminal commands (optional on wire for <=3.0.0-beta.5 Connectors). */
+    terminal_proxy: ProxySettingsSchema.optional(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -242,13 +270,21 @@ export const RevokePairedClientResponseSchema = z
 
 export const DeviceWatchEventSchema = z
   .object({
-    type: z.enum(["snapshot", "settings_updated", "projects_updated", "paired_clients_updated"]),
+    type: z.enum([
+      "snapshot",
+      "settings_updated",
+      "projects_updated",
+      "paired_clients_updated",
+      "update_updated",
+    ]),
     /** Present on `snapshot` and `settings_updated`. */
     info: DeviceInfoSchema.optional(),
     /** Present on `snapshot` and `projects_updated` (includes hidden/archived projects). */
     projects: z.array(ProjectRecordSchema).optional(),
     /** Present on `paired_clients_updated`. */
     paired_clients: z.array(PairedClientInfoSchema).optional(),
+    /** Present on `snapshot` (for owners) and `update_updated`. Optional on wire for older clients. */
+    update: DeviceRemoteUpdateStateSchema.optional(),
   })
   .meta({ id: "DeviceWatchEvent" });
 
@@ -271,6 +307,10 @@ export interface DeviceServiceOptions {
   onSessionRename?: (sessionId: string, title: string, alsoAgent: boolean) => void | Promise<void>;
   onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   onProjectsChanged?: () => void | Promise<void>;
+  getRemoteUpdateState?: () => DeviceRemoteUpdateState;
+  onRemoteUpdateCommand?: (
+    action: LocalAdminHostUpdateAction,
+  ) => DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
   fetchImpl?: typeof fetch;
 }
 
@@ -278,6 +318,7 @@ interface DeviceWatcher {
   settingsDirty: boolean;
   projectsDirty: boolean;
   pairedClientsDirty: boolean;
+  updateDirty: boolean;
   wake: (() => void) | null;
 }
 
@@ -309,6 +350,10 @@ export class DeviceService {
   ) => void | Promise<void>;
   private readonly onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   private readonly onProjectsChanged?: () => void | Promise<void>;
+  private readonly getRemoteUpdateStateFn?: () => DeviceRemoteUpdateState;
+  private readonly onRemoteUpdateCommandFn?: (
+    action: LocalAdminHostUpdateAction,
+  ) => DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
 
@@ -324,6 +369,8 @@ export class DeviceService {
     this.onSessionRename = options.onSessionRename;
     this.onSettingsChanged = options.onSettingsChanged;
     this.onProjectsChanged = options.onProjectsChanged;
+    this.getRemoteUpdateStateFn = options.getRemoteUpdateState;
+    this.onRemoteUpdateCommandFn = options.onRemoteUpdateCommand;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -355,6 +402,22 @@ export class DeviceService {
       watcher.wake = null;
       wake?.();
     }
+  }
+
+  /** Push the latest host Desktop remote update state to all owner `aa.v3.Device/watch` subscribers. */
+  notifyUpdateChanged(): void {
+    for (const watcher of this.watchers) {
+      watcher.updateDirty = true;
+      const wake = watcher.wake;
+      watcher.wake = null;
+      wake?.();
+    }
+  }
+
+  private buildUpdateState(): DeviceRemoteUpdateState {
+    return this.getRemoteUpdateStateFn
+      ? this.getRemoteUpdateStateFn()
+      : createUnsupportedRemoteUpdateState(this.connectorVersion);
   }
 
   private buildInfo() {
@@ -390,6 +453,7 @@ export class DeviceService {
         default_cwd: settings.defaultCwd,
         device_name: settings.deviceName,
         device_color: settings.deviceColor,
+        terminal_proxy: proxyConfigToWire(settings.terminalProxy),
       },
     };
   }
@@ -418,6 +482,14 @@ export class DeviceService {
     return caller;
   }
 
+  private assertOwnerWriteAllowed(ctx: RpcContext, methodName: string): CallerIdentity {
+    const caller = this.assertWriteAllowed(ctx);
+    if (caller.role === "collaborator") {
+      throw collaboratorForbiddenError("aa.v3.Device", methodName);
+    }
+    return caller;
+  }
+
   private assertClientOrMcpAllowed(ctx: RpcContext): CallerIdentity {
     const caller = this.resolveCaller(ctx);
     if (caller.kind === "control_plane") {
@@ -437,7 +509,7 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
@@ -445,6 +517,7 @@ export class DeviceService {
       default_cwd: z.string().nullable().optional(),
       device_name: z.string().trim().min(1).max(120).nullable().optional(),
       device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional(),
+      terminal_proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -454,6 +527,7 @@ export class DeviceService {
     default_cwd: string | null | undefined,
     device_name: string | null | undefined,
     device_color: string | null | undefined,
+    terminal_proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -465,12 +539,29 @@ export class DeviceService {
           : default_cwd === null || default_cwd.trim() === ""
             ? null
             : resolveUserPath(default_cwd);
+      let normalizedTerminalProxy: ProxyConfig | undefined = undefined;
+      if (terminal_proxy !== undefined) {
+        if (terminal_proxy === null) {
+          normalizedTerminalProxy = { ...DEFAULT_PROXY_CONFIG };
+        } else {
+          try {
+            normalizedTerminalProxy = validateProxyConfigInput(terminal_proxy);
+          } catch (err) {
+            throw new MeshCallError(
+              "invalid_argument",
+              err instanceof Error ? err.message : "Invalid terminal proxy settings",
+              { retryable: false, details: { field: "terminal_proxy", reason: "invalid_proxy" } },
+            );
+          }
+        }
+      }
       const updated = this.stateDb.updateSettings({
         ...(idle_sleep_seconds !== undefined ? { idleSleepSeconds: idle_sleep_seconds } : {}),
         ...(sort_mode !== undefined ? { sortMode: sort_mode } : {}),
         ...(normalizedCwd !== undefined ? { defaultCwd: normalizedCwd } : {}),
         ...(device_name !== undefined ? { deviceName: device_name } : {}),
         ...(device_color !== undefined ? { deviceColor: device_color } : {}),
+        ...(normalizedTerminalProxy !== undefined ? { terminalProxy: normalizedTerminalProxy } : {}),
       });
       this.notifySettingsChanged();
       if (this.onSettingsChanged) {
@@ -485,6 +576,7 @@ export class DeviceService {
         default_cwd: updated.defaultCwd,
         device_name: updated.deviceName,
         device_color: updated.deviceColor,
+        terminal_proxy: proxyConfigToWire(updated.terminalProxy),
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);
@@ -1281,9 +1373,74 @@ export class DeviceService {
     return { client_pub_key, revoked };
   }
 
+  // ── Remote host Desktop updates (owner-only) ───────────────────────────────────────────────────────────────────
+
+  private async dispatchUpdateCommand(action: LocalAdminHostUpdateAction): Promise<DeviceRemoteUpdateState> {
+    if (!this.onRemoteUpdateCommandFn) {
+      throw new MeshCallError(
+        "failed_precondition",
+        "Remote updates require Agents Anywhere Desktop on this device",
+        { retryable: false, details: { reason: "remote_update_unsupported" } },
+      );
+    }
+    return await this.onRemoteUpdateCommandFn(action);
+  }
+
+  @query({
+    description:
+      "Read the attached Desktop host's current update state and download progress (owner-only; returns supported=false on standalone CLI devices).",
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async get_update_state(ctx: RpcContext) {
+    this.assertOwnerWriteAllowed(ctx, "get_update_state");
+    return this.buildUpdateState();
+  }
+
+  @mutates({
+    description: "Ask the attached Desktop host to check for application updates (owner-only).",
+    idempotent: true,
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async check_update(ctx: RpcContext) {
+    this.assertOwnerWriteAllowed(ctx, "check_update");
+    return this.dispatchUpdateCommand("check");
+  }
+
+  @mutates({
+    description:
+      "Trigger a remote update on the attached Desktop host: checks if needed and starts downloading the installer (owner-only).",
+    idempotent: true,
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async start_update(ctx: RpcContext) {
+    this.assertOwnerWriteAllowed(ctx, "start_update");
+    return this.dispatchUpdateCommand("start");
+  }
+
+  @mutates({
+    description: "Cancel an in-progress update download on the attached Desktop host (owner-only).",
+    idempotent: true,
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async cancel_update(ctx: RpcContext) {
+    this.assertOwnerWriteAllowed(ctx, "cancel_update");
+    return this.dispatchUpdateCommand("cancel");
+  }
+
+  @mutates({
+    description:
+      "Restart the attached Desktop host into the already-downloaded latest version (owner-only; responds before the host quits).",
+    output: DeviceInstallUpdateResponseSchema,
+  })
+  async install_update(ctx: RpcContext) {
+    this.assertOwnerWriteAllowed(ctx, "install_update");
+    const state = await this.dispatchUpdateCommand("install");
+    return { accepted: true as const, state };
+  }
+
   @stream({
     description:
-      "Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.",
+      "Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.",
     output: DeviceWatchEventSchema,
   })
   async *watch(ctx: RpcContext) {
@@ -1294,6 +1451,7 @@ export class DeviceService {
       settingsDirty: false,
       projectsDirty: false,
       pairedClientsDirty: false,
+      updateDirty: false,
       wake: null,
     };
     this.watchers.add(watcher);
@@ -1308,6 +1466,7 @@ export class DeviceService {
         type: "snapshot" as const,
         info: this.buildInfo(),
         projects: this.stateDb.listProjects({ includeArchived: true }),
+        ...(!isCollaborator ? { update: this.buildUpdateState() } : {}),
       };
       while (!ctx.signal.aborted) {
         if (watcher.settingsDirty) {
@@ -1329,6 +1488,16 @@ export class DeviceService {
             yield {
               type: "paired_clients_updated" as const,
               paired_clients: this.buildPairedClients(),
+            };
+          }
+          continue;
+        }
+        if (watcher.updateDirty) {
+          watcher.updateDirty = false;
+          if (!isCollaborator) {
+            yield {
+              type: "update_updated" as const,
+              update: this.buildUpdateState(),
             };
           }
           continue;

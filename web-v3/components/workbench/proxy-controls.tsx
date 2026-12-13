@@ -49,6 +49,7 @@ export function ProxyConfigCard({
   dirty = false,
   error = null,
   modeHint,
+  directLabel,
   onModeChange,
   onUrlChange,
   onNoProxyChange,
@@ -63,6 +64,7 @@ export function ProxyConfigCard({
   dirty?: boolean
   error?: string | null
   modeHint?: string
+  directLabel?: string
   onModeChange: (mode: ProxyMode) => void
   onUrlChange: (url: string) => void
   onNoProxyChange: (noProxy: string) => void
@@ -94,7 +96,7 @@ export function ProxyConfigCard({
                 mode === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              {t(labelKey)}
+              {id === "direct" && directLabel ? directLabel : t(labelKey)}
             </button>
           ))}
         </div>

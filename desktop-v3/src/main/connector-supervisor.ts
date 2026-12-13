@@ -25,8 +25,10 @@ import { Mesh, Router } from "meshcall";
 
 import {
   LocalAdminClient,
+  type DeviceRemoteUpdateState,
   type LocalAdminAccessToken,
   type LocalAdminAuthStatus,
+  type LocalAdminHostUpdateCommand,
   type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
   type LocalAdminLoginHandoffStart,
@@ -128,6 +130,10 @@ export interface ConnectorSupervisorOptions {
     url: string | null;
     no_proxy: string | null;
   };
+  /** Optional supplier for Desktop's current update state, reported to Connector for remote owner control. */
+  getHostUpdateState?: () => DeviceRemoteUpdateState | null;
+  /** Invoked when a remote device owner sends a Desktop update command (`check` | `start` | `cancel` | `install`). */
+  onHostUpdateCommand?: (command: LocalAdminHostUpdateCommand) => void | Promise<void>;
 }
 
 interface ParsedSemver {
@@ -260,6 +266,10 @@ export class ConnectorSupervisor extends EventEmitter {
   #refreshRetryAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #restartAttempts = 0;
+  #hostUpdateThrottleTimer: NodeJS.Timeout | null = null;
+  #hostUpdateLastSentAtMs = 0;
+  #pendingHostUpdateState: DeviceRemoteUpdateState | null = null;
+  #lastReportedHostUpdateStatus: DeviceRemoteUpdateState["status"] | null = null;
   #conflictLockNonce: string | null = null;
   #attachedPid: number | null = null;
   #attachedNonce: string | null = null;
@@ -690,6 +700,83 @@ export class ConnectorSupervisor extends EventEmitter {
     this.#watchAbort = abort;
     void this.#runStatusWatch(generation, abort.signal);
     void this.#runPairingsWatch(generation, abort.signal);
+    void this.#runHostUpdateCommandsWatch(generation, abort.signal);
+  }
+
+  /**
+   * Pushes Desktop's latest update state to Connector `aa.v3.LocalAdmin/report_host_update_state`
+   * (immediately on status transitions, throttled to 250ms while downloading).
+   */
+  reportHostUpdateState(state: DeviceRemoteUpdateState): void {
+    this.#pendingHostUpdateState = { ...state };
+    const statusChanged = this.#lastReportedHostUpdateStatus !== state.status;
+    const now = Date.now();
+    const minIntervalMs = state.status === "downloading" ? 250 : 0;
+    const elapsed = now - this.#hostUpdateLastSentAtMs;
+
+    if (statusChanged || elapsed >= minIntervalMs) {
+      if (this.#hostUpdateThrottleTimer) {
+        clearTimeout(this.#hostUpdateThrottleTimer);
+        this.#hostUpdateThrottleTimer = null;
+      }
+      void this.#flushHostUpdateState();
+      return;
+    }
+
+    if (!this.#hostUpdateThrottleTimer) {
+      this.#hostUpdateThrottleTimer = setTimeout(() => {
+        this.#hostUpdateThrottleTimer = null;
+        void this.#flushHostUpdateState();
+      }, Math.max(20, minIntervalMs - elapsed));
+      this.#hostUpdateThrottleTimer.unref();
+    }
+  }
+
+  async #flushHostUpdateState(): Promise<void> {
+    const admin = this.#localAdmin;
+    const state = this.#pendingHostUpdateState;
+    if (!admin || !state || this.#stopping) return;
+    this.#hostUpdateLastSentAtMs = Date.now();
+    this.#lastReportedHostUpdateStatus = state.status;
+    try {
+      await admin.report_host_update_state(state);
+    } catch {
+      // Best-effort sync (e.g. older attached connector or transient reconnect).
+    }
+  }
+
+  async #runHostUpdateCommandsWatch(generation: number, signal: AbortSignal): Promise<void> {
+    if (!this.options.getHostUpdateState && !this.options.onHostUpdateCommand) return;
+    let retryAttempt = 0;
+    while (!signal.aborted && !this.#stopping && generation === this.#generation) {
+      const admin = this.#localAdmin;
+      if (!admin) return;
+      let receivedAny = false;
+      try {
+        const stream = admin.watch_host_update_commands({ signal });
+        // Push initial host update state right after opening the command stream so Connector
+        // marks this device as remote-update capable immediately.
+        const initialState = this.options.getHostUpdateState?.();
+        if (initialState) {
+          this.#pendingHostUpdateState = { ...initialState };
+          this.#lastReportedHostUpdateStatus = null;
+          void this.#flushHostUpdateState();
+        }
+        for await (const cmd of stream) {
+          if (signal.aborted || generation !== this.#generation) return;
+          receivedAny = true;
+          retryAttempt = 0;
+          void Promise.resolve(this.options.onHostUpdateCommand?.(cmd)).catch(() => undefined);
+        }
+      } catch {
+        if (signal.aborted || this.#stopping || generation !== this.#generation) return;
+      }
+
+      if (this.#ownership !== "managed" && this.#ownership !== "attached") return;
+      retryAttempt = receivedAny ? 1 : retryAttempt + 1;
+      const backoffMs = Math.min(15_000, 1_000 * 2 ** Math.min(retryAttempt - 1, 4));
+      await delay(backoffMs, undefined, { signal }).catch(() => undefined);
+    }
   }
 
   async #runStatusWatch(generation: number, signal: AbortSignal): Promise<void> {
@@ -1148,6 +1235,10 @@ export class ConnectorSupervisor extends EventEmitter {
     if (this.#restartTimer) {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
+    }
+    if (this.#hostUpdateThrottleTimer) {
+      clearTimeout(this.#hostUpdateThrottleTimer);
+      this.#hostUpdateThrottleTimer = null;
     }
   }
 

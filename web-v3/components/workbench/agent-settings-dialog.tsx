@@ -7,10 +7,14 @@
 import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
+  ArrowUpCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   ExternalLinkIcon,
   FolderIcon,
   LayersIcon,
   LoaderCircleIcon,
+  RefreshCwIcon,
   RotateCwIcon,
   SlidersHorizontalIcon,
   SquareTerminalIcon,
@@ -40,7 +44,8 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
+import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
@@ -182,6 +187,8 @@ function AgentSettingsBody({
   const [savingProxy, setSavingProxy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const [lastUpdateResult, setLastUpdateResult] = useState<UpdateAgentPackageResult | null>(null)
+  const [showUpdateLog, setShowUpdateLog] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -241,6 +248,52 @@ function AgentSettingsBody({
       alive = false
     }
   }, [agent.id, device, targetAuthKey, tunnelManager])
+
+  const updatesSnap = useDeviceAgentUpdates(device?.id)
+  const agentUpdateInfo = updatesSnap.updates[agent.id] ?? null
+  const checkingAgentUpdate = Boolean(updatesSnap.checkingAgentIds[agent.id] || updatesSnap.checkingAll)
+  const updatingAgentPkg = Boolean(updatesSnap.updatingAgentIds[agent.id])
+
+  // Populate single-agent update check from device cache if not yet checked when dialog opens.
+  useEffect(() => {
+    if (!open || !managed || !online || !tunnelManager || !device || !entry || entry.custom) return
+    if (agentUpdateInfo || checkingAgentUpdate) return
+    void agentUpdatesStore.checkOne(tunnelManager, device, agent.id)
+  }, [agent.id, agentUpdateInfo, checkingAgentUpdate, device, entry, managed, online, open, tunnelManager])
+
+  const handleCheckAgentUpdate = () => {
+    if (!tunnelManager || !device) return
+    void agentUpdatesStore.checkOne(tunnelManager, device, agent.id, { force: true })
+  }
+
+  const handleOneClickUpdate = async () => {
+    if (!tunnelManager || !device) return
+    setLastUpdateResult(null)
+    try {
+      const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, agent.id)
+      setLastUpdateResult(result)
+      if (updated) onEntry(updated)
+      if (result.state === "succeeded") {
+        setShowUpdateLog(false)
+        const nextVer = result.version ?? agentUpdateInfo?.latest_version ?? ""
+        toast.success(
+          result.restarted
+            ? t("agent.updateSuccessRestarted", { agent: name, version: nextVer })
+            : t("agent.updateSuccess", { agent: name, version: nextVer })
+        )
+        onStopped()
+      } else {
+        setShowUpdateLog(true)
+        toast.error(
+          result.error
+            ? t("agent.updateFailedBecause", { error: result.error })
+            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
+        )
+      }
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    }
+  }
 
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
   const supportsArgs = loadedSettings ? loadedSettings.supports_args : (entry?.custom === true || agent.id !== "claude")
@@ -636,13 +689,122 @@ function AgentSettingsBody({
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={!entry || !entry.enabled || restarting || !online}
+                          disabled={!entry || !entry.enabled || restarting || updatingAgentPkg || !online}
                           onClick={() => void restart()}
                         >
                           {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
                           {t("agent.restartNow")}
                         </Button>
                       </div>
+                    </div>
+                  )}
+                  {managed && entry && !entry.custom && (
+                    <div className="py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm text-foreground">{t("agent.versionRow")}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {checkingAgentUpdate
+                              ? t("agent.updateChecking")
+                              : agentUpdateInfo?.status === "update_available" && agentUpdateInfo.latest_version
+                                ? agentUpdateInfo.current_version
+                                  ? t("agent.updateAvailable", {
+                                      current: agentUpdateInfo.current_version,
+                                      latest: agentUpdateInfo.latest_version,
+                                    })
+                                  : t("agent.updateAvailableSimple", { latest: agentUpdateInfo.latest_version })
+                                : agentUpdateInfo?.status === "up_to_date" && (agentUpdateInfo.current_version || entry.version)
+                                  ? t("agent.updateUpToDate", {
+                                      current: agentUpdateInfo.current_version ?? entry.version ?? "",
+                                    })
+                                  : agentUpdateInfo?.status === "error"
+                                    ? t("agent.updateCheckFailed", {
+                                        current: agentUpdateInfo.current_version ?? entry.version ?? "?",
+                                      })
+                                    : entry.version
+                                      ? `v${entry.version}`
+                                      : t("agent.versionUnknown")}
+                          </p>
+                        </div>
+                        {agentUpdateInfo?.supported !== false && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {agentUpdateInfo?.update_available && agentUpdateInfo.can_update ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  disabled={!online || checkingAgentUpdate || updatingAgentPkg}
+                                  onClick={handleCheckAgentUpdate}
+                                  aria-label={t("agent.updateCheckAction")}
+                                  title={t("agent.updateCheckAction")}
+                                  className="text-muted-foreground hover:text-foreground"
+                                >
+                                  <RefreshCwIcon className={checkingAgentUpdate ? "size-3.5 animate-spin" : "size-3.5"} />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={!online || updatingAgentPkg || restarting}
+                                  onClick={() => void handleOneClickUpdate()}
+                                >
+                                  {updatingAgentPkg ? (
+                                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                  ) : (
+                                    <ArrowUpCircleIcon className="size-3.5" />
+                                  )}
+                                  {updatingAgentPkg ? t("agent.updating") : t("agent.updateNow")}
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!online || checkingAgentUpdate || updatingAgentPkg}
+                                onClick={handleCheckAgentUpdate}
+                              >
+                                {checkingAgentUpdate ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCwIcon className="size-3.5" />
+                                )}
+                                {t("agent.updateCheckAction")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {lastUpdateResult && lastUpdateResult.state === "failed" && (
+                        <div className="mt-2.5 space-y-2 border-t border-border pt-2.5">
+                          <p className="text-xs text-destructive">
+                            {lastUpdateResult.error
+                              ? t("agent.updateFailedBecause", { error: lastUpdateResult.error })
+                              : t("agent.updateFailed", { code: lastUpdateResult.exit_code ?? "?" })}
+                          </p>
+                          {lastUpdateResult.output && (
+                            <div className="space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowUpdateLog((v) => !v)}
+                                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                              >
+                                {showUpdateLog ? (
+                                  <ChevronDownIcon className="size-3.5" />
+                                ) : (
+                                  <ChevronRightIcon className="size-3.5" />
+                                )}
+                                {showUpdateLog ? t("agent.updateHideLog") : t("agent.updateShowLog")}
+                              </button>
+                              {showUpdateLog && (
+                                <pre className="max-h-40 overflow-auto rounded-lg bg-background p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+                                  {lastUpdateResult.output}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                   <Row label={t("agentSignIn.row")} hint={authHint}>

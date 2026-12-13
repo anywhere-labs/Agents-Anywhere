@@ -773,10 +773,74 @@ export interface AgentAuthStatus {
 
 export type ProxyMode = "system" | "direct" | "custom"
 
+export interface ProxySettings {
+  mode: ProxyMode
+  url: string | null
+  no_proxy: string | null
+}
+
 export interface AgentProxyConfig {
   mode: ProxyMode
   url?: string | null
   no_proxy?: string | null
+}
+
+export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error"
+export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget"
+
+export interface AgentUpdateInfo {
+  agent_id: string
+  supported: boolean
+  status: AgentUpdateStatus
+  current_version: string | null
+  latest_version: string | null
+  update_available: boolean
+  can_update: boolean
+  update_method: AgentUpdateMethodKind | null
+  update_command: string | null
+  checked_at: string | null
+  cached: boolean
+  error: string | null
+}
+
+export interface UpdateAgentPackageResult {
+  agent_id: string
+  method: string
+  state: "succeeded" | "failed"
+  exit_code: number | null
+  error: string | null
+  output: string
+  previous_version: string | null
+  version: string | null
+  restarted: boolean
+}
+
+export type DeviceRemoteUpdateStatus =
+  | "unsupported"
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "error"
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean
+  can_auto_install: boolean
+  status: DeviceRemoteUpdateStatus
+  current_version: string
+  latest_version: string | null
+  release_notes: string | null
+  release_date: string | null
+  progress_percent: number | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  bytes_per_second: number | null
+  last_checked_at: string | null
+  error: string | null
+  error_detail: string | null
 }
 
 /** An agent of the user's own: a command that speaks ACP. */
@@ -1113,6 +1177,7 @@ export interface DeviceSettings {
   idle_sleep_seconds?: number | null
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
+  terminal_proxy?: ProxySettings | null
 }
 
 export interface DirEntry {

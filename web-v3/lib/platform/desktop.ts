@@ -473,6 +473,7 @@ export interface DesktopBridge {
     check(): Promise<DesktopUpdateState>
     syncSession(serverUrl: string | null): Promise<DesktopUpdateState>
     download(): Promise<DesktopUpdateState>
+    cancel?(): Promise<DesktopUpdateState>
     install(): Promise<DesktopUpdateState>
     ignore(): Promise<DesktopUpdateState>
     openDialog(): Promise<DesktopUpdateState>

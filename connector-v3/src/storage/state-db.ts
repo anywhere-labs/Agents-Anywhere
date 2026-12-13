@@ -48,6 +48,8 @@ export interface GlobalSettings {
   allowLocalMcp: boolean;
   /** Outbound proxy for connecting to Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
   serviceProxy: ProxyConfig;
+  /** Outbound proxy policy for newly opened terminals and one-shot terminal commands (`system` | `custom` | `direct` = do not inject). */
+  terminalProxy: ProxyConfig;
 }
 
 export interface PendingCloudAppearanceSync {
@@ -599,6 +601,7 @@ export class StateDb {
       allowMcp: allowLocalMcp,
       allowLocalMcp,
       serviceProxy: normalizeProxyConfig(saved.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy: normalizeProxyConfig(saved.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
   }
 
@@ -715,6 +718,10 @@ export class StateDb {
         patch.serviceProxy === undefined
           ? current.serviceProxy
           : normalizeProxyConfig(patch.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy:
+        patch.terminalProxy === undefined
+          ? current.terminalProxy
+          : normalizeProxyConfig(patch.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
     this.setKv("settings", next);
     if (options?.markCloudSync !== false) {

@@ -11,13 +11,15 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
+    public var terminalProxy: ProxySettings?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettings? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
+        self.terminalProxy = terminalProxy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -26,6 +28,7 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
         case defaultCwd = "default_cwd"
         case deviceName = "device_name"
         case deviceColor = "device_color"
+        case terminalProxy = "terminal_proxy"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -35,6 +38,32 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
         try container.encode(defaultCwd, forKey: .defaultCwd)
         try container.encode(deviceName, forKey: .deviceName)
         try container.encode(deviceColor, forKey: .deviceColor)
+        try container.encodeIfPresent(terminalProxy, forKey: .terminalProxy)
+    }
+}
+
+public struct ProxySettings: Codable, Sendable, Hashable {
+    public var mode: String
+    public var url: String?
+    public var noProxy: String?
+
+    public init(mode: String, url: String? = nil, noProxy: String? = nil) {
+        self.mode = mode
+        self.url = url
+        self.noProxy = noProxy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case url
+        case noProxy = "no_proxy"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(url, forKey: .url)
+        try container.encode(noProxy, forKey: .noProxy)
     }
 }
 
@@ -119,19 +148,39 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     }
 }
 
+public struct ProxySettingsInput: Codable, Sendable, Hashable {
+    public var mode: String
+    public var url: String?
+    public var noProxy: String?
+
+    public init(mode: String, url: String? = nil, noProxy: String? = nil) {
+        self.mode = mode
+        self.url = url
+        self.noProxy = noProxy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case url
+        case noProxy = "no_proxy"
+    }
+}
+
 public struct DeviceServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var idleSleepSeconds: Int?
     public var sortMode: String?
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
+    public var terminalProxy: ProxySettingsInput?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettingsInput? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
+        self.terminalProxy = terminalProxy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -140,6 +189,7 @@ public struct DeviceServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case defaultCwd = "default_cwd"
         case deviceName = "device_name"
         case deviceColor = "device_color"
+        case terminalProxy = "terminal_proxy"
     }
 }
 
@@ -149,13 +199,15 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
+    public var terminalProxy: ProxySettings?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettings? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
+        self.terminalProxy = terminalProxy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -164,6 +216,7 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
         case defaultCwd = "default_cwd"
         case deviceName = "device_name"
         case deviceColor = "device_color"
+        case terminalProxy = "terminal_proxy"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -173,6 +226,7 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
         try container.encode(defaultCwd, forKey: .defaultCwd)
         try container.encode(deviceName, forKey: .deviceName)
         try container.encode(deviceColor, forKey: .deviceColor)
+        try container.encodeIfPresent(terminalProxy, forKey: .terminalProxy)
     }
 }
 
@@ -1274,6 +1328,174 @@ public struct RevokePairedClientResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceGetUpdateStateRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceRemoteUpdateState: Codable, Sendable, Hashable {
+    public var supported: Bool
+    public var canAutoInstall: Bool
+    public var status: String
+    public var currentVersion: String
+    public var latestVersion: String?
+    public var releaseNotes: String?
+    public var releaseDate: String?
+    public var progressPercent: Int?
+    public var downloadedBytes: Int
+    public var totalBytes: Int?
+    public var bytesPerSecond: Int?
+    public var lastCheckedAt: String?
+    public var error: String?
+    public var errorDetail: String?
+
+    public init(supported: Bool, canAutoInstall: Bool, status: String, currentVersion: String, latestVersion: String? = nil, releaseNotes: String? = nil, releaseDate: String? = nil, progressPercent: Int? = nil, downloadedBytes: Int, totalBytes: Int? = nil, bytesPerSecond: Int? = nil, lastCheckedAt: String? = nil, error: String? = nil, errorDetail: String? = nil) {
+        self.supported = supported
+        self.canAutoInstall = canAutoInstall
+        self.status = status
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.releaseNotes = releaseNotes
+        self.releaseDate = releaseDate
+        self.progressPercent = progressPercent
+        self.downloadedBytes = downloadedBytes
+        self.totalBytes = totalBytes
+        self.bytesPerSecond = bytesPerSecond
+        self.lastCheckedAt = lastCheckedAt
+        self.error = error
+        self.errorDetail = errorDetail
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case supported
+        case canAutoInstall = "can_auto_install"
+        case status
+        case currentVersion = "current_version"
+        case latestVersion = "latest_version"
+        case releaseNotes = "release_notes"
+        case releaseDate = "release_date"
+        case progressPercent = "progress_percent"
+        case downloadedBytes = "downloaded_bytes"
+        case totalBytes = "total_bytes"
+        case bytesPerSecond = "bytes_per_second"
+        case lastCheckedAt = "last_checked_at"
+        case error
+        case errorDetail = "error_detail"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(supported, forKey: .supported)
+        try container.encode(canAutoInstall, forKey: .canAutoInstall)
+        try container.encode(status, forKey: .status)
+        try container.encode(currentVersion, forKey: .currentVersion)
+        try container.encode(latestVersion, forKey: .latestVersion)
+        try container.encode(releaseNotes, forKey: .releaseNotes)
+        try container.encode(releaseDate, forKey: .releaseDate)
+        try container.encode(progressPercent, forKey: .progressPercent)
+        try container.encode(downloadedBytes, forKey: .downloadedBytes)
+        try container.encode(totalBytes, forKey: .totalBytes)
+        try container.encode(bytesPerSecond, forKey: .bytesPerSecond)
+        try container.encode(lastCheckedAt, forKey: .lastCheckedAt)
+        try container.encode(error, forKey: .error)
+        try container.encode(errorDetail, forKey: .errorDetail)
+    }
+}
+
+public struct DeviceServiceCheckUpdateRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceServiceStartUpdateRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceServiceCancelUpdateRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceServiceInstallUpdateRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceInstallUpdateResponseDeviceRemoteUpdateState: Codable, Sendable, Hashable {
+    public var supported: Bool
+    public var canAutoInstall: Bool
+    public var status: String
+    public var currentVersion: String
+    public var latestVersion: String?
+    public var releaseNotes: String?
+    public var releaseDate: String?
+    public var progressPercent: Int?
+    public var downloadedBytes: Int
+    public var totalBytes: Int?
+    public var bytesPerSecond: Int?
+    public var lastCheckedAt: String?
+    public var error: String?
+    public var errorDetail: String?
+
+    public init(supported: Bool, canAutoInstall: Bool, status: String, currentVersion: String, latestVersion: String? = nil, releaseNotes: String? = nil, releaseDate: String? = nil, progressPercent: Int? = nil, downloadedBytes: Int, totalBytes: Int? = nil, bytesPerSecond: Int? = nil, lastCheckedAt: String? = nil, error: String? = nil, errorDetail: String? = nil) {
+        self.supported = supported
+        self.canAutoInstall = canAutoInstall
+        self.status = status
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.releaseNotes = releaseNotes
+        self.releaseDate = releaseDate
+        self.progressPercent = progressPercent
+        self.downloadedBytes = downloadedBytes
+        self.totalBytes = totalBytes
+        self.bytesPerSecond = bytesPerSecond
+        self.lastCheckedAt = lastCheckedAt
+        self.error = error
+        self.errorDetail = errorDetail
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case supported
+        case canAutoInstall = "can_auto_install"
+        case status
+        case currentVersion = "current_version"
+        case latestVersion = "latest_version"
+        case releaseNotes = "release_notes"
+        case releaseDate = "release_date"
+        case progressPercent = "progress_percent"
+        case downloadedBytes = "downloaded_bytes"
+        case totalBytes = "total_bytes"
+        case bytesPerSecond = "bytes_per_second"
+        case lastCheckedAt = "last_checked_at"
+        case error
+        case errorDetail = "error_detail"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(supported, forKey: .supported)
+        try container.encode(canAutoInstall, forKey: .canAutoInstall)
+        try container.encode(status, forKey: .status)
+        try container.encode(currentVersion, forKey: .currentVersion)
+        try container.encode(latestVersion, forKey: .latestVersion)
+        try container.encode(releaseNotes, forKey: .releaseNotes)
+        try container.encode(releaseDate, forKey: .releaseDate)
+        try container.encode(progressPercent, forKey: .progressPercent)
+        try container.encode(downloadedBytes, forKey: .downloadedBytes)
+        try container.encode(totalBytes, forKey: .totalBytes)
+        try container.encode(bytesPerSecond, forKey: .bytesPerSecond)
+        try container.encode(lastCheckedAt, forKey: .lastCheckedAt)
+        try container.encode(error, forKey: .error)
+        try container.encode(errorDetail, forKey: .errorDetail)
+    }
+}
+
+public struct DeviceInstallUpdateResponse: Codable, Sendable, Hashable {
+    public var accepted: Bool
+    public var state: DeviceInstallUpdateResponseDeviceRemoteUpdateState
+
+    public init(accepted: Bool, state: DeviceInstallUpdateResponseDeviceRemoteUpdateState) {
+        self.accepted = accepted
+        self.state = state
+    }
+}
+
 public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
     public init() {}
 }
@@ -1364,12 +1586,14 @@ public struct DeviceWatchEvent: Codable, Sendable, Hashable {
     public var info: DeviceWatchEventDeviceInfo?
     public var projects: [ProjectsListResponseProjectRecord]?
     public var pairedClients: [PairedClientInfo]?
+    public var update: DeviceInstallUpdateResponseDeviceRemoteUpdateState?
 
-    public init(type: String, info: DeviceWatchEventDeviceInfo? = nil, projects: [ProjectsListResponseProjectRecord]? = nil, pairedClients: [PairedClientInfo]? = nil) {
+    public init(type: String, info: DeviceWatchEventDeviceInfo? = nil, projects: [ProjectsListResponseProjectRecord]? = nil, pairedClients: [PairedClientInfo]? = nil, update: DeviceInstallUpdateResponseDeviceRemoteUpdateState? = nil) {
         self.type = type
         self.info = info
         self.projects = projects
         self.pairedClients = pairedClients
+        self.update = update
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1377,6 +1601,7 @@ public struct DeviceWatchEvent: Codable, Sendable, Hashable {
         case info
         case projects
         case pairedClients = "paired_clients"
+        case update
     }
 }
 
@@ -1406,11 +1631,11 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "info", DeviceServiceInfoRequest(), as: DeviceInfo.self, options: options)
     }
 
-    /// Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.
-    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
+    /// Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.
+    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds: idleSleepSeconds, sortMode: sortMode, defaultCwd: defaultCwd, deviceName: deviceName, deviceColor: deviceColor), as: DeviceSettings.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds: idleSleepSeconds, sortMode: sortMode, defaultCwd: defaultCwd, deviceName: deviceName, deviceColor: deviceColor, terminalProxy: terminalProxy), as: DeviceSettings.self, options: options)
     }
 
     /// List device projects ordered by pinned status and either recent activity or manual fractional sort keys.
@@ -1602,7 +1827,42 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "revoke_paired_client", DeviceServiceRevokePairedClientRequest(clientPubKey: clientPubKey), as: RevokePairedClientResponse.self, options: options)
     }
 
-    /// Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.
+    /// Read the attached Desktop host's current update state and download progress (owner-only; returns supported=false on standalone CLI devices).
+    public func getUpdateState(options: CallOptions = CallOptions()) async throws -> DeviceRemoteUpdateState {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "get_update_state", DeviceServiceGetUpdateStateRequest(), as: DeviceRemoteUpdateState.self, options: options)
+    }
+
+    /// Ask the attached Desktop host to check for application updates (owner-only).
+    public func checkUpdate(options: CallOptions = CallOptions()) async throws -> DeviceRemoteUpdateState {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "check_update", DeviceServiceCheckUpdateRequest(), as: DeviceRemoteUpdateState.self, options: options)
+    }
+
+    /// Trigger a remote update on the attached Desktop host: checks if needed and starts downloading the installer (owner-only).
+    public func startUpdate(options: CallOptions = CallOptions()) async throws -> DeviceRemoteUpdateState {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "start_update", DeviceServiceStartUpdateRequest(), as: DeviceRemoteUpdateState.self, options: options)
+    }
+
+    /// Cancel an in-progress update download on the attached Desktop host (owner-only).
+    public func cancelUpdate(options: CallOptions = CallOptions()) async throws -> DeviceRemoteUpdateState {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "cancel_update", DeviceServiceCancelUpdateRequest(), as: DeviceRemoteUpdateState.self, options: options)
+    }
+
+    /// Restart the attached Desktop host into the already-downloaded latest version (owner-only; responds before the host quits).
+    public func installUpdate(options: CallOptions = CallOptions()) async throws -> DeviceInstallUpdateResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_update", DeviceServiceInstallUpdateRequest(), as: DeviceInstallUpdateResponse.self, options: options)
+    }
+
+    /// Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.
     public func watch(options: CallOptions = CallOptions()) async throws -> ServerStream<DeviceWatchEvent> {
         var options = options
         options.instance = boundInstance

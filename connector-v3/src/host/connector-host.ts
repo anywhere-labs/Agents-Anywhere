@@ -85,6 +85,12 @@ import {
 } from "../services/device-admin-service.js";
 import { DeviceService } from "../services/device-service.js";
 import {
+  createUnsupportedRemoteUpdateState,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+  type LocalAdminHostUpdateCommand,
+} from "../common/remote-update-schemas.js";
+import {
   LocalAdminService,
   type LocalAdminAccessLevel,
   type LocalAdminAccessToken,
@@ -354,6 +360,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #pendingLogin: PendingLogin | null = null;
   #loginWatchAborts = new Set<AbortController>();
   #statusListeners = new Set<(s: LocalAdminStatus) => void>();
+  #hostUpdateWatchers = new Set<(cmd: LocalAdminHostUpdateCommand) => void>();
+  #hostUpdateState: DeviceRemoteUpdateState | null = null;
+  #hostUpdateStateWaiters = new Set<() => void>();
+  #pendingUpdateInstallTimer: NodeJS.Timeout | null = null;
   #adminToken = "";
   #readyPayload: ConnectorReadyPayload | null = null;
   #mutex: Promise<unknown> = Promise.resolve();
@@ -639,6 +649,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteRetryTimer = null;
     if (this.#remoteLinkMonitor) clearInterval(this.#remoteLinkMonitor);
     this.#remoteLinkMonitor = null;
+    if (this.#pendingUpdateInstallTimer) clearTimeout(this.#pendingUpdateInstallTimer);
+    this.#pendingUpdateInstallTimer = null;
+    this.#hostUpdateWatchers.clear();
+    this.#hostUpdateState = null;
+    for (const wake of [...this.#hostUpdateStateWaiters]) wake();
+    this.#hostUpdateStateWaiters.clear();
     this.#remoteGeneration += 1;
     this.#localGeneration += 1;
     await quiet(() => this.#disconnectRemoteInternal());
@@ -723,6 +739,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onProjectsChanged: () => {
         this.#presence?.reportNow();
       },
+      getRemoteUpdateState: () => this.getHostUpdateState(),
+      onRemoteUpdateCommand: (action) => this.#dispatchHostUpdateCommand(action),
       ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
@@ -2340,6 +2358,111 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   async clearCache(): Promise<void> {
     this.#cacheDb.clearAll();
     this.#log("info", "cache cleared");
+  }
+
+  // ── Host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
+
+  getHostUpdateState(): DeviceRemoteUpdateState {
+    if (this.#hostUpdateWatchers.size === 0 || !this.#hostUpdateState) {
+      return createUnsupportedRemoteUpdateState(this.connectorVersion);
+    }
+    return { ...this.#hostUpdateState };
+  }
+
+  reportHostUpdateState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState {
+    const normalized: DeviceRemoteUpdateState = { ...state };
+    this.#hostUpdateState = normalized;
+    this.#deviceService?.notifyUpdateChanged();
+    for (const wake of [...this.#hostUpdateStateWaiters]) {
+      wake();
+    }
+    this.#hostUpdateStateWaiters.clear();
+    return { ...normalized };
+  }
+
+  watchHostUpdateCommands(listener: (command: LocalAdminHostUpdateCommand) => void): () => void {
+    this.#hostUpdateWatchers.add(listener);
+    return () => {
+      this.#hostUpdateWatchers.delete(listener);
+      if (this.#hostUpdateWatchers.size === 0) {
+        this.#hostUpdateState = null;
+        this.#deviceService?.notifyUpdateChanged();
+      }
+    };
+  }
+
+  async #dispatchHostUpdateCommand(action: LocalAdminHostUpdateAction): Promise<DeviceRemoteUpdateState> {
+    const current = this.getHostUpdateState();
+    if (this.#hostUpdateWatchers.size === 0 || !current.supported) {
+      throw new MeshCallError(
+        "failed_precondition",
+        "Remote updates require Agents Anywhere Desktop on this device",
+        { retryable: false, details: { reason: "remote_update_unsupported" } },
+      );
+    }
+
+    const emitCommand = (cmd: LocalAdminHostUpdateCommand) => {
+      for (const listener of [...this.#hostUpdateWatchers]) {
+        try {
+          listener(cmd);
+        } catch {
+          // isolate listeners
+        }
+      }
+    };
+
+    if (action === "install") {
+      if (!current.can_auto_install) {
+        throw new MeshCallError(
+          "failed_precondition",
+          "Automatic restart-to-update is not supported by this Desktop build",
+          { retryable: false, details: { reason: "auto_install_unsupported" } },
+        );
+      }
+      if (current.status !== "ready") {
+        throw new MeshCallError(
+          "failed_precondition",
+          "Update is not downloaded and ready to install yet",
+          { retryable: false, details: { reason: "update_not_ready" } },
+        );
+      }
+      const nextState: DeviceRemoteUpdateState = {
+        ...current,
+        status: "installing",
+        error: null,
+        error_detail: null,
+      };
+      this.#hostUpdateState = nextState;
+      this.#deviceService?.notifyUpdateChanged();
+      const command: LocalAdminHostUpdateCommand = { command_id: randomUUID(), action: "install" };
+      if (this.#pendingUpdateInstallTimer) clearTimeout(this.#pendingUpdateInstallTimer);
+      // Defer emitting the install command briefly so the RPC reply flushes to the remote client
+      // before Desktop's beforeQuitAndInstall() tears down the managed Connector tunnel.
+      this.#pendingUpdateInstallTimer = setTimeout(() => {
+        this.#pendingUpdateInstallTimer = null;
+        emitCommand(command);
+      }, 150);
+      this.#pendingUpdateInstallTimer.unref();
+      return { ...nextState };
+    }
+
+    const waiter = new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.#hostUpdateStateWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 400);
+      timer.unref();
+      this.#hostUpdateStateWaiters.add(finish);
+    });
+
+    emitCommand({ command_id: randomUUID(), action });
+    await waiter;
+    return this.getHostUpdateState();
   }
 
   // ── DeviceAdminController ──────────────────────────────────────────────────────────────────────────────────────
