@@ -644,8 +644,13 @@ export async function offlineRevokeClient(ctx: OfflineContext, clientPubKey: str
 
 // ── agents (offline list & settings) ─────────────────────────────────────────────────────────────────────────────
 
+function effectiveCustomAgent(db: StateDb, agentId: string) {
+  if (findCatalogAgent(AGENT_CATALOG, agentId) !== undefined) return null;
+  return db.getCustomAgent(agentId);
+}
+
 function agentSettingsView(db: StateDb, agentId: string) {
-  const custom = db.getCustomAgent(agentId);
+  const custom = effectiveCustomAgent(db, agentId);
   if (custom) {
     return {
       agent_id: agentId,
@@ -698,7 +703,8 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
   const cacheDb = new CacheDb(ctx.dataDir);
   const ccSwitch = new CcSwitchStore();
   try {
-    const customAgents = db.listCustomAgents();
+    const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
+    const customAgents = db.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
     const scan = await scanAgents({
       catalog: AGENT_CATALOG,
       customAgents,
@@ -710,7 +716,7 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
     const scanMap = new Map(scan.map((e) => [e.agent_id, e]));
     const ids = [...AGENT_CATALOG.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
     const agents = ids.map((id) => {
-      const custom = db.getCustomAgent(id);
+      const custom = effectiveCustomAgent(db, id);
       const catalog = findCatalogAgent(AGENT_CATALOG, id);
       const cfg = db.getAgentConfig(id);
       const entry = scanMap.get(id);
@@ -805,7 +811,7 @@ export async function offlineAgentSettings(
     if (!patch || Object.keys(patch).length === 0) {
       return agentSettingsView(db, agentId);
     }
-    const custom = db.getCustomAgent(agentId);
+    const custom = effectiveCustomAgent(db, agentId);
     const catalog = findCatalogAgent(AGENT_CATALOG, agentId);
     if (!custom && !catalog) {
       throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
@@ -891,7 +897,9 @@ export async function offlineAgentSettings(
         const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsForAgent(AGENT_CATALOG, a.id);
         for (const dir of dirs) allScratchDirs.add(dir);
       }
+      const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
       for (const c of db.listCustomAgents()) {
+        if (catalogIds.has(c.agentId)) continue;
         for (const dir of c.scratchDirs) allScratchDirs.add(dir);
       }
       const dirs = [...allScratchDirs];
