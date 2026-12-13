@@ -578,7 +578,10 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
     options.probeTool ??
     (async (tool, { env: e }) => (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined);
   const platform = options.platform ?? platformOf();
-  const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];
+  // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
+  const catalogIds = new Set(options.catalog.map((a) => a.id));
+  const customAgents = options.customAgents.filter((a) => !catalogIds.has(a.agentId));
+  const expectedIds = [...options.catalog.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
 
   if (!options.forceRefresh) {
     const cached = options.cacheDb.getAgentsScan<AgentScanEntry>();
@@ -625,7 +628,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
             : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
       return scanEntryOfCatalog(agent, probed, platform, toolAvail);
     }),
-    ...options.customAgents.map(async (agent) =>
+    ...customAgents.map(async (agent) =>
       scanEntryOfCustom(agent, await probe([agent.command], { folders: [], env }).catch(() => ({ path: undefined }))),
     ),
   ]);
@@ -829,8 +832,9 @@ function windowsNpxLaunch(env: NodeJS.ProcessEnv): { command: string; entry: str
 
 /** catalog → `agent_configs` / `custom_agents`. Global providers live in native config via CC Switch. */
 export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): AgentLaunchResolution {
-  const { agentId, config, custom } = options;
+  const { agentId, config } = options;
   const catalogAgent = findCatalogAgent(options.catalog, agentId);
+  const custom = catalogAgent ? null : options.custom;
 
   let name: string;
   let protocol: AgentProtocol;

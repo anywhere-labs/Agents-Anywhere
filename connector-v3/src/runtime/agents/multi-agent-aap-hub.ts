@@ -521,7 +521,7 @@ export class MultiAgentAapHub implements AapHandler {
     const byId = new Map(scan.map((entry) => [entry.agent_id, entry]));
     for (const id of enabledIds) {
       const scanEntry = byId.get(id);
-      const custom = this.stateDb.getCustomAgent(id);
+      const custom = this.customAgent(id);
       const config = this.stateDb.getAgentConfig(id);
       // Do not spawn uninstalled built-in agents (e.g. legacy stale `amp.enabled = 1` on Windows
       // would otherwise run `npx -y amp-acp` and fail with "ACP connection is closed" on every boot).
@@ -554,8 +554,15 @@ export class MultiAgentAapHub implements AapHandler {
 
   // ── Agent registry ─────────────────────────────────────────────────────────────────────────────────────────────
 
+  private customAgent(agentId: string): CustomAgentRecord | null {
+    // Built-in catalog entries take precedence if a legacy `custom_agents` row collides with a newer built-in ID.
+    if (findCatalogAgent(this.catalog, agentId) !== undefined) return null;
+    return this.stateDb.getCustomAgent(agentId);
+  }
+
   private customAgents(): CustomAgentRecord[] {
-    return this.stateDb.listCustomAgents();
+    const catalogIds = new Set(this.catalog.map((a) => a.id));
+    return this.stateDb.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
   }
 
   knownAgentIds(): string[] {
@@ -563,11 +570,11 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   isKnownAgent(agentId: string): boolean {
-    return findCatalogAgent(this.catalog, agentId) !== undefined || this.stateDb.getCustomAgent(agentId) !== null;
+    return findCatalogAgent(this.catalog, agentId) !== undefined || this.customAgent(agentId) !== null;
   }
 
   isEnabled(agentId: string): boolean {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     if (custom) return custom.enabled;
     return this.stateDb.getAgentConfig(agentId)?.enabled === true;
   }
@@ -577,11 +584,11 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   agentName(agentId: string): string {
-    return this.stateDb.getCustomAgent(agentId)?.name ?? findCatalogAgent(this.catalog, agentId)?.name ?? agentId;
+    return this.customAgent(agentId)?.name ?? findCatalogAgent(this.catalog, agentId)?.name ?? agentId;
   }
 
   agentProtocol(agentId: string): AgentProtocol {
-    return this.stateDb.getCustomAgent(agentId)?.protocol ?? findCatalogAgent(this.catalog, agentId)?.protocol ?? "acp";
+    return this.customAgent(agentId)?.protocol ?? findCatalogAgent(this.catalog, agentId)?.protocol ?? "acp";
   }
 
   private runtimeFor(agentId: string): AgentRuntime {
@@ -636,7 +643,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   /** Effective temporary conversation subdirectories for an agent (custom override or built-in defaults). */
   effectiveScratchDirs(agentId: string): string[] {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     if (custom) return [...custom.scratchDirs];
     const config = this.stateDb.getAgentConfig(agentId);
     if (config && config.scratchDirs !== null) return [...config.scratchDirs];
@@ -730,7 +737,7 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   runtimeInfo(agentId: string): AgentRuntimeInfo {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     const enabled = this.isEnabled(agentId);
     const rt = this.runtimes.get(agentId);
     const processStatus = rt?.process.status ?? "disabled";
@@ -791,7 +798,7 @@ export class MultiAgentAapHub implements AapHandler {
       agentId,
       catalog: this.catalog,
       config,
-      custom: this.stateDb.getCustomAgent(agentId),
+      custom: this.customAgent(agentId),
       program: scanEntry?.program ?? null,
       ...(scanEntry ? { installed: scanEntry.installed } : {}),
       ...(providerEnv ? { providerEnv } : {}),
@@ -1304,8 +1311,8 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Enable / disable / restart ─────────────────────────────────────────────────────────────────────────────────
 
   private setEnabledFlag(agentId: string, enabled: boolean): void {
-    if (this.stateDb.getCustomAgent(agentId)) {
-      const c = this.stateDb.getCustomAgent(agentId)!;
+    const c = this.customAgent(agentId);
+    if (c) {
       this.stateDb.upsertCustomAgent({
         agentId: c.agentId,
         name: c.name,

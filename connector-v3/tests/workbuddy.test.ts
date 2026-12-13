@@ -8,7 +8,11 @@ import test from "node:test";
 
 import { AapError, type CallOptions } from "@anywhere-labs/aap";
 
-import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
+import { offlineListAgents } from "../src/cli/offline-ops.js";
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
+import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { CacheDb } from "../src/storage/cache-db.js";
+import { StateDb } from "../src/storage/state-db.js";
 import {
   LocalWorkBuddyJsonlStore,
   WbipcClient,
@@ -918,4 +922,93 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
 
   await adapter.deleteSession({ session_id: "conv_new" }, CALL_OPTS);
   assert.equal(sessions.has("conv_new"), false);
+});
+
+test("legacy custom_agents row colliding with built-in catalog ID never crashes scanAgents or hijacks built-in WorkBuddy", async (t) => {
+  const dir = await makeTempDir("aa-workbuddy-collision-");
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  // Simulate a device that previously added a custom `workbuddy` wrapper before v3.0.0-beta.6 made it built-in.
+  stateDb.upsertCustomAgent({
+    agentId: "workbuddy",
+    name: "Legacy Custom WorkBuddy",
+    protocol: "aap",
+    command: "/nonexistent/legacy-workbuddy-aap",
+    args: ["aap", "--write"],
+    env: {},
+    enabled: false,
+  });
+  stateDb.upsertCustomAgent({
+    agentId: "my-custom",
+    name: "My Custom Agent",
+    protocol: "acp",
+    command: "/usr/bin/my-custom",
+    args: [],
+    env: {},
+    enabled: false,
+  });
+
+  const probeBinary = async () => ({ path: "/mock/bin" });
+  const probeTool = async () => false;
+
+  const scanned = await scanAgents({
+    catalog: AGENT_CATALOG,
+    customAgents: stateDb.listCustomAgents(),
+    cacheDb,
+    forceRefresh: true,
+    probeBinary,
+    probeTool,
+  });
+  assert.equal(scanned.filter((e) => e.agent_id === "workbuddy").length, 1);
+  assert.equal(scanned.find((e) => e.agent_id === "workbuddy")?.kind, "builtin");
+  assert.equal(scanned.filter((e) => e.agent_id === "my-custom").length, 1);
+  assert.equal(scanned.find((e) => e.agent_id === "my-custom")?.kind, "custom");
+
+  // Second scan hits cache without error or duplicate entries.
+  const cachedScan = await scanAgents({
+    catalog: AGENT_CATALOG,
+    customAgents: stateDb.listCustomAgents(),
+    cacheDb,
+    forceRefresh: false,
+    probeBinary,
+    probeTool,
+  });
+  assert.equal(cachedScan.filter((e) => e.agent_id === "workbuddy").length, 1);
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    probeBinary,
+    probeTool,
+  });
+  t.after(async () => {
+    await hub.dispose();
+  });
+
+  assert.equal(hub.knownAgentIds().filter((id) => id === "workbuddy").length, 1);
+  assert.equal(hub.runtimeInfo("workbuddy").kind, "builtin");
+  assert.equal(hub.runtimeInfo("workbuddy").name, "WorkBuddy");
+  assert.equal(hub.runtimeInfo("my-custom").kind, "custom");
+
+  const resolved = await hub.resolveSpec("workbuddy");
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) {
+    assert.equal(resolved.spec.native, "workbuddy");
+    assert.notEqual(resolved.spec.command, "/nonexistent/legacy-workbuddy-aap");
+  }
+
+  const offline = await offlineListAgents({ dataDir: dir, probeBinary }, true);
+  assert.equal(offline.agents.filter((a) => a.agent_id === "workbuddy").length, 1);
+  assert.equal(offline.agents.find((a) => a.agent_id === "workbuddy")?.kind, "builtin");
+  assert.equal(offline.agents.find((a) => a.agent_id === "my-custom")?.kind, "custom");
 });

@@ -205,7 +205,7 @@ export class CacheDb {
     try {
       this.db.prepare("DELETE FROM agents_scan").run();
       const stmt = this.db.prepare(
-        `INSERT INTO agents_scan (agent_id, updated_at, source_fingerprint, data_json) VALUES (?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO agents_scan (agent_id, updated_at, source_fingerprint, data_json) VALUES (?, ?, ?, ?)`,
       );
       for (const entry of entries) {
         stmt.run(entry.agentId, now, fingerprint ?? null, JSON.stringify(entry.data));

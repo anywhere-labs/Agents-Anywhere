@@ -713,8 +713,13 @@ export class AgentsService {
     }
   }
 
+  private customAgent(agentId: string) {
+    if (findCatalogAgent(this.catalog, agentId) !== undefined) return null;
+    return this.stateDb.getCustomAgent(agentId);
+  }
+
   private effectiveProxyOf(agentId: string): ProxyConfig {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     const config = this.stateDb.getAgentConfig(agentId);
     if (custom) {
       return config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG };
@@ -723,7 +728,7 @@ export class AgentsService {
   }
 
   private isBuiltInCustomized(agentId: string): boolean {
-    if (this.stateDb.getCustomAgent(agentId)) return false;
+    if (this.customAgent(agentId)) return false;
     const cfg = this.stateDb.getAgentConfig(agentId);
     if (!cfg) return false;
     const hasArgs =
@@ -778,7 +783,7 @@ export class AgentsService {
   }
 
   private settingsOf(agentId: string) {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     if (custom) {
       return {
         agent_id: agentId,
@@ -975,7 +980,7 @@ export class AgentsService {
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    const custom = this.stateDb.getCustomAgent(agent_id);
+    const custom = this.customAgent(agent_id);
     if (!agentSupportsArgs(this.catalog, agent_id, custom) && args !== undefined && args !== null && args.length > 0) {
       throw invalid(`${agent_id} does not support custom CLI arguments`, "args_unsupported");
     }
@@ -1140,7 +1145,7 @@ export class AgentsService {
   })
   async remove_custom(agent_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
-    if (!this.stateDb.getCustomAgent(agent_id)) {
+    if (!this.customAgent(agent_id)) {
       if (findCatalogAgent(this.catalog, agent_id)) throw invalid("built-in agents cannot be removed", "builtin_agent");
       return { agent_id, removed: false };
     }
@@ -1605,7 +1610,7 @@ export class AgentsService {
     const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
     const scanEntry = scan.find((e) => e.agent_id === agent_id);
     const config = this.stateDb.getAgentConfig(agent_id);
-    const custom = this.stateDb.getCustomAgent(agent_id);
+    const custom = this.customAgent(agent_id);
     const program = config?.command ?? custom?.command ?? scanEntry?.program ?? null;
     const env = custom?.env ?? config?.env ?? undefined;
     const installed = Boolean(scanEntry?.installed || config?.command);
@@ -1893,7 +1898,7 @@ export class AgentsService {
     try {
       const switched = this.ccSwitch.switch(app, provider_id);
       // Clear any legacy AA-only override so managed processes also read the switched live config.
-      const custom = this.stateDb.getCustomAgent(agent_id);
+      const custom = this.customAgent(agent_id);
       if (custom && custom.providerId !== null) {
         this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
       } else {
