@@ -145,7 +145,11 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             )
                             AASpinner(20.dp)
                             AAText(
-                                "正在等待电脑端确认并验证 Noise_IK 端到端加密握手…",
+                                if (current.remoteStatus == "approved") {
+                                    "双方已确认，正在验证 Noise_IK 端到端加密握手…"
+                                } else {
+                                    "你已确认安全码，正在等待「${current.deviceName}」点击确认…"
+                                },
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
@@ -158,9 +162,13 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             AAText(
-                                "请确认电脑与手机显示的 8 位安全码完全一致",
+                                if (current.remoteStatus == "approved") {
+                                    "目标设备已确认，核对一致后点击下方按钮即可完成连接"
+                                } else {
+                                    "请确认电脑与手机显示的 8 位安全码完全一致"
+                                },
                                 font = AAFonts.subheadline,
-                                color = c.secondaryLabel,
+                                color = if (current.remoteStatus == "approved") c.green else c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
                             Box(

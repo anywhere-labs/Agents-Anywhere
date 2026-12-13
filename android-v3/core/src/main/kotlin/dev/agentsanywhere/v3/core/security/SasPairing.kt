@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.core.security
 import dev.agentsanywhere.v3.core.generated.PairingStartResponse
 import dev.agentsanywhere.v3.core.generated.PairingStatusResponse
 import io.github.t4wefan.meshcall.MeshCallException
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
@@ -208,6 +209,61 @@ class SasPairingCoordinator(
             status = statusResp.status,
             expiresAt = statusResp.expiresAt,
         )
+    }
+
+    /**
+     * Waits for the host device to mark [pairingId] as `"approved"` after the user confirms the SAS
+     * code on this client first (aligning with Web `pair-device-dialog.tsx` & iOS `SASPairingView.swift`).
+     * Prevents premature `Noise_IK` handshakes while the host user hasn't clicked Confirm yet.
+     */
+    suspend fun awaitHostApproval(
+        deviceId: String,
+        pairingId: String,
+        initialStatus: String = "pending_confirm",
+        pollIntervalMs: Long = 1_000L,
+        maxAttempts: Int = 120,
+        onStatus: (String) -> Unit = {},
+    ) {
+        when (initialStatus) {
+            "approved" -> return
+            "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, "对方拒绝了本次配对请求")
+            "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "配对已超时，请重新发起")
+            "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, "配对校验失败，请重新发起")
+        }
+        var consecutiveTransientErrors = 0
+        for (attempt in 0 until maxAttempts) {
+            val statusResp = try {
+                relay.pairingStatus(deviceId = deviceId, pairingId = pairingId).also {
+                    consecutiveTransientErrors = 0
+                }
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                consecutiveTransientErrors += 1
+                val code = (err as? MeshCallException)?.code
+                if (code == "not_found" || code == "unauthenticated" || code == "permission_denied" || consecutiveTransientErrors >= 5) {
+                    throw PairingException(
+                        PairingErrorCode.E2E_HANDSHAKE_FAILED,
+                        err.message ?: "查询目标设备配对状态失败",
+                        err,
+                    )
+                }
+                delay(pollIntervalMs)
+                continue
+            }
+
+            onStatus(statusResp.status)
+            when (statusResp.status) {
+                "approved" -> return
+                "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, "对方拒绝了本次配对请求")
+                "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "配对已超时，请重新发起")
+                "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, "配对校验失败，请重新发起")
+            }
+            if (attempt + 1 < maxAttempts) {
+                delay(pollIntervalMs)
+            }
+        }
+        throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "等待目标设备确认超时，请重新发起配对")
     }
 
     /**

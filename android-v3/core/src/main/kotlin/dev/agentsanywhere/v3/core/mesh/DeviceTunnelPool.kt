@@ -109,6 +109,7 @@ class DeviceTunnelPool(
     private val generation = HashMap<String, Long>()
     private val modeHints = ConcurrentHashMap<String, String>()
     private val pubKeyHints = ConcurrentHashMap<String, String>()
+    private val verifyingPairingDevices = ConcurrentHashMap.newKeySet<String>()
     private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
 
     /**
@@ -233,18 +234,23 @@ class DeviceTunnelPool(
 
     /** Verifies a freshly pinned SAS pairing by establishing a `Noise_IK` tunnel and calling `aa.v3.Device/info`. */
     suspend fun verifyPairedConnection(deviceId: String): Pair<DeviceTunnelInfo, DeviceInfo> {
-        val pooled = tunnel(deviceId, forceRefresh = true)
+        verifyingPairingDevices.add(deviceId)
         return try {
-            val info = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).info()
-            pooled.info to info
-        } catch (err: Throwable) {
-            invalidate(deviceId, ifMatching = pooled.id)
-            if (err is PairingException) throw err
-            throw PairingException(
-                PairingErrorCode.E2E_HANDSHAKE_FAILED,
-                "End-to-end encrypted verification failed: ${err.message}",
-                err,
-            )
+            val pooled = tunnel(deviceId, forceRefresh = true)
+            try {
+                val info = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).info()
+                pooled.info to info
+            } catch (err: Throwable) {
+                invalidate(deviceId, ifMatching = pooled.id)
+                if (err is PairingException) throw err
+                throw PairingException(
+                    PairingErrorCode.E2E_HANDSHAKE_FAILED,
+                    "End-to-end encrypted verification failed: ${err.message}",
+                    err,
+                )
+            }
+        } finally {
+            verifyingPairingDevices.remove(deviceId)
         }
     }
 
@@ -341,7 +347,7 @@ class DeviceTunnelPool(
         } catch (err: Throwable) {
             runCatching { mesh.close() }
             if (options.e2eKey != null) {
-                if (isClientRevokedError(err, deviceId, pinnedPubOverride = options.e2eKey)) {
+                if (deviceId !in verifyingPairingDevices && isClientRevokedError(err, deviceId, pinnedPubOverride = options.e2eKey)) {
                     emitClientRevoked(deviceId)
                     throw PairingException(
                         PairingErrorCode.TUNNEL_REVOKED,

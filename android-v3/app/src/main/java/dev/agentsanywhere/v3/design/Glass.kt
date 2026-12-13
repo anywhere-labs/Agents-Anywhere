@@ -100,6 +100,9 @@ val LocalNestedGlass = staticCompositionLocalOf { false }
 /** The 「模糊程度」 setting, 0 (clear: refraction, hardly any blur) … 1 (most frosted). See `GlassSettings.frost`. */
 val LocalGlassFrost = androidx.compose.runtime.compositionLocalOf { 0.5f }
 
+/** The 「柔和边缘效果」 setting controlling progressive blur & eased fade on `TopEdge` / `BottomEdge`. */
+val LocalGlassSoftEdge = androidx.compose.runtime.compositionLocalOf { true }
+
 /** The effective glass mode (setting × API level × power saver), provided once at the root. */
 val LocalGlassMode = staticCompositionLocalOf { GlassMode.Off }
 

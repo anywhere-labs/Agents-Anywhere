@@ -878,6 +878,24 @@ private fun SettingsLiquidGlassPage(
                     Box(Modifier.fillMaxWidth(0.75f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.18f)))
                 }
 
+                // Optional soft-edge top fade preview reflecting 「柔和边缘效果」 live
+                if (glass.softEdge) {
+                    val edgeBg = if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8)
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    0f to edgeBg.copy(alpha = 0.92f),
+                                    0.55f to edgeBg.copy(alpha = 0.35f),
+                                    1f to Color.Transparent,
+                                ),
+                            ),
+                    )
+                }
+
                 // Foreground floating glass pill preview responding live to toggle & frost level
                 val pillBg = if (effectiveOn) {
                     val alpha = 0.35f + 0.50f * glass.frost
@@ -934,6 +952,21 @@ private fun SettingsLiquidGlassPage(
                     onCheckedChange = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         glass.updateEnabled(it)
+                    },
+                )
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                SettingsToggleRow(
+                    title = "柔和边缘效果",
+                    subtitle = if (glass.softEdge) {
+                        "顶栏与侧栏边缘启用渐变模糊与柔和淡出"
+                    } else {
+                        "已关闭边缘渐变模糊，保持清晰边界并减少 GPU 采样"
+                    },
+                    checked = glass.softEdge,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        glass.updateSoftEdge(it)
                     },
                 )
                 if (glass.supported && glass.enabled) {

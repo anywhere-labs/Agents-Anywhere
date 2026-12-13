@@ -3195,7 +3195,7 @@ class AppState(
                 val started = sasCoordinator.start(deviceId, deviceLabel)
                 sasPairingSheet = SasPairingUiState.WaitingAllow(deviceId, deviceName, started.pairingId)
                 while (isActive) {
-                    delay(1_500L)
+                    delay(1_000L)
                     val poll = sasCoordinator.poll(deviceId, started.pairingId)
                     val challenge = poll.challenge
                     if (challenge != null) {
@@ -3210,6 +3210,10 @@ class AppState(
                         if (current is SasPairingUiState.ConfirmCode) {
                             sasPairingSheet = current.copy(remoteStatus = poll.status)
                         }
+                    }
+                    if (poll.status == "approved" && sasPairingSheet is SasPairingUiState.ConfirmCode) {
+                        // Host has already confirmed; stop polling and wait for local human confirmation.
+                        return@launch
                     }
                     if (poll.status in setOf("rejected", "expired", "invalidated")) {
                         sasPairingSheet = SasPairingUiState.Failed(
@@ -3241,14 +3245,37 @@ class AppState(
         if (current.confirming) return
         sasPairingSheet = current.copy(confirming = true)
         sasPollJob?.cancel()
-        scope.launch {
+        sasPollJob = scope.launch {
             try {
+                // Wait for the host device to reach `"approved"` BEFORE attempting Noise_IK verification
+                // (mirrors Web `pair-device-dialog.tsx` & iOS `SASPairingView.swift`), so clicking Confirm
+                // on Android before clicking Confirm on the computer never fails prematurely.
+                sasCoordinator.awaitHostApproval(
+                    deviceId = current.deviceId,
+                    pairingId = current.challenge.pairingId,
+                    initialStatus = current.remoteStatus,
+                    pollIntervalMs = 1_000L,
+                    maxAttempts = 120,
+                    onStatus = { status ->
+                        val active = sasPairingSheet
+                        if (active is SasPairingUiState.ConfirmCode && active.deviceId == current.deviceId) {
+                            sasPairingSheet = active.copy(remoteStatus = status)
+                        }
+                    },
+                )
                 sasCoordinator.confirmAndVerify(
                     deviceId = current.deviceId,
                     devicePub = current.challenge.devicePub,
                     deviceNameHint = resolveDeviceName(current.deviceId),
                 ) {
-                    tunnelPool.verifyPairedConnection(current.deviceId)
+                    try {
+                        tunnelPool.verifyPairedConnection(current.deviceId)
+                    } catch (firstErr: PairingException) {
+                        if (firstErr.code != PairingErrorCode.E2E_HANDSHAKE_FAILED) throw firstErr
+                        // Brief propagation grace retry right after host writes paired_clients.
+                        delay(400L)
+                        tunnelPool.verifyPairedConnection(current.deviceId)
+                    }
                 }
                 activatedEncryptedDevices.add(current.deviceId)
                 encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - current.deviceId
@@ -3256,6 +3283,12 @@ class AppState(
                 sasPairingSheet = SasPairingUiState.Paired(current.deviceId, resolveDeviceName(current.deviceId))
                 syncDeviceWatchers(forceRebuild = true)
                 refreshDeviceProjects(current.deviceId)
+                pushDevicesToActiveWebViews()
+                if ((destination as? PrimaryDestination.Device)?.deviceId == current.deviceId) {
+                    replayCurrentRouteToMain()
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
                 sasPairingSheet = SasPairingUiState.Failed(
                     deviceId = current.deviceId,

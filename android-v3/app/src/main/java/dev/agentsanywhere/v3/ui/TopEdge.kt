@@ -126,7 +126,28 @@ private fun ProgressiveEdge(
     tintColor: Color,
     exportTo: com.kyant.backdrop.backdrops.LayerBackdrop?,
 ) {
+    val softEdge = dev.agentsanywhere.v3.design.LocalGlassSoftEdge.current
     val web = LocalWebBackdrop.current
+    if (!softEdge) {
+        if (web != null && exportTo != null) {
+            // Keep exporting the crisp unblurred backdrop so floating Liquid Glass buttons on top
+            // (`OnGlass(topBarBackdrop)` / `OnGlass(bottomBarBackdrop)`) still refract live content.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(height)
+                    .drawBackdrop(
+                        web,
+                        shape = { androidx.compose.ui.graphics.RectangleShape },
+                        effects = {},
+                        highlight = null,
+                        shadow = null,
+                        exportedBackdrop = exportTo,
+                    ),
+            )
+        }
+        return
+    }
     if (web == null) {
         Box(
             Modifier

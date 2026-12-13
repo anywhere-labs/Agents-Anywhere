@@ -37,14 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,7 +63,6 @@ import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
-import dev.agentsanywhere.v3.core.sync.UsageFreshness
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
@@ -173,11 +168,11 @@ fun ModelAndThinkingSheet(
         }
     }
 
-    // 15s pure clock tick ONLY while visible & expanded so Live ages to Cached at 60s and relative ages update smoothly.
+    // 30s pure clock tick ONLY while visible & expanded so relative age text advances quietly on screen.
     LaunchedEffect(visible, showsUsageSection, usageExpanded) {
         if (!visible || !showsUsageSection || !usageExpanded) return@LaunchedEffect
         while (true) {
-            delay(15_000L)
+            delay(30_000L)
             usageClockMs = System.currentTimeMillis()
         }
     }
@@ -361,6 +356,18 @@ fun ModelAndThinkingSheet(
                                             }
                                         }
                                         if (usageExpanded) {
+                                            val validUsage = usageEntry.usage?.takeIf { it.status == "ok" && it.queriedAt > 0.0 }
+                                            if (validUsage != null) {
+                                                val queriedAtMs = validUsage.queriedAt.toLong()
+                                                val refNow = maxOf(usageClockMs, queriedAtMs, usageEntry.fetchedAt, usageEntry.liveAt)
+                                                AAText(
+                                                    SubscriptionUsageStore.formatUsageAgeZh(queriedAtMs, refNow),
+                                                    font = AAFonts.caption,
+                                                    color = c.secondaryLabel,
+                                                    mono = true,
+                                                    maxLines = 1,
+                                                )
+                                            }
                                             Box(
                                                 Modifier
                                                     .size(28.dp)
@@ -383,17 +390,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     if (usageExpanded) {
-                                        SubscriptionUsageBody(
-                                            entry = usageEntry,
-                                            clockNowMs = usageClockMs,
-                                            onRefresh = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                usageClockMs = System.currentTimeMillis()
-                                                if (state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
-                                                    state.loadSubscriptionUsage(deviceId, agentId, force = true)
-                                                }
-                                            },
-                                        )
+                                        SubscriptionUsageBody(entry = usageEntry)
                                     }
                                 }
                             }
@@ -997,11 +994,8 @@ private fun WebAlignedEffortSlider(
 @Composable
 private fun SubscriptionUsageBody(
     entry: SubscriptionUsageEntry,
-    clockNowMs: Long,
-    onRefresh: () -> Unit,
 ) {
     val c = AA.colors
-    val dark = LocalDark.current
     val resp = entry.response
     val u = resp?.usage
 
@@ -1023,167 +1017,56 @@ private fun SubscriptionUsageBody(
         u.status == "expired" -> AAText("登录已过期。", font = AAFonts.footnote, color = c.secondaryLabel)
         u.status == "refresh_pending" -> AAText("凭据已过期，下次使用后自动刷新。", font = AAFonts.footnote, color = c.secondaryLabel)
         u.status == "error" -> AAText("无法获取用量：${u.error.orEmpty()}", font = AAFonts.footnote, color = c.secondaryLabel)
-        else -> {
-            val queriedAtMs = u.queriedAt.toLong()
-            val refNow = maxOf(clockNowMs, queriedAtMs, entry.fetchedAt, entry.liveAt)
-            val freshness = entry.freshness(refNow)
-            val isCached = freshness != UsageFreshness.LIVE
-            val ageLabel = SubscriptionUsageStore.formatUsageAgeZh(queriedAtMs, refNow)
-
-            // Semantic Cached (amber dashed) vs Live (emerald solid) palette matching Web v3 PR #1060 screenshots
-            val amberAccent = if (dark) Color(0xFFF5A623) else Color(0xFFB45309)
-            val amberBorder = if (dark) Color(0xFFF5A623).copy(alpha = 0.45f) else Color(0xFFD97706).copy(alpha = 0.48f)
-            val amberFill = if (dark) Color(0xFFF5A623).copy(alpha = 0.07f) else Color(0xFFF59E0B).copy(alpha = 0.08f)
-            val amberBadgeFill = if (dark) Color(0xFFF5A623).copy(alpha = 0.16f) else Color(0xFFF59E0B).copy(alpha = 0.16f)
-            val amberBar = if (dark) Color(0xFFD99426) else Color(0xFFD97706)
-
-            val greenAccent = if (dark) Color(0xFF34D399) else Color(0xFF15803D)
-            val greenBorder = if (dark) Color(0xFF34D399).copy(alpha = 0.30f) else Color(0xFF16A34A).copy(alpha = 0.30f)
-            val greenFill = if (dark) Color(0xFF22C55E).copy(alpha = 0.06f) else Color(0xFF16A34A).copy(alpha = 0.06f)
-            val greenBadgeFill = if (dark) Color(0xFF22C55E).copy(alpha = 0.16f) else Color(0xFF16A34A).copy(alpha = 0.15f)
-
-            val cornerDp = 14.dp
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(cornerDp))
-                        .background(if (isCached) amberFill else greenFill)
-                        .drawBehind {
-                            val strokePx = 1.dp.toPx()
-                            val r = cornerDp.toPx()
-                            drawRoundRect(
-                                color = if (isCached) amberBorder else greenBorder,
-                                cornerRadius = CornerRadius(r, r),
-                                style = Stroke(
-                                    width = strokePx,
-                                    pathEffect = if (isCached) {
-                                        PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
-                                    } else {
-                                        null
-                                    },
-                                ),
-                            )
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // Status header: [icon + 缓存数据 / ● 最新数据]  <--->  [正在获取最新用量 · N分钟前 | N分钟前 | 刚刚更新]
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (isCached) amberBadgeFill else greenBadgeFill)
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (isCached) {
-                                if (entry.loading) {
-                                    AASpinner(11.dp, color = amberAccent)
-                                } else {
-                                    AASymbol("Clock", size = 11.dp, tint = amberAccent)
-                                }
-                            } else {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(greenAccent))
-                            }
-                            AAText(
-                                if (isCached) "缓存数据" else "最新数据",
-                                font = AAFonts.caption2,
-                                weight = 600,
-                                color = if (isCached) amberAccent else greenAccent,
-                                maxLines = 1,
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
+        u.windows.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AAText("当前套餐无用量限制。", font = AAFonts.footnote, color = c.secondaryLabel)
+            if (entry.error != null) {
+                AAText("无法获取用量：${entry.error}", font = AAFonts.caption2, color = c.secondaryLabel)
+            }
+        }
+        else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (win in u.windows) {
+                val clamped = (win.usedPercent / 100.0).toFloat().coerceIn(0f, 1f)
+                val pct = win.usedPercent.roundToInt()
+                val resetLabel = formatUsageResetLabel(win.resetsAt)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         AAText(
-                            when {
-                                isCached && entry.loading -> "正在获取最新用量 · $ageLabel"
-                                isCached -> ageLabel
-                                else -> "刚刚更新"
-                            },
-                            font = AAFonts.caption2,
-                            color = (if (isCached) amberAccent else greenAccent).copy(alpha = 0.90f),
-                            maxLines = 1,
-                        )
-                    }
-
-                    if (u.windows.isEmpty()) {
-                        AAText("当前套餐无用量限制。", font = AAFonts.footnote, color = c.secondaryLabel)
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (win in u.windows) {
-                                val clamped = (win.usedPercent / 100.0).toFloat().coerceIn(0f, 1f)
-                                val pct = win.usedPercent.roundToInt()
-                                val resetLabel = formatUsageResetLabel(win.resetsAt)
-                                val barColor = when {
-                                    pct >= 90 -> if (isCached) c.red.copy(alpha = 0.78f) else c.red
-                                    isCached -> amberBar
-                                    else -> c.label.copy(alpha = 0.84f)
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        AAText(
-                                            usageWindowDisplayName(win.name),
-                                            font = AAFonts.subheadline,
-                                            color = if (isCached) c.label.copy(alpha = 0.88f) else c.label,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        AAText(
-                                            if (resetLabel != null) "已用 $pct% · $resetLabel" else "已用 $pct%",
-                                            font = AAFonts.caption,
-                                            color = if (pct >= 90) c.red else c.secondaryLabel,
-                                            mono = true,
-                                        )
-                                    }
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(50))
-                                            .background(c.groupedFill),
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth(clamped.coerceAtLeast(0.02f))
-                                                .height(5.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .background(barColor),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (entry.error != null) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        AAText(
-                            "刷新失败：${entry.error}",
-                            font = AAFonts.caption2,
-                            color = c.secondaryLabel,
-                            maxLines = 1,
+                            usageWindowDisplayName(win.name),
+                            font = AAFonts.subheadline,
+                            color = c.label,
                             modifier = Modifier.weight(1f),
                         )
                         AAText(
-                            "重试",
-                            font = AAFonts.caption2,
-                            weight = 600,
-                            color = amberAccent,
-                            modifier = Modifier
-                                .padding(start = 8.dp)
-                                .pressable(Press.Dim, onClick = onRefresh),
+                            if (resetLabel != null) "已用 $pct% · $resetLabel" else "已用 $pct%",
+                            font = AAFonts.caption,
+                            color = if (pct >= 90) c.red else c.secondaryLabel,
+                            mono = true,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.groupedFill),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(clamped.coerceAtLeast(0.02f))
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (pct >= 90) c.red else c.label.copy(alpha = 0.84f)),
                         )
                     }
                 }
+            }
+            if (entry.error != null) {
+                AAText(
+                    "无法获取用量：${entry.error}",
+                    font = AAFonts.caption2,
+                    color = c.secondaryLabel,
+                    maxLines = 2,
+                )
             }
         }
     }

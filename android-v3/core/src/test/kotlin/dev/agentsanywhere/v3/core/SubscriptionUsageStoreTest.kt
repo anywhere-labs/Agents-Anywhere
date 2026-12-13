@@ -238,9 +238,13 @@ class SubscriptionUsageStoreTest {
         val store2 = SubscriptionUsageStore(scope = scope, cacheStore = disk, fetcher = { _, _, _ -> okUsage() }, clock = { now })
         assertNull(store2.get("dev1", "claude").usage)
 
-        assertEquals("刚刚", SubscriptionUsageStore.formatUsageAgeZh(now - 20_000L, now))
+        assertEquals("刚刚", SubscriptionUsageStore.formatUsageAgeZh(now - 59_999L, now))
+        assertEquals("1分钟前", SubscriptionUsageStore.formatUsageAgeZh(now - 60_000L, now))
         assertEquals("8分钟前", SubscriptionUsageStore.formatUsageAgeZh(now - 8 * 60_000L, now))
-        assertEquals("3小时前", SubscriptionUsageStore.formatUsageAgeZh(now - 3 * 3_600_000L, now))
+        assertEquals("59分钟前", SubscriptionUsageStore.formatUsageAgeZh(now - 59 * 60_000L, now))
+        assertEquals("1小时前", SubscriptionUsageStore.formatUsageAgeZh(now - 60 * 60_000L, now))
+        assertEquals("47小时前", SubscriptionUsageStore.formatUsageAgeZh(now - 47 * 3_600_000L, now))
+        assertEquals("2天前", SubscriptionUsageStore.formatUsageAgeZh(now - 48 * 3_600_000L, now))
         assertEquals("3天前", SubscriptionUsageStore.formatUsageAgeZh(now - 3 * 86_400_000L, now))
     }
 }

@@ -51,6 +51,14 @@ class GlassSettings(private val context: Context) {
     /** Debug override (`--es sheet_glass on|off`) for this launch; touching the switch clears it. */
     var sheetGlassOverride by mutableStateOf<Boolean?>(null)
     val sheetGlass: Boolean get() = sheetGlassOverride ?: sheetGlassSaved
+    /**
+     * Progressive soft edge blur & eased fade (`TopEdge` / `BottomEdge`, 「柔和边缘效果」).
+     * When off, edges stay crisp with zero edge blur shader cost while floating Liquid Glass buttons
+     * continue refracting the unblurred content beneath them.
+     */
+    private var softEdgeSaved by mutableStateOf(prefs.getBoolean("softEdge", true))
+    var softEdgeOverride by mutableStateOf<Boolean?>(null)
+    val softEdge: Boolean get() = softEdgeOverride ?: softEdgeSaved
     var powerSave by mutableStateOf(power.isPowerSaveMode); private set
     /** Debug override (`--es glass blur|tint`). */
     var debugOverride by mutableStateOf<String?>(null)
@@ -82,6 +90,7 @@ class GlassSettings(private val context: Context) {
 
     fun updateEnabled(value: Boolean) { debugOverride = null; enabled = value; prefs.edit().putBoolean("enabled", value).apply() }
     fun updateSheetGlass(value: Boolean) { sheetGlassOverride = null; sheetGlassSaved = value; prefs.edit().putBoolean("sheetGlass", value).apply() }
+    fun updateSoftEdge(value: Boolean) { softEdgeOverride = null; softEdgeSaved = value; prefs.edit().putBoolean("softEdge", value).apply() }
     fun updateFrost(value: Float) {
         if (!value.isFinite()) return
         frostOverride = null

@@ -58,6 +58,7 @@ import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalGlassFrost
 import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSheetPortal
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
@@ -142,6 +143,7 @@ fun Root(
         CompositionLocalProvider(
             LocalGlassMode provides app.glass.mode,
             LocalGlassFrost provides app.glass.frost,
+            LocalGlassSoftEdge provides app.glass.softEdge,
             LocalWebBackdrop provides null,
             LocalOverlayCount provides overlays,
             LocalSheetPortal provides sheetPortal,

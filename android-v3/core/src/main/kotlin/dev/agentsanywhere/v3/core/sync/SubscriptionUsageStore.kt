@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import kotlin.math.roundToInt
 
 /**
  * Shared client-side subscription usage store mirroring `web-v3/lib/workbench/subscription-usage.ts` (PR #1060):
@@ -459,11 +458,11 @@ class SubscriptionUsageStore(
         fun formatUsageAgeZh(queriedAtMs: Long, nowMs: Long): String {
             val elapsedMs = (nowMs - queriedAtMs).coerceAtLeast(0L)
             if (elapsedMs < 60_000L) return "刚刚"
-            val minutes = (elapsedMs / 60_000.0).roundToInt()
+            val minutes = (elapsedMs / 60_000L).toInt()
             if (minutes < 60) return "${minutes}分钟前"
-            val hours = (minutes / 60.0).roundToInt()
+            val hours = minutes / 60
             if (hours < 48) return "${hours}小时前"
-            val days = (hours / 24.0).roundToInt()
+            val days = hours / 24
             return "${days}天前"
         }
     }

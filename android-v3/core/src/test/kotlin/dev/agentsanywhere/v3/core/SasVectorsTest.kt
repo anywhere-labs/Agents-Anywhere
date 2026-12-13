@@ -206,4 +206,69 @@ class SasVectorsTest {
         assertEquals(PairingErrorCode.DEVICE_PUB_MISMATCH, mismatch.code)
         assertEquals(devicePub, trust.record("dev-1")?.devicePub)
     }
+
+    @Test
+    fun awaitHostApprovalWaitsWhenClientConfirmsBeforeHostAndAbortsOnRejection() = runTest {
+        val store = InMemorySecureStore()
+        val identity = ClientIdentityStore(store)
+        val trust = TrustStore(store, "acct-2")
+        val statuses = ArrayDeque(listOf("awaiting_approval", "awaiting_approval", "approved"))
+        var pollCount = 0
+
+        val relay = object : SasPairingRelay {
+            override suspend fun pairingStart(
+                deviceId: String,
+                pairingId: String,
+                cPub: String,
+                clientLabel: String,
+                commit: String,
+                platform: String,
+            ): PairingStartResponse = error("unused")
+
+            override suspend fun pairingStatus(deviceId: String, pairingId: String): PairingStatusResponse {
+                pollCount += 1
+                val next = if (statuses.isNotEmpty()) statuses.removeFirst() else "approved"
+                return PairingStatusResponse(pairingId, deviceId, next, "2026-12-13T12:00:00Z", null, null)
+            }
+
+            override suspend fun pairingReveal(deviceId: String, pairingId: String, nonceC: String): PairingStatusResponse =
+                error("unused")
+        }
+
+        val coordinator = SasPairingCoordinator(relay, identity, trust)
+        val seen = mutableListOf<String>()
+        coordinator.awaitHostApproval(
+            deviceId = "dev-1",
+            pairingId = "pair-1",
+            initialStatus = "awaiting_approval",
+            pollIntervalMs = 1L,
+            maxAttempts = 10,
+            onStatus = { seen += it },
+        )
+        assertEquals(3, pollCount)
+        assertEquals(listOf("awaiting_approval", "awaiting_approval", "approved"), seen)
+
+        // Already approved skips network poll immediately
+        coordinator.awaitHostApproval(
+            deviceId = "dev-1",
+            pairingId = "pair-1",
+            initialStatus = "approved",
+            pollIntervalMs = 1L,
+            maxAttempts = 1,
+        )
+        assertEquals(3, pollCount)
+
+        // Host rejection aborts cleanly with PAIRING_REJECTED
+        statuses.addLast("rejected")
+        val rejected = assertFailsWith<PairingException> {
+            coordinator.awaitHostApproval(
+                deviceId = "dev-1",
+                pairingId = "pair-2",
+                initialStatus = "awaiting_approval",
+                pollIntervalMs = 1L,
+                maxAttempts = 5,
+            )
+        }
+        assertEquals(PairingErrorCode.PAIRING_REJECTED, rejected.code)
+    }
 }
