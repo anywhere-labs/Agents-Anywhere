@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 1:1 Kotlin port of `web-v3/lib/workbench/tree.ts` and iOS `SidebarTree.swift`:
@@ -123,6 +124,24 @@ object SidebarTree {
         Regex("""/appdata/local/temp(?:/|$)""", RegexOption.IGNORE_CASE),
     )
 
+    private const val PATH_CACHE_MAX_ENTRIES = 512
+    private val projectCwdCache = ConcurrentHashMap<String, String>()
+    private val throwawayPathCache = ConcurrentHashMap<String, Boolean>()
+    private val tildePathCache = ConcurrentHashMap<String, String>()
+    private val defaultDisplayNameCache = ConcurrentHashMap<String, String>()
+
+    private data class ResolveCwdKey(val deviceId: String, val rawCwd: String, val agent: String?)
+
+    private fun <V : Any> cachedPathLookup(cache: ConcurrentHashMap<String, V>, key: String, compute: (String) -> V): V {
+        cache[key]?.let { return it }
+        val value = compute(key)
+        if (cache.size >= PATH_CACHE_MAX_ENTRIES) {
+            cache.clear()
+        }
+        cache[key] = value
+        return value
+    }
+
     fun isHomeDirectory(cwd: String?): Boolean {
         val trimmed = trimTrailingSlashes(cwd?.trim().orEmpty())
         if (trimmed.isEmpty()) return false
@@ -142,6 +161,11 @@ object SidebarTree {
         homeLabel: String = "主目录",
     ): String {
         val name = customName?.trim().orEmpty()
+        if (name.isEmpty() && homeLabel == "主目录") {
+            return cachedPathLookup(defaultDisplayNameCache, cwd) { raw ->
+                if (isHomeDirectory(raw)) homeLabel else projectName(raw)
+            }
+        }
         if (name.isNotEmpty() && !(isHomeDirectory(cwd) && name == "~")) {
             return name
         }
@@ -153,20 +177,24 @@ object SidebarTree {
     fun projectCwdOf(cwd: String): String {
         val trimmed = cwd.trim()
         if (trimmed.isEmpty()) return ""
-        val slashPreservingCase = macPrivatePrefixRegex.replace(
-            trimTrailingSlashes(multiSlashRegex.replace(trimmed, "/")),
-            "/$1",
-        )
-        val wtMatch = worktreeRegex.find(slashPreservingCase)?.groupValues?.getOrNull(1)
-        val drive = windowsDrivePrefixRegex.find(trimmed)?.groupValues?.getOrNull(1)
-        if (drive != null) {
-            val parent = wtMatch ?: slashPreservingCase
-            val tail = parent.drop(2).replace("/", "\\")
-            return drive.uppercase() + ":" + (tail.ifEmpty { "\\" })
+        return cachedPathLookup(projectCwdCache, trimmed) { key ->
+            val slashPreservingCase = macPrivatePrefixRegex.replace(
+                trimTrailingSlashes(multiSlashRegex.replace(key, "/")),
+                "/$1",
+            )
+            val wtMatch = worktreeRegex.find(slashPreservingCase)?.groupValues?.getOrNull(1)
+            val drive = windowsDrivePrefixRegex.find(key)?.groupValues?.getOrNull(1)
+            when {
+                drive != null -> {
+                    val parent = wtMatch ?: slashPreservingCase
+                    val tail = parent.drop(2).replace("/", "\\")
+                    drive.uppercase() + ":" + (tail.ifEmpty { "\\" })
+                }
+                !wtMatch.isNullOrEmpty() -> wtMatch
+                key == "/" -> key
+                else -> trimTrailingSlashes(key)
+            }
         }
-        if (!wtMatch.isNullOrEmpty()) return wtMatch
-        if (trimmed == "/") return trimmed
-        return trimTrailingSlashes(trimmed)
     }
 
     fun isWorktreePath(cwd: String): Boolean {
@@ -176,9 +204,13 @@ object SidebarTree {
     }
 
     fun isThrowawayPath(cwd: String): Boolean {
-        val slash = normalizeSlashPath(cwd.trim())
-        if (slash.isEmpty() || slash == "/") return true
-        return throwawayPatterns.any { it.containsMatchIn(slash) }
+        val trimmed = cwd.trim()
+        if (trimmed.isEmpty()) return true
+        return cachedPathLookup(throwawayPathCache, trimmed) { key ->
+            val slash = normalizeSlashPath(key)
+            if (slash.isEmpty() || slash == "/") true
+            else throwawayPatterns.any { it.containsMatchIn(slash) }
+        }
     }
 
     fun isPathWithin(target: String, parent: String): Boolean {
@@ -220,10 +252,14 @@ object SidebarTree {
     fun tildePath(cwd: String): String {
         val trimmed = trimTrailingSlashes(cwd.trim())
         if (trimmed.isEmpty()) return ""
-        if (isHomeDirectory(trimmed)) return "~"
-        val slash = multiSlashRegex.replace(trimmed, "/")
-        val step1 = posixHomePrefixRegex.replace(slash, "~")
-        return windowsHomePrefixRegex.replace(step1, "~")
+        return cachedPathLookup(tildePathCache, trimmed) { key ->
+            if (isHomeDirectory(key)) "~"
+            else {
+                val slash = multiSlashRegex.replace(key, "/")
+                val step1 = posixHomePrefixRegex.replace(slash, "~")
+                windowsHomePrefixRegex.replace(step1, "~")
+            }
+        }
     }
 
     fun explicitProjectCwdSet(records: List<SidebarProjectInput>): Set<String> {
@@ -286,6 +322,7 @@ object SidebarTree {
         scratchRootByDevice: Map<String, String> = emptyMap(),
     ): List<MergedSessionSummary> {
         val cache = HashMap<String, Pair<Set<String>, Set<String>>>()
+        val resolvedCwdMemo = HashMap<ResolveCwdKey, String?>()
         fun hiddenSet(deviceId: String): Pair<Set<String>, Set<String>> =
             cache.getOrPut(deviceId) {
                 val (byCwd, allManual) = archivedProjectRecordsByCwd(
@@ -300,12 +337,17 @@ object SidebarTree {
             if (session.pinned) return@filter true
             val (archivedCwds, allManual) = hiddenSet(session.deviceId)
             if (archivedCwds.isEmpty()) return@filter true
-            val cwd = resolveProjectCwd(
-                rawCwd = session.cwd,
-                agent = session.agent,
-                deviceScratchRoot = scratchRootByDevice[session.deviceId],
-                explicitManualCwds = allManual,
-            ) ?: return@filter true
+            val memoKey = ResolveCwdKey(session.deviceId, session.cwd, session.agent)
+            val cwd = if (resolvedCwdMemo.containsKey(memoKey)) {
+                resolvedCwdMemo[memoKey]
+            } else {
+                resolveProjectCwd(
+                    rawCwd = session.cwd,
+                    agent = session.agent,
+                    deviceScratchRoot = scratchRootByDevice[session.deviceId],
+                    explicitManualCwds = allManual,
+                ).also { resolvedCwdMemo[memoKey] = it }
+            } ?: return@filter true
             cwd !in archivedCwds
         }
     }
@@ -338,15 +380,21 @@ object SidebarTree {
         val (archivedByCwd, allManual) = archivedProjectRecordsByCwd(records, deviceScratchRoot)
         val countsByCwd = HashMap<String, Int>()
         val hiddenSessions = mutableListOf<HiddenSessionEntry>()
+        val resolvedCwdMemo = HashMap<ResolveCwdKey, String?>()
 
         for (session in sessions) {
             if (session.deviceId != deviceId || session.hidden) continue
-            val projectCwd = resolveProjectCwd(
-                rawCwd = session.cwd,
-                agent = session.agent,
-                deviceScratchRoot = deviceScratchRoot,
-                explicitManualCwds = allManual,
-            )
+            val memoKey = ResolveCwdKey(deviceId, session.cwd, session.agent)
+            val projectCwd = if (resolvedCwdMemo.containsKey(memoKey)) {
+                resolvedCwdMemo[memoKey]
+            } else {
+                resolveProjectCwd(
+                    rawCwd = session.cwd,
+                    agent = session.agent,
+                    deviceScratchRoot = deviceScratchRoot,
+                    explicitManualCwds = allManual,
+                ).also { resolvedCwdMemo[memoKey] = it }
+            }
             if (session.archived) {
                 val parent = projectCwd?.let { archivedByCwd[it] }
                 hiddenSessions.add(
@@ -536,15 +584,22 @@ object SidebarTree {
 
         for (key in archivedKeys) byKey.remove(key)
 
-        for (session in visibleSessions) {
-            if (session.deviceId !in allowedDevices) continue
+        val resolvedSessionCwdMemo = HashMap<ResolveCwdKey, String?>()
+        fun resolveMemoizedSessionCwd(session: MergedSessionSummary): String? {
+            val memoKey = ResolveCwdKey(session.deviceId, session.cwd, session.agent)
+            if (resolvedSessionCwdMemo.containsKey(memoKey)) return resolvedSessionCwdMemo[memoKey]
             val explicit = explicitManualByDevice[session.deviceId].orEmpty()
-            val projectCwd = resolveProjectCwd(
+            return resolveProjectCwd(
                 rawCwd = session.cwd,
                 agent = session.agent,
                 deviceScratchRoot = scratchRootByDevice[session.deviceId],
                 explicitManualCwds = explicit,
-            ) ?: continue
+            ).also { resolvedSessionCwdMemo[memoKey] = it }
+        }
+
+        for (session in visibleSessions) {
+            if (session.deviceId !in allowedDevices) continue
+            val projectCwd = resolveMemoizedSessionCwd(session) ?: continue
             val key = "${session.deviceId}::$projectCwd"
             val draft = byKey[key] ?: run {
                 if (key in archivedKeys) continue
@@ -649,13 +704,7 @@ object SidebarTree {
             if (s.deviceId !in allowedDevices || s.pinned) return@filter false
             if (filterDeviceId != "all" && s.deviceId != filterDeviceId) return@filter false
             if (filterAgentId != "all" && s.agent != filterAgentId) return@filter false
-            val explicit = explicitManualByDevice[s.deviceId].orEmpty()
-            resolveProjectCwd(
-                rawCwd = s.cwd,
-                agent = s.agent,
-                deviceScratchRoot = scratchRootByDevice[s.deviceId],
-                explicitManualCwds = explicit,
-            ) == null
+            resolveMemoizedSessionCwd(s) == null
         }.sortedWith { a, b ->
             val actA = isActiveWork(a)
             val actB = isActiveWork(b)

@@ -66,6 +66,8 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
+import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
 import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.design.AA
@@ -174,10 +176,15 @@ fun ConversationScreen(
     val summary = state.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
     val title = SessionTitles.conversationTitle(session?.title, summary?.title)?.takeIf { it.isNotBlank() } ?: "对话"
     val agentId = session?.agent?.id?.takeIf { it.isNotBlank() } ?: summary?.agent?.takeIf { it.isNotBlank() }
-    val agentLabel = session?.agent?.title?.takeIf { it.isNotBlank() } ?: agentId ?: "Agent"
+    val resolvedAgentName = session?.agent?.title?.takeIf { it.isNotBlank() }
+        ?: agentId?.let { agentDisplayName(it, null) }
+    val agentLabel = resolvedAgentName ?: "Agent"
     val deviceSwatchColor = semanticDeviceColor(deviceId, state.resolveDeviceColor(deviceId))
-    val isEncrypted = state.tunnelPool.requiresE2ee(deviceId)
+    val isEncrypted = state.tunnelPool.requiresE2ee(deviceId) || device?.modeHint == "encrypted"
     val isPaired = state.isDevicePaired(deviceId)
+    val isDeviceNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
+    val isDeviceDowngraded = device != null && state.isDeviceDowngraded(device)
+    val isUnpairedEncrypted = isEncrypted && !isPaired
     val isRunning = session?.status == "running" || summary?.state == "running"
     val isDeviceOnline = if (device != null) device.presence == "online" else !state.devicesLoaded
     val effectiveSyncPhase = state.debugSyncPhaseOverride ?: state.activeConversationSyncPhase
@@ -187,9 +194,29 @@ fun ConversationScreen(
     val blockingInteraction = if (isOffline) null else state.activeInteractions.firstOrNull { it.blocking }
     val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else state.activeInteractions.firstOrNull { !it.blocking }
     // Decouple ApprovalDock `canInteract` from `canSend` (playbook §5.2)
-    val canInteract = isDeviceOnline && (session?.capabilityAvailable("interact") ?: true)
+    val canInteract = isDeviceOnline && !isDeviceDowngraded && !isUnpairedEncrypted && (session?.capabilityAvailable("interact") ?: true)
     val canQueue = session?.capabilityAvailable("queue") ?: true
     val canSteer = session?.capabilityAvailable("steer") ?: false
+    val isWaitingInteraction = session?.status == "waiting_interaction" || state.activeInteractions.isNotEmpty()
+    val isSessionReadOnly = ComposerSessionAccess.isSessionReadOnly(
+        session = session,
+        isRunning = isRunning,
+        isWaitingInteraction = isWaitingInteraction,
+        canQueue = canQueue,
+        canSteer = canSteer,
+    )
+    val composerDisabled = isOffline || isDeviceDowngraded || isUnpairedEncrypted || isSessionReadOnly
+    val composerDisabledPlaceholder = when {
+        isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
+        isDeviceDowngraded -> "请确认更新信任后再连接"
+        isUnpairedEncrypted -> "请先完成设备配对"
+        isOffline -> "设备离线"
+        isSessionReadOnly -> "当前对话只读"
+        else -> "设备离线"
+    }
+    val composerPlaceholderCandidates = remember(resolvedAgentName) {
+        ComposerPlaceholderPolicy.readyCandidates(resolvedAgentName)
+    }
     val canRename = session?.capabilityAvailable("rename") ?: true
     val canFork = session?.capabilityAvailable("fork") ?: false
     val canCompact = session?.actions?.any { it.id == "compact" && it.disabled != true } == true
@@ -629,7 +656,9 @@ fun ConversationScreen(
                             running = isRunning,
                             sending = state.isSendingMessage,
                             uploading = state.isUploadingAttachment,
-                            disabled = isOffline,
+                            disabled = composerDisabled,
+                            placeholderCandidates = composerPlaceholderCandidates,
+                            disabledPlaceholder = composerDisabledPlaceholder,
                             canQueue = canQueue,
                             canSteer = canSteer,
                             canCompact = canCompact,
