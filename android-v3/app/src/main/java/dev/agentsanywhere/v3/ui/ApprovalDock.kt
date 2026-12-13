@@ -47,6 +47,7 @@ import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.composer.InteractionUrlFormatter
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
@@ -175,7 +176,7 @@ fun ApprovalDock(
                 Modifier
                     .fillMaxWidth()
                     .glass(continuousRect(cornerRadius), exportTo = cardBackdrop)
-                    .animateContentSize(iosSpring(0.28f, 0.9f)),
+                    .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
             ) {
                 // Header bar
                 Row(

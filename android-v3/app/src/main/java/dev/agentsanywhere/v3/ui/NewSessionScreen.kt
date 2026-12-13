@@ -59,6 +59,7 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -431,7 +432,7 @@ fun NewSessionScreen(
                         Modifier
                             .widthIn(max = 680.dp)
                             .fillMaxWidth()
-                            .animateContentSize(iosSpring(0.30f, 1.0f)),
+                            .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {

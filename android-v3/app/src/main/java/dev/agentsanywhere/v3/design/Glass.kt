@@ -404,7 +404,9 @@ fun GlassButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    var immediateDown by remember { mutableStateOf(false) }
+    val interactionPressed by interaction.collectIsPressedAsState()
+    val pressed = (immediateDown || interactionPressed) && enabled
     val c = AA.colors
     val content = when {
         prominent -> c.primaryControlForeground
@@ -416,7 +418,13 @@ fun GlassButton(
         modifier
             .height(height)
             .then(if (title == null) Modifier.width(height) else Modifier)
-            .pressable(Press.Scale, enabled, interaction = interaction, onClick = onClick)
+            .pressable(
+                Press.Scale,
+                enabled,
+                interaction = interaction,
+                onPressedChange = { immediateDown = it },
+                onClick = onClick,
+            )
             .glass(shape, if (prominent) GlassKind.Prominent else GlassKind.Button, if (pressed) 1f else 0f)
             .padding(horizontal = if (title == null) 0.dp else AAMetrics.glassButtonHorizontalPadding),
         contentAlignment = Alignment.Center,
@@ -435,10 +443,18 @@ fun GlassButton(
 fun GlassCircleButton(symbol: String, label: String, size: Dp = AAMetrics.toolbarButtonDiameter, iconSize: Dp = AAMetrics.toolbarIcon,
                       modifier: Modifier = Modifier, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    var immediateDown by remember { mutableStateOf(false) }
+    val interactionPressed by interaction.collectIsPressedAsState()
+    val pressed = immediateDown || interactionPressed
     Box(
         modifier.size(size)
-            .pressable(Press.Scale, label = label, interaction = interaction, onClick = onClick)
+            .pressable(
+                Press.Scale,
+                label = label,
+                interaction = interaction,
+                onPressedChange = { immediateDown = it },
+                onClick = onClick,
+            )
             .glass(CircleShape, pressed = if (pressed) 1f else 0f),
         contentAlignment = Alignment.Center,
     ) { AASymbol(symbol, size = iconSize) }
@@ -448,11 +464,14 @@ fun GlassCircleButton(symbol: String, label: String, size: Dp = AAMetrics.toolba
 @Composable
 fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    var immediateDown by remember { mutableStateOf(false) }
+    val interactionPressed by interaction.collectIsPressedAsState()
+    val pressed = immediateDown || interactionPressed
     val progress by animateFloatAsState(if (pressed) 1f else 0f, AAMotion.liquidPress, label = "toolbarGroupPress")
     Row(
         Modifier
             .height(AAMetrics.toolbarButtonDiameter)
+            .observeImmediatePress(true) { immediateDown = it }
             .graphicsLayer { liquidScale(progress) }
             .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

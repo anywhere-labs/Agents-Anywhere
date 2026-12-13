@@ -189,7 +189,7 @@ object AAMetrics {
     val toolbarButtonDiameter: Dp = 44.dp
     val toolbarIcon: Dp = 22.dp
     val sheetCloseIcon: Dp = 23.dp
-    val sheetBackIcon: Dp = 21.dp
+    val sheetBackIcon: Dp = 23.dp
     val toolbarTitleGap: Dp = 12.dp
     val toolbarStatusIcon: Dp = 16.dp
     val dockOuterHorizontalInset: Dp = 24.dp
@@ -272,7 +272,7 @@ object AAMetrics {
     val switchThumbWidth: Dp = 37.dp
     val switchThumbHeight: Dp = 24.dp
     val switchThumbInset: Dp = 2.dp
-    const val switchHeldScale: Float = 1.5f
+    const val switchHeldScale: Float = 1.38f
 }
 
 /** Springs as SwiftUI writes them (response, dampingRatio) or `.smooth(duration:)`. Unused fields are 0. */
@@ -287,14 +287,30 @@ data class AAMotionSpec(
 )
 
 object AAMotion {
-    val liquidPress: androidx.compose.animation.core.SpringSpec<Float> = androidx.compose.animation.core.spring(dampingRatio = 0.55f, stiffness = 450.0f)
-    val switchThumb: androidx.compose.animation.core.SpringSpec<Float> = androidx.compose.animation.core.spring(dampingRatio = 0.68f, stiffness = 520.0f)
-    val drawerSpring = AAMotionSpec(response = 0.34f, dampingRatio = 0.9f, projectionSeconds = 0.2f, threshold = 0.5f)
-    val sheetSpring = AAMotionSpec(response = 0.42f, dampingRatio = 0.88f)
-    val composerExpand = AAMotionSpec(smooth = 0.24f)
-    val dockAppear = AAMotionSpec(smooth = 0.24f)
-    val pillAppear = AAMotionSpec(smooth = 0.2f, scaleFrom = 0.8f)
-    val toast = AAMotionSpec(smooth = 0.25f, visibleSeconds = 2.0f)
-    val sidebarAnimation = AAMotionSpec(smooth = 0.3f)
-    val pressed = AAMotionSpec(smooth = 0.12f)
+    /**
+     * Fast-launching iOS deceleration curve (jumps quickly off the mark, then glides smoothly to rest)
+     * — replaces Material's slow-starting `FastOutSlowInEasing` across nonlinear UI transitions.
+     */
+    val iosEaseOut: androidx.compose.animation.core.Easing =
+        androidx.compose.animation.core.CubicBezierEasing(0.18f, 1.0f, 0.32f, 1.0f)
+
+    fun <T> iosTween(durationMs: Int): androidx.compose.animation.core.TweenSpec<T> =
+        androidx.compose.animation.core.tween(durationMillis = durationMs, easing = iosEaseOut)
+
+    val liquidPress: androidx.compose.animation.core.SpringSpec<Float> =
+        androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 780.0f)
+    val switchThumb: androidx.compose.animation.core.SpringSpec<Float> =
+        androidx.compose.animation.core.spring(dampingRatio = 0.80f, stiffness = 860.0f)
+    val drawerSpring = AAMotionSpec(response = 0.28f, dampingRatio = 0.92f, projectionSeconds = 0.18f, threshold = 0.45f)
+    val sheetSpring = AAMotionSpec(response = 0.30f, dampingRatio = 0.92f)
+    val navStackSpring = AAMotionSpec(response = 0.26f, dampingRatio = 0.96f)
+    val panelSpring = AAMotionSpec(response = 0.24f, dampingRatio = 0.94f)
+    val menuOpenSpring = AAMotionSpec(response = 0.23f, dampingRatio = 0.84f)
+    val menuCloseSpring = AAMotionSpec(response = 0.16f, dampingRatio = 1.0f)
+    val composerExpand = AAMotionSpec(response = 0.24f, dampingRatio = 0.96f, smooth = 0.22f)
+    val dockAppear = AAMotionSpec(smooth = 0.20f)
+    val pillAppear = AAMotionSpec(smooth = 0.18f, scaleFrom = 0.85f)
+    val toast = AAMotionSpec(smooth = 0.20f, visibleSeconds = 2.0f)
+    val sidebarAnimation = AAMotionSpec(smooth = 0.24f)
+    val pressed = AAMotionSpec(smooth = 0.10f)
 }

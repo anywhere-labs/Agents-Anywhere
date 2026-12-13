@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.design
 
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -23,9 +24,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
@@ -54,11 +57,15 @@ private val ThumbInset = AAMetrics.switchThumbInset
 private const val HeldScale = AAMetrics.switchHeldScale
 private val ThumbSpring = AAMotion.switchThumb
 
+/** Exact iOS `UISwitch` OFF track fills (clearly legible over `#141414` dark cards and `#F3F3F3` light cards). */
+private val SwitchOffTrackDark = Color(0xFF39393D)
+private val SwitchOffTrackLight = Color(0xFFD6D6DB)
+
 /**
  * The iOS 26 switch: a 63×28 track with a capsule thumb (37×24). Touching it grows the thumb into a clear glass lens
  * (uniform scale, damped like the other liquid controls) that refracts the track under it; it can be dragged, and the
- * track colour follows the thumb's position. Releasing shrinks it back to a white capsule. Tap toggles; a drag decides
- * by where the thumb is let go; a vertical drag is left to the scrolling parent.
+ * track colour follows the thumb's position with crisp iOS haptic ticks. Releasing shrinks it back to a white capsule.
+ * Tap toggles; a drag decides by where the thumb is let go; a vertical drag is left to the scrolling parent.
  * Android 13+ with glass enabled draws the lens (RuntimeShader); otherwise the thumb stays opaque white.
  */
 @Composable
@@ -66,13 +73,14 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
     val c = AA.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val position = remember { Animatable(if (checked) 1f else 0f) }
     val held = remember { Animatable(0f) }
     var dragging by remember { mutableStateOf(false) }
     val currentChecked by rememberUpdatedState(checked)
     val currentOnChange by rememberUpdatedState(onChange)
     LaunchedEffect(checked) { if (!dragging) position.animateTo(if (checked) 1f else 0f, ThumbSpring) }
-    val offTrack = c.fillTertiary.copy(alpha = 0.32f)
+    val offTrack = if (dark) SwitchOffTrackDark else SwitchOffTrackLight
     val onTrack = c.green
     val lensed = Build.VERSION.SDK_INT >= 33 && LocalGlassMode.current == GlassMode.Blur
     val trackBackdrop = rememberLayerBackdrop()
@@ -97,6 +105,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                     var total = Offset.Zero
                     var moved = false
                     var yielded = false
+                    var lastDragSide = start > 0.5f
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
@@ -108,6 +117,11 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                         if (moved) {
                             change.consume()
                             val next = (start + total.x / travel).coerceIn(0f, 1f)
+                            val side = next > 0.5f
+                            if (side != lastDragSide) {
+                                lastDragSide = side
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            }
                             scope.launch { position.snapTo(next) }
                         }
                     }
@@ -116,7 +130,10 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                     if (yielded) return@awaitEachGesture
                     val target = if (moved) position.value > 0.5f else !currentChecked
                     scope.launch { position.animateTo(if (target) 1f else 0f, ThumbSpring) }
-                    if (target != currentChecked) currentOnChange(target)
+                    if (target != currentChecked) {
+                        if (!moved) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        currentOnChange(target)
+                    }
                 }
             },
     ) {
@@ -143,6 +160,11 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                 placeable.place((cx - w / 2f).roundToInt(), (cy - h / 2f).roundToInt())
             }
         }
+        val thumbRim = if (!dark && held.value < 0.1f) {
+            Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.06f), thumbShape)
+        } else {
+            Modifier
+        }
         if (lensed) {
             Box(
                 thumb.drawBackdrop(
@@ -154,16 +176,33 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                         if (p > 0.02f) lens(10.dp.toPx() * p, 16.dp.toPx() * p, chromaticAberration = true)
                     },
                     highlight = { edgeHighlight(dark) },
-                    shadow = { com.kyant.backdrop.shadow.Shadow(radius = 6.dp, offset = DpOffset(0.dp, 2.dp), color = Color.Black.copy(alpha = 0.14f)) },
-                    // White at rest; nearly clear while held, so the lens shows the track through it.
-                    onDrawSurface = { drawRect(Color.White.copy(alpha = 1f - 0.9f * held.value)) },
+                    shadow = {
+                        com.kyant.backdrop.shadow.Shadow(
+                            radius = 5.dp,
+                            offset = DpOffset(0.dp, 2.dp),
+                            color = Color.Black.copy(alpha = if (dark) 0.30f else 0.16f),
+                        )
+                    },
+                    // Crisp opaque white at rest; clear refractive glass lens while held.
+                    onDrawSurface = { drawRect(Color.White.copy(alpha = 1f - 0.88f * held.value)) },
                 ),
             )
         } else {
             Box(
-                thumb.shadow(3.dp, thumbShape).drawBehind {
-                    drawRoundRect(Color.White, cornerRadius = CornerRadius(size.height / 2))
-                },
+                thumb
+                    .shadow(
+                        elevation = 3.dp,
+                        shape = thumbShape,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.32f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.20f),
+                    )
+                    .then(thumbRim)
+                    .drawBehind {
+                        drawRoundRect(
+                            Color.White.copy(alpha = 1f - 0.35f * held.value),
+                            cornerRadius = CornerRadius(size.height / 2),
+                        )
+                    },
             )
         }
     }

@@ -327,8 +327,39 @@ fun AASpinner(
 enum class Press { Dim, Scale, None }
 
 /**
+ * Watches pointer-down on `PointerEventPass.Initial` (0ms latency — bypasses Compose's 100ms
+ * `TapIndicationDelay` inside scrollable/draggable parents) without consuming any event, so buttons
+ * swell immediately on touch-down while taps and scrolls still arbitrate cleanly.
+ */
+internal fun Modifier.observeImmediatePress(
+    enabled: Boolean,
+    onPressedChange: (Boolean) -> Unit,
+): Modifier = pointerInput(enabled) {
+    if (!enabled) {
+        onPressedChange(false)
+        return@pointerInput
+    }
+    val slop = viewConfiguration.touchSlop * 1.25f
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+        onPressedChange(true)
+        try {
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || !change.pressed || (change.position - down.position).getDistance() > slop) {
+                    break
+                }
+            }
+        } finally {
+            onPressedChange(false)
+        }
+    }
+}
+
+/**
  * iOS-style press feedback instead of Material ripples: plain buttons dim while pressed; glass grows like a pressed
- * drop of liquid (`liquidScale`), with an underdamped spring so it overshoots a little going in and coming back.
+ * drop of liquid (`liquidScale`), with a fast-launching spring so it swells on frame 1 even inside sheets/lists.
  */
 @Composable
 fun Modifier.pressable(
@@ -337,17 +368,24 @@ fun Modifier.pressable(
     role: Role = Role.Button,
     label: String? = null,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() },
+    onPressedChange: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
-    val pressed by interaction.collectIsPressedAsState()
-    val target = if (pressed && enabled) 1f else 0f
+    var immediateDown by remember { mutableStateOf(false) }
+    val interactionPressed by interaction.collectIsPressedAsState()
+    val activePressed = (immediateDown || interactionPressed) && enabled
+    val target = if (activePressed) 1f else 0f
     val spec = when {
         feedback == Press.Scale -> AAMotion.liquidPress
-        target == 1f -> spring(stiffness = Spring.StiffnessHigh)
-        else -> spring(dampingRatio = 0.7f, stiffness = 500f)
+        target == 1f -> spring(dampingRatio = 0.92f, stiffness = 1400f)
+        else -> spring(dampingRatio = 0.85f, stiffness = 750f)
     }
     val p by animateFloatAsState(target, spec, label = "press")
     return this
+        .observeImmediatePress(enabled && feedback != Press.None) { down ->
+            immediateDown = down
+            onPressedChange?.invoke(down)
+        }
         .graphicsLayer {
             when (feedback) {
                 Press.Dim -> alpha = 1f - (1f - AAMetrics.pressedOpacity) * p

@@ -40,6 +40,7 @@ import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -90,8 +91,16 @@ fun ConversationFloatingPillRow(
         // Expanded floating Liquid Glass checklist card
         AnimatedVisibility(
             visible = effectiveExpanded,
-            enter = fadeIn() + scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 1f)),
-            exit = fadeOut() + scaleOut(targetScale = 0.96f, transformOrigin = TransformOrigin(0.5f, 1f)),
+            enter = fadeIn(AAMotion.iosTween(170)) + scaleIn(
+                animationSpec = iosSpring(0.23f, 0.90f),
+                initialScale = 0.94f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+            ),
+            exit = fadeOut(AAMotion.iosTween(120)) + scaleOut(
+                animationSpec = AAMotion.iosTween(120),
+                targetScale = 0.96f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+            ),
         ) {
             val prog = progress ?: return@AnimatedVisibility
             Column(
@@ -137,7 +146,7 @@ fun ConversationFloatingPillRow(
                 // Animated 2dp progress hairline
                 val animatedFraction by animateFloatAsState(
                     targetValue = prog.fraction.toFloat(),
-                    animationSpec = iosSpring(0.28f, 1f),
+                    animationSpec = iosSpring(0.22f, 0.96f),
                     label = "todoProgress",
                 )
                 Box(Modifier.fillMaxWidth().height(if (prog.total > 0) 2.dp else 0.5.dp).background(hairline)) {
@@ -237,14 +246,14 @@ fun ConversationFloatingPillRow(
                 Modifier
                     .padding(bottom = 2.dp)
                     .claimTouches()
-                    .animateContentSize(iosSpring(0.28f, 0.9f)),
+                    .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showsTodo && progress != null) {
                     val chevronRot by animateFloatAsState(
                         targetValue = if (effectiveExpanded) 0f else 180f,
-                        animationSpec = iosSpring(0.26f, 0.9f),
+                        animationSpec = iosSpring(0.21f, 0.94f),
                         label = "todoChevron",
                     )
                     GlassCapsule(

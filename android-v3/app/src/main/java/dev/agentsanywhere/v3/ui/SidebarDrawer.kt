@@ -110,9 +110,10 @@ fun SidebarDrawer(
         BackHandler(enabled = open) { onOpenChange(false) }
 
         val density = LocalDensity.current
-        val revealPx = with(density) { maxWidth.toPx() } * AAMetrics.sidebarRevealFraction
+        // Cap slide-over drawer width on portrait tablets (`600..839dp`) so it never stretches to 540dp+.
+        val revealDp = minOf(maxWidth * AAMetrics.sidebarRevealFraction, 340.dp)
+        val revealPx = with(density) { revealDp.toPx() }
         val slop = LocalViewConfiguration.current.touchSlop
-        val revealDp = maxWidth * AAMetrics.sidebarRevealFraction
         val screenCorners = rememberScreenCornerShape()
         val p = progress.value
         val sidebarVisible = open || p > 0.002f

@@ -208,6 +208,12 @@ object AAIcons {
         "ChevronLeft" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("m15 18-6-6 6-6", fill = false, stroke = true),
         )),
+        // 1:1 iOS 26 `chevron.backward` inside 44dp Liquid Glass back button: taller sweep,
+        // balanced medium-semibold weight matching `[×]`, and subtle optical left nudge so the
+        // chevron visually sits dead-center inside the circular button.
+        "BackChevron" to Spec(24f, 24f, 2.25f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M14.6 4.8 L7.4 12.0 L14.6 19.2", fill = false, stroke = true),
+        )),
         "ChevronRight" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("m9 18 6-6-6-6", fill = false, stroke = true),
         )),

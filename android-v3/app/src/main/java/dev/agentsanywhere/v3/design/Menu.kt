@@ -58,8 +58,14 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
     var current by remember { mutableStateOf<MenuRequest?>(null) }
     val appear = remember { Animatable(0f) }
     LaunchedEffect(request) {
-        if (request != null) { current = request; appear.snapTo(0f); appear.animateTo(1f, iosSpring(0.32f, 0.8f)) }
-        else if (current != null) { appear.animateTo(0f, iosSpring(0.2f)); current = null }
+        if (request != null) {
+            current = request
+            appear.snapTo(0f)
+            appear.animateTo(1f, iosSpring(AAMotion.menuOpenSpring.response, AAMotion.menuOpenSpring.dampingRatio))
+        } else if (current != null) {
+            appear.animateTo(0f, iosSpring(AAMotion.menuCloseSpring.response, AAMotion.menuCloseSpring.dampingRatio))
+            current = null
+        }
     }
     val menu = current ?: return
     RegisterOverlay()

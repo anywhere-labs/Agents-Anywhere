@@ -224,14 +224,21 @@ private fun ManualLoginSheet(
     onDismiss: () -> Unit,
 ) {
     var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
+    val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
+    val step = stack.lastOrNull() ?: ManualStep.Chooser
 
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    // 1:1 iOS `SignInView.swift`: Chooser starts compact (`[.medium, .large]`), pushed steps expand to full-height only.
+    AASheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        allowsLarge = true,
+        allowsMedium = step == ManualStep.Chooser,
+        initialLarge = step != ManualStep.Chooser,
+    ) {
         val c = AA.colors
         val haptics = LocalHapticFeedback.current
         val scope = rememberCoroutineScope()
 
-        val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
-        val step = stack.lastOrNull() ?: ManualStep.Chooser
         var serverInput by remember(visible) { mutableStateOf("") }
         var email by remember(visible) { mutableStateOf("") }
         var password by remember(visible) { mutableStateOf("") }
@@ -716,7 +723,7 @@ fun PrivacyPolicySheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
         val c = AA.colors
         SheetHeader(title = "隐私政策") { onDismiss() }
         Column(

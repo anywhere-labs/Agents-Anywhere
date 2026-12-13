@@ -101,7 +101,7 @@ fun QrCodeLoginSheet(
     initialConfirmPayload: MobileLoginPayload? = null,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
         val c = AA.colors
         val dark = LocalDark.current
         val context = LocalContext.current

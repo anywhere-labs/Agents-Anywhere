@@ -119,7 +119,7 @@ fun Sidebar(state: AppState) {
 
     val drillProgress by animateFloatAsState(
         targetValue = if (drillDeviceId != null) 1f else 0f,
-        animationSpec = iosSpring(0.26f, 1.0f),
+        animationSpec = iosSpring(0.23f, 0.96f),
         label = "sidebarDrill",
     )
 
@@ -921,7 +921,7 @@ private fun SidebarCollapsibleHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = AA.colors
-    val rot by animateFloatAsState(if (expanded) 0f else -90f, iosSpring(0.24f, 1.0f), label = "secChevron")
+    val rot by animateFloatAsState(if (expanded) 0f else -90f, iosSpring(0.20f, 0.96f), label = "secChevron")
     // 1:1 iOS `SidebarCollapsibleSectionHeader`: title (+ optional filter ellipsis) on left,
     // action button (+ / CheckCheck) and collapse chevron `⌄` on the TRAILING RIGHT.
     Row(

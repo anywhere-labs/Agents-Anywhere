@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -77,6 +80,18 @@ import kotlin.math.roundToInt
 /** SwiftUI `Spring(response:dampingRatio:)` as a Compose spring (mass 1). */
 fun <T> iosSpring(response: Float, dampingRatio: Float = 1f, visibilityThreshold: T? = null) =
     spring(dampingRatio = dampingRatio, stiffness = (2 * Math.PI / response).let { (it * it).toFloat() }, visibilityThreshold = visibilityThreshold)
+
+internal class SheetHeaderDragController(
+    val drag: DraggableState,
+    val onDragStopped: (Float) -> Unit,
+)
+
+internal val LocalSheetHeaderDrag = staticCompositionLocalOf<SheetHeaderDragController?> { null }
+internal val LocalSheetIsTabletCard = staticCompositionLocalOf { false }
+
+private fun Modifier.sheetHeaderDrag(controller: SheetHeaderDragController?): Modifier =
+    if (controller == null) this
+    else draggable(controller.drag, Orientation.Vertical, onDragStopped = { controller.onDragStopped(it) })
 
 /**
  * Root-level overlay portal for [AASheet]: lets sheets invoked anywhere in the tree (e.g. inside
@@ -88,6 +103,7 @@ class AASheetPortalEntry(
     visible: Boolean,
     onDismiss: () -> Unit,
     allowsLarge: Boolean,
+    allowsMedium: Boolean,
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
@@ -96,6 +112,7 @@ class AASheetPortalEntry(
     var visible by mutableStateOf(visible)
     var onDismiss by mutableStateOf(onDismiss)
     var allowsLarge by mutableStateOf(allowsLarge)
+    var allowsMedium by mutableStateOf(allowsMedium)
     var opaqueCanvas by mutableStateOf(opaqueCanvas)
     var showGrabberHeader by mutableStateOf(showGrabberHeader)
     var initialLarge by mutableStateOf(initialLarge)
@@ -129,6 +146,7 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
                     visible = entry.visible,
                     onDismiss = entry.onDismiss,
                     allowsLarge = entry.allowsLarge,
+                    allowsMedium = entry.allowsMedium,
                     opaqueCanvas = entry.opaqueCanvas,
                     showGrabberHeader = entry.showGrabberHeader,
                     initialLarge = entry.initialLarge,
@@ -141,10 +159,11 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
 }
 
 /**
- * An iOS 26 style sheet matching `AppSheetPresentation.swift`: pure monochrome canvas (`#000000` / `#FFFFFF`)
- * at both medium and large detents with crisp rim separation, grabber, drag down to dismiss (also from
- * scrolled-to-top content), drag up to large, and Back to close. Automatically portals to [LocalSheetPortal]
- * when provided so callers inside bottom toolbars or nested columns never shift layout.
+ * An iOS 26 style sheet matching `AppSheetPresentation.swift`: pure monochrome canvas (`#000000` / `#FFFFFF`),
+ * crisp rim separation, grabber on compact screens, centered floating page/form modal card on tablets (`>= 600dp`),
+ * exact `.expanded` (`allowsMedium = false`, never shrinks to half-screen) vs `.compact` (`[.medium, .large]`)
+ * detents, drag down from grabber/title/scrolled-to-top content (never intercepting header `[<]`/`[×]` buttons),
+ * and Back to close. Automatically portals to [LocalSheetPortal] when provided.
  */
 @Composable
 fun AASheet(
@@ -154,6 +173,7 @@ fun AASheet(
     opaqueCanvas: Boolean = false,
     showGrabberHeader: Boolean = true,
     initialLarge: Boolean = false,
+    allowsMedium: Boolean = !initialLarge,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val portal = LocalSheetPortal.current
@@ -164,6 +184,7 @@ fun AASheet(
                 visible = visible,
                 onDismiss = onDismiss,
                 allowsLarge = allowsLarge,
+                allowsMedium = allowsMedium,
                 opaqueCanvas = opaqueCanvas,
                 showGrabberHeader = showGrabberHeader,
                 initialLarge = initialLarge,
@@ -174,6 +195,7 @@ fun AASheet(
             entry.visible = visible
             entry.onDismiss = onDismiss
             entry.allowsLarge = allowsLarge
+            entry.allowsMedium = allowsMedium
             entry.opaqueCanvas = opaqueCanvas
             entry.showGrabberHeader = showGrabberHeader
             entry.initialLarge = initialLarge
@@ -189,6 +211,7 @@ fun AASheet(
         visible = visible,
         onDismiss = onDismiss,
         allowsLarge = allowsLarge,
+        allowsMedium = allowsMedium,
         opaqueCanvas = opaqueCanvas,
         showGrabberHeader = showGrabberHeader,
         initialLarge = initialLarge,
@@ -202,6 +225,7 @@ private fun AASheetOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     allowsLarge: Boolean,
+    allowsMedium: Boolean,
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
@@ -214,31 +238,119 @@ private fun AASheetOverlay(
     RegisterOverlay()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
+        val c = AA.colors
+        val dark = LocalDark.current
+        val rimColor = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        val isTabletCard = maxWidth >= 600.dp
+        val isLandscapeCompact = maxHeight < 500.dp
+        val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+        val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+        val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
+
+        BackHandler(enabled = visible) { onDismiss() }
+
+        // 1:1 iOS `AppSheetPresentation.swift` on tablets (`horizontalSizeClass == .regular`):
+        // centered floating page/form modal card, all 4 corners rounded, no bottom drag grabber.
+        if (isTabletCard) {
+            val cardProgress = remember { Animatable(0f) }
+            val modalSpec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.001f)
+            LaunchedEffect(visible) {
+                if (visible) {
+                    cardProgress.animateTo(1f, modalSpec)
+                } else {
+                    cardProgress.animateTo(0f, iosSpring(0.20f, 1.0f, 0.001f))
+                    shown = false
+                    onHidden()
+                }
+            }
+            val p = cardProgress.value.coerceIn(0f, 1f)
+            val cardShape = RoundedCornerShape(28.dp)
+            val isExpandedSheet = initialLarge || !allowsMedium
+            val cardMaxWidth = if (isExpandedSheet) 620.dp else 540.dp
+            val availableH = (maxHeight - statusTopDp - navBottomDp - 48.dp).coerceAtLeast(360.dp)
+            val cardHeight = if (isExpandedSheet) availableH.coerceAtMost(780.dp) else (availableH * 0.80f).coerceAtMost(640.dp)
+
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = p * 0.85f }
+                    .background(c.sheetScrim)
+                    .clickable(remember { MutableInteractionSource() }, null) { onDismiss() },
+            )
+            Column(
+                Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp, vertical = 24.dp)
+                    .widthIn(max = cardMaxWidth)
+                    .fillMaxWidth()
+                    .height(cardHeight)
+                    .graphicsLayer {
+                        val s = 0.94f + 0.06f * cardProgress.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = p
+                    }
+                    .shadow(
+                        elevation = if (dark) 24.dp else 20.dp,
+                        shape = cardShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.45f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.55f else 0.20f),
+                    )
+                    .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, cardShape)
+                    .border(0.75.dp, rimColor, cardShape)
+                    .clip(cardShape),
+            ) {
+                CompositionLocalProvider(
+                    LocalWebBackdrop provides null,
+                    LocalNestedGlass provides false,
+                    LocalSheetHeaderDrag provides null,
+                    LocalSheetIsTabletCard provides true,
+                ) {
+                    Column(Modifier.fillMaxSize()) { content() }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
         val screenH = with(density) { maxHeight.toPx() }
         val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
         val medium = screenH * AAMetrics.sheetMediumFraction
         val large = screenH - statusTop - with(density) { AAMetrics.sheetLargeTopInset.toPx() }
+        val effectiveAllowsMedium = allowsMedium && !isLandscapeCompact
+        val minOpenHeight = if (effectiveAllowsMedium) medium else large
+        val maxOpenHeight = if (allowsLarge || !effectiveAllowsMedium) large else medium * 1.04f
+        val targetOpenHeight = if (initialLarge || !effectiveAllowsMedium) large else medium
         val height = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
-        val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
-        LaunchedEffect(visible) {
-            if (visible) height.animateTo(if (initialLarge && allowsLarge) large else medium, spec)
-            else {
+
+        LaunchedEffect(visible, effectiveAllowsMedium) {
+            if (visible) {
+                height.animateTo(targetOpenHeight, spec)
+            } else {
                 height.animateTo(0f, spec)
                 shown = false
                 onHidden()
             }
         }
         fun settle(velocity: Float) {
-            val projected = height.value - velocity * 0.2f
-            val stops = if (allowsLarge) listOf(0f, medium, large) else listOf(0f, medium)
-            val target = stops.minBy { abs(it - projected) }
+            val projected = height.value - velocity * 0.22f
+            val target = when {
+                !effectiveAllowsMedium -> if (projected < large * 0.72f) 0f else large
+                allowsLarge -> listOf(0f, medium, large).minBy { abs(it - projected) }
+                else -> listOf(0f, medium).minBy { abs(it - projected) }
+            }
             scope.launch {
                 if (target == 0f) { onDismiss() } else height.animateTo(target, spec, -velocity)
             }
         }
-        val drag = rememberDraggableState { delta -> scope.launch { height.snapTo((height.value - delta).coerceIn(0f, if (allowsLarge) large else medium * 1.04f)) } }
-        val nested = remember(medium, large) {
+        val drag = rememberDraggableState { delta ->
+            scope.launch { height.snapTo((height.value - delta).coerceIn(0f, maxOpenHeight)) }
+        }
+        val headerDragController = remember(drag, effectiveAllowsMedium, allowsLarge, medium, large) {
+            SheetHeaderDragController(drag = drag, onDragStopped = { settle(it) })
+        }
+        val nested = remember(medium, large, effectiveAllowsMedium, allowsLarge) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     // Pull up: grow to large before the content scrolls.
@@ -260,20 +372,23 @@ private fun AASheetOverlay(
                 }
                 override suspend fun onPreFling(available: Velocity): Velocity {
                     val h = height.value
-                    if (h != medium && h != large && h > 0f) { settle(available.y); return available }
+                    val atStop = (effectiveAllowsMedium && abs(h - medium) < 0.5f) ||
+                        ((allowsLarge || !effectiveAllowsMedium) && abs(h - large) < 0.5f)
+                    if (!atStop && h > 0f) { settle(available.y); return available }
                     return Velocity.Zero
                 }
             }
         }
-        BackHandler(enabled = visible) { onDismiss() }
-        val progress = (height.value / medium).coerceIn(0f, 1f)
-        val toLarge = if (large > medium) ((height.value - medium) / (large - medium)).coerceIn(0f, 1f) else 0f
-        // Dim the page softly at medium detent too (1:1 iOS `AppSheetPresentation.swift` `.presentationBackground(AppTheme.appBackground)`),
-        // deepening slightly towards large so pure `#000000` / `#FFFFFF` sheets separate cleanly from underlying content.
+        val progress = (height.value / minOpenHeight).coerceIn(0f, 1f)
+        val toLarge = if (effectiveAllowsMedium && large > medium) {
+            ((height.value - medium) / (large - medium)).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
         val scrimAlpha = progress * lerp(0.60f, 1f, toLarge)
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrimAlpha }.background(AA.colors.sheetScrim)
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrimAlpha }.background(c.sheetScrim)
             .clickable(remember { MutableInteractionSource() }, null) { onDismiss() })
-        val panelH = maxOf(height.value, medium)
+        val panelH = maxOf(height.value, minOpenHeight)
         val panelHDp = with(density) { panelH.toDp() }
         val shape = RoundedCornerShape(
             topStart = AAMetrics.sheetCornerRadius,
@@ -281,13 +396,10 @@ private fun AASheetOverlay(
             bottomStart = 0.dp,
             bottomEnd = 0.dp,
         )
-        val c = AA.colors
-        val dark = LocalDark.current
-        val rimColor = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
-                .offset { IntOffset(0, (maxOf(0f, medium - height.value)).roundToInt()) }
+                .offset { IntOffset(0, (maxOf(0f, minOpenHeight - height.value)).roundToInt()) }
                 .fillMaxWidth()
                 .height(panelHDp)
                 .then(
@@ -310,72 +422,98 @@ private fun AASheetOverlay(
                 .clip(shape)
                 .nestedScroll(nested),
         ) {
-        Box(Modifier.fillMaxSize()) {
-            // Grabber floats cleanly over the top 15dp strip so pushed/popped pages span full sheet height
-            // from y=0 right into the `36.dp` top corners and clip seamlessly to the sheet rounded contour!
-            if (showGrabberHeader) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                ) {
-                    // Sheets own an opaque monochrome canvas; clear `LocalWebBackdrop` so inner glass buttons
-                    // (`[×]`, `[<]`) render crisp solid-glass circles with iOS rim & shadow instead of stale Web blur.
-                    CompositionLocalProvider(LocalWebBackdrop provides null, LocalNestedGlass provides false) {
-                        Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+            Box(Modifier.fillMaxSize()) {
+                // Content NEVER wrapped in `.draggable(...)` so `[<]` and `[×]` receive instant 0ms
+                // press animations and never lose clicks to slight vertical finger jitter.
+                // Drag-to-dismiss lives cleanly on the top grabber strip, header center title bar, and
+                // scrolled-to-top `.nestedScroll(nested)`.
+                if (showGrabberHeader) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.navigationBars),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalWebBackdrop provides null,
+                            LocalNestedGlass provides false,
+                            LocalSheetHeaderDrag provides headerDragController,
+                            LocalSheetIsTabletCard provides false,
+                        ) {
+                            Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
+                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        Box(
+                            Modifier
+                                .padding(top = AAMetrics.sheetGrabberTop)
+                                .width(AAMetrics.sheetGrabberWidth)
+                                .height(AAMetrics.sheetGrabberHeight)
+                                .background(c.tertiaryLabel, RoundedCornerShape(50)),
+                        )
+                    }
+                } else {
+                    // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
+                    // over the opaque Web canvas without eating vertical height above Web's tab strip.
+                    CompositionLocalProvider(
+                        LocalSheetHeaderDrag provides headerDragController,
+                        LocalSheetIsTabletCard provides false,
+                    ) {
+                        Column(Modifier.fillMaxSize()) { content() }
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(20.dp)
+                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        Box(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .width(AAMetrics.sheetGrabberWidth)
+                                .height(AAMetrics.sheetGrabberHeight)
+                                .background(c.tertiaryLabel, RoundedCornerShape(50)),
+                        )
                     }
                 }
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
-                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Box(
-                        Modifier
-                            .padding(top = AAMetrics.sheetGrabberTop)
-                            .width(AAMetrics.sheetGrabberWidth)
-                            .height(AAMetrics.sheetGrabberHeight)
-                            .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
-                    )
-                }
-            } else {
-                // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
-                // over the opaque Web canvas without eating vertical height above Web's tab strip.
-                Column(Modifier.fillMaxSize()) { content() }
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(20.dp)
-                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Box(
-                        Modifier
-                            .padding(top = 6.dp)
-                            .width(AAMetrics.sheetGrabberWidth)
-                            .height(AAMetrics.sheetGrabberHeight)
-                            .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
-                    )
-                }
             }
-        }
         }
     }
 }
 
-/** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`‹`), centered headline title. */
+@Composable
+private fun sheetHeaderTopInset(): Dp =
+    if (LocalSheetIsTabletCard.current) 12.dp else AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+
+/** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`chevron.backward`), centered headline title. */
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
-    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
-    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(AAMetrics.sheetHeaderHeight - 15.dp)) {
+    val topInset = sheetHeaderTopInset()
+    val headerDrag = LocalSheetHeaderDrag.current
+    Box(Modifier.fillMaxWidth().padding(top = topInset).height(AAMetrics.sheetHeaderHeight - 15.dp)) {
+        // Center title strip owns vertical sheet drag; buttons sit cleanly outside it.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 72.dp)
+                .height(AAMetrics.toolbarButtonDiameter)
+                .sheetHeaderDrag(headerDrag),
+            contentAlignment = Alignment.Center,
+        ) {
+            AAText(title, font = AAFonts.headline, maxLines = 1)
+        }
         if (back) {
             GlassCircleButton(
-                "ChevronLeft",
+                "BackChevron",
                 "返回",
                 iconSize = AAMetrics.sheetBackIcon,
                 modifier = Modifier.align(Alignment.TopStart).offset(x = 16.dp),
@@ -390,9 +528,6 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
                 onClick = onLeading,
             )
         }
-        Box(Modifier.align(Alignment.TopCenter).height(AAMetrics.toolbarButtonDiameter).padding(horizontal = 72.dp), contentAlignment = Alignment.Center) {
-            AAText(title, font = AAFonts.headline, maxLines = 1)
-        }
     }
 }
 
@@ -404,9 +539,18 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
 @Composable
 fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) {
     val c = AA.colors
-    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
-    Column(Modifier.fillMaxWidth().padding(top = grabberTop)) {
+    val topInset = sheetHeaderTopInset()
+    val headerDrag = LocalSheetHeaderDrag.current
+    Column(Modifier.fillMaxWidth().padding(top = topInset)) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth()
+                    .padding(end = 72.dp)
+                    .height(48.dp)
+                    .sheetHeaderDrag(headerDrag),
+            )
             if (showCloseButton) {
                 GlassCircleButton(
                     symbol = "X",
@@ -423,7 +567,10 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
             weight = 700,
             color = c.label,
             maxLines = 1,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .sheetHeaderDrag(headerDrag)
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp),
         )
     }
 }
@@ -432,24 +579,27 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
 @Composable
 fun SheetSubpageHeader(title: String, onBack: () -> Unit) {
     val c = AA.colors
-    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
-    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(48.dp)) {
+    val topInset = sheetHeaderTopInset()
+    val headerDrag = LocalSheetHeaderDrag.current
+    Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 72.dp)
+                .height(48.dp)
+                .sheetHeaderDrag(headerDrag),
+            contentAlignment = Alignment.Center,
+        ) {
+            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+        }
         GlassCircleButton(
-            symbol = "ChevronLeft",
+            symbol = "BackChevron",
             label = "返回",
             iconSize = AAMetrics.sheetBackIcon,
             modifier = Modifier.align(Alignment.CenterStart).offset(x = 16.dp),
             onClick = onBack,
         )
-        Box(
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(horizontal = 72.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
-        }
     }
 }
 
@@ -457,13 +607,16 @@ fun SheetSubpageHeader(title: String, onBack: () -> Unit) {
 @Composable
 fun SheetInlineRootHeader(title: String) {
     val c = AA.colors
-    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
-    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(48.dp)) {
+    val topInset = sheetHeaderTopInset()
+    val headerDrag = LocalSheetHeaderDrag.current
+    Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
         Box(
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 72.dp),
+                .padding(horizontal = 72.dp)
+                .height(48.dp)
+                .sheetHeaderDrag(headerDrag),
             contentAlignment = Alignment.Center,
         ) {
             AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
@@ -478,7 +631,7 @@ fun SheetInlineRootHeader(title: String) {
  *   the parent sheet's `36.dp` top corners.
  * - **Pop** (`depth` shrinks): top page slides **full-width** off to the right (`0 → +fullWidth`) ON TOP
  *   of the returning page sliding back in from `-0.30 * fullWidth → 0`.
- * - Keeps the `44.dp` Liquid Glass `[×]` close button cleanly pinned at top-right across pushes & pops.
+ * - Keeps the `44.dp` Liquid Glass `[×]` close button cleanly pinned at top-right (`zIndex = 100f`) across pushes & pops.
  */
 @Composable
 fun <T> AASheetNavStack(
@@ -489,8 +642,12 @@ fun <T> AASheetNavStack(
     pageContent: @Composable (T) -> Unit,
 ) {
     val c = AA.colors
-    val slideSpring = iosSpring<IntOffset>(response = 0.34f, dampingRatio = 1.0f, visibilityThreshold = IntOffset(1, 1))
-    val fadeSpec = tween<Float>(durationMillis = 260)
+    val slideSpring = iosSpring<IntOffset>(
+        response = AAMotion.navStackSpring.response,
+        dampingRatio = AAMotion.navStackSpring.dampingRatio,
+        visibilityThreshold = IntOffset(1, 1),
+    )
+    val fadeSpec = AAMotion.iosTween<Float>(200)
 
     Box(modifier.fillMaxSize()) {
         AnimatedContent(
@@ -526,12 +683,13 @@ fun <T> AASheetNavStack(
             }
         }
 
-        // Pinned top-right `44.dp` Liquid Glass `[×]` button stays rock-solid while pages push/pop underneath.
-        val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+        // Pinned top-right `44.dp` Liquid Glass `[×]` button stays rock-solid above pushed/popped pages.
+        val topInset = sheetHeaderTopInset()
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = grabberTop, end = 16.dp)
+                .zIndex(100f)
+                .padding(top = topInset, end = 16.dp)
                 .height(48.dp),
             contentAlignment = Alignment.CenterEnd,
         ) {

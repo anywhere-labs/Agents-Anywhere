@@ -59,7 +59,9 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -548,8 +550,8 @@ private fun ToastOverlay(banner: ToastBanner?, onDismiss: () -> Unit) {
     ) {
         AnimatedVisibility(
             visible = banner != null,
-            enter = fadeIn() + slideInVertically { -it / 2 },
-            exit = fadeOut() + slideOutVertically { -it / 2 },
+            enter = fadeIn(AAMotion.iosTween(170)) + slideInVertically(iosSpring(0.24f, 0.90f)) { -it / 2 },
+            exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { -it / 2 },
         ) {
             val current = banner ?: return@AnimatedVisibility
             val accent = when (current.tone) {

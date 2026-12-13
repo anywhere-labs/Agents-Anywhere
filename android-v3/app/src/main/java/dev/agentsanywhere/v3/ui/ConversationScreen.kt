@@ -67,7 +67,9 @@ import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -368,21 +370,19 @@ fun ConversationScreen(
                         if (bannerError != null) renderedError = bannerError
                         if (effectiveSyncPhase.isVisibleBanner) renderedSyncPhase = effectiveSyncPhase
                     }
-                    val bannerFade = if (reduceMotion) tween<Float>(0) else tween<Float>(220)
+                    val bannerFadeIn = if (reduceMotion) tween<Float>(0) else AAMotion.iosTween<Float>(180)
+                    val bannerFadeOut = if (reduceMotion) tween<Float>(0) else AAMotion.iosTween<Float>(130)
                     AnimatedVisibility(
                         visible = activeBannerKind != 0,
-                        enter = fadeIn(bannerFade) + slideInVertically { if (reduceMotion) 0 else -it / 2 },
-                        exit = fadeOut(bannerFade) + slideOutVertically { if (reduceMotion) 0 else -it / 2 },
+                        enter = fadeIn(bannerFadeIn) + slideInVertically(iosSpring(0.24f, 0.94f)) { if (reduceMotion) 0 else -it / 2 },
+                        exit = fadeOut(bannerFadeOut) + slideOutVertically(AAMotion.iosTween(130)) { if (reduceMotion) 0 else -it / 2 },
                         modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, start = 18.dp, end = 18.dp),
                     ) {
                         val capsuleAnim = if (reduceMotion) {
                             Modifier
                         } else {
                             Modifier.animateContentSize(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow,
-                                ),
+                                animationSpec = iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio),
                             )
                         }
                         Box(
@@ -428,7 +428,7 @@ fun ConversationScreen(
                                             if (reduceMotion) {
                                                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                             } else {
-                                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                                fadeIn(AAMotion.iosTween(160)) togetherWith fadeOut(AAMotion.iosTween(120))
                                             }
                                         },
                                         label = "sync_banner_text",
@@ -446,12 +446,18 @@ fun ConversationScreen(
                                         enter = if (reduceMotion) {
                                             fadeIn(tween(0))
                                         } else {
-                                            fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End)
+                                            fadeIn(AAMotion.iosTween(160)) + expandHorizontally(
+                                                animationSpec = iosSpring(0.24f, 0.94f),
+                                                expandFrom = Alignment.End,
+                                            )
                                         },
                                         exit = if (reduceMotion) {
                                             fadeOut(tween(0))
                                         } else {
-                                            fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                                            fadeOut(AAMotion.iosTween(120)) + shrinkHorizontally(
+                                                animationSpec = AAMotion.iosTween(120),
+                                                shrinkTowards = Alignment.End,
+                                            )
                                         },
                                     ) {
                                         AAText(
@@ -547,7 +553,8 @@ fun ConversationScreen(
                 AnimatedContent(
                     targetState = blockingInteraction,
                     transitionSpec = {
-                        (slideInVertically { it / 4 } + fadeIn()) togetherWith fadeOut()
+                        (slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
+                            fadeOut(AAMotion.iosTween(120))
                     },
                     label = "primaryBottomDock",
                 ) { blocking ->

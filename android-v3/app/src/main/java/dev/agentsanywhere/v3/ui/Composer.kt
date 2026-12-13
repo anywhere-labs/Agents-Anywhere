@@ -75,6 +75,7 @@ import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SlashCommandMatcher
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -187,8 +188,8 @@ fun Composer(
 
     val partition = remember(selections) { ComposerSelectionPartition.partition(selections) }
     val expanded = focused || text.isNotEmpty() || attachments.isNotEmpty()
-    val morphSpring = iosSpring<Float>(response = 0.30f, dampingRatio = 1.0f)
-    val morphDpSpring = iosSpring<Dp>(response = 0.30f, dampingRatio = 1.0f)
+    val morphSpring = iosSpring<Float>(response = AAMotion.composerExpand.response, dampingRatio = AAMotion.composerExpand.dampingRatio)
+    val morphDpSpring = iosSpring<Dp>(response = AAMotion.composerExpand.response, dampingRatio = AAMotion.composerExpand.dampingRatio)
 
     val expandProgress by animateFloatAsState(if (expanded) 1f else 0f, morphSpring, label = "composerExpand")
     val toolbarHeight by animateDpAsState(if (expanded) 44.dp else 0.dp, morphDpSpring, label = "toolbarHeight")
@@ -341,8 +342,8 @@ fun Composer(
         // Floating `/` Slash Command Popover
         AnimatedVisibility(
             visible = activeSlashCommands.isNotEmpty(),
-            enter = fadeIn() + slideInVertically { it / 3 },
-            exit = fadeOut() + slideOutVertically { it / 3 },
+            enter = fadeIn(AAMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
+            exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { it / 3 },
         ) {
             Column(
                 Modifier
@@ -389,8 +390,8 @@ fun Composer(
         // Floating `@` File Mention Popover (`#1038`)
         AnimatedVisibility(
             visible = activeMention != null && mentionCandidates.isNotEmpty(),
-            enter = fadeIn() + slideInVertically { it / 3 },
-            exit = fadeOut() + slideOutVertically { it / 3 },
+            enter = fadeIn(AAMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
+            exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { it / 3 },
         ) {
             val m = activeMention
             Column(
