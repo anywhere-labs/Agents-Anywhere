@@ -25,6 +25,7 @@ enum NewSessionSheetKind: Identifiable {
     case directoryBrowser
     case model
     case deviceFilePicker
+    case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
     case previewAttachment(DraftAttachment)
 
     var id: String {
@@ -35,6 +36,7 @@ enum NewSessionSheetKind: Identifiable {
         case .directoryBrowser: "directoryBrowser"
         case .model: "model"
         case .deviceFilePicker: "deviceFilePicker"
+        case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
         case .previewAttachment(let att): "preview:\(att.id)"
         }
     }
@@ -179,17 +181,17 @@ final class NewSessionController {
         self.appModel = appModel
         let savedDraft = ConversationModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
         if !savedDraft.isEmpty {
-            self.draft.text = savedDraft
+            self.draft.restore(fromEncoded: savedDraft)
         }
     }
 
     func scheduleDraftPersist() {
-        let text = draft.text
+        let encoded = draft.encodedDraft
         draftSaveTask?.cancel()
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, self != nil else { return }
-            ConversationModel.draftStore.save(text, for: ComposerDraftStore.newSessionKey)
+            ConversationModel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
         }
     }
 
@@ -552,10 +554,19 @@ final class NewSessionController {
 
     func submitCreate() async {
         guard canCreate else { return }
-        guard let committed = await editor.committedTextForSend() else { return }
-        let trimmed = committed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let committed = await editor.committedSegmentsForSend() else { return }
+        let normalized = ComposerMentions.normalizeSegments(committed)
         let pendingAttachments = draft.attachments
-        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return }
+
+        let compiledPrompt = ComposerMentions.compileComposerPrompt(
+            normalized,
+            context: CompilePromptContext(
+                currentDeviceId: selectedDeviceID.isEmpty ? nil : selectedDeviceID,
+                isOrchesAssistant: false,
+                locale: "zh-CN"
+            )
+        )
 
         isCreating = true
         errorMessage = nil
@@ -584,8 +595,8 @@ final class NewSessionController {
                     }
                 }
             }
-            if !trimmed.isEmpty {
-                parts.append(.text(trimmed))
+            if !compiledPrompt.isEmpty {
+                parts.append(.text(compiledPrompt))
             }
 
             let effectiveConfig = ComposerSelectionDiff.changedPicks(
@@ -658,11 +669,50 @@ struct NewSessionView: View {
                 let env = ProcessInfo.processInfo.environment
                 let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
                 if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
-                    controller.draft.text = ""
+                    controller.draft.clear()
                     ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
                 }
                 if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
-                    controller.draft.text = sample
+                    controller.draft.setPlainText(sample)
+                }
+                if debugRoute == "new", let mentionMode = env["AA_DEBUG_PREVIEW_MENTIONS"], !mentionMode.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        if mentionMode == "pills" {
+                            controller.editor.setSegments([
+                                .text("请参考 "),
+                                .mention(.session(
+                                    sessionId: "antigravity:demo-1",
+                                    label: "Android v3 架构设计",
+                                    agent: "antigravity",
+                                    agentName: "Antigravity",
+                                    cwd: "/Users/me/Agents-Anywhere",
+                                    deviceId: "mac",
+                                    deviceName: "mac",
+                                    deviceColor: "rose"
+                                )),
+                                .text(" 修改 "),
+                                .mention(.file(
+                                    path: "/Users/me/Agents-Anywhere/ios-v3/ChatComposer.swift",
+                                    label: "ChatComposer.swift",
+                                    isDir: false,
+                                    deviceId: "mac",
+                                    deviceName: "mac",
+                                    deviceColor: "rose"
+                                )),
+                                .text(" 并核对 "),
+                                .mention(.device(
+                                    deviceId: "win-enc",
+                                    deviceName: "HUAWEI-MateBook-Pro",
+                                    deviceColor: "blue",
+                                    deviceEncrypted: true,
+                                    presence: "online"
+                                )),
+                                .text(" 状态"),
+                            ], focus: false)
+                        } else if mentionMode == "picker" {
+                            controller.editor.setText("请参考 @", focus: true)
+                        }
+                    }
                 }
                 if debugRoute == "new", env["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
@@ -877,6 +927,13 @@ struct NewSessionView: View {
             isLoadingSelections: controller.isInspecting,
             canReferenceDeviceFile: canPickDeviceFile,
             canCompact: false,
+            mentionAppModel: controller.appModel,
+            mentionContext: MentionContextInfo(
+                deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
+                cwd: controller.directoryChoice.rpcCwd,
+                sessionID: nil,
+                isOrchesAssistant: false
+            ),
             onSend: { _ in Task { await controller.submitCreate() } },
             onStop: {},
             onTakePhoto: {
@@ -904,7 +961,10 @@ struct NewSessionView: View {
                 controller.editor.finishEditing()
                 controller.activeSheet = .previewAttachment(att)
             },
-            onDraftTextChanged: { _ in
+            onBrowseMentionFiles: { device, cwd in
+                controller.activeSheet = .mentionFilePicker(device: device, cwd: cwd)
+            },
+            onDraftChanged: {
                 controller.scheduleDraftPersist()
             }
         )
@@ -1185,6 +1245,26 @@ struct NewSessionView: View {
                     controller.draft.attachments.append(
                         DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
                     )
+                }
+            }
+        case .mentionFilePicker(let device, let cwd):
+            DeviceFilePickerSheet(
+                model: controller.appModel,
+                deviceID: device.id,
+                initialPath: cwd
+            ) { path, filename, _ in
+                let mention = ComposerMention.file(
+                    path: path,
+                    label: filename,
+                    isDir: false,
+                    deviceId: device.id,
+                    deviceName: device.name,
+                    deviceColor: device.color ?? controller.appModel.deviceInfos[device.id]?.settings.deviceColor,
+                    deviceEncrypted: device.modeHint == "encrypted" || controller.appModel.isDevicePaired(device.id)
+                )
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    controller.editor.replaceActiveTrigger(with: mention)
+                    controller.scheduleDraftPersist()
                 }
             }
         case .previewAttachment(let att):

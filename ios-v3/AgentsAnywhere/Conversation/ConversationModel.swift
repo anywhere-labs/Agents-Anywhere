@@ -109,27 +109,71 @@ struct DraftAttachment: Identifiable, Hashable {
 @MainActor
 @Observable
 final class ComposerDraft {
+    var segments: [ComposerSegment] = []
+    /// Plain text view of `segments` (used for slash-command matching when `!hasMentions` and legacy helpers).
     var text: String = ""
+    var activeAtTrigger: AtTriggerMatch? = nil
     var attachments: [DraftAttachment] = []
     var isComposing: Bool = false
     var isFocused: Bool = false
     var isValid: Bool = true
 
+    var hasMentions: Bool {
+        ComposerMentions.hasMentions(segments)
+    }
+
+    var hasVisualContent: Bool {
+        !segments.isEmpty
+    }
+
     var isExpandedForTextLayout: Bool {
-        text.contains("\n") || text.count > 26
+        hasMentions || text.contains("\n") || text.count > 26
     }
 
     var isExpanded: Bool {
-        isFocused || !text.isEmpty || !attachments.isEmpty
+        isFocused || hasVisualContent || !attachments.isEmpty
     }
 
     var canAttemptSend: Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !isComposing && (!trimmed.isEmpty || !attachments.isEmpty)
+        !isComposing && (ComposerMentions.hasComposerContent(segments) || !attachments.isEmpty)
+    }
+
+    var encodedDraft: String {
+        ComposerMentions.encodeComposerDraft(segments)
+    }
+
+    func setSegments(_ next: [ComposerSegment]) {
+        let normalized = ComposerMentions.normalizeSegments(next)
+        if !ComposerMentions.segmentsEqual(segments, normalized) {
+            segments = normalized
+        }
+        let plain = ComposerMentions.segmentsToPlainText(normalized)
+        if text != plain {
+            text = plain
+        }
+    }
+
+    func setPlainText(_ raw: String) {
+        let next: [ComposerSegment] = raw.isEmpty ? [] : [.text(raw)]
+        setSegments(next)
+        if activeAtTrigger != nil { activeAtTrigger = nil }
+    }
+
+    func restore(fromEncoded raw: String) {
+        let decoded = ComposerMentions.decodeComposerDraft(raw)
+        setSegments(decoded)
+        activeAtTrigger = nil
+    }
+
+    func appendPlainText(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        setSegments(ComposerMentions.appendTextToSegments(segments, raw))
     }
 
     func clear() {
+        segments.removeAll()
         text = ""
+        activeAtTrigger = nil
         attachments.removeAll()
     }
 }
@@ -337,24 +381,24 @@ final class ConversationModel {
         self.webHost = webHost
         let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
         if !restored.isEmpty {
-            self.draft.text = restored
+            self.draft.restore(fromEncoded: restored)
         }
     }
 
     func scheduleDraftPersist() {
         let key = draftKey
-        let text = draft.text
+        let encoded = draft.encodedDraft
         draftSaveTask?.cancel()
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, self != nil else { return }
-            Self.draftStore.save(text, for: key)
+            Self.draftStore.save(encoded, for: key)
         }
     }
 
     func flushDraftPersist() {
         draftSaveTask?.cancel()
-        Self.draftStore.save(draft.text, for: draftKey)
+        Self.draftStore.save(draft.encodedDraft, for: draftKey)
     }
 
     func start() {
@@ -786,14 +830,17 @@ final class ConversationModel {
 
     // MARK: - User Actions
 
-    func send(committedText: String, delivery: String = "auto") async {
-        let trimmed = committedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(committedSegments: [ComposerSegment], delivery: String = "auto") async {
+        let normalized = ComposerMentions.normalizeSegments(committedSegments)
+        let containsMentions = ComposerMentions.hasMentions(normalized)
+        let plainTrimmed = ComposerMentions.segmentsToPlainText(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = draft.attachments
-        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return }
 
-        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command`.
-        if pendingAttachments.isEmpty,
-           let slash = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands),
+        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command` (only when no mention pills).
+        if !containsMentions,
+           pendingAttachments.isEmpty,
+           let slash = SlashCommandMatcher.parseSubmission(plainTrimmed, commands: availableCommands),
            slash.command.execution == "action" {
             let ok = await executeActionCommand(slash.command, args: slash.args)
             if ok {
@@ -803,12 +850,23 @@ final class ConversationModel {
             return
         }
 
-        let turnCommand: AAPCommandInvocation? = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands)
-            .flatMap { parsed in
-                parsed.command.execution == "turn"
-                    ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
-                    : nil
-            }
+        let turnCommand: AAPCommandInvocation? = containsMentions
+            ? nil
+            : SlashCommandMatcher.parseSubmission(plainTrimmed, commands: availableCommands)
+                .flatMap { parsed in
+                    parsed.command.execution == "turn"
+                        ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
+                        : nil
+                }
+
+        let compiledPrompt = ComposerMentions.compileComposerPrompt(
+            normalized,
+            context: CompilePromptContext(
+                currentDeviceId: deviceID,
+                isOrchesAssistant: false,
+                locale: "zh-CN"
+            )
+        )
 
         isSending = true
         errorBanner = nil
@@ -843,8 +901,8 @@ final class ConversationModel {
                 }
                 isUploadingAttachment = false
             }
-            if !trimmed.isEmpty {
-                parts.append(.text(trimmed))
+            if !compiledPrompt.isEmpty {
+                parts.append(.text(compiledPrompt))
             }
 
             let effectiveDelivery: String
@@ -996,11 +1054,7 @@ final class ConversationModel {
         }
         let restoredText = textChunks.joined(separator: "\n")
         if !restoredText.isEmpty {
-            if draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                draft.text = restoredText
-            } else {
-                draft.text = restoredText + "\n" + draft.text
-            }
+            draft.appendPlainText(restoredText)
         }
         if !restoredAttachments.isEmpty {
             draft.attachments.append(contentsOf: restoredAttachments)

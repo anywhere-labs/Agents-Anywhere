@@ -1,5 +1,6 @@
 import AAClientCore
 import SwiftUI
+import UIKit
 
 /// 8-color semantic categorical device palette matching `web-v3/components/workbench/device-status.tsx`
 /// byte-for-byte (identical color IDs and deterministic UTF-16 `* 31` hash fallback).
@@ -12,6 +13,10 @@ enum DevicePalette {
 
         func color(for scheme: ColorScheme) -> Color {
             scheme == .dark ? darkColor : lightColor
+        }
+
+        func uiColor(for style: UIUserInterfaceStyle) -> UIColor {
+            UIColor(style == .dark ? darkColor : lightColor)
         }
     }
 

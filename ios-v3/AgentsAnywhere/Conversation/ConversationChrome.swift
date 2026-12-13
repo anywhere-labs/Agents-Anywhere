@@ -352,12 +352,14 @@ struct ConversationChromeOverlay: View {
     private enum ConversationOverlaySheet: Identifiable {
         case model
         case deviceFilePicker
+        case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
         case previewAttachment(DraftAttachment)
 
         var id: String {
             switch self {
             case .model: "model"
             case .deviceFilePicker: "deviceFilePicker"
+            case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
             case .previewAttachment(let att): "preview:\(att.id)"
             }
         }
@@ -468,6 +470,26 @@ struct ConversationChromeOverlay: View {
                         DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
                     )
                 }
+            case .mentionFilePicker(let device, let cwd):
+                DeviceFilePickerSheet(
+                    model: appModel,
+                    deviceID: device.id,
+                    initialPath: cwd
+                ) { path, filename, _ in
+                    let mention = ComposerMention.file(
+                        path: path,
+                        label: filename,
+                        isDir: false,
+                        deviceId: device.id,
+                        deviceName: device.name,
+                        deviceColor: device.color ?? appModel.deviceInfos[device.id]?.settings.deviceColor,
+                        deviceEncrypted: device.modeHint == "encrypted" || appModel.isDevicePaired(device.id)
+                    )
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        editor.replaceActiveTrigger(with: mention)
+                        conversation.scheduleDraftPersist()
+                    }
+                }
             case .previewAttachment(let att):
                 DraftAttachmentPreviewSheet(attachment: att) {
                     conversation.draft.attachments.removeAll { $0.id == att.id }
@@ -537,7 +559,46 @@ struct ConversationChromeOverlay: View {
         .onAppear {
             let env = ProcessInfo.processInfo.environment
             if let text = env["AA_DEBUG_DRAFT_TEXT"], !text.isEmpty {
-                conversation.draft.text = text
+                conversation.draft.setPlainText(text)
+            }
+            if let mentionMode = env["AA_DEBUG_PREVIEW_MENTIONS"], !mentionMode.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    if mentionMode == "pills" {
+                        editor.setSegments([
+                            .text("请参考 "),
+                            .mention(.session(
+                                sessionId: "antigravity:demo-1",
+                                label: "Android v3 架构设计",
+                                agent: "antigravity",
+                                agentName: "Antigravity",
+                                cwd: "/Users/me/Agents-Anywhere",
+                                deviceId: "mac",
+                                deviceName: "mac",
+                                deviceColor: "rose"
+                            )),
+                            .text(" 修改 "),
+                            .mention(.file(
+                                path: "/Users/me/Agents-Anywhere/ios-v3/ChatComposer.swift",
+                                label: "ChatComposer.swift",
+                                isDir: false,
+                                deviceId: "mac",
+                                deviceName: "mac",
+                                deviceColor: "rose"
+                            )),
+                            .text(" 并核对 "),
+                            .mention(.device(
+                                deviceId: "win-enc",
+                                deviceName: "HUAWEI-MateBook-Pro",
+                                deviceColor: "blue",
+                                deviceEncrypted: true,
+                                presence: "online"
+                            )),
+                            .text(" 状态"),
+                        ], focus: false)
+                    } else if mentionMode == "picker" {
+                        editor.setText("请参考 @", focus: true)
+                    }
+                }
             }
             if env["AA_DEBUG_ATTACH_DEMO"] == "1", conversation.draft.attachments.isEmpty {
                 conversation.draft.attachments.append(
@@ -733,6 +794,13 @@ struct ConversationChromeOverlay: View {
                         usage: conversation.session?.usage,
                         canReferenceDeviceFile: deviceOnline && deviceAccessible,
                         canCompact: conversation.canCompact,
+                        mentionAppModel: appModel,
+                        mentionContext: MentionContextInfo(
+                            deviceID: conversation.deviceID,
+                            cwd: conversation.session?.cwd,
+                            sessionID: conversation.sessionID,
+                            isOrchesAssistant: false
+                        ),
                         onSend: onSend,
                         onStop: onStop,
                         onTakePhoto: {
@@ -762,7 +830,10 @@ struct ConversationChromeOverlay: View {
                         onCompactContext: {
                             Task { await conversation.compactContext() }
                         },
-                        onDraftTextChanged: { _ in
+                        onBrowseMentionFiles: { device, cwd in
+                            activeSheet = .mentionFilePicker(device: device, cwd: cwd)
+                        },
+                        onDraftChanged: {
                             conversation.scheduleDraftPersist()
                         },
                         glassNamespace: dockGlass

@@ -243,6 +243,7 @@ final class AppModel {
     var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:]
     var devicePairedClientsRevision: [String: Int] = [:]
     var deviceUsageSupportedAgents: [String: Set<String>] = [:]
+    var deviceAgents: [String: [AgentsListResponseAgentInfo]] = [:]
     var deviceAgentMetadataLoaded: Set<String> = []
 
     var destination: MainDestination = .newSession() {
@@ -625,6 +626,7 @@ final class AppModel {
         self.deviceInfos = [:]
         self.devicePairedClientsRevision = [:]
         self.deviceUsageSupportedAgents = [:]
+        self.deviceAgents = [:]
         self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
         self.destination = .newSession()
@@ -782,6 +784,9 @@ final class AppModel {
     }
 
     func updateAgentUsageCapabilities(deviceID: String, agents: [AgentsListResponseAgentInfo]) {
+        if deviceAgents[deviceID] != agents {
+            deviceAgents[deviceID] = agents
+        }
         let supported = Set(agents.filter(\.usageSupported).map(\.agentID))
         if deviceUsageSupportedAgents[deviceID] != supported {
             deviceUsageSupportedAgents[deviceID] = supported
@@ -1318,6 +1323,7 @@ final class AppModel {
         deviceInfos.removeValue(forKey: deviceID)
         devicePairedClientsRevision.removeValue(forKey: deviceID)
         deviceUsageSupportedAgents.removeValue(forKey: deviceID)
+        deviceAgents.removeValue(forKey: deviceID)
         deviceAgentMetadataLoaded.remove(deviceID)
         subscriptionUsageStore.invalidateDevice(deviceID)
         merger.removeDevice(deviceID)

@@ -885,9 +885,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         guard let conv = conversationModel else { return }
         Task { [weak self, weak conv] in
             guard let self, let conv else { return }
-            guard let committed = await self.editorController.committedTextForSend() else { return }
+            guard let committed = await self.editorController.committedSegmentsForSend() else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            await conv.send(committedText: committed, delivery: delivery)
+            await conv.send(committedSegments: committed, delivery: delivery)
         }
     }
 
