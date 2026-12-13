@@ -31,6 +31,7 @@ export interface AgentsListResponseAgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -210,6 +211,9 @@ export const AgentsListResponseSchema: JsonSchema = {
               "type": "null"
             }
           ]
+        },
+        "auto_title": {
+          "type": "boolean"
         },
         "usage_supported": {
           "type": "boolean"
@@ -468,6 +472,9 @@ export const AgentsEventSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
         "usage_supported": {
           "type": "boolean"
         },
@@ -596,6 +603,7 @@ export interface AgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   updated_at: string | null;
 }
 
@@ -685,6 +693,9 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
+    "auto_title": {
+      "type": "boolean"
+    },
     "updated_at": {
       "type": [
         "string",
@@ -720,6 +731,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -736,6 +748,7 @@ export interface AgentSettingsResultAgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   updated_at: string | null;
 }
 
@@ -850,6 +863,9 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
         "updated_at": {
           "type": [
             "string",
@@ -913,6 +929,7 @@ export interface AgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -1067,6 +1084,9 @@ export const AgentInfoSchema: JsonSchema = {
           "type": "null"
         }
       ]
+    },
+    "auto_title": {
+      "type": "boolean"
     },
     "usage_supported": {
       "type": "boolean"
@@ -2593,7 +2613,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.
+   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
    */
   public get_settings(
     agent_id: string,
@@ -2610,7 +2630,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -2622,6 +2642,7 @@ export class AgentsClient {
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
+    auto_title?: boolean | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -2637,6 +2658,7 @@ export class AgentsClient {
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
         agy_app_data_dir: agy_app_data_dir,
+        auto_title: auto_title,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );

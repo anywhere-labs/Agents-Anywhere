@@ -11,3 +11,14 @@ export function titleFromMessage(text: string, max = 40): string | undefined {
   const chars = Array.from(line)
   return chars.length > max ? `${chars.slice(0, max).join("").trimEnd()}…` : line
 }
+
+// Default names returned by adapters before they know a conversation's title.
+const placeholders = new Set(["", "Untitled", "Untitled session", "New session", "New conversation", "新对话"])
+
+export function isInitialTitle(title?: string): boolean {
+  return !title || placeholders.has(title.trim())
+}
+
+export function conversationTitle(live?: string, summary?: string): string | undefined {
+  return live && !isInitialTitle(live) ? live : summary || live
+}

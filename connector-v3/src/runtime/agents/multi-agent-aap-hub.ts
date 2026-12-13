@@ -82,6 +82,7 @@ import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord, StateDb } fro
 import {
   AGENT_CATALOG,
   defaultScratchDirsForAgent,
+  agentAutoTitle,
   findCatalogAgent,
   resolveAgentLaunchSpec,
   scanAgents,
@@ -466,6 +467,8 @@ export class MultiAgentAapHub implements AapHandler {
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
+      shouldAutoTitle: (agentId, childId) =>
+        this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
     });
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
@@ -638,6 +641,10 @@ export class MultiAgentAapHub implements AapHandler {
     const config = this.stateDb.getAgentConfig(agentId);
     if (config && config.scratchDirs !== null) return [...config.scratchDirs];
     return this.defaultScratchDirs(agentId);
+  }
+
+  effectiveAutoTitle(agentId: string): boolean | undefined {
+    return agentAutoTitle(findCatalogAgent(this.catalog, agentId), this.stateDb.getAgentConfig(agentId));
   }
 
   /** Antigravity only: effective app data dir for newly created conversations (`null` for other agents). */
@@ -2143,7 +2150,8 @@ export class MultiAgentAapHub implements AapHandler {
     const handler = this.handlerOf(rt);
     const explicit = params.selections ?? {};
     const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
-    const { initial_send: initialSend, agent: _agent, ...rest } = params;
+    // Any title at creation can disable the runtime's own naming (including external AAP agents).
+    const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
     void _agent;
     const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
     const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
@@ -2155,6 +2163,10 @@ export class MultiAgentAapHub implements AapHandler {
     rt.aligned.add(childId);
     rt.childSessions.set(childId, initialSession);
     this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
+    // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
+    if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
+      this.stateDb.setSessionCustomTitle(composite, title);
+    }
 
     // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
     // permission modes are never replayed from stale history so the agent's live settings stay authoritative.

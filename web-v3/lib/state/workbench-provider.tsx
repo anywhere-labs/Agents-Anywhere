@@ -1660,8 +1660,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     )
   }, [refreshSessionsInternal])
 
-  const prependLocalSession = useCallback((session: SessionSummary) => {
-    setMergeState((prev) => prependDeviceSession(prev, session))
+  const prependLocalSession = useCallback((session: SessionSummary, previewTitle?: string) => {
+    setMergeState((prev) => prependDeviceSession(prev, session, previewTitle))
   }, [])
 
   // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.

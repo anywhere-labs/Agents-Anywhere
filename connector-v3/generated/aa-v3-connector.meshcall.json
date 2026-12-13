@@ -4505,6 +4505,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -4785,6 +4788,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5051,6 +5057,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5312,6 +5321,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -5343,7 +5355,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -5438,6 +5450,12 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -5454,7 +5472,8 @@
             "env_remove",
             "restart_if_running",
             "scratch_dirs",
-            "agy_app_data_dir"
+            "agy_app_data_dir",
+            "auto_title"
           ],
           "response": {
             "module": "typescript",
@@ -5564,6 +5583,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -5597,7 +5619,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -5825,6 +5847,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"
@@ -6146,6 +6171,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -6410,6 +6438,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -6673,6 +6704,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"

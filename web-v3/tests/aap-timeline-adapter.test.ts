@@ -111,6 +111,67 @@ function makeSnapshot(): AapSnapshot {
   }
 }
 
+describe("Workbench session creation", () => {
+  it("sends a disabled auto-title preference only through agent settings", async () => {
+    const device = { id: "dev", mode_hint: "normal", presence: "online" } as const
+    const agent = { agent_id: "codex", kind: "builtin", install_methods: [], auto_title: true }
+    const calls: Array<[string, string, unknown]> = []
+    const unary = async (service: string, method: string, request: unknown) => {
+      calls.push([service, method, request])
+      return method === "update_settings" ? { settings: { auto_title: false } } : { agents: [agent] }
+    }
+    const manager = new DeviceTunnelManager("account", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set(device.id, {
+      deviceId: device.id, mode: "normal", expiresAtMs: Date.now() + 60_000, mesh: { unary },
+    })
+    const saved = await manager.updateAgent(device, { id: "codex", auto_title: false })
+    expect(saved.auto_title).toBe(false)
+    expect(calls).toEqual([
+      ["aa.v3.Agents", "update_settings", { agent_id: "codex", auto_title: false, restart_if_running: false }],
+      ["aa.v3.Agents", "list", {}],
+    ])
+  })
+
+  it.each(["antigravity", "dsh", "codex", "custom"])("leaves naming to %s with and without uploads", async (agent) => {
+    const device = { id: "dev", mode_hint: "normal", presence: "online" } as const
+    const session = { ...makeSnapshot().session, id: agent + ":1", agent: { id: agent, title: agent } }
+    const calls: Array<{ method: string; request: unknown }> = []
+    const mesh = {
+      unary: async (_service: string, method: string, request: unknown) => {
+        calls.push({ method, request })
+        return method === "send" ? { outcome: "started", item_id: "item" } : { session }
+      },
+    }
+    const manager = new DeviceTunnelManager("account", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set(device.id, {
+      deviceId: device.id, mode: "normal", expiresAtMs: Date.now() + 60_000, mesh,
+    })
+    const content = "检查标题\n第二行"
+    // A caller with old or untyped extra properties cannot accidentally name the conversation.
+    const base = { agent, cwd: "/repo", title: "检查标题", auto_title: true, config: { model: "m" } }
+    await manager.createSession(device, {
+      ...base, initial_send: { client_msg_id: "msg", content, file_refs: [{ path: "/repo/docs" }] },
+    })
+    const created = await manager.createSession(device, base)
+    await manager.sendMessage(device, {
+      id: created.id, client_msg_id: "upload", content, attachments: [{ path: "/repo/a.png", name: "a.png" }],
+    })
+    const create = { agent, client_request_id: expect.any(String), cwd: "/repo", selections: { model: "m" } }
+    expect(calls).toEqual([
+      { method: "create", request: { ...create, initial_send: {
+        client_msg_id: "msg", parts: [{ type: "text", text: content }, { type: "file_ref", path: "/repo/docs" }],
+      } } },
+      { method: "create", request: create },
+      { method: "send", request: {
+        session_id: created.id, client_msg_id: "upload",
+        parts: [{ type: "text", text: content }, { type: "attachment", path: "/repo/a.png", name: "a.png" }],
+      } },
+    ])
+    await manager.renameSession(device, created.id, "自定义标题")
+    expect(calls.at(-1)).toEqual({ method: "rename", request: { session_id: created.id, title: "自定义标题" } })
+  })
+})
+
 describe("AAP v0.1 to TimelineStore adapter", () => {
   it.each(["rewind", "reconnect"])("drops an old history response and keeps the new page after %s", async (cause) => {
     const device = { id: "dev_local", name: "MacBook", mode_hint: "normal", presence: "online" } as const

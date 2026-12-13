@@ -16,6 +16,7 @@ import {
   type MergeEventSource,
 } from "@/lib/mesh/session-merge"
 import { TimelineStore } from "@/lib/timeline/store"
+import { conversationTitle } from "@/lib/workbench/title"
 import type {
   AssistantMessage,
   Control,
@@ -179,6 +180,49 @@ describe("One device's session watch feeding the merged sidebar", () => {
     expect(next.byDevice["dev-1"].sessions.map((s) => s.id)).toEqual(["fresh", "older"])
     expect(next.byDevice["dev-1"].sessions[0].pinned).toBe(false)
     expect(next.byDevice["dev-2"]).toBe(initial.byDevice["dev-2"])
+  })
+
+  it.each(["Untitled session", "New conversation", "新对话", ""])("keeps the preview local until the agent replaces %j", (placeholder) => {
+    const raw = { ...summary("a", "2026-12-01T00:00:00Z"), title: placeholder }
+    let state = prependDeviceSession(createSessionMergeState(), raw, "用户首句")
+    state = applySessionMergeEvent(state, {
+      source: "client_tunnel", result: {
+        status: "ok", device_id: "dev-1", value: { projects: [], sessions: [raw] },
+      },
+    }, new Set())
+    const update = (title: string) => {
+      state = applyDeviceSessionsWatchEvent(state, "dev-1", {
+        type: "session_upsert", session: { ...aapSession(raw.id, raw.updated_at), title },
+      }, (s) => ({ ...raw, title: s.title }))
+    }
+    update(placeholder)
+    expect(state.byDevice["dev-1"].sessions[0].title).toBe(placeholder)
+    expect(getMergedSessions(state)[0].title).toBe("用户首句")
+    expect(conversationTitle(placeholder, getMergedSessions(state)[0].title)).toBe("用户首句")
+    expect(conversationTitle("正式标题", "用户首句")).toBe("正式标题")
+    update("正式标题")
+    expect(getMergedSessions(state)[0].title).toBe("正式标题")
+    expect(conversationTitle(placeholder, getMergedSessions(state)[0].title)).toBe("正式标题")
+    update("新对话")
+    expect(getMergedSessions(state)[0].title).toBe("新对话")
+  })
+
+  it("drops the preview even if the user chooses a name that looks like a placeholder", () => {
+    const raw = { ...summary("a", "2026-12-01T00:00:00Z"), title: "Untitled session" }
+    const initial = prependDeviceSession(createSessionMergeState(), raw, "用户首句")
+    const renamed = applyDeviceSessionsWatchEvent(initial, "dev-1", {
+      type: "session_upsert", session: { ...aapSession(raw.id, raw.updated_at), title: "新对话" },
+    }, (s) => ({ ...raw, title: s.title }))
+    expect(getMergedSessions(renamed)[0].title).toBe("新对话")
+  })
+
+  it("a title published before create returns takes precedence over a local preview", () => {
+    const raw = { ...summary("a", "2026-12-01T00:00:00Z"), title: "正式标题" }
+    const initial = createSessionMergeState({ "dev-1": { projects: [], sessions: [raw] } })
+    const next = prependDeviceSession(initial, { ...raw, title: "新对话" }, "用户首句")
+    expect(getMergedSessions(next)[0].title).toBe("正式标题")
+    expect(getMergedSessions(prependDeviceSession(initial, { ...raw, title: "" }))[0].title).toBe("正式标题")
+    expect(getMergedSessions(prependDeviceSession(initial, raw, "用户首句"))[0].title).toBe("正式标题")
   })
 
   it("a delete drops only that session", () => {

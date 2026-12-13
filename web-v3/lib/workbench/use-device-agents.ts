@@ -43,6 +43,7 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
     scratch_dirs: info.scratch_dirs,
     default_scratch_dirs: info.default_scratch_dirs,
     agy_app_data_dir: info.agy_app_data_dir,
+    auto_title: info.auto_title,
     ...(info.kind === "builtin" || info.install_methods.length > 0
       ? {
           install: {

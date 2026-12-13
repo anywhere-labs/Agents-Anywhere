@@ -105,6 +105,7 @@ import {
   type ToolPart,
 } from "@/lib/types/v3"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
+import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
@@ -767,7 +768,7 @@ export default function SessionWorkspacePage() {
   const agentId = session?.agent || summary?.agent || ""
   const agentName = agentLabel(agentId, info.status?.runtimes)
   const cwd = session?.cwd || summary?.cwd
-  const title = session?.title || summary?.title || t("wb.untitled")
+  const title = conversationTitle(session?.title, summary?.title) || t("wb.untitled")
   const running = control?.state === "running"
   const offline = device?.presence === "offline"
   const transportReadOnly = !device || offline || Boolean(connectError)
@@ -939,8 +940,7 @@ export default function SessionWorkspacePage() {
     }
   }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
 
-  // The sidebar's list is a fan-out snapshot: when this conversation's state or title changes, refresh it so its
-  // running / waiting marks and title follow (the Connector's watch_list stream is not wired to the Web yet).
+  // Fall back to a refresh when the session list hasn't received the matching live update yet.
   const liveState = control?.state
   const liveTitle = session?.title
   const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
@@ -950,7 +950,7 @@ export default function SessionWorkspacePage() {
     if (
       summary &&
       effectiveLiveState === summary.state &&
-      (!liveTitle || liveTitle === summary.title)
+      (!liveTitle || title === summary.title)
     ) {
       return
     }
