@@ -69,6 +69,7 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AADarkColors
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AALightColors
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
@@ -1543,7 +1544,7 @@ private fun SettingsValueRow(title: String, value: String, mono: Boolean = false
 
 @Composable
 private fun SettingsDivider(color: Color, indent: androidx.compose.ui.unit.Dp = 56.dp) {
-    Box(Modifier.fillMaxWidth().padding(start = indent).height(0.5.dp).background(color))
+    AAHairline(indent = indent, color = color)
 }
 
 @Composable
@@ -1605,7 +1606,8 @@ private fun AASlider(
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(c.separator.copy(alpha = 0.55f)))
+            val sliderTrack = if (LocalDark.current) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(sliderTrack))
             Box(
                 Modifier
                     .fillMaxWidth(fraction = ((clamped * travelPx + thumbPx / 2f) / totalPx).coerceIn(0f, 1f))

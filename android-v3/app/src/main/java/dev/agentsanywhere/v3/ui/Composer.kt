@@ -896,7 +896,7 @@ private fun DraftAttachmentChip(
         } else null
     }
     val chipBg = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
-    val chipBorder = c.separator.copy(alpha = 0.75f)
+    val chipBorder = c.separator
     val shape = continuousRect(13.dp)
 
     Row(

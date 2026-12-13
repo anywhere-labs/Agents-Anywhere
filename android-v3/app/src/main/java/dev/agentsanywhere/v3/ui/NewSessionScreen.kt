@@ -58,6 +58,7 @@ import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASheet
@@ -1182,8 +1183,8 @@ private fun PickerGroupCard(header: String? = null, content: @Composable () -> U
 }
 
 @Composable
-private fun PickerDivider() {
-    Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.45f)))
+private fun PickerDivider(indent: androidx.compose.ui.unit.Dp = 30.dp) {
+    AAHairline(indent = indent)
 }
 
 internal fun agentSymbolName(agentId: String): String =

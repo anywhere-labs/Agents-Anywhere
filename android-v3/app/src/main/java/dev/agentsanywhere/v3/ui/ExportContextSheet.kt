@@ -28,6 +28,7 @@ import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASymbol
@@ -101,7 +102,7 @@ fun ExportContextSheet(
                         }
                         AASwitch(checked = includeMetadata, onChange = { includeMetadata = it })
                     }
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator.copy(alpha = 0.45f)))
+                    AAHairline()
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -154,13 +155,13 @@ fun ExportContextSheet(
                         onDismiss()
                         onHandoffNewSession(artifact)
                     }
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator.copy(alpha = 0.45f)))
+                    AAHairline()
                     ExportActionRow("复制 Markdown", "Copy") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCopyMarkdown(artifact)
                         onDismiss()
                     }
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator.copy(alpha = 0.45f)))
+                    AAHairline()
                     ExportActionRow("导出文件…", "Share2") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onDismiss()

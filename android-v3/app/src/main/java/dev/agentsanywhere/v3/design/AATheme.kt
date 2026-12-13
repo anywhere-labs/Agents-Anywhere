@@ -22,6 +22,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
@@ -320,6 +323,28 @@ fun AASpinner(
             style = Stroke(width = stroke, cap = StrokeCap.Round),
         )
     }
+}
+
+// ── 1-physical-pixel iOS hairline divider ───────────────────────────────────────────────────────────────────────
+
+/**
+ * Subtle 1-physical-pixel hairline matching iOS `UITableView` / `WebAlignedList` (`0.33pt` @3x = 1px)
+ * and Web v3 `--border` (`rgb(255 255 255 / 8%)` dark / `rgb(0 0 0 / 7%)` light). Avoids `0.5.dp`
+ * rounding up to chunky 2px lines on 420dpi Android screens.
+ */
+@Composable
+fun AAHairline(
+    modifier: Modifier = Modifier,
+    indent: Dp = 0.dp,
+    endIndent: Dp = 0.dp,
+    color: Color = if (LocalDark.current) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f),
+) {
+    val thickness = with(androidx.compose.ui.platform.LocalDensity.current) { 1f.toDp() }
+    androidx.compose.foundation.layout.Box(
+        modifier
+            .then(Modifier.fillMaxWidth().padding(start = indent, end = endIndent).height(thickness))
+            .background(color),
+    )
 }
 
 // ── Press feedback (no ripple) ──────────────────────────────────────────────────────────────────────────────────

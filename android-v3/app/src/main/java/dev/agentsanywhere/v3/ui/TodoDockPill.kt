@@ -40,6 +40,7 @@ import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -173,13 +174,7 @@ fun ConversationFloatingPillRow(
                                 entries.forEachIndexed { idx, entry ->
                                     ChecklistEntryRow(entry)
                                     if (idx < entries.lastIndex) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 28.dp)
-                                                .height(0.5.dp)
-                                                .background(hairline),
-                                        )
+                                        AAHairline(indent = 28.dp, color = hairline)
                                     }
                                 }
                             }

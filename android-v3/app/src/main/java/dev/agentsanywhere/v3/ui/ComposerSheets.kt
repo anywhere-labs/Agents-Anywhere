@@ -63,6 +63,7 @@ import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASheetNavStack
@@ -293,7 +294,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     partition.thought?.let { thought ->
-                                        if (rowCount > 0) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.5.dp).background(hairline))
+                                        if (rowCount > 0) AAHairline(indent = 50.dp, color = hairline)
                                         EffortSliderRow(
                                             thought = thought,
                                             onChange = { next ->
@@ -304,7 +305,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     partition.mode?.let { mode ->
-                                        if (rowCount > 0) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.5.dp).background(hairline))
+                                        if (rowCount > 0) AAHairline(indent = 50.dp, color = hairline)
                                         val cur = ComposerSelectionPartition.currentStringValue(mode)
                                         val level = ComposerModeLevel.resolve(cur)
                                         val curLabel = ComposerSelectionPartition.displayLabel(mode)
@@ -386,7 +387,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     if (usageExpanded) {
-                                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                                        AAHairline(color = hairline)
                                         SubscriptionUsageBody(
                                             usageResponse = subscriptionUsage,
                                             usageError = usageError,
@@ -462,7 +463,7 @@ fun ModelAndThinkingSheet(
                                     ) {
                                         partition.rest.forEachIndexed { idx, sel ->
                                             if (idx > 0) {
-                                                Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
+                                                AAHairline(indent = 16.dp, color = hairline)
                                             }
                                             ExtraOptionRow(
                                                 sel = sel,
@@ -590,7 +591,7 @@ private fun ModelSelectionListSections(
                     .background(c.sheetCard),
             ) {
                 opts.forEachIndexed { idx, opt ->
-                    if (idx > 0) Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
+                    if (idx > 0) AAHairline(indent = 16.dp, color = hairline)
                     val selected = opt.value == current
                     Row(
                         Modifier
@@ -646,7 +647,7 @@ private fun PermissionSelectionListCard(
                 .background(c.sheetCard),
         ) {
             options.forEachIndexed { idx, opt ->
-                if (idx > 0) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.5.dp).background(hairline))
+                if (idx > 0) AAHairline(indent = 50.dp, color = hairline)
                 val selected = opt.value == current
                 val level = ComposerModeLevel.resolve(opt.value)
                 Row(
@@ -1263,7 +1264,7 @@ fun DeviceFilePickerSheet(
                         }
 
                         if (displayedEntries.isEmpty()) {
-                            if (rowIdx > 0) Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
+                            if (rowIdx > 0) AAHairline(indent = 16.dp, color = hairline)
                             AAText(
                                 when {
                                     isSearching -> "正在搜索…"
@@ -1277,7 +1278,7 @@ fun DeviceFilePickerSheet(
                         } else {
                             displayedEntries.forEach { entry ->
                                 if (rowIdx > 0) {
-                                    Box(Modifier.fillMaxWidth().padding(start = 48.dp).height(0.5.dp).background(hairline))
+                                    AAHairline(indent = 48.dp, color = hairline)
                                 }
                                 Row(
                                     Modifier

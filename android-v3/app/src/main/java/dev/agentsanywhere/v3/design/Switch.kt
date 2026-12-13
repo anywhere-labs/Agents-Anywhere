@@ -57,20 +57,19 @@ private val ThumbInset = AAMetrics.switchThumbInset
 private const val HeldScale = AAMetrics.switchHeldScale
 private val ThumbSpring = AAMotion.switchThumb
 
-/** Exact iOS `UISwitch` OFF track fills (clearly legible over `#141414` dark cards and `#F3F3F3` light cards). */
+/** Exact iOS `UISwitch` monochrome OFF track fills (aligned with `ios-v3/AppDelegate.swift` & `web-v3/ui/switch.tsx`). */
 private val SwitchOffTrackDark = Color(0xFF39393D)
 private val SwitchOffTrackLight = Color(0xFFD6D6DB)
 
 /**
- * The iOS 26 switch: a 63×28 track with a capsule thumb (37×24). Touching it grows the thumb into a clear glass lens
- * (uniform scale, damped like the other liquid controls) that refracts the track under it; it can be dragged, and the
- * track colour follows the thumb's position with crisp iOS haptic ticks. Releasing shrinks it back to a white capsule.
- * Tap toggles; a drag decides by where the thumb is let go; a vertical drag is left to the scrolling parent.
- * Android 13+ with glass enabled draws the lens (RuntimeShader); otherwise the thumb stays opaque white.
+ * 1:1 Android counterpart to `ios-v3`'s monochrome Liquid Glass `UISwitch` (`AppDelegate.swift:15-16`):
+ * - Dark mode: `#39393D` OFF track -> `#FFFFFF` ON track, pure `#000000` capsule thumb.
+ * - Light mode: `#D6D6DB` OFF track -> `#000000` ON track, pure `#FFFFFF` capsule thumb.
+ * - 63×28 capsule track with 37×24 capsule thumb; holding or dragging swells the thumb into a clear
+ *   Liquid Glass refraction lens over the track on Android 13+, with crisp iOS haptic ticks.
  */
 @Composable
 fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    val c = AA.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -81,7 +80,8 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
     val currentOnChange by rememberUpdatedState(onChange)
     LaunchedEffect(checked) { if (!dragging) position.animateTo(if (checked) 1f else 0f, ThumbSpring) }
     val offTrack = if (dark) SwitchOffTrackDark else SwitchOffTrackLight
-    val onTrack = c.green
+    val onTrack = if (dark) Color.White else Color.Black
+    val thumbFill = if (dark) Color.Black else Color.White
     val lensed = Build.VERSION.SDK_INT >= 33 && LocalGlassMode.current == GlassMode.Blur
     val trackBackdrop = rememberLayerBackdrop()
 
@@ -137,7 +137,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                 }
             },
     ) {
-        // Track: its colour follows the thumb. Recorded so the held thumb can refract it.
+        // Track: monochrome colour smoothly tracks the thumb; recorded so the held thumb can refract it.
         Box(
             Modifier
                 .size(TrackWidth, TrackHeight)
@@ -160,8 +160,16 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                 placeable.place((cx - w / 2f).roundToInt(), (cy - h / 2f).roundToInt())
             }
         }
-        val thumbRim = if (!dark && held.value < 0.1f) {
-            Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.06f), thumbShape)
+        val thumbHighlight = com.kyant.backdrop.highlight.Highlight(
+            width = 1.dp,
+            blurRadius = 1.dp,
+            alpha = if (dark) (0.20f + 0.30f * held.value) else 0.6f,
+            style = com.kyant.backdrop.highlight.HighlightStyle.Default(angle = 90f, falloff = 2f),
+        )
+        val fallbackRim = if (!dark && held.value < 0.1f) {
+            Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.05f), thumbShape)
+        } else if (dark && held.value < 0.1f) {
+            Modifier.border(0.5.dp, Color.White.copy(alpha = 0.08f * (1f - position.value)), thumbShape)
         } else {
             Modifier
         }
@@ -175,16 +183,16 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                         blur(0.5f)
                         if (p > 0.02f) lens(10.dp.toPx() * p, 16.dp.toPx() * p, chromaticAberration = true)
                     },
-                    highlight = { edgeHighlight(dark) },
+                    highlight = { thumbHighlight },
                     shadow = {
                         com.kyant.backdrop.shadow.Shadow(
                             radius = 5.dp,
                             offset = DpOffset(0.dp, 2.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.30f else 0.16f),
+                            color = Color.Black.copy(alpha = if (dark) 0.28f else 0.16f),
                         )
                     },
-                    // Crisp opaque white at rest; clear refractive glass lens while held.
-                    onDrawSurface = { drawRect(Color.White.copy(alpha = 1f - 0.88f * held.value)) },
+                    // Monochrome capsule at rest (`#000` dark / `#FFF` light); clear refractive glass lens while held.
+                    onDrawSurface = { drawRect(thumbFill.copy(alpha = 1f - 0.88f * held.value)) },
                 ),
             )
         } else {
@@ -193,13 +201,13 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                     .shadow(
                         elevation = 3.dp,
                         shape = thumbShape,
-                        ambientColor = Color.Black.copy(alpha = if (dark) 0.32f else 0.16f),
-                        spotColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.20f),
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.28f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.32f else 0.20f),
                     )
-                    .then(thumbRim)
+                    .then(fallbackRim)
                     .drawBehind {
                         drawRoundRect(
-                            Color.White.copy(alpha = 1f - 0.35f * held.value),
+                            thumbFill.copy(alpha = 1f - 0.35f * held.value),
                             cornerRadius = CornerRadius(size.height / 2),
                         )
                     },

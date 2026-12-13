@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -391,11 +392,13 @@ class AppState(
     @Volatile private var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
 
-    val mergedSessions: List<MergedSessionSummary>
-        get() = SessionMerge.mergedSessions(mergeState)
+    val mergedSessions: List<MergedSessionSummary> by derivedStateOf {
+        SessionMerge.mergedSessions(mergeState)
+    }
 
-    val visibleMergedSessions: List<MergedSessionSummary>
-        get() = SidebarTree.filterVisibleSessions(mergedSessions, projectsByDevice)
+    val visibleMergedSessions: List<MergedSessionSummary> by derivedStateOf {
+        SidebarTree.filterVisibleSessions(mergedSessions, projectsByDevice)
+    }
 
     val deviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
@@ -2379,7 +2382,14 @@ class AppState(
                                     }
                                 }
                             }
-                            syncLiveUpdateFromActive(deviceId, sessionId)
+                            if (env.type == "snapshot" ||
+                                env.session != null ||
+                                env.interactions != null ||
+                                env.slotSummary != null ||
+                                env.deletedSlotId != null
+                            ) {
+                                syncLiveUpdateFromActive(deviceId, sessionId)
+                            }
                         }
                         if (!isActive || conversationWatchGeneration != generation) break
                         isConversationStreamLive = false

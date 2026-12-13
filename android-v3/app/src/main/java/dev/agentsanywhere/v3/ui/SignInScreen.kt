@@ -643,7 +643,7 @@ private fun InAppAuthBrowserSheet(
             }
 
             // Thin linear load progress bar
-            Box(Modifier.fillMaxWidth().height(2.dp).background(c.separator.copy(alpha = 0.25f))) {
+            Box(Modifier.fillMaxWidth().height(2.dp).background(c.separator)) {
                 if (isLoading && loadProgress in 1..99) {
                     Box(
                         Modifier

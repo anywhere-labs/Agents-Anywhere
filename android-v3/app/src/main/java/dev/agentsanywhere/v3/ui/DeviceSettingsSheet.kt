@@ -36,6 +36,7 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASheetNavStack
@@ -163,13 +164,7 @@ fun DeviceSettingsSheet(
                         ) {
                             visibleSections.forEachIndexed { idx, sec ->
                                 if (idx > 0) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 56.dp)
-                                            .height(0.5.dp)
-                                            .background(c.separator),
-                                    )
+                                    AAHairline(indent = 56.dp)
                                 }
                                 val iconName = if (sec == DeviceSettingsSection.ENCRYPTION && isEncrypted) "Lock" else sec.symbol
                                 Row(
@@ -239,7 +234,7 @@ fun DeviceSettingsSheet(
                                 ) {
                                     hiddenItems.hiddenProjects.forEachIndexed { idx, entry ->
                                         if (idx > 0) {
-                                            Box(Modifier.fillMaxWidth().padding(start = 52.dp).height(0.5.dp).background(c.separator))
+                                            AAHairline(indent = 52.dp)
                                         }
                                         Row(
                                             Modifier
@@ -283,7 +278,7 @@ fun DeviceSettingsSheet(
                                 ) {
                                     hiddenItems.hiddenSessions.forEachIndexed { idx, entry ->
                                         if (idx > 0) {
-                                            Box(Modifier.fillMaxWidth().padding(start = 52.dp).height(0.5.dp).background(c.separator))
+                                            AAHairline(indent = 52.dp)
                                         }
                                         Row(
                                             Modifier

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASymbol
@@ -151,7 +152,7 @@ private fun DetailGroupCard(header: String? = null, content: @Composable () -> U
 
 @Composable
 private fun DetailSeparator() {
-    Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.45f)))
+    AAHairline()
 }
 
 @Composable

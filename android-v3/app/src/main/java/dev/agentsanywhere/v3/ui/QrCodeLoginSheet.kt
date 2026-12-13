@@ -60,6 +60,7 @@ import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -270,9 +271,9 @@ fun QrCodeLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             QrInfoRow("账号", payload.resolvedUserLabel)
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
+                            AAHairline()
                             QrInfoRow("服务器", payload.resolvedServerUrl)
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
+                            AAHairline()
                             QrInfoRow("本机名称", state.deviceLabel)
                         }
 

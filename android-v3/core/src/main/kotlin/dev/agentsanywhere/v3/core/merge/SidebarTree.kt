@@ -675,14 +675,57 @@ object SidebarTree {
     }
 
     private fun normalizeSlashPath(raw: String): String {
-        val slash = trimTrailingSlashes(multiSlashRegex.replace(raw.trim(), "/"))
-        val macNorm = macPrivatePrefixRegex.replace(slash, "/$1")
-        return if (windowsDrivePrefixRegex.find(macNorm) != null) macNorm.lowercase() else macNorm
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        // Single-pass char loop replaces `multiSlashRegex.replace` + `trimTrailingSlashes`, avoiding
+        // `java.util.regex.Matcher.appendReplacementInternal` lock contention on Android 16 (API 36).
+        val sb = StringBuilder(trimmed.length)
+        var prevSlash = false
+        for (i in 0 until trimmed.length) {
+            val ch = trimmed[i]
+            if (ch == '/' || ch == '\\') {
+                if (!prevSlash) {
+                    sb.append('/')
+                    prevSlash = true
+                }
+            } else {
+                sb.append(ch)
+                prevSlash = false
+            }
+        }
+        while (sb.length > 1 && sb[sb.length - 1] == '/') {
+            sb.setLength(sb.length - 1)
+        }
+        var path = sb.toString()
+        if (path.startsWith("/private/tmp") && (path.length == 12 || path[12] == '/')) {
+            path = path.substring(8)
+        } else if (path.startsWith("/private/var") && (path.length == 12 || path[12] == '/')) {
+            path = path.substring(8)
+        }
+        val isWinDrive = path.length >= 2 &&
+            ((path[0] in 'a'..'z') || (path[0] in 'A'..'Z')) &&
+            path[1] == ':' &&
+            (path.length == 2 || path[2] == '/')
+        return if (isWinDrive) path.lowercase() else path
     }
 
     private fun normalizeTildeSlashPath(raw: String): String {
         val slash = normalizeSlashPath(raw)
-        val step1 = posixHomePrefixRegex.replace(slash, "~")
-        return windowsHomePrefixRegex.replace(step1, "~")
+        val posixPrefixLen = when {
+            slash.startsWith("/Users/") -> 7
+            slash.startsWith("/home/") -> 6
+            else -> -1
+        }
+        if (posixPrefixLen > 0 && slash.length > posixPrefixLen) {
+            val nextSlash = slash.indexOf('/', posixPrefixLen)
+            if (nextSlash < 0) return "~"
+            if (nextSlash > posixPrefixLen) return "~" + slash.substring(nextSlash)
+        }
+        if (slash.length > 9 && slash[0] in 'a'..'z' && slash.startsWith(":/users/", startIndex = 1)) {
+            val nextSlash = slash.indexOf('/', 9)
+            if (nextSlash < 0) return "~"
+            if (nextSlash > 9) return "~" + slash.substring(nextSlash)
+        }
+        return slash
     }
 }

@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -8,6 +9,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -99,6 +104,53 @@ fun semanticDeviceColor(deviceId: String?, customColor: String?): Color {
  * - Selected session shows trailing `...` button; long-press / `...` opens anchored Liquid Glass `AAMenuHost`
  * - Bottom frosted floating Liquid Glass `[新对话]` pill (natural width) + circular Liquid Glass `[Avatar]`.
  */
+private const val PROJECT_SESSION_PREVIEW_LIMIT = 8
+private const val PROJECT_PREVIEW_LIMIT = 10
+private const val RECENT_SESSION_PREVIEW_LIMIT = 20
+
+private data class PartitionedSessions(
+    val visible: List<MergedSessionSummary>,
+    val overflowCount: Int,
+)
+
+private fun partitionProjectSessions(
+    sessions: List<MergedSessionSummary>,
+    showAll: Boolean,
+    activeDestination: PrimaryDestination,
+): PartitionedSessions {
+    if (showAll || sessions.size <= PROJECT_SESSION_PREVIEW_LIMIT) {
+        return PartitionedSessions(sessions, 0)
+    }
+    val visible = sessions.take(PROJECT_SESSION_PREVIEW_LIMIT).toMutableList()
+    if (activeDestination is PrimaryDestination.Conversation) {
+        val alreadyVisible = visible.any { it.deviceId == activeDestination.deviceId && it.id == activeDestination.sessionId }
+        if (!alreadyVisible) {
+            sessions.firstOrNull { it.deviceId == activeDestination.deviceId && it.id == activeDestination.sessionId }
+                ?.let { visible.add(it) }
+        }
+    }
+    return PartitionedSessions(visible, (sessions.size - visible.size).coerceAtLeast(0))
+}
+
+private fun partitionRegularProjects(
+    projects: List<ResolvedSidebarProject>,
+    showAll: Boolean,
+    activeDestination: PrimaryDestination,
+): Pair<List<ResolvedSidebarProject>, Int> {
+    if (showAll || projects.size <= PROJECT_PREVIEW_LIMIT) {
+        return projects to 0
+    }
+    val visible = projects.take(PROJECT_PREVIEW_LIMIT).toMutableList()
+    if (activeDestination is PrimaryDestination.Conversation) {
+        val alreadyVisible = visible.any { p -> p.sessions.any { it.deviceId == activeDestination.deviceId && it.id == activeDestination.sessionId } }
+        if (!alreadyVisible) {
+            projects.firstOrNull { p -> p.sessions.any { it.deviceId == activeDestination.deviceId && it.id == activeDestination.sessionId } }
+                ?.let { visible.add(it) }
+        }
+    }
+    return visible to (projects.size - visible.size).coerceAtLeast(0)
+}
+
 @Composable
 fun Sidebar(state: AppState) {
     val c = AA.colors
@@ -106,11 +158,17 @@ fun Sidebar(state: AppState) {
     val haptics = LocalHapticFeedback.current
 
     var drillDeviceId by remember { mutableStateOf<String?>(null) }
+    var retainedDrillDeviceId by remember { mutableStateOf<String?>(null) }
     var devicesExpanded by remember { mutableStateOf(true) }
     var pinnedExpanded by remember { mutableStateOf(true) }
     var projectsExpanded by remember { mutableStateOf(true) }
     var recentExpanded by remember { mutableStateOf(true) }
     var collapsedProjects by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedSessionProjects by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showAllProjects by remember { mutableStateOf(false) }
+    var showAllRecent by remember { mutableStateOf(false) }
+    var showAllEncProjects by remember { mutableStateOf(false) }
+    var showAllEncRecent by remember { mutableStateOf(false) }
     var filterDeviceId by remember { mutableStateOf("all") }
     var filterAgentId by remember { mutableStateOf("all") }
     var filterMenuAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -119,9 +177,31 @@ fun Sidebar(state: AppState) {
 
     val drillProgress by animateFloatAsState(
         targetValue = if (drillDeviceId != null) 1f else 0f,
-        animationSpec = iosSpring(0.23f, 0.96f),
+        animationSpec = iosSpring(0.24f, 0.96f),
         label = "sidebarDrill",
     )
+
+    // Keep Pane 2 mounted until exit slide settles at 0f (1:1 iOS `SidebarDrillTrack` + Web `-translate-x-1/2`).
+    LaunchedEffect(drillDeviceId) {
+        if (drillDeviceId != null) {
+            retainedDrillDeviceId = drillDeviceId
+            showAllEncProjects = false
+            showAllEncRecent = false
+        }
+    }
+    LaunchedEffect(drillDeviceId, drillProgress) {
+        if (drillDeviceId == null && drillProgress < 0.005f) {
+            retainedDrillDeviceId = null
+        }
+    }
+    LaunchedEffect(state.devices, drillDeviceId) {
+        val current = drillDeviceId ?: return@LaunchedEffect
+        if (state.devices.none { it.id == current }) drillDeviceId = null
+    }
+
+    BackHandler(enabled = drillDeviceId != null) {
+        drillDeviceId = null
+    }
 
     val encryptedDeviceIds = remember(state.devices) {
         state.devices.filter { it.modeHint == "encrypted" }.map { it.id }.toSet()
@@ -231,15 +311,18 @@ fun Sidebar(state: AppState) {
         state.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
     }
 
-    Box(Modifier.fillMaxSize().background(c.background)) {
-        // ── Pane 1: Home Workbench Pane ──
-        if (drillProgress < 0.99f) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.background).clipToBounds()) {
+        val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        // ── Pane 1: Home Workbench Pane (slides full-width `-paneWidthPx`, 1:1 Web `-translate-x-1/2` & iOS `SidebarDrillTrack`) ──
+        if (drillProgress < 0.995f) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .frostedSource(frosted)
-                    .graphicsLayer { alpha = 1f - drillProgress }
-                    .offset { IntOffset((-80.dp.toPx() * drillProgress).roundToInt(), 0) }
+                    .graphicsLayer {
+                        translationX = -paneWidthPx * drillProgress
+                        alpha = 1f - 0.15f * drillProgress
+                    }
                     .windowInsetsPadding(WindowInsets.statusBars),
                 contentPadding = PaddingValues(
                     start = 10.dp,
@@ -388,7 +471,9 @@ fun Sidebar(state: AppState) {
                                 )
                             }
                             if (!collapsed) {
-                                items(proj.sessions.take(8), key = { "pin_ps_${proj.id}_${it.id}" }) { s ->
+                                val showAll = proj.id in expandedSessionProjects
+                                val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                items(part.visible, key = { "pin_ps_${proj.id}_${it.id}" }) { s ->
                                     SidebarSessionRow(
                                         session = s,
                                         indented = true,
@@ -397,6 +482,21 @@ fun Sidebar(state: AppState) {
                                         onClick = { state.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                     )
+                                }
+                                if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
+                                    item(key = "pin_more_${proj.id}") {
+                                        SidebarShowMoreRow(
+                                            text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                            indented = true,
+                                            onClick = {
+                                                expandedSessionProjects = if (showAll) {
+                                                    expandedSessionProjects - proj.id
+                                                } else {
+                                                    expandedSessionProjects + proj.id
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -542,7 +642,12 @@ fun Sidebar(state: AppState) {
                             }
                         }
                     } else {
-                        for (proj in homeSections.regular) {
+                        val (visibleProjects, hiddenProjectsCount) = partitionRegularProjects(
+                            homeSections.regular,
+                            showAllProjects,
+                            state.destination,
+                        )
+                        for (proj in visibleProjects) {
                             val collapsed = proj.id in collapsedProjects
                             val hasDuplicateName = homeSections.regular.any {
                                 it.id != proj.id && it.name.equals(proj.name, ignoreCase = true)
@@ -567,22 +672,48 @@ fun Sidebar(state: AppState) {
                                 )
                             }
                             if (!collapsed) {
-                                items(proj.sessions.take(8), key = { "reg_ps_${proj.id}_${it.id}" }) { s ->
+                                val showAll = proj.id in expandedSessionProjects
+                                val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                items(part.visible, key = { "reg_ps_${proj.id}_${it.id}" }) { s ->
                                     SidebarSessionRow(
                                         session = s,
                                         indented = true,
-                                        showAge = false,
+                                        showAge = true,
                                         selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                         onClick = { state.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                     )
                                 }
+                                if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
+                                    item(key = "reg_more_${proj.id}") {
+                                        SidebarShowMoreRow(
+                                            text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                            indented = true,
+                                            onClick = {
+                                                expandedSessionProjects = if (showAll) {
+                                                    expandedSessionProjects - proj.id
+                                                } else {
+                                                    expandedSessionProjects + proj.id
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hiddenProjectsCount > 0 || (showAllProjects && homeSections.regular.size > PROJECT_PREVIEW_LIMIT)) {
+                            item(key = "reg_proj_more") {
+                                SidebarShowMoreRow(
+                                    text = if (showAllProjects) "收起项目" else "展开其余 $hiddenProjectsCount 个项目",
+                                    indented = false,
+                                    onClick = { showAllProjects = !showAllProjects },
+                                )
                             }
                         }
                     }
                 }
 
-                // 5. `最近` Section (day-bucketed temporary sessions + `全部标为已读` + relative time)
+                // 5. `最近` Section (day-bucketed temporary sessions + `全部标为已读` + relative time + expand more)
                 if (homeSections.recentTemporary.isNotEmpty()) {
                     val hasUnread = homeSections.recentTemporary.any { it.unread }
                     item(key = "sec_recent") {
@@ -608,7 +739,12 @@ fun Sidebar(state: AppState) {
                         )
                     }
                     if (recentExpanded) {
-                        val grouped = homeSections.recentTemporary.take(20).groupBy { SidebarTree.timeBucket(it.updatedAt) }
+                        val cappedRecent = if (showAllRecent) {
+                            homeSections.recentTemporary
+                        } else {
+                            homeSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
+                        }
+                        val grouped = cappedRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
                         for (bucket in SessionTimeBucket.entries) {
                             val list = grouped[bucket].orEmpty()
                             if (list.isEmpty()) continue
@@ -633,33 +769,47 @@ fun Sidebar(state: AppState) {
                                 )
                             }
                         }
+                        val recentOverflow = homeSections.recentTemporary.size - cappedRecent.size
+                        if (recentOverflow > 0 || (showAllRecent && homeSections.recentTemporary.size > RECENT_SESSION_PREVIEW_LIMIT)) {
+                            item(key = "rec_more") {
+                                SidebarShowMoreRow(
+                                    text = if (showAllRecent) "收起对话" else "展开其余 $recentOverflow 条对话",
+                                    indented = false,
+                                    onClick = { showAllRecent = !showAllRecent },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // ── Pane 2: Encrypted Device Drill-Down Pane (1:1 `SidebarView.swift:463`) ──
-        val activeDrillId = drillDeviceId
-        if (activeDrillId != null || drillProgress > 0.01f) {
-            val targetId = activeDrillId ?: return@Box
+        // ── Pane 2: Encrypted Device Drill-Down Pane (full-width `+paneWidthPx -> 0` track, stays mounted during exit slide!) ──
+        val targetId = drillDeviceId ?: retainedDrillDeviceId
+        if (targetId != null && (drillDeviceId != null || drillProgress > 0.005f)) {
             val dev = state.devices.firstOrNull { it.id == targetId }
             val isPaired = state.isDevicePaired(targetId)
             val isOnline = dev?.presence == "online"
             val encSections = remember(targetId, state.mergeState, state.projectsByDevice, state.sortMode) {
                 state.sidebarSections(deviceIds = listOf(targetId))
             }
+            val encPinnedSessions = remember(targetId, state.mergeState, state.projectsByDevice) {
+                state.visibleMergedSessions.filter { it.deviceId == targetId && it.pinned }
+            }
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = drillProgress }
-                    .offset { IntOffset((120.dp.toPx() * (1f - drillProgress)).roundToInt(), 0) }
+                    .graphicsLayer {
+                        translationX = paneWidthPx * (1f - drillProgress)
+                        alpha = 0.85f + 0.15f * drillProgress
+                    }
                     .windowInsetsPadding(WindowInsets.statusBars),
                 contentPadding = PaddingValues(
                     start = 10.dp,
                     end = 10.dp,
-                    top = 4.dp,
-                    bottom = AAMetrics.sidebarListBottomPadding + 28.dp,
+                    top = 52.dp,
+                    bottom = AAMetrics.sidebarListBottomPadding + 32.dp,
                 ),
             ) {
                 item(key = "enc_back") {
@@ -733,7 +883,7 @@ fun Sidebar(state: AppState) {
                                             .fillMaxWidth()
                                             .height(40.dp)
                                             .clip(RoundedCornerShape(50))
-                                            .border(1.dp, c.separator.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
                                             .pressable(Press.Dim) {
                                                 state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
@@ -757,35 +907,72 @@ fun Sidebar(state: AppState) {
                                     .height(42.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(if (isNewOnDev) c.sidebarSelectionFill else Color.Transparent)
-                                    .border(1.dp, c.separator.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
                                     .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
-                                AASymbol("Plus", size = 18.dp, tint = c.label)
-                                AAText("新对话", font = AAFonts.body, weight = 500, color = c.label)
+                                AASymbol("Plus", size = 17.dp, tint = c.label)
+                                AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
                             }
                         }
-                        for (proj in encSections.pinned + encSections.regular) {
-                            item(key = "enc_p_${proj.id}") {
-                                SidebarProjectRow(
-                                    project = proj,
-                                    collapsed = false,
-                                    deviceColor = dev.color,
-                                    showDeviceDot = false,
-                                    onToggle = {},
-                                    onNewSession = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
-                                    },
-                                    onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
-                                )
+                        if (encSections.pinned.isNotEmpty() || encPinnedSessions.isNotEmpty()) {
+                            item(key = "enc_sec_pinned") {
+                                SidebarCollapsibleHeader(title = "置顶", expanded = true, onToggle = {})
                             }
-                            items(proj.sessions.take(8), key = { "enc_s_${proj.id}_${it.id}" }) { s ->
+                            for (proj in encSections.pinned) {
+                                val collapsed = proj.id in collapsedProjects
+                                item(key = "enc_pin_p_${proj.id}") {
+                                    SidebarProjectRow(
+                                        project = proj,
+                                        collapsed = collapsed,
+                                        deviceColor = dev.color,
+                                        showDeviceDot = false,
+                                        onToggle = {
+                                            collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                        },
+                                        onNewSession = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                        },
+                                        onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
+                                    )
+                                }
+                                if (!collapsed) {
+                                    val showAll = proj.id in expandedSessionProjects
+                                    val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                    items(part.visible, key = { "enc_pin_s_${proj.id}_${it.id}" }) { s ->
+                                        SidebarSessionRow(
+                                            session = s,
+                                            indented = true,
+                                            showAge = false,
+                                            selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                            onClick = { state.openConversation(s.deviceId, s.id) },
+                                            onMenu = { anchor -> openSessionContextMenu(s, anchor) },
+                                        )
+                                    }
+                                    if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
+                                        item(key = "enc_pin_more_${proj.id}") {
+                                            SidebarShowMoreRow(
+                                                text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                                indented = true,
+                                                onClick = {
+                                                    expandedSessionProjects = if (showAll) {
+                                                        expandedSessionProjects - proj.id
+                                                    } else {
+                                                        expandedSessionProjects + proj.id
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            items(encPinnedSessions, key = { "enc_pins_${it.id}" }) { s ->
                                 SidebarSessionRow(
                                     session = s,
-                                    indented = true,
+                                    indented = false,
                                     showAge = false,
                                     selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                     onClick = { state.openConversation(s.deviceId, s.id) },
@@ -793,42 +980,157 @@ fun Sidebar(state: AppState) {
                                 )
                             }
                         }
-                        items(encSections.recentTemporary, key = { "enc_r_${it.id}" }) { s ->
-                            SidebarSessionRow(
-                                session = s,
-                                indented = false,
-                                showAge = true,
-                                selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                onClick = { state.openConversation(s.deviceId, s.id) },
-                                onMenu = { anchor -> openSessionContextMenu(s, anchor) },
+
+                        if (encSections.regular.isNotEmpty()) {
+                            item(key = "enc_sec_projects") {
+                                SidebarCollapsibleHeader(
+                                    title = "项目",
+                                    expanded = true,
+                                    onToggle = {},
+                                    trailing = {
+                                        Box(
+                                            Modifier
+                                                .size(28.dp)
+                                                .pressable(Press.Dim, label = "创建项目") {
+                                                    creatingProjectForDevice = dev.id
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                        }
+                                    },
+                                )
+                            }
+                            val (visEncProjects, hiddenEncProjects) = partitionRegularProjects(
+                                encSections.regular,
+                                showAllEncProjects,
+                                state.destination,
                             )
+                            for (proj in visEncProjects) {
+                                val collapsed = proj.id in collapsedProjects
+                                item(key = "enc_p_${proj.id}") {
+                                    SidebarProjectRow(
+                                        project = proj,
+                                        collapsed = collapsed,
+                                        deviceColor = dev.color,
+                                        showDeviceDot = false,
+                                        onToggle = {
+                                            collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                        },
+                                        onNewSession = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                        },
+                                        onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
+                                    )
+                                }
+                                if (!collapsed) {
+                                    val showAll = proj.id in expandedSessionProjects
+                                    val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                    items(part.visible, key = { "enc_s_${proj.id}_${it.id}" }) { s ->
+                                        SidebarSessionRow(
+                                            session = s,
+                                            indented = true,
+                                            showAge = true,
+                                            selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                            onClick = { state.openConversation(s.deviceId, s.id) },
+                                            onMenu = { anchor -> openSessionContextMenu(s, anchor) },
+                                        )
+                                    }
+                                    if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
+                                        item(key = "enc_more_${proj.id}") {
+                                            SidebarShowMoreRow(
+                                                text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                                indented = true,
+                                                onClick = {
+                                                    expandedSessionProjects = if (showAll) {
+                                                        expandedSessionProjects - proj.id
+                                                    } else {
+                                                        expandedSessionProjects + proj.id
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (hiddenEncProjects > 0 || (showAllEncProjects && encSections.regular.size > PROJECT_PREVIEW_LIMIT)) {
+                                item(key = "enc_proj_more") {
+                                    SidebarShowMoreRow(
+                                        text = if (showAllEncProjects) "收起项目" else "展开其余 $hiddenEncProjects 个项目",
+                                        indented = false,
+                                        onClick = { showAllEncProjects = !showAllEncProjects },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (encSections.recentTemporary.isNotEmpty()) {
+                            item(key = "enc_sec_recent") {
+                                SidebarCollapsibleHeader(title = "最近", expanded = true, onToggle = {})
+                            }
+                            val cappedEncRecent = if (showAllEncRecent) {
+                                encSections.recentTemporary
+                            } else {
+                                encSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
+                            }
+                            val encGrouped = cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
+                            for (bucket in SessionTimeBucket.entries) {
+                                val list = encGrouped[bucket].orEmpty()
+                                if (list.isEmpty()) continue
+                                item(key = "enc_bucket_${bucket.name}") {
+                                    AAText(
+                                        bucket.labelZh,
+                                        font = AAFonts.caption,
+                                        color = c.tertiaryLabel,
+                                        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
+                                    )
+                                }
+                                items(list, key = { "enc_r_${it.id}" }) { s ->
+                                    SidebarSessionRow(
+                                        session = s,
+                                        indented = false,
+                                        showAge = true,
+                                        selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                        onClick = { state.openConversation(s.deviceId, s.id) },
+                                        onMenu = { anchor -> openSessionContextMenu(s, anchor) },
+                                    )
+                                }
+                            }
+                            val encRecentOverflow = encSections.recentTemporary.size - cappedEncRecent.size
+                            if (encRecentOverflow > 0 || (showAllEncRecent && encSections.recentTemporary.size > RECENT_SESSION_PREVIEW_LIMIT)) {
+                                item(key = "enc_rec_more") {
+                                    SidebarShowMoreRow(
+                                        text = if (showAllEncRecent) "收起对话" else "展开其余 $encRecentOverflow 条对话",
+                                        indented = false,
+                                        onClick = { showAllEncRecent = !showAllEncRecent },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Top floating Caveat Wordmark with soft vertical fade mask (1:1 iOS `round5_04_sidebar_both_soft_edges_dark`)
-        if (drillProgress < 0.99f) {
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = 1f - drillProgress }
-                    .background(
-                        Brush.verticalGradient(
-                            0f to c.background,
-                            0.72f to c.background.copy(alpha = 0.92f),
-                            1f to Color.Transparent,
-                        ),
-                    )
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
-                    .height(44.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                AAWordmark(fontSize = 24f)
-            }
+        // Top floating Caveat Wordmark stays pinned cleanly across BOTH Pane 1 & Pane 2 (1:1 Web & iOS `SidebarView.swift`).
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to c.background,
+                        0.72f to c.background.copy(alpha = 0.92f),
+                        1f to Color.Transparent,
+                    ),
+                )
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
+                .height(44.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            AAWordmark(fontSize = 24f)
         }
 
         // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` with soft bottom fade (1:1 `SidebarView.swift:1161`)
@@ -1221,6 +1523,24 @@ private fun SidebarSessionRow(
                 AASymbol("Ellipsis", size = 16.dp, tint = c.secondaryLabel)
             }
         }
+    }
+}
+
+@Composable
+private fun SidebarShowMoreRow(
+    text: String,
+    indented: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .pressable(Press.Dim, label = text, onClick = onClick)
+            .padding(start = if (indented) 24.dp else 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        AAText(text, font = AAFonts.footnote, color = AA.colors.secondaryLabel, maxLines = 1)
     }
 }
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -100,11 +101,17 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
                 .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Regular)
                 .verticalScroll(rememberScrollState()),
         ) {
+            val dark = LocalDark.current
             menu.items.forEachIndexed { idx, item ->
                 if (item.divider) {
-                    Box(Modifier.fillMaxWidth().height(8.dp).background(AA.colors.separator.copy(alpha = 0.22f)))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .background(if (dark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.04f)),
+                    )
                 } else if (idx > 0) {
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.55f)))
+                    AAHairline()
                 }
                 val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
                 val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
