@@ -178,7 +178,9 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "utf8"
     )
     expect(deviceDialogSrc).toContain("!encrypted || Boolean(isLocal && bridge)")
-    expect(deviceDialogSrc).toContain("device.localMcpEncryptedOnlyNote")
+    expect(deviceDialogSrc).toContain("devices.allowLocalMcp")
+    expect(deviceDialogSrc).toContain("devices.allowCloudMcp")
+    expect(deviceDialogSrc).toContain("devices.allowCloudMcpEncryptedHint")
 
     const providersSrc = fs.readFileSync(
       path.join(ROOT, "components/workbench/account-providers-settings.tsx"),
@@ -223,6 +225,9 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "previews.",
       "e2ee.",
       "device.",
+      "devices.allowLocalMcp",
+      "devices.allowCloudMcp",
+      "devices.mcpToggle",
       "desktop.enroll",
       "desktop.remoteControl",
       "desktop.switch",

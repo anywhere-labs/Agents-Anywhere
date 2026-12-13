@@ -357,6 +357,20 @@ test("ConnectorSupervisor managed mode: serve --rpc, local tunnel, SSO login, en
   assert.equal(refreshedConn.deviceId, deviceId);
   assert.match(refreshedConn.credential, /^mtun_/);
 
+  // 3b. Split MCP policy in encrypted mode: Local MCP toggles on/off cleanly while Cloud MCP is rejected.
+  await assert.rejects(
+    () => supervisor.setMcpPolicy({ allowCloudMcp: true }),
+    /encrypted|cloud/i,
+  );
+  const encLocalOn = await supervisor.setMcpPolicy({ allowLocalMcp: true });
+  assert.equal(encLocalOn.allow_local_mcp, true);
+  assert.equal(encLocalOn.allow_cloud_mcp, false);
+  assert.ok(encLocalOn.mcp_url?.startsWith("http://127.0.0.1:"));
+  const encLocalOff = await supervisor.setMcpPolicy({ allowLocalMcp: false });
+  assert.equal(encLocalOff.allow_local_mcp, false);
+  assert.equal(encLocalOff.allow_cloud_mcp, false);
+  assert.equal(encLocalOff.mcp_url, null);
+
   // 4. Remote 4-stage SAS pairing via DeviceAdmin on cloudRouter -> watch_pairings triggers onPairingApprovalNeeded!
   const clientKeys = await generateE2EKey();
   const pairingId = `pair-dsk-${randomBytes(4).toString("hex")}`;

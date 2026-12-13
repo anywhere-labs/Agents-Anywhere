@@ -67,6 +67,10 @@ export const DeviceInfoSchema = z
     connector_version: z.string(),
     mode: DeviceModeSchema.nullable(),
     allow_mcp: z.boolean(),
+    /** Whether loopback (`127.0.0.1`) Local MCP is enabled on this device. */
+    allow_local_mcp: z.boolean(),
+    /** Whether Cloud (`/mcp`) access to this device is enabled (`false` offline or in `encrypted` mode). */
+    allow_cloud_mcp: z.boolean(),
     /** Root directory under AA's user directory where no-project temporary conversations get their cwd. */
     scratch_root: z.string(),
     settings: DeviceSettingsSchema,
@@ -373,6 +377,8 @@ export class DeviceService {
       connector_version: this.connectorVersion,
       mode: binding?.mode ?? null,
       allow_mcp: this.stateDb.getEffectiveAllowMcp(binding),
+      allow_local_mcp: this.stateDb.getEffectiveAllowLocalMcp(binding),
+      allow_cloud_mcp: this.stateDb.getEffectiveAllowCloudMcp(binding),
       scratch_root: resolveScratchWorkspacesDir(this.dataDir),
       settings: {
         idle_sleep_seconds: settings.idleSleepSeconds,

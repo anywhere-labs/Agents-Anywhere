@@ -433,6 +433,10 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+    setMcpPolicy?: (policy: {
+      allowLocalMcp?: boolean
+      allowCloudMcp?: boolean
+    }) => Promise<LocalAdminMcpResponse>
     getLocalMcp?: () => Promise<LocalAdminLocalMcpConfig>
     rotateLocalMcpToken?: () => Promise<LocalAdminLocalMcpConfig>
   }

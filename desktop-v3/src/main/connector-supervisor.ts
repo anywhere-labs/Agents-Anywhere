@@ -1348,6 +1348,17 @@ export class ConnectorSupervisor extends EventEmitter {
     return res;
   }
 
+  async setMcpPolicy(policy: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<LocalAdminMcpResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_mcp_policy(policy.allowLocalMcp, policy.allowCloudMcp);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
+  }
+
   async getLocalMcp(): Promise<LocalAdminLocalMcpConfig> {
     const admin = this.#requireAdmin();
     return admin.get_local_mcp();

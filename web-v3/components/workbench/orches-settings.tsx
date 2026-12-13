@@ -185,7 +185,11 @@ export function OrchesSettings({
     setLocalMcpBusy(true)
     try {
       if (checked && !localMcpDeviceEnabled) {
-        await desktopBridge.auth.setMcp(true)
+        if (desktopBridge.auth.setMcpPolicy) {
+          await desktopBridge.auth.setMcpPolicy({ allowLocalMcp: true })
+        } else {
+          await desktopBridge.auth.setMcp(true)
+        }
         await refreshDesktopState()
       }
       await updatePreferences({ assistantLocalMcpEnabled: checked })

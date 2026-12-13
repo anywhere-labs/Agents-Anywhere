@@ -66,6 +66,8 @@ function baseStatus(): LocalAdminStatus {
     device_name: null,
     device_color: null,
     allow_mcp: true,
+    allow_local_mcp: true,
+    allow_cloud_mcp: false,
     mcp_url: "http://127.0.0.1:18940/mcp",
     e2e_public_key: null,
     connection: "offline",
@@ -188,25 +190,57 @@ class FakeController implements LocalAdminController {
   }
   async switchMode(mode: "encrypted" | "normal") {
     this.calls.push(`switchMode:${mode}`);
+    const nextAllow = mode === "encrypted" ? false : true;
     this.setStatus({
       mode,
-      allow_mcp: mode === "encrypted" ? false : this.status.allow_mcp,
-      mcp_url: mode === "encrypted" ? null : (this.status.allow_mcp ? "http://127.0.0.1:18940/mcp" : null),
+      allow_mcp: nextAllow,
+      allow_local_mcp: nextAllow,
+      allow_cloud_mcp: nextAllow,
+      mcp_url: nextAllow ? "http://127.0.0.1:18940/mcp" : null,
     });
   }
   async setMcp(allow: boolean) {
     this.calls.push(`setMcp:${allow}`);
-    this.setStatus({ allow_mcp: allow, mcp_url: allow ? "http://127.0.0.1:18940/mcp" : null });
-    return allow;
+    const allowCloud = this.status.mode === "normal" ? allow : false;
+    this.setStatus({
+      allow_mcp: allow || allowCloud,
+      allow_local_mcp: allow,
+      allow_cloud_mcp: allowCloud,
+      mcp_url: allow ? "http://127.0.0.1:18940/mcp" : null,
+    });
+    return this.status.allow_mcp;
+  }
+  async setMcpPolicy(input: { allowLocalMcp?: boolean; allowCloudMcp?: boolean }) {
+    this.calls.push(`setMcpPolicy:${String(input.allowLocalMcp)}:${String(input.allowCloudMcp)}`);
+    if (input.allowCloudMcp === true && this.status.mode === "encrypted") {
+      throw new MeshCallError("failed_precondition", "Cloud MCP is disabled in encrypted mode", {
+        retryable: false,
+        details: { reason: "cloud_mcp_forbidden_in_encrypted_mode" },
+      });
+    }
+    const nextLocal = input.allowLocalMcp ?? this.status.allow_local_mcp;
+    const nextCloud =
+      this.status.mode === "normal" ? (input.allowCloudMcp ?? this.status.allow_cloud_mcp) : false;
+    this.setStatus({
+      allow_mcp: nextLocal || nextCloud,
+      allow_local_mcp: nextLocal,
+      allow_cloud_mcp: nextCloud,
+      mcp_url: nextLocal ? "http://127.0.0.1:18940/mcp" : null,
+    });
+    return {
+      allowMcp: this.status.allow_mcp,
+      allowLocalMcp: this.status.allow_local_mcp,
+      allowCloudMcp: this.status.allow_cloud_mcp,
+    };
   }
   localMcpToken = "aamcp_local_fake_token_1";
   async getLocalMcpConfig() {
     this.calls.push("getLocalMcpConfig");
     return {
-      allow_mcp: this.status.allow_mcp,
+      allow_mcp: this.status.allow_local_mcp,
       mode: this.status.mode,
-      url: this.status.allow_mcp ? this.status.mcp_url : null,
-      token: this.status.allow_mcp ? this.localMcpToken : null,
+      url: this.status.allow_local_mcp ? this.status.mcp_url : null,
+      token: this.status.allow_local_mcp ? this.localMcpToken : null,
       data_dir: this.status.data_dir,
       stdio_command: "aa-connector",
       stdio_args: ["mcp", "serve"],

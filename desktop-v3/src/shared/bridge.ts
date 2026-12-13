@@ -71,6 +71,7 @@ export const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authSetMcpPolicy: "aa:auth:set-mcp-policy",
   authGetLocalMcp: "aa:auth:get-local-mcp",
   authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
@@ -499,6 +500,10 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>;
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>;
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>;
+    setMcpPolicy(policy: {
+      allowLocalMcp?: boolean;
+      allowCloudMcp?: boolean;
+    }): Promise<LocalAdminMcpResponse>;
     getLocalMcp(): Promise<LocalAdminLocalMcpConfig>;
     rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig>;
   };

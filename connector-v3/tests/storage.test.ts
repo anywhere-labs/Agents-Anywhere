@@ -37,6 +37,7 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     deviceName: null,
     deviceColor: null,
     allowMcp: true,
+    allowLocalMcp: true,
   });
   db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac", deviceColor: "blue" });
   assert.equal(db1.getSettings().deviceName, "My Mac");

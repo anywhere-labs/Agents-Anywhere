@@ -462,7 +462,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           getDeviceId: () => this.#activeInstanceId(),
           getDeviceName: () => this.#activeDeviceName(),
           getMode: () => this.#activeProfile()?.binding?.mode ?? null,
-          isMcpAllowed: () => this.#effectiveAllowMcp(),
+          isMcpAllowed: () => this.#effectiveAllowLocalMcp(),
           getToken: () => this.#stateDb.getOrCreateLocalMcpToken(),
           httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
           preferredPort: this.#resolveLocalMcpPort(),
@@ -697,6 +697,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
   }
 
+  #effectiveAllowLocalMcp(): boolean {
+    return this.#stateDb.getEffectiveAllowLocalMcp(this.#activeProfile()?.binding ?? null);
+  }
+
+  #effectiveAllowCloudMcp(): boolean {
+    return this.#stateDb.getEffectiveAllowCloudMcp(this.#activeProfile()?.binding ?? null);
+  }
+
   #effectiveAllowMcp(): boolean {
     return this.#stateDb.getEffectiveAllowMcp(this.#activeProfile()?.binding ?? null);
   }
@@ -736,7 +744,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async #syncLocalMcpServer(): Promise<void> {
     if (!this.#localMcp) return;
-    if (!this.#stopping && this.#effectiveAllowMcp()) {
+    if (!this.#stopping && this.#effectiveAllowLocalMcp()) {
       await this.#localMcp.start();
     } else {
       await this.#localMcp.stop();
@@ -744,7 +752,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   #buildLocalMcpConfig(): LocalAdminLocalMcpConfig {
-    const allowMcp = this.#effectiveAllowMcp();
+    const allowLocalMcp = this.#effectiveAllowLocalMcp();
     const mode = this.#activeProfile()?.binding?.mode ?? null;
     const defaultDir = resolveDataDir();
     const extraDirArgs = path.resolve(this.dataDir) !== path.resolve(defaultDir) ? ["--data-dir", this.dataDir] : [];
@@ -758,10 +766,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       hasScriptEntry && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {};
 
     return {
-      allow_mcp: allowMcp,
+      allow_mcp: allowLocalMcp,
       mode,
-      url: allowMcp ? (this.#localMcp?.url ?? null) : null,
-      token: allowMcp ? this.#stateDb.getOrCreateLocalMcpToken() : null,
+      url: allowLocalMcp ? (this.#localMcp?.url ?? null) : null,
+      token: allowLocalMcp ? this.#stateDb.getOrCreateLocalMcpToken() : null,
       data_dir: this.dataDir,
       stdio_command: stdioCommand,
       stdio_args: stdioArgs,
@@ -960,6 +968,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       device_name: this.#activeDeviceName(),
       device_color: this.#stateDb.getSettings().deviceColor,
       allow_mcp: this.#effectiveAllowMcp(),
+      allow_local_mcp: this.#effectiveAllowLocalMcp(),
+      allow_cloud_mcp: this.#effectiveAllowCloudMcp(),
       mcp_url: this.#localMcp?.url ?? null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: this.#connection,
@@ -1302,6 +1312,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     if (settingsDeviceName !== null && isPlaceholderDeviceName(settingsDeviceName)) {
       this.#stateDb.updateSettings({ deviceName: null }, { markCloudSync: false });
     }
+    const initialAllow = mode === "normal" ? this.#stateDb.getSettings().allowLocalMcp : false;
     this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
       enrollOnline: true,
       mode,
@@ -1309,7 +1320,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       deviceSecret: registered.device_secret,
       e2ePublicKey: keys.publicKey,
       e2ePrivateKey: keys.privateKey,
-      allowMcp: mode === "normal" ? this.#stateDb.getSettings().allowMcp : false,
+      allowMcp: initialAllow,
+      allowLocalMcp: initialAllow,
+      allowCloudMcp: initialAllow,
       deviceName,
     });
     this.#stateDb.clearPendingCloudAppearanceSync();
@@ -1563,13 +1576,16 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       if (binding.mode === mode) return;
       const wasConnected = this.remoteConnected;
       await this.#disconnectRemoteInternal();
+      const nextAllow = mode === "normal";
       this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
         mode,
-        allowMcp: mode === "normal",
+        allowMcp: nextAllow,
+        allowLocalMcp: nextAllow,
+        allowCloudMcp: nextAllow,
       });
       if (mode === "normal") {
-        this.#stateDb.updateSettings({ allowMcp: true });
+        this.#stateDb.updateSettings({ allowLocalMcp: true, allowMcp: true });
       }
       if (profile.auth) {
         const fresh = await this.#freshAuth(profile).catch(() => profile);
@@ -1594,26 +1610,73 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   async setMcp(allow: boolean): Promise<boolean> {
+    const profile = this.#activeProfile();
+    const binding = profile?.binding ?? null;
+    const res = await this.setMcpPolicy({
+      allowLocalMcp: allow,
+      ...(binding?.mode === "normal" ? { allowCloudMcp: allow } : {}),
+    });
+    return res.allowMcp;
+  }
+
+  async setMcpPolicy(input: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<{ allowMcp: boolean; allowLocalMcp: boolean; allowCloudMcp: boolean }> {
     return this.#exclusive(async () => {
       const profile = this.#activeProfile();
       const binding = profile?.binding ?? null;
+      if (input.allowCloudMcp === true) {
+        if (!binding) {
+          throw new MeshCallError("failed_precondition", "Enable remote access before allowing Cloud MCP", {
+            retryable: false,
+            details: { reason: "not_enrolled" },
+          });
+        }
+        if (binding.mode === "encrypted") {
+          throw new MeshCallError("failed_precondition", "Cloud MCP is disabled in end-to-end encrypted mode", {
+            retryable: false,
+            details: { reason: "cloud_mcp_forbidden_in_encrypted_mode" },
+          });
+        }
+      }
+
+      const nextLocal =
+        input.allowLocalMcp !== undefined
+          ? input.allowLocalMcp
+          : this.#stateDb.getEffectiveAllowLocalMcp(binding);
+      const nextCloud =
+        binding?.mode === "normal"
+          ? input.allowCloudMcp !== undefined
+            ? input.allowCloudMcp
+            : this.#stateDb.getEffectiveAllowCloudMcp(binding)
+          : false;
+
       if (profile && binding) {
         this.#stateDb.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
           ...binding,
-          allowMcp: allow,
+          allowMcp: nextLocal || nextCloud,
+          allowLocalMcp: nextLocal,
+          allowCloudMcp: nextCloud,
         });
       }
-      this.#stateDb.updateSettings({ allowMcp: allow });
+      if (input.allowLocalMcp !== undefined) {
+        this.#stateDb.updateSettings({ allowLocalMcp: nextLocal, allowMcp: nextLocal });
+      }
       await this.#syncLocalMcpServer();
       this.#deviceService?.notifySettingsChanged();
       this.#emitStatus();
-      return this.#effectiveAllowMcp();
+      return {
+        allowMcp: this.#effectiveAllowMcp(),
+        allowLocalMcp: this.#effectiveAllowLocalMcp(),
+        allowCloudMcp: this.#effectiveAllowCloudMcp(),
+      };
     });
   }
 
   async getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> {
     return this.#exclusive(async () => {
-      if (this.#effectiveAllowMcp() && this.#localMcp && !this.#localMcp.isRunning) {
+      if (this.#effectiveAllowLocalMcp() && this.#localMcp && !this.#localMcp.isRunning) {
         await this.#syncLocalMcpServer();
       }
       return this.#buildLocalMcpConfig();
@@ -1623,7 +1686,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   async rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> {
     return this.#exclusive(async () => {
       this.#stateDb.rotateLocalMcpToken();
-      if (this.#effectiveAllowMcp()) {
+      if (this.#effectiveAllowLocalMcp()) {
         await this.#syncLocalMcpServer();
         this.#localMcp?.refreshDiscovery();
       }

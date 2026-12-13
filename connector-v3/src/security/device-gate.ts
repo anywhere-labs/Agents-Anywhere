@@ -518,7 +518,8 @@ export class DeviceGate {
           });
         }
 
-        const { mode, allowMcp } = profile.binding;
+        const { mode } = profile.binding;
+        const allowCloudMcp = this.stateDb.getEffectiveAllowCloudMcp(profile.binding);
 
         if (mode === "encrypted") {
           if (
@@ -569,8 +570,8 @@ export class DeviceGate {
               throw mcpForbiddenError(ctx.service);
             }
 
-            if (!allowMcp) {
-              throw new PermissionDeniedError("MCP access is disabled for this device", {
+            if (!allowCloudMcp) {
+              throw new PermissionDeniedError("Cloud MCP access is disabled for this device", {
                 retryable: false,
                 details: { reason: "mcp_disabled" },
               });

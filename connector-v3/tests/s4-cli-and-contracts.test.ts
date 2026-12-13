@@ -548,36 +548,60 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(modeSwitch.json.data?.mode, "encrypted");
   assert.equal(modeSwitch.json.data?.allow_mcp, false);
 
-  const mcpEncOn = await execCliJson<{ allow_mcp: boolean; mode: string }>(
-    ["--data-dir", dataDir, "mcp", "on"],
+  const mcpEncCloudOn = await execCliJson<{ allow_mcp: boolean }>(
+    ["--data-dir", dataDir, "mcp", "cloud", "on"],
+    { fetchImpl },
+  );
+  assert.notEqual(mcpEncCloudOn.code, EXIT_OK);
+
+  const mcpEncOn = await execCliJson<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean; mode: string }>(
+    ["--data-dir", dataDir, "mcp", "local", "on"],
     { fetchImpl },
   );
   assert.equal(mcpEncOn.code, EXIT_OK);
   assert.equal(mcpEncOn.json.data?.allow_mcp, true);
+  assert.equal(mcpEncOn.json.data?.allow_local_mcp, true);
+  assert.equal(mcpEncOn.json.data?.allow_cloud_mcp, false);
   assert.equal(mcpEncOn.json.data?.mode, "encrypted");
 
-  const mcpEncOff = await execCliJson<{ allow_mcp: boolean; mode: string }>(
-    ["--data-dir", dataDir, "mcp", "off"],
+  const mcpEncOff = await execCliJson<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean; mode: string }>(
+    ["--data-dir", dataDir, "mcp", "local", "off"],
     { fetchImpl },
   );
   assert.equal(mcpEncOff.code, EXIT_OK);
   assert.equal(mcpEncOff.json.data?.allow_mcp, false);
+  assert.equal(mcpEncOff.json.data?.allow_local_mcp, false);
+  assert.equal(mcpEncOff.json.data?.allow_cloud_mcp, false);
 
-  // Switching encrypted -> normal defaults allow_mcp to true; idempotent normal preserves explicit off.
-  const modeBackNormal = await execCliJson<{ mode: string; allow_mcp: boolean }>(
+  // Switching encrypted -> normal defaults allow_mcp to true; local & cloud toggle independently; idempotent normal preserves explicit off.
+  const modeBackNormal = await execCliJson<{ mode: string; allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
     ["--data-dir", dataDir, "mode", "normal"],
     { fetchImpl },
   );
   assert.equal(modeBackNormal.code, EXIT_OK);
   assert.equal(modeBackNormal.json.data?.mode, "normal");
   assert.equal(modeBackNormal.json.data?.allow_mcp, true);
+  assert.equal(modeBackNormal.json.data?.allow_local_mcp, true);
+  assert.equal(modeBackNormal.json.data?.allow_cloud_mcp, true);
+
+  const cloudOff = await execCliJson<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
+    ["--data-dir", dataDir, "mcp", "cloud", "off"],
+    { fetchImpl },
+  );
+  assert.equal(cloudOff.code, EXIT_OK);
+  assert.equal(cloudOff.json.data?.allow_local_mcp, true);
+  assert.equal(cloudOff.json.data?.allow_cloud_mcp, false);
+  assert.equal(cloudOff.json.data?.allow_mcp, true);
+
   await execCliJson(["--data-dir", dataDir, "mcp", "off"], { fetchImpl });
-  const modeStayNormal = await execCliJson<{ mode: string; allow_mcp: boolean }>(
+  const modeStayNormal = await execCliJson<{ mode: string; allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
     ["--data-dir", dataDir, "mode", "normal"],
     { fetchImpl },
   );
   assert.equal(modeStayNormal.code, EXIT_OK);
   assert.equal(modeStayNormal.json.data?.allow_mcp, false);
+  assert.equal(modeStayNormal.json.data?.allow_local_mcp, false);
+  assert.equal(modeStayNormal.json.data?.allow_cloud_mcp, false);
   await execCliJson(["--data-dir", dataDir, "mode", "encrypted"], { fetchImpl });
 
   const clientKeys = await generateE2EKey();

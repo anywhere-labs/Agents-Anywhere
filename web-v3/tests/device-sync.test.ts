@@ -172,6 +172,8 @@ describe("device-sync helpers", () => {
         connector_version: "3.0.1",
         mode: "encrypted",
         allow_mcp: true,
+        allow_local_mcp: true,
+        allow_cloud_mcp: false,
         scratch_root: "/Users/alice/.aa/scratch",
         settings: {
           idle_sleep_seconds: 3600,
@@ -191,6 +193,8 @@ describe("device-sync helpers", () => {
     expect(after.settings?.sort_mode).toBe("manual")
     expect(after.settings?.device_color).toBeNull()
     expect(after.settings?.allow_mcp).toBe(true)
+    expect(after.settings?.allow_local_mcp).toBe(true)
+    expect(after.settings?.allow_cloud_mcp).toBe(false)
 
     deviceInfoCache.patchAppearance(fakeManager, "dev-1", { name: "Cloud Renamed", color: "rose" })
     const afterAppearance = deviceInfoCache.get(fakeManager, "dev-1")

@@ -129,6 +129,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -181,6 +187,8 @@
                 "device_name",
                 "device_color",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
@@ -341,6 +349,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -393,6 +407,8 @@
                 "device_name",
                 "device_color",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
@@ -1437,6 +1453,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -1489,6 +1511,8 @@
                 "device_name",
                 "device_color",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
@@ -1647,6 +1671,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -1699,6 +1729,8 @@
                 "device_name",
                 "device_color",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
@@ -1870,6 +1902,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -1922,6 +1960,8 @@
                 "device_name",
                 "device_color",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url",
                 "e2e_public_key",
                 "connection",
@@ -1994,6 +2034,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "mcp_url": {
                   "type": [
                     "string",
@@ -2003,6 +2049,8 @@
               },
               "required": [
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "mcp_url"
               ]
             }
@@ -2014,6 +2062,73 @@
             "key": null
           },
           "description": "Allow or deny MCP access to this device (in encrypted mode, controls only local 127.0.0.1 loopback MCP; Cloud MCP stays disabled).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_mcp_policy",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceSetMcpPolicyRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "parameters": [
+            "allow_local_mcp",
+            "allow_cloud_mcp"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminMcpResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "allow_mcp": {
+                  "type": "boolean"
+                },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
+                "mcp_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
+                "mcp_url"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -9549,6 +9664,12 @@
                 "allow_mcp": {
                   "type": "boolean"
                 },
+                "allow_local_mcp": {
+                  "type": "boolean"
+                },
+                "allow_cloud_mcp": {
+                  "type": "boolean"
+                },
                 "scratch_root": {
                   "type": "string"
                 },
@@ -9570,6 +9691,8 @@
                 "connector_version",
                 "mode",
                 "allow_mcp",
+                "allow_local_mcp",
+                "allow_cloud_mcp",
                 "scratch_root",
                 "settings"
               ],
@@ -13756,6 +13879,12 @@
                     "allow_mcp": {
                       "type": "boolean"
                     },
+                    "allow_local_mcp": {
+                      "type": "boolean"
+                    },
+                    "allow_cloud_mcp": {
+                      "type": "boolean"
+                    },
                     "scratch_root": {
                       "type": "string"
                     },
@@ -13777,6 +13906,8 @@
                     "connector_version",
                     "mode",
                     "allow_mcp",
+                    "allow_local_mcp",
+                    "allow_cloud_mcp",
                     "scratch_root",
                     "settings"
                   ]

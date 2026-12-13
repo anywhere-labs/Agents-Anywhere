@@ -1144,6 +1144,13 @@ function installIpc(): void {
   handleIpc(IPC.authGoOffline, () => supervisor.goOffline());
   handleIpc(IPC.authSwitchMode, (mode) => supervisor.switchMode(mode as DeviceMode));
   handleIpc(IPC.authSetMcp, (allow) => supervisor.setMcp(Boolean(allow)));
+  handleIpc(IPC.authSetMcpPolicy, (rawPolicy) => {
+    const policy = (rawPolicy ?? {}) as { allowLocalMcp?: unknown; allowCloudMcp?: unknown };
+    return supervisor.setMcpPolicy({
+      ...(typeof policy.allowLocalMcp === "boolean" ? { allowLocalMcp: policy.allowLocalMcp } : {}),
+      ...(typeof policy.allowCloudMcp === "boolean" ? { allowCloudMcp: policy.allowCloudMcp } : {}),
+    });
+  });
   handleIpc(IPC.authGetLocalMcp, () => supervisor.getLocalMcp());
   handleIpc(IPC.authRotateLocalMcpToken, () => supervisor.rotateLocalMcpToken());
 
