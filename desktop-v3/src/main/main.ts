@@ -610,7 +610,11 @@ function effectiveSettingsForRenderer(): DesktopSettings {
 function showWindow(route?: string): void {
   if (process.platform === "darwin") {
     app.setActivationPolicy?.("regular");
-    app.dock?.setIcon(appIconPath());
+    // In packaged macOS builds, let the native bundle icon (`Assets.car` / `icon.icns`)
+    // drive the Dock so Liquid Glass, Dark, Tinted, and Clear appearances work natively.
+    if (!app.isPackaged) {
+      app.dock?.setIcon(appIconPath());
+    }
     void app.dock?.show();
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -1819,7 +1823,9 @@ if (!app.requestSingleInstanceLock()) {
     if (!startSilently) {
       if (process.platform === "darwin") {
         app.setActivationPolicy?.("regular");
-        app.dock?.setIcon(appIconPath());
+        if (!app.isPackaged) {
+          app.dock?.setIcon(appIconPath());
+        }
       }
       mainWindow = createWindow();
     }
