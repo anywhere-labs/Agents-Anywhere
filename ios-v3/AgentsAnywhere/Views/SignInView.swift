@@ -164,6 +164,7 @@ private enum ActiveAuthSheet: Identifiable {
 struct SignInView: View {
     @Bindable var model: AppModel
 
+    @Environment(\.openURL) private var openURL
     @State private var activeSheet: ActiveAuthSheet?
     @State private var didApplyDebugSheet = false
 
@@ -192,14 +193,34 @@ struct SignInView: View {
             }
             .navigationTitle("")
             .safeAreaInset(edge: .bottom) {
-                Button(PrivacyPolicyCopy.title) {
-                    activeSheet = .privacy
+                HStack(spacing: 14) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        openURL(model.helpCenterURL)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(HelpCenterCopy.title)
+                            AppSymbol("arrow.up.right", size: 11)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
+                    .accessibilityHint(HelpCenterCopy.openInBrowserHint)
+                    .accessibilityIdentifier("signin.helpCenter")
+
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+
+                    Button(PrivacyPolicyCopy.title) {
+                        activeSheet = .privacy
+                    }
+                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
                 .padding(.horizontal, 24)
-                .buttonStyle(.plain)
             }
         }
         .sheet(item: $activeSheet) { item in
@@ -724,6 +745,7 @@ private struct ManualCredentialsView: View {
                     password: password,
                     displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
                     setupToken: token.isEmpty ? nil : token,
+                    webOrigin: config.webOrigin,
                     activateImmediately: false
                 )
             } else {
@@ -731,6 +753,7 @@ private struct ManualCredentialsView: View {
                     serverURL: serverURL,
                     email: trimmedEmail,
                     password: password,
+                    webOrigin: config.webOrigin,
                     activateImmediately: false
                 )
             }
@@ -762,6 +785,7 @@ private struct ManualCredentialsView: View {
                 code: code,
                 redirectURI: redirectURI,
                 state: returnedState,
+                webOrigin: config.webOrigin,
                 activateImmediately: false
             )
             onSignedIn()

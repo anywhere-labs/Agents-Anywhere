@@ -60,6 +60,7 @@ public struct AuthConfigResponse: Codable, Sendable, Hashable {
     public var oidc: OidcPublicConfig?
     public var termsURL: String?
     public var privacyURL: String?
+    public var webOrigin: String?
     public var serverTime: String
 
     enum CodingKeys: String, CodingKey {
@@ -71,6 +72,7 @@ public struct AuthConfigResponse: Codable, Sendable, Hashable {
         case oidc
         case termsURL = "terms_url"
         case privacyURL = "privacy_url"
+        case webOrigin = "web_origin"
         case serverTime = "server_time"
     }
 }
@@ -311,6 +313,7 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
     public var type: String
     public var version: Int
     public var serverURL: String
+    public var webOrigin: String?
     public var userID: String
     public var userLabel: String
     public var loginToken: String
@@ -321,6 +324,7 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
         case version
         case serverURL = "serverUrl"
         case webURL = "webUrl"
+        case webOrigin = "webOrigin"
         case userID = "userId"
         case userLabel
         case loginToken
@@ -331,6 +335,7 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
         type: String = "agents-anywhere.mobile-login",
         version: Int = 3,
         serverURL: String,
+        webOrigin: String? = nil,
         userID: String,
         userLabel: String,
         loginToken: String,
@@ -339,6 +344,7 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
         self.type = type
         self.version = version
         self.serverURL = serverURL
+        self.webOrigin = webOrigin
         self.userID = userID
         self.userLabel = userLabel
         self.loginToken = loginToken
@@ -349,10 +355,13 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
         self.version = try c.decode(Int.self, forKey: .version)
-        let resolvedServer = (try? c.decodeIfPresent(String.self, forKey: .serverURL))
+        let explicitServer = try? c.decodeIfPresent(String.self, forKey: .serverURL)
+        let explicitWeb = (try? c.decodeIfPresent(String.self, forKey: .webOrigin))
             ?? (try? c.decodeIfPresent(String.self, forKey: .webURL))
-            ?? ""
+        let resolvedServer = explicitServer ?? explicitWeb ?? ""
         self.serverURL = resolvedServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedWeb = explicitWeb?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.webOrigin = (cleanedWeb?.isEmpty == false) ? cleanedWeb : nil
         self.userID = try c.decode(String.self, forKey: .userID)
         let rawLabel = try? c.decodeIfPresent(String.self, forKey: .userLabel)
         let cleanedLabel = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -366,6 +375,7 @@ public struct MobileLoginPayload: Codable, Sendable, Hashable {
         try c.encode(type, forKey: .type)
         try c.encode(version, forKey: .version)
         try c.encode(serverURL, forKey: .serverURL)
+        try c.encodeIfPresent(webOrigin, forKey: .webOrigin)
         try c.encode(userID, forKey: .userID)
         try c.encode(userLabel, forKey: .userLabel)
         try c.encode(loginToken, forKey: .loginToken)

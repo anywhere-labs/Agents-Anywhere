@@ -51,12 +51,32 @@ extension View {
     }
 }
 
-/// Clean Web-v3-aligned monochrome settings row (`18pt` outline Lucide icon + title + optional muted value),
-/// matching Web v3's restrained Settings sidebar without colorful icon-box clutter.
+/// Bilingual Help Center labels aligned with `apple-ux-writing` (shared by Settings & Sign-In).
+enum HelpCenterCopy {
+    private static var isEnglish: Bool {
+        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
+            if appLang.hasPrefix("zh") { return false }
+            if appLang.hasPrefix("en") { return true }
+        }
+        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+    }
+
+    static var title: String {
+        isEnglish ? "Help Center" : "帮助中心"
+    }
+
+    static var openInBrowserHint: String {
+        isEnglish ? "Opens Help Center in your browser" : "在系统浏览器中打开帮助文档"
+    }
+}
+
+/// Clean Web-v3-aligned monochrome settings row (`18pt` outline Lucide icon + title + optional muted value
+/// + optional trailing symbol such as an external-link arrow), matching Web v3's restrained Settings sidebar.
 struct SettingsRow: View {
     let title: String
     let symbol: String
     var value: String? = nil
+    var trailingSymbol: String? = nil
     var iconTint: Color? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -77,6 +97,10 @@ struct SettingsRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+            }
+            if let trailingSymbol {
+                AppSymbol(trailingSymbol, size: 14)
+                    .foregroundStyle(AppTheme.mutedForeground(colorScheme).opacity(0.65))
             }
         }
         .padding(.vertical, 2)
@@ -135,6 +159,7 @@ struct AccountSettingsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     @State private var path: [SettingsSubpageRoute] = []
     @State private var driveQuotaSummary: String?
@@ -238,6 +263,20 @@ struct AccountSettingsSheet: View {
                             value: pinnedCount > 0 ? "\(pinnedCount) 台已批准" : nil
                         )
                     }
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        openURL(model.helpCenterURL)
+                    } label: {
+                        SettingsRow(
+                            title: HelpCenterCopy.title,
+                            symbol: "checkmark.circle.badge.questionmark",
+                            trailingSymbol: "arrow.up.right"
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityHint(HelpCenterCopy.openInBrowserHint)
+                    .accessibilityIdentifier("settings.helpCenter")
 
                     NavigationLink(value: SettingsSubpageRoute.about) {
                         SettingsRow(
