@@ -640,10 +640,44 @@ public final class BridgeOutboundQueue: @unchecked Sendable {
             if let msgType, Self.coalescableStateTypes.contains(msgType),
                let existingIndex = pending.lastIndex(where: { $0["type"]?.stringValue == msgType }) {
                 pending[existingIndex] = json
-            } else {
-                pending.append(json)
+                return
             }
+            // Coalesce consecutive intra-frame `item_upsert` bursts for the same `(device, session, turn, item)`
+            // (AAP v0.1 `item_upsert` carries full cumulative item state). Stop scanning at any non-`item_upsert`
+            // boundary so strict event ordering across snapshots, turns, and control updates is preserved.
+            if msgType == "aap.event",
+               let upsertKey = Self.itemUpsertCoalesceKey(for: json) {
+                var idx = pending.count - 1
+                while idx >= 0 {
+                    let candidate = pending[idx]
+                    guard candidate["type"]?.stringValue == "aap.event",
+                          let candidateKey = Self.itemUpsertCoalesceKey(for: candidate)
+                    else {
+                        break
+                    }
+                    if candidateKey == upsertKey {
+                        pending[idx] = json
+                        return
+                    }
+                    idx -= 1
+                }
+            }
+            pending.append(json)
         }
+    }
+
+    private static func itemUpsertCoalesceKey(for envelope: JSONValue) -> String? {
+        guard let event = envelope["event"],
+              event["type"]?.stringValue == "item_upsert",
+              let deviceID = envelope["device_id"]?.stringValue,
+              let sessionID = envelope["session_id"]?.stringValue,
+              let turnID = event["turn_id"]?.stringValue,
+              let itemID = event["item"]?["id"]?.stringValue,
+              !itemID.isEmpty
+        else {
+            return nil
+        }
+        return "\(deviceID)|\(sessionID)|\(turnID)|\(itemID)"
     }
 
     public func markReady() -> JSONValue? {

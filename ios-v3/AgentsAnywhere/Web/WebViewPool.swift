@@ -29,6 +29,21 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var pageEpoch = 0
     @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastObservedContentHeight: CGFloat = -1
+    @ObservationIgnored private(set) var dynamicBottomInset: CGFloat = 0
+    @ObservationIgnored private var restingBottomIndicatorInset: CGFloat = 0
+    private struct PendingOlderDelivery {
+        let id: Int
+        let envelope: JSONValue
+        var encodedJSON: String?
+        var encodingStarted: Bool = false
+    }
+
+    @ObservationIgnored var isKeyboardTransitioning: Bool = false
+    @ObservationIgnored private var nextPendingOlderID = 0
+    @ObservationIgnored private var pendingOlderDeliveries: [PendingOlderDelivery] = []
+    @ObservationIgnored private var pendingOlderSettleTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingOlderRecheckTask: Task<Void, Never>?
+    @ObservationIgnored private var suppressBottomFollowUntil: CFAbsoluteTime = 0
 
     @ObservationIgnored private(set) var webView: WKWebView?
     private(set) var isReady = false
@@ -161,8 +176,28 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let h = sv.contentSize.height
-                    guard abs(h - self.lastObservedContentHeight) >= 1 else { return }
+                    let prevH = self.lastObservedContentHeight
+                    guard abs(h - prevH) >= 1 else { return }
                     self.lastObservedContentHeight = h
+                    // While UIKit owns an active dynamic bottom overhang (software keyboard or expanded
+                    // composer), JS cannot scroll past `scrollHeight - clientHeight` via `window.scrollTo`.
+                    // Follow growing streaming content natively so the latest line stays glued above the bar.
+                    if h > prevH,
+                       prevH > 0,
+                       self.dynamicBottomInset > 0,
+                       self.webReportedAtBottom,
+                       CFAbsoluteTimeGetCurrent() >= self.suppressBottomFollowUntil,
+                       !self.isKeyboardTransitioning,
+                       !sv.isTracking,
+                       !sv.isDragging,
+                       !sv.isDecelerating {
+                        let minY = -sv.adjustedContentInset.top
+                        let oldMaxY = max(minY, prevH + self.dynamicBottomInset - sv.bounds.height)
+                        let newMaxY = max(minY, h + self.dynamicBottomInset - sv.bounds.height)
+                        if (oldMaxY - sv.contentOffset.y) <= 64, newMaxY > sv.contentOffset.y + 0.5 {
+                            sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: newMaxY)
+                        }
+                    }
                     self.updateEndButton()
                 }
             },
@@ -178,6 +213,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     func teardownAuxiliaryWebView() {
         displayLink?.invalidate()
         displayLink = nil
+        clearPendingOlderDeliveries()
         scrollObservations.removeAll()
         if let wv = webView {
             wv.stopLoading()
@@ -206,10 +242,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             }
             hasSentTheme = true
             lastTheme = theme
+            restingBottomIndicatorInset = CGFloat(theme.insets.bottom)
             webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
                 top: theme.insets.top,
                 left: 0,
-                bottom: theme.insets.bottom,
+                bottom: restingBottomIndicatorInset + dynamicBottomInset,
                 right: 0
             )
         case .chromeLocale(let locale):
@@ -229,6 +266,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 && lastRoute?.deviceID == route.deviceID
                 && lastRoute?.sessionID == route.sessionID)
             lastRoute = route
+            if !isSameChatRoute {
+                clearPendingOlderDeliveries()
+            }
             if isSameChatRoute {
                 // Returning to the exact same still-mounted chat (e.g. Chat -> NewSession -> Chat):
                 // re-evaluate immediately from the live UIScrollView offset instead of hiding the pill.
@@ -236,6 +276,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             } else {
                 webReportedAtBottom = true
                 showsEndButton = false
+            }
+        case .aapOlder:
+            if shouldDeferOlderPrepend() || !pendingOlderDeliveries.isEmpty {
+                enqueueDeferredOlder(envelope: message.toJSONValue())
+                return
             }
         default:
             break
@@ -251,6 +296,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 target: DisplayLinkProxy { [weak self] in self?.pump() },
                 selector: #selector(DisplayLinkProxy.tick)
             )
+            // Cap bridge pumping to 60Hz matching WebKit's DOM rAF cadence so 120Hz ProMotion
+            // displays never double-pump JS IPC or Markdown re-parses during fast token bursts.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -290,6 +338,20 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                         }
                         return
                     }
+                    // Re-check scroll state after off-MainActor JSON encoding: if the user started
+                    // dragging or hitting the top rubber-band during encoding, defer delivery until
+                    // the scroll view comes cleanly to rest (preserving the already-encoded JSON).
+                    if Self.envelopeContainsOlderPrepend(envelope) {
+                        if self.shouldDeferOlderPrepend() {
+                            self.enqueueDeferredOlder(envelope: envelope, encodedJSON: jsonString, insertAtFront: true)
+                            self.inFlight = false
+                            if self.outboundQueue.hasPending {
+                                self.schedulePump()
+                            }
+                            return
+                        }
+                        self.suppressBottomFollowUntil = CFAbsoluteTimeGetCurrent() + 0.65
+                    }
                     self.deliverJSONString(jsonString, on: activeWebView, epoch: epoch)
                 }
             }
@@ -319,13 +381,140 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             guard let self, self.pageEpoch == epoch else { return }
             self.inFlight = false
+            if !self.pendingOlderDeliveries.isEmpty && !self.shouldDeferOlderPrepend() {
+                self.schedulePendingOlderSettleFlush()
+            }
             if self.outboundQueue.hasPending {
                 self.schedulePump()
             }
         }
     }
 
-    // MARK: - Scroll-to-End Pill Hysteresis
+    // MARK: - Dynamic Keyboard / Bottom-Bar Scroll Synchronization & End Pill Hysteresis
+
+    private func syncDynamicBottomInsetToJS(_ inset: CGFloat, suppressIntentMs: Int) {
+        guard let webView, isReady else { return }
+        let px = Int(max(0, inset.rounded()))
+        let suppress = max(0, suppressIntentMs)
+        let js: String
+        if suppress > 0 {
+            js = "window.__aaExtraBottomInset=\(px);window.__aaSuppressScrollIntentUntil=performance.now()+\(suppress);"
+        } else {
+            js = "window.__aaExtraBottomInset=\(px);"
+        }
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// Synchronizes dynamic bottom overhang (software keyboard lift + expanded composer / dock height above
+    /// resting bar height) directly on `WKWebView.scrollView.contentInset.bottom` & `contentOffset.y` using the
+    /// exact UIKit keyboard spring curve so the conversation glides 1:1 with the rising/falling keyboard and
+    /// never suffers post-dismiss CSS padding snaps.
+    func applyDynamicBottomInset(
+        _ targetInset: CGFloat,
+        duration: TimeInterval,
+        curveOptions: UIView.AnimationOptions,
+        allowOffsetFollow: Bool
+    ) {
+        let clampedTarget = max(0, targetInset.rounded())
+        guard let scrollView = webView?.scrollView else {
+            dynamicBottomInset = clampedTarget
+            return
+        }
+        let previousInset = dynamicBottomInset
+        let delta = clampedTarget - previousInset
+        let insetChanged = abs(delta) >= 0.5 || abs(scrollView.contentInset.bottom - clampedTarget) >= 0.5
+        guard insetChanged else { return }
+
+        dynamicBottomInset = clampedTarget
+        let suppressMs = duration > 0 ? Int((duration * 1000).rounded()) + 90 : 80
+        syncDynamicBottomInsetToJS(clampedTarget, suppressIntentMs: suppressMs)
+
+        let minY = -scrollView.adjustedContentInset.top
+        let currentY = scrollView.contentOffset.y
+        let oldMaxY = max(minY, scrollView.contentSize.height + previousInset - scrollView.bounds.height)
+        let newMaxY = max(minY, scrollView.contentSize.height + clampedTarget - scrollView.bounds.height)
+        let wasNearBottom = (oldMaxY - currentY) <= 48
+
+        let targetOffsetY: CGFloat? = {
+            if scrollView.isTracking || scrollView.isDragging {
+                // During interactive swipe-to-dismiss, never fight the user's active finger pan;
+                // only clamp softly if shrinking inset left `contentOffset.y` beyond `newMaxY`.
+                return currentY > newMaxY ? newMaxY : nil
+            }
+            guard allowOffsetFollow else {
+                return currentY > newMaxY ? newMaxY : nil
+            }
+            let desired = wasNearBottom ? newMaxY : (currentY + delta)
+            let clamped = min(newMaxY, max(minY, desired))
+            return abs(clamped - currentY) >= 0.5 ? clamped : nil
+        }()
+
+        let applyChanges = {
+            var inset = scrollView.contentInset
+            inset.bottom = clampedTarget
+            scrollView.contentInset = inset
+            var indicators = scrollView.verticalScrollIndicatorInsets
+            indicators.bottom = self.restingBottomIndicatorInset + clampedTarget
+            scrollView.verticalScrollIndicatorInsets = indicators
+            if let targetOffsetY {
+                scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY)
+            }
+        }
+
+        if duration > 0 && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [curveOptions, .beginFromCurrentState, .allowUserInteraction],
+                animations: applyChanges
+            )
+        } else {
+            applyChanges()
+        }
+        updateEndButton()
+    }
+
+    func resetDynamicBottomInset() {
+        isKeyboardTransitioning = false
+        let hadInset = dynamicBottomInset > 0 || (webView?.scrollView.contentInset.bottom ?? 0) > 0
+        dynamicBottomInset = 0
+        if let scrollView = webView?.scrollView, hadInset {
+            var inset = scrollView.contentInset
+            inset.bottom = 0
+            scrollView.contentInset = inset
+            var indicators = scrollView.verticalScrollIndicatorInsets
+            indicators.bottom = restingBottomIndicatorInset
+            scrollView.verticalScrollIndicatorInsets = indicators
+        }
+        if hadInset {
+            syncDynamicBottomInsetToJS(0, suppressIntentMs: 0)
+        }
+    }
+
+    var isWithinDirectSmoothScrollRange: Bool {
+        guard let scrollView = webView?.scrollView else { return true }
+        let safeViewport = max(320, scrollView.bounds.height)
+        return distanceToEnd <= max(2400, safeViewport * 3.5)
+    }
+
+    func scrollToBottomIncludingDynamicInset(animated: Bool) {
+        guard let scrollView = webView?.scrollView else { return }
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(minY, scrollView.contentSize.height + dynamicBottomInset - scrollView.bounds.height)
+        scrollView.setContentOffset(
+            CGPoint(x: scrollView.contentOffset.x, y: maxY),
+            animated: animated && !UIAccessibility.isReduceMotionEnabled
+        )
+        webReportedAtBottom = true
+        if showsEndButton {
+            showsEndButton = false
+        }
+    }
+
+    func refreshEndButtonAfterKeyboardTransition() {
+        isKeyboardTransitioning = false
+        updateEndButton()
+    }
 
     private var distanceToEnd: CGFloat {
         guard let scrollView = webView?.scrollView else { return 0 }
@@ -334,6 +523,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func updateEndButton() {
+        if isKeyboardTransitioning {
+            return
+        }
         if webReportedAtBottom && !showsEndButton {
             return
         }
@@ -369,6 +561,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             if !isReady { isReady = true }
             inFlight = false
+            if dynamicBottomInset > 0 {
+                syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+            }
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
             }
@@ -384,10 +579,172 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         onMessage?(parsed)
     }
 
-    // MARK: - UIScrollViewDelegate (Scroll Hysteresis + Disable WebView Pinch-to-Zoom App-Wide)
+    // MARK: - UIScrollViewDelegate (Scroll Hysteresis, Safe Older-History Prepend + Disable Pinch-to-Zoom)
+
+    private static func envelopeContainsOlderPrepend(_ envelope: JSONValue) -> Bool {
+        guard let type = envelope["type"]?.stringValue else { return false }
+        if type == "aap.older" { return true }
+        if type == "batch", let items = envelope["messages"]?.arrayValue {
+            return items.contains { $0["type"]?.stringValue == "aap.older" }
+        }
+        return false
+    }
+
+    private func clearPendingOlderDeliveries() {
+        pendingOlderSettleTask?.cancel()
+        pendingOlderSettleTask = nil
+        pendingOlderRecheckTask?.cancel()
+        pendingOlderRecheckTask = nil
+        pendingOlderDeliveries.removeAll()
+    }
+
+    /// Prepending turns above the viewport while UIKit's `UIScrollView` is actively tracking a touch,
+    /// coasting with inertial momentum, or rubber-banding past the top edge (`contentOffset.y < minY`)
+    /// causes WebKit's UIProcess to ignore WebContent's compensating `scrollTop` write while accepting
+    /// the new layer tree, flashing violently to turn 0. Deferring delivery until the scroll view rests
+    /// cleanly (and pre-encoding JSON while waiting) eliminates both flash and multi-swipe races.
+    private func shouldDeferOlderPrepend() -> Bool {
+        guard let sv = webView?.scrollView else { return false }
+        let minY = -sv.adjustedContentInset.top
+        return sv.isTracking || sv.isDragging || sv.isDecelerating || sv.contentOffset.y < minY - 0.01
+    }
+
+    private func enqueueDeferredOlder(envelope: JSONValue, encodedJSON: String? = nil, insertAtFront: Bool = false) {
+        nextPendingOlderID += 1
+        let item = PendingOlderDelivery(
+            id: nextPendingOlderID,
+            envelope: envelope,
+            encodedJSON: encodedJSON,
+            encodingStarted: encodedJSON != nil
+        )
+        if insertAtFront {
+            pendingOlderDeliveries.insert(item, at: 0)
+        } else {
+            pendingOlderDeliveries.append(item)
+        }
+        preEncodePendingOlderIfNeeded()
+        schedulePendingOlderRecheck()
+        if !shouldDeferOlderPrepend() {
+            schedulePendingOlderSettleFlush()
+        }
+    }
+
+    private func preEncodePendingOlderIfNeeded() {
+        let epoch = pageEpoch
+        for idx in pendingOlderDeliveries.indices {
+            guard !pendingOlderDeliveries[idx].encodingStarted,
+                  pendingOlderDeliveries[idx].encodedJSON == nil
+            else {
+                continue
+            }
+            pendingOlderDeliveries[idx].encodingStarted = true
+            let itemID = pendingOlderDeliveries[idx].id
+            let envelope = pendingOlderDeliveries[idx].envelope
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let encoded = try? BridgeOutboundQueue.jsonString(for: envelope)
+                await MainActor.run { [weak self] in
+                    guard let self, self.pageEpoch == epoch else { return }
+                    guard let matchIdx = self.pendingOlderDeliveries.firstIndex(where: { $0.id == itemID }) else {
+                        return
+                    }
+                    if let encoded {
+                        self.pendingOlderDeliveries[matchIdx].encodedJSON = encoded
+                        if !self.shouldDeferOlderPrepend() {
+                            self.schedulePendingOlderSettleFlush()
+                        }
+                    } else {
+                        self.pendingOlderDeliveries.remove(at: matchIdx)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lightweight non-forcing recheck in case UIKit stops scrolling without firing an end-deceleration
+    /// callback. Never forces a prepend while the user is touching, flinging, or rubber-banding.
+    private func schedulePendingOlderRecheck() {
+        guard pendingOlderRecheckTask == nil, !pendingOlderDeliveries.isEmpty else { return }
+        pendingOlderRecheckTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, !self.pendingOlderDeliveries.isEmpty {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { break }
+                if !self.shouldDeferOlderPrepend() {
+                    self.schedulePendingOlderSettleFlush()
+                }
+            }
+            self?.pendingOlderRecheckTask = nil
+        }
+    }
+
+    /// Waits a brief 80ms quiet-rest window after a top bounce / drag ends before injecting pre-encoded
+    /// `aap.older` directly into WebContent, so rapid repeated upward swipes at the top cancel the timer
+    /// instead of racing an in-flight IPC commit.
+    private func schedulePendingOlderSettleFlush() {
+        guard !pendingOlderDeliveries.isEmpty,
+              isReady,
+              !shouldDeferOlderPrepend(),
+              pendingOlderSettleTask == nil
+        else {
+            return
+        }
+        pendingOlderSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self, !Task.isCancelled else { return }
+            self.pendingOlderSettleTask = nil
+            self.flushOnePendingOlderNow()
+        }
+    }
+
+    private func flushOnePendingOlderNow() {
+        guard isReady,
+              !inFlight,
+              !pendingOlderDeliveries.isEmpty,
+              !shouldDeferOlderPrepend(),
+              let wv = webView
+        else {
+            return
+        }
+        guard let jsonString = pendingOlderDeliveries[0].encodedJSON else {
+            preEncodePendingOlderIfNeeded()
+            return
+        }
+        pendingOlderDeliveries.removeFirst()
+        if pendingOlderDeliveries.isEmpty {
+            pendingOlderRecheckTask?.cancel()
+            pendingOlderRecheckTask = nil
+        }
+        inFlight = true
+        displayLink?.isPaused = true
+        suppressBottomFollowUntil = CFAbsoluteTimeGetCurrent() + 0.65
+        deliverJSONString(jsonString, on: wv, epoch: pageEpoch)
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        pendingOlderSettleTask?.cancel()
+        pendingOlderSettleTask = nil
+    }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateEndButton()
+        guard !pendingOlderDeliveries.isEmpty else { return }
+        if shouldDeferOlderPrepend() {
+            pendingOlderSettleTask?.cancel()
+            pendingOlderSettleTask = nil
+        } else {
+            schedulePendingOlderSettleFlush()
+        }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate && !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
+            schedulePendingOlderSettleFlush()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
+            schedulePendingOlderSettleFlush()
+        }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -440,6 +797,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         showsEndButton = false
         hasSentTheme = false
         hasSentLocale = false
+        clearPendingOlderDeliveries()
         let prevPrefs = lastPrefs
         lastPrefs = nil
         pageEpoch += 1

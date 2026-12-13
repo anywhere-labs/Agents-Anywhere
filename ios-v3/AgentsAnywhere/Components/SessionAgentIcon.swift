@@ -15,6 +15,10 @@ struct SessionAgentIcon: View {
     }
 
     private var resolvedAsset: String {
+        Self.assetName(for: agent)
+    }
+
+    static func assetName(for agent: String) -> String {
         let id = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let compact = String(id.filter { !$0.isWhitespace && $0 != "_" && $0 != "-" })
 

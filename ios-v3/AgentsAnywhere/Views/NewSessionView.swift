@@ -25,6 +25,7 @@ enum NewSessionSheetKind: Identifiable {
     case directoryBrowser
     case model
     case deviceFilePicker
+    case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
     case previewAttachment(DraftAttachment)
 
     var id: String {
@@ -35,6 +36,7 @@ enum NewSessionSheetKind: Identifiable {
         case .directoryBrowser: "directoryBrowser"
         case .model: "model"
         case .deviceFilePicker: "deviceFilePicker"
+        case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
         case .previewAttachment(let att): "preview:\(att.id)"
         }
     }
@@ -179,17 +181,17 @@ final class NewSessionController {
         self.appModel = appModel
         let savedDraft = ConversationModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
         if !savedDraft.isEmpty {
-            self.draft.text = savedDraft
+            self.draft.restore(fromEncoded: savedDraft)
         }
     }
 
     func scheduleDraftPersist() {
-        let text = draft.text
+        let encoded = draft.encodedDraft
         draftSaveTask?.cancel()
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, self != nil else { return }
-            ConversationModel.draftStore.save(text, for: ComposerDraftStore.newSessionKey)
+            ConversationModel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
         }
     }
 
@@ -294,7 +296,9 @@ final class NewSessionController {
         defer { loadingDevices.remove(deviceID) }
 
         do {
-            async let agentsCall = appModel.tunnels.aapAgents(for: deviceID).getAgents()
+            async let agentsCall = appModel.tunnels.withAAPAgents(for: deviceID) { client in
+                try await client.getAgents()
+            }
             async let projectsRefresh: Void = appModel.refreshDeviceProjects(deviceID: deviceID)
             let (agents, _) = try await (agentsCall, projectsRefresh)
             inventories[deviceID] = agents
@@ -314,8 +318,120 @@ final class NewSessionController {
                 await refreshInspectContext()
             }
         } catch {
-            inventoryErrors[deviceID] = error.localizedDescription
+            inventoryErrors[deviceID] = Self.friendlyTransportError(error)
         }
+    }
+
+    /// Streams `aa.v3.Agents/watch` while the selected device is online and accessible so enabling or
+    /// disabling an Agent from Web/Desktop immediately updates the New Session Agent picker &
+    /// `usage_supported` capability cache. Gracefully exits on older Connectors (`method_not_found`).
+    func watchSelectedDeviceAgents() async {
+        let deviceID = selectedDeviceID
+        guard !deviceID.isEmpty,
+              let device = appModel.devices.first(where: { $0.id == deviceID }),
+              appModel.isDeviceAccessible(device)
+        else { return }
+
+        var byID: [String: AgentsListResponseAgentInfo] = [:]
+        var orderedIDs: [String] = []
+        var activeTunnel: DeviceTunnelPool.PooledTunnel?
+        do {
+            let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+            activeTunnel = pooled
+            let client = AgentsClient(pooled.mesh, instance: deviceID)
+            let stream = try await client.watch()
+            for try await event in stream {
+                if Task.isCancelled || selectedDeviceID != deviceID { return }
+                if event.type == "snapshot" {
+                    byID.removeAll()
+                    orderedIDs.removeAll()
+                    for info in event.agents ?? [] {
+                        byID[info.agentID] = info
+                        orderedIDs.append(info.agentID)
+                    }
+                } else if let info = event.agent {
+                    if byID[info.agentID] == nil {
+                        orderedIDs.append(info.agentID)
+                    }
+                    byID[info.agentID] = info
+                } else {
+                    continue
+                }
+                let allAgents = orderedIDs.compactMap { byID[$0] }
+                await applyLiveAgentInfos(deviceID: deviceID, agents: allAgents)
+            }
+        } catch {
+            if !Task.isCancelled {
+                _ = await appModel.tunnels.classifyStreamError(
+                    deviceID: deviceID,
+                    error: error,
+                    tunnelID: activeTunnel?.id,
+                    wasEncrypted: activeTunnel?.info.encrypted,
+                    pinnedPub: activeTunnel?.pinnedPub
+                )
+            }
+            // Older Connector without `aa.v3.Agents/watch` (`method_not_found`) or transient drop:
+            // preserve the inventory fetched via `aap.v1.Agents/get_agents`.
+        }
+    }
+
+    private func applyLiveAgentInfos(deviceID: String, agents: [AgentsListResponseAgentInfo]) async {
+        appModel.updateAgentUsageCapabilities(deviceID: deviceID, agents: agents)
+
+        let activeInfos = agents.filter { $0.installed && $0.enabled }
+        let existingByID = Dictionary(
+            uniqueKeysWithValues: (inventories[deviceID] ?? []).map { ($0.id, $0) }
+        )
+        var addedNewAgent = false
+        let nextDescriptors: [AAPAgentDescriptor] = activeInfos.map { info in
+            if var existing = existingByID[info.agentID] {
+                if !info.name.isEmpty { existing.title = info.name }
+                if let version = info.version { existing.version = version }
+                existing.status = info.status
+                return existing
+            }
+            addedNewAgent = true
+            return AAPAgentDescriptor(
+                id: info.agentID,
+                title: info.name.isEmpty ? SessionAgentIcon.displayName(for: info.agentID) : info.name,
+                version: info.version,
+                status: info.status
+            )
+        }
+
+        if inventories[deviceID] != nextDescriptors {
+            inventories[deviceID] = nextDescriptors
+        }
+        inventoryErrors.removeValue(forKey: deviceID)
+
+        if deviceID == selectedDeviceID {
+            let prevSelected = selectedAgentID
+            if selectedAgentID.isEmpty || !nextDescriptors.contains(where: { $0.id == selectedAgentID }) {
+                let remembered = lastStart.agentByDevice[deviceID]
+                if let remembered, nextDescriptors.contains(where: { $0.id == remembered }) {
+                    selectedAgentID = remembered
+                } else {
+                    selectedAgentID = nextDescriptors.first(where: { $0.status == "ready" })?.id
+                        ?? nextDescriptors.first?.id
+                        ?? ""
+                }
+            }
+            if selectedAgentID != prevSelected {
+                baselineSelections = []
+                baselineKey = ""
+                loadPersistedSelectionOverrides()
+                await refreshInspectContext()
+            } else if addedNewAgent {
+                Task { await self.loadInventory(deviceID: deviceID) }
+            }
+        }
+    }
+
+    private static func friendlyTransportError(_ error: Error) -> String {
+        if let mc = error as? MeshCallError, mc.code == .unavailable {
+            return "与设备的连接暂时中断，请重试。"
+        }
+        return error.localizedDescription
     }
 
     func selectDevice(_ deviceID: String) async {
@@ -395,29 +511,36 @@ final class NewSessionController {
         isInspecting = true
         defer { isInspecting = false }
         do {
-            let client = try await appModel.tunnels.aapAgents(for: selectedDeviceID)
-            let inspectKey = "\(selectedDeviceID):\(selectedAgentID):\(directoryChoice.rpcCwd ?? "")"
-            if baselineKey != inspectKey {
+            let agentID = selectedAgentID
+            let rpcCwd = directoryChoice.rpcCwd
+            let draftValues = draftSelectionValues
+            let needsBaseline = (baselineKey != "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")")
+            let inspectKey = "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")"
+            if needsBaseline {
                 // Capture clean baseline (without draft overrides) first when device/agent/cwd changes, 1:1 with Web v3.
-                if let baseResp = try? await client.inspectContext(
-                    agent: selectedAgentID,
-                    cwd: directoryChoice.rpcCwd,
-                    draftSelections: nil
-                ) {
+                if let baseResp = try? await appModel.tunnels.withAAPAgents(for: selectedDeviceID, operation: { client in
+                    try await client.inspectContext(
+                        agent: agentID,
+                        cwd: rpcCwd,
+                        draftSelections: nil
+                    )
+                }) {
                     baselineSelections = baseResp.selections
                     baselineKey = inspectKey
-                    if draftSelectionValues.isEmpty {
+                    if draftValues.isEmpty {
                         contextSelections = baseResp.selections
                         contextCommands = baseResp.commands
                         return
                     }
                 }
             }
-            let resp = try await client.inspectContext(
-                agent: selectedAgentID,
-                cwd: directoryChoice.rpcCwd,
-                draftSelections: draftSelectionValues.isEmpty ? nil : draftSelectionValues
-            )
+            let resp = try await appModel.tunnels.withAAPAgents(for: selectedDeviceID) { client in
+                try await client.inspectContext(
+                    agent: agentID,
+                    cwd: rpcCwd,
+                    draftSelections: draftValues.isEmpty ? nil : draftValues
+                )
+            }
             contextSelections = resp.selections
             contextCommands = resp.commands
             // Drop any stale persisted override whose value is no longer offered after a model/agent switch.
@@ -442,10 +565,19 @@ final class NewSessionController {
 
     func submitCreate() async {
         guard canCreate else { return }
-        guard let committed = await editor.committedTextForSend() else { return }
-        let trimmed = committed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let committed = await editor.committedSegmentsForSend() else { return }
+        let normalized = ComposerMentions.normalizeSegments(committed)
         let pendingAttachments = draft.attachments
-        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return }
+
+        let compiledPrompt = ComposerMentions.compileComposerPrompt(
+            normalized,
+            context: CompilePromptContext(
+                currentDeviceId: selectedDeviceID.isEmpty ? nil : selectedDeviceID,
+                isOrchesAssistant: false,
+                locale: "zh-CN"
+            )
+        )
 
         isCreating = true
         errorMessage = nil
@@ -461,10 +593,13 @@ final class NewSessionController {
                     switch att.source {
                     case .workspaceFile(let path, _):
                         parts.append(.fileRef(path: path, label: att.filename))
+                    case .uploadedAttachment(let path, let mediaType, let sizeBytes):
+                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: selectedDeviceID,
+                            deviceName: appModel.resolveDeviceDisplayName(deviceID: selectedDeviceID),
                             sessionID: nil,
                             cwd: targetCwd
                         )
@@ -472,27 +607,32 @@ final class NewSessionController {
                     }
                 }
             }
-            if !trimmed.isEmpty {
-                parts.append(.text(trimmed))
+            if !compiledPrompt.isEmpty {
+                parts.append(.text(compiledPrompt))
             }
 
-            let sessions = try await appModel.tunnels.aapSessions(for: selectedDeviceID)
             let effectiveConfig = ComposerSelectionDiff.changedPicks(
                 baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
                 shown: resolvedSelections,
                 explicitPicks: draftSelectionValues
             )
-            let created = try await sessions.create(
-                agent: selectedAgentID,
-                cwd: targetCwd,
-                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
-                initialSendParts: parts.isEmpty ? nil : parts
-            )
+            let agentID = selectedAgentID
+            let finalParts = parts
+            let created = try await appModel.tunnels.withAAPSessions(for: selectedDeviceID, preDispatchOnly: true) { sessions in
+                try await sessions.create(
+                    agent: agentID,
+                    cwd: targetCwd,
+                    selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
+                    initialSendParts: finalParts.isEmpty ? nil : finalParts
+                )
+            }
             rememberCurrentSelection()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
             draftSaveTask?.cancel()
             ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+            let previewTitle = SessionTitles.titleFromMessage(compiledPrompt)
+            appModel.prependSession(created.session, deviceID: selectedDeviceID, previewTitle: previewTitle)
             appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
             appModel.refreshSessionLists()
         } catch {
@@ -524,19 +664,68 @@ struct NewSessionView: View {
         controller.appModel.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
     }
 
+    private var agentsWatchTaskKey: String {
+        let devID = controller.selectedDeviceID
+        let presence = controller.selectedDevice?.presence ?? ""
+        let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
+        return "\(devID):\(presence):\(accessible):\(controller.appModel.connectivityEpoch)"
+    }
+
     var body: some View {
         mainCanvas
             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
+            .task(id: agentsWatchTaskKey) {
+                await controller.watchSelectedDeviceAgents()
+            }
             .onAppear {
                 #if DEBUG
                 let env = ProcessInfo.processInfo.environment
                 let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
                 if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
-                    controller.draft.text = ""
+                    controller.draft.clear()
                     ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
                 }
                 if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
-                    controller.draft.text = sample
+                    controller.draft.setPlainText(sample)
+                }
+                if debugRoute == "new", let mentionMode = env["AA_DEBUG_PREVIEW_MENTIONS"], !mentionMode.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        if mentionMode == "pills" {
+                            controller.editor.setSegments([
+                                .text("请参考 "),
+                                .mention(.session(
+                                    sessionId: "antigravity:demo-1",
+                                    label: "Android v3 架构设计",
+                                    agent: "antigravity",
+                                    agentName: "Antigravity",
+                                    cwd: "/Users/me/Agents-Anywhere",
+                                    deviceId: "mac",
+                                    deviceName: "mac",
+                                    deviceColor: "rose"
+                                )),
+                                .text(" 修改 "),
+                                .mention(.file(
+                                    path: "/Users/me/Agents-Anywhere/ios-v3/ChatComposer.swift",
+                                    label: "ChatComposer.swift",
+                                    isDir: false,
+                                    deviceId: "mac",
+                                    deviceName: "mac",
+                                    deviceColor: "rose"
+                                )),
+                                .text(" 并核对 "),
+                                .mention(.device(
+                                    deviceId: "win-enc",
+                                    deviceName: "HUAWEI-MateBook-Pro",
+                                    deviceColor: "blue",
+                                    deviceEncrypted: true,
+                                    presence: "online"
+                                )),
+                                .text(" 状态"),
+                            ], focus: false)
+                        } else if mentionMode == "picker" {
+                            controller.editor.setText("请参考 @", focus: true)
+                        }
+                    }
                 }
                 if debugRoute == "new", env["AA_DEBUG_FOCUS_NEW_COMPOSER"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
@@ -568,6 +757,15 @@ struct NewSessionView: View {
             }
             .task(id: controller.appModel.devices.map(\.id)) {
                 await bootstrapSelectionIfNeeded()
+            }
+            .onChange(of: controller.appModel.connectivityEpoch) { _, _ in
+                let devID = controller.selectedDeviceID
+                guard !devID.isEmpty else { return }
+                let needsReload = controller.inventoryErrors[devID] != nil
+                    || (controller.inventories[devID]?.isEmpty ?? true)
+                if needsReload {
+                    Task { await controller.loadInventory(deviceID: devID) }
+                }
             }
             .sheet(item: $controller.activeSheet) { sheet in
                 activeSheetContent(for: sheet)
@@ -742,6 +940,13 @@ struct NewSessionView: View {
             isLoadingSelections: controller.isInspecting,
             canReferenceDeviceFile: canPickDeviceFile,
             canCompact: false,
+            mentionAppModel: controller.appModel,
+            mentionContext: MentionContextInfo(
+                deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
+                cwd: controller.directoryChoice.rpcCwd,
+                sessionID: nil,
+                isOrchesAssistant: false
+            ),
             onSend: { _ in Task { await controller.submitCreate() } },
             onStop: {},
             onTakePhoto: {
@@ -769,7 +974,10 @@ struct NewSessionView: View {
                 controller.editor.finishEditing()
                 controller.activeSheet = .previewAttachment(att)
             },
-            onDraftTextChanged: { _ in
+            onBrowseMentionFiles: { device, cwd in
+                controller.activeSheet = .mentionFilePicker(device: device, cwd: cwd)
+            },
+            onDraftChanged: {
                 controller.scheduleDraftPersist()
             }
         )
@@ -1052,6 +1260,26 @@ struct NewSessionView: View {
                     )
                 }
             }
+        case .mentionFilePicker(let device, let cwd):
+            DeviceFilePickerSheet(
+                model: controller.appModel,
+                deviceID: device.id,
+                initialPath: cwd
+            ) { path, filename, _ in
+                let mention = ComposerMention.file(
+                    path: path,
+                    label: filename,
+                    isDir: false,
+                    deviceId: device.id,
+                    deviceName: device.name,
+                    deviceColor: device.color ?? controller.appModel.deviceInfos[device.id]?.settings.deviceColor,
+                    deviceEncrypted: device.modeHint == "encrypted" || controller.appModel.isDevicePaired(device.id)
+                )
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    controller.editor.replaceActiveTrigger(with: mention)
+                    controller.scheduleDraftPersist()
+                }
+            }
         case .previewAttachment(let att):
             DraftAttachmentPreviewSheet(attachment: att) {
                 controller.draft.attachments.removeAll { $0.id == att.id }
@@ -1081,6 +1309,9 @@ struct NewSessionView: View {
         }
         guard let device = controller.selectedDevice else {
             return "Agent…"
+        }
+        if controller.appModel.isDeviceDowngraded(device) {
+            return "请确认更新信任后再连接…"
         }
         if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
             return "配对加密设备后即可开始…"
@@ -1115,7 +1346,29 @@ struct NewSessionView: View {
             }
             .padding(.horizontal, 12)
         } else if let device = controller.selectedDevice {
-            if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+            if controller.appModel.isDeviceDowngraded(device) {
+                VStack(spacing: 10) {
+                    Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。请确认是否以标准保护重新连接。")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        controller.appModel.requestNormalModeFallbackPrompt(deviceID: device.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            AppSymbol("exclamationmark.shield", size: 14)
+                            Text("以标准保护重新连接")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
                 VStack(spacing: 10) {
                     Text("这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。")
                         .font(.footnote)
@@ -1460,8 +1713,9 @@ struct DeviceDirectoryBrowserSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let client = try await model.tunnels.deviceClient(for: device.id)
-            let res = try await client.fsList(dirPath: path, showHidden: false)
+            let res = try await model.tunnels.withDeviceClient(for: device.id) { client in
+                try await client.fsList(dirPath: path, showHidden: false)
+            }
             currentPath = res.path
             parentPath = res.parent
             entries = res.entries

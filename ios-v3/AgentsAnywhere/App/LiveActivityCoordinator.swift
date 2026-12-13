@@ -451,11 +451,25 @@ final class LiveActivityCoordinator {
             let staticMatches =
                 activeSessionKey == key &&
                 currentCtx.deviceID == context.deviceID &&
+                currentCtx.deviceName == context.deviceName &&
+                currentCtx.deviceColor == context.deviceColor &&
                 currentCtx.sessionID == context.sessionID &&
                 currentCtx.encrypted == context.encrypted &&
                 currentCtx.agentID == context.agentID
 
             if staticMatches {
+                scheduleStateUpdate(activityID: currentID, context: context, state: state, immediate: immediate)
+                return
+            }
+            // If only device name/color changed while backgrounded, keep the running activity alive
+            // (Activity.request is foreground-only) and update dynamic state + server metadata.
+            let appearanceOnlyChange =
+                activeSessionKey == key &&
+                currentCtx.deviceID == context.deviceID &&
+                currentCtx.sessionID == context.sessionID &&
+                currentCtx.encrypted == context.encrypted &&
+                currentCtx.agentID == context.agentID
+            if appearanceOnlyChange && !isAppForeground {
                 scheduleStateUpdate(activityID: currentID, context: context, state: state, immediate: immediate)
                 return
             }
@@ -677,7 +691,7 @@ final class LiveActivityCoordinator {
         context: SessionActivityStaticContext,
         state: SessionActivityState
     ) async {
-        let signature = "\(activityID)|\(pushToken)|\(state.title)|\(state.todoDone)/\(state.todoTotal)"
+        let signature = "\(activityID)|\(pushToken)|\(context.deviceName)|\(context.deviceColor ?? "")|\(state.title)|\(state.todoDone)/\(state.todoTotal)"
         if lastServerPayloadSignature == signature { return }
         do {
             let clientID = try await auth.clientID()

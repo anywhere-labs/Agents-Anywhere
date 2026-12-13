@@ -27,12 +27,37 @@ struct ConversationBannerOverlay: View {
     let onRegionsChanged: ([CGRect]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @State private var debugSyncPhaseOverride: ConversationSyncPhase?
+    #endif
+
+    private var effectiveSyncPhase: ConversationSyncPhase {
+        #if DEBUG
+        if let override = debugSyncPhaseOverride {
+            return override
+        }
+        #endif
+        return conversation.syncPhase
+    }
+
+    private var deviceRecord: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first(where: { $0.id == conversation.deviceID })
+    }
 
     private var deviceOnline: Bool {
-        guard let dev = appModel.devices.first(where: { $0.id == conversation.deviceID }) else {
+        guard let dev = deviceRecord else {
             return !appModel.devicesLoaded
         }
         return dev.presence == "online"
+    }
+
+    private var isDeviceDowngraded: Bool {
+        deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
+    }
+
+    private var isDeviceUnpairedEncrypted: Bool {
+        guard let dev = deviceRecord else { return false }
+        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
     }
 
     private var showsOfflineCachedNotice: Bool {
@@ -41,7 +66,55 @@ struct ConversationBannerOverlay: View {
 
     var body: some View {
         ZStack {
-            if let banner = conversation.errorBanner {
+            if isDeviceDowngraded {
+                HStack(spacing: 8) {
+                    AppSymbol("exclamationmark.shield", size: 15)
+                        .foregroundStyle(.orange)
+                    Text("已切回标准保护并拦截")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("以标准保护重新连接") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.requestNormalModeFallbackPrompt(deviceID: conversation.deviceID)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if isDeviceUnpairedEncrypted, let dev = deviceRecord {
+                HStack(spacing: 8) {
+                    AppSymbol("lock", size: 14)
+                        .foregroundStyle(.secondary)
+                    Text("设备未配对")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if dev.presence == "online" {
+                        Button("重新配对") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.pairingDeviceTarget = dev
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let banner = conversation.errorBanner {
                 HStack(spacing: 8) {
                     AppSymbol("exclamationmark.triangle", size: 15)
                         .foregroundStyle(.orange)
@@ -63,20 +136,24 @@ struct ConversationBannerOverlay: View {
                 .padding(.top, 8)
                 .padding(.horizontal, 18)
                 .transition(.move(edge: .top).combined(with: .opacity))
-            } else if deviceOnline && conversation.isReconnecting {
+            } else if deviceOnline && effectiveSyncPhase.isVisibleBanner {
                 HStack(spacing: 8) {
                     WebSpinner(size: 14)
-                    Text("连接已断开，正在自动重连…")
+                    Text(effectiveSyncPhase.bannerText)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Button("重试") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        conversation.reconnectIfNeeded(force: true)
+                        .contentTransition(.opacity)
+                    if effectiveSyncPhase.showsRetryAction {
+                        Button("重试") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            conversation.reconnectIfNeeded(force: true)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
                     }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -109,8 +186,37 @@ struct ConversationBannerOverlay: View {
             onRegionsChanged(Array(map.values))
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.isReconnecting)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: effectiveSyncPhase)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isDeviceDowngraded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isDeviceUnpairedEncrypted)
+        #if DEBUG
+        .task {
+            guard let mode = ProcessInfo.processInfo.environment["AA_DEBUG_PREVIEW_SYNC_PHASE"], !mode.isEmpty else {
+                return
+            }
+            switch mode {
+            case "reconnecting":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .reconnecting
+            case "syncing_reconnect":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: true)
+            case "syncing_refresh":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: false)
+            case "cycle":
+                try? await Task.sleep(for: .milliseconds(800))
+                debugSyncPhaseOverride = .reconnecting
+                try? await Task.sleep(for: .milliseconds(1600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: true)
+                try? await Task.sleep(for: .milliseconds(1600))
+                debugSyncPhaseOverride = .live
+            default:
+                break
+            }
+        }
+        #endif
     }
 }
 
@@ -176,11 +282,20 @@ final class NavigationHeaderModel {
     var title: String = ""
     var subtitle: String?
     var status: ChatHeaderStatus?
+    /// True on `.conversation` routes to render the Desktop-aligned leading identity mark
+    /// (Agent icon + bottom-right 6pt device color dot, or 8pt device color dot when no agent).
+    var showsIdentityMark: Bool = false
+    var agentID: String?
+    var agentName: String?
+    var deviceID: String?
+    var deviceName: String?
+    var deviceColor: String?
 }
 
 struct PageLeadingTitleView: View {
     let header: NavigationHeaderModel
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 15
 
     private var isCompactHeight: Bool {
@@ -198,39 +313,84 @@ struct PageLeadingTitleView: View {
         if header.title.isEmpty {
             Color.clear.frame(height: 1)
         } else {
-            VStack(alignment: .leading, spacing: isCompactHeight ? 0 : 1) {
-                Text(header.title)
-                    .font(isCompactHeight ? .subheadline.weight(.semibold) : .headline)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-
-                if !compactSubtitle.isEmpty || header.status != nil {
-                    HStack(spacing: 5) {
-                        if let status = header.status {
-                            Group {
-                                if status.isProgress {
-                                    WebSpinner(size: isCompactHeight ? 11 : 12)
-                                } else {
-                                    AppSymbol(status.symbol, size: isCompactHeight ? 11 : 12)
-                                }
-                            }
-                            .frame(width: 13, height: 13)
-                        }
-
-                        if !compactSubtitle.isEmpty {
-                            Text(verbatim: compactSubtitle)
-                                .font(isCompactHeight ? .caption2 : .caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                    .frame(height: isCompactHeight ? 13 : subtitleHeight)
+            HStack(alignment: .center, spacing: 9) {
+                if header.showsIdentityMark {
+                    conversationIdentityMark
                 }
+
+                VStack(alignment: .leading, spacing: isCompactHeight ? 0 : 1) {
+                    Text(header.title)
+                        .font(isCompactHeight ? .subheadline.weight(.semibold) : .headline)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if !compactSubtitle.isEmpty || header.status != nil {
+                        HStack(spacing: 5) {
+                            if let status = header.status {
+                                Group {
+                                    if status.isProgress {
+                                        WebSpinner(size: isCompactHeight ? 11 : 12)
+                                    } else {
+                                        AppSymbol(status.symbol, size: isCompactHeight ? 11 : 12)
+                                    }
+                                }
+                                .frame(width: 13, height: 13)
+                            }
+
+                            if !compactSubtitle.isEmpty {
+                                Text(verbatim: compactSubtitle)
+                                    .font(isCompactHeight ? .caption2 : .caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .frame(height: isCompactHeight ? 13 : subtitleHeight)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder
+    private var conversationIdentityMark: some View {
+        let dotColor = DevicePalette.resolve(
+            deviceID: header.deviceID ?? "",
+            customColorID: header.deviceColor
+        ).color(for: colorScheme)
+        let accessibilityText: String = {
+            let parts = [header.agentName ?? header.agentID, header.deviceName]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? "对话标识" : parts.joined(separator: " · ")
+        }()
+
+        Group {
+            if let agentID = header.agentID, !agentID.isEmpty {
+                let iconSize: CGFloat = isCompactHeight ? 16 : 18
+                ZStack(alignment: .bottomTrailing) {
+                    SessionAgentIcon(agent: agentID, name: header.agentName, size: iconSize)
+                        .foregroundStyle(.primary)
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle()
+                                .stroke(AppTheme.appBackground(colorScheme), lineWidth: 1)
+                        )
+                        .offset(x: 2, y: 1.5)
+                }
+                .frame(width: iconSize, height: iconSize)
+            } else {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 }
 
@@ -291,12 +451,14 @@ struct ConversationChromeOverlay: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var activeSheet: ConversationOverlaySheet?
     @State private var isTodoExpanded = false
+    @State private var busyQueueActionKey: String?
     #if DEBUG
     @State private var debugPreviewInteraction: AAPInteraction?
     @State private var debugPreviewToolContext: InteractionToolContext = .empty
     @State private var debugPreviewTotalCount: Int = 1
     @State private var debugPreviewTodoEntries: [AAPChecklistEntry]?
     @State private var debugForceEndButton = false
+    @State private var debugPreviewQueued: [AAPQueuedMessage]?
     #endif
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
     @Environment(\.colorScheme) private var colorScheme
@@ -307,12 +469,14 @@ struct ConversationChromeOverlay: View {
     private enum ConversationOverlaySheet: Identifiable {
         case model
         case deviceFilePicker
+        case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
         case previewAttachment(DraftAttachment)
 
         var id: String {
             switch self {
             case .model: "model"
             case .deviceFilePicker: "deviceFilePicker"
+            case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
             case .previewAttachment(let att): "preview:\(att.id)"
             }
         }
@@ -423,6 +587,26 @@ struct ConversationChromeOverlay: View {
                         DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
                     )
                 }
+            case .mentionFilePicker(let device, let cwd):
+                DeviceFilePickerSheet(
+                    model: appModel,
+                    deviceID: device.id,
+                    initialPath: cwd
+                ) { path, filename, _ in
+                    let mention = ComposerMention.file(
+                        path: path,
+                        label: filename,
+                        isDir: false,
+                        deviceId: device.id,
+                        deviceName: device.name,
+                        deviceColor: device.color ?? appModel.deviceInfos[device.id]?.settings.deviceColor,
+                        deviceEncrypted: device.modeHint == "encrypted" || appModel.isDevicePaired(device.id)
+                    )
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        editor.replaceActiveTrigger(with: mention)
+                        conversation.scheduleDraftPersist()
+                    }
+                }
             case .previewAttachment(let att):
                 DraftAttachmentPreviewSheet(attachment: att) {
                     conversation.draft.attachments.removeAll { $0.id == att.id }
@@ -492,7 +676,46 @@ struct ConversationChromeOverlay: View {
         .onAppear {
             let env = ProcessInfo.processInfo.environment
             if let text = env["AA_DEBUG_DRAFT_TEXT"], !text.isEmpty {
-                conversation.draft.text = text
+                conversation.draft.setPlainText(text)
+            }
+            if let mentionMode = env["AA_DEBUG_PREVIEW_MENTIONS"], !mentionMode.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    if mentionMode == "pills" {
+                        editor.setSegments([
+                            .text("请参考 "),
+                            .mention(.session(
+                                sessionId: "antigravity:demo-1",
+                                label: "Android v3 架构设计",
+                                agent: "antigravity",
+                                agentName: "Antigravity",
+                                cwd: "/Users/me/Agents-Anywhere",
+                                deviceId: "mac",
+                                deviceName: "mac",
+                                deviceColor: "rose"
+                            )),
+                            .text(" 修改 "),
+                            .mention(.file(
+                                path: "/Users/me/Agents-Anywhere/ios-v3/ChatComposer.swift",
+                                label: "ChatComposer.swift",
+                                isDir: false,
+                                deviceId: "mac",
+                                deviceName: "mac",
+                                deviceColor: "rose"
+                            )),
+                            .text(" 并核对 "),
+                            .mention(.device(
+                                deviceId: "win-enc",
+                                deviceName: "HUAWEI-MateBook-Pro",
+                                deviceColor: "blue",
+                                deviceEncrypted: true,
+                                presence: "online"
+                            )),
+                            .text(" 状态"),
+                        ], focus: false)
+                    } else if mentionMode == "picker" {
+                        editor.setText("请参考 @", focus: true)
+                    }
+                }
             }
             if env["AA_DEBUG_ATTACH_DEMO"] == "1", conversation.draft.attachments.isEmpty {
                 conversation.draft.attachments.append(
@@ -502,6 +725,14 @@ struct ConversationChromeOverlay: View {
             if env["AA_DEBUG_FOCUS_COMPOSER"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                     editor.focus()
+                }
+            }
+            if env["AA_DEBUG_KB_CYCLE"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                    editor.focus()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.8) {
+                    editor.finishEditing()
                 }
             }
             if DebugLaunch.shouldOpenOptionsSheetOnLaunch || env["AA_DEBUG_OPEN_MODEL_SHEET"] == "1" {
@@ -514,6 +745,9 @@ struct ConversationChromeOverlay: View {
             }
             if let todoMode = env["AA_DEBUG_PREVIEW_TODO"], !todoMode.isEmpty {
                 loadDebugPreviewTodo(mode: todoMode)
+            }
+            if let queuedMode = env["AA_DEBUG_PREVIEW_QUEUED"], !queuedMode.isEmpty {
+                loadDebugPreviewQueued(mode: queuedMode)
             }
         }
         #endif
@@ -557,6 +791,24 @@ struct ConversationChromeOverlay: View {
         return conversation.toolContext(for: interaction)
     }
 
+    private var effectiveQueued: [AAPQueuedMessage] {
+        #if DEBUG
+        if let preview = debugPreviewQueued {
+            return preview
+        }
+        #endif
+        return conversation.queued
+    }
+
+    private var effectiveCanSteer: Bool {
+        #if DEBUG
+        if debugPreviewQueued != nil {
+            return true
+        }
+        #endif
+        return conversation.canSteer
+    }
+
     private var showsOfflineCachedNotice: Bool {
         !deviceOnline || conversation.isStaleOffline
     }
@@ -583,8 +835,17 @@ struct ConversationChromeOverlay: View {
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
-        let canSend = deviceOnline && !conversation.isStaleOffline && !conversation.isSessionReadOnly
-        let canInteract = deviceOnline && conversation.canInteract
+        let isDowngraded = deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
+        let isUnpairedEncrypted = deviceRecord.map { $0.modeHint == "encrypted" && !appModel.isDevicePaired($0.id) } ?? false
+        let canSend = deviceOnline && deviceAccessible && !conversation.isStaleOffline && !conversation.isSessionReadOnly
+        let canInteract = deviceOnline && deviceAccessible && conversation.canInteract
+        let composerPlaceholder: String = {
+            if canSend { return "\(agentLabel)…" }
+            if isDowngraded { return "请确认更新信任后再连接" }
+            if isUnpairedEncrypted { return "配对加密设备后即可发送" }
+            if conversation.isSessionReadOnly { return "当前对话只读" }
+            return "设备离线"
+        }()
         let blockingInteraction = effectiveBlockingInteraction
         let nonBlockingInteraction = blockingInteraction == nil ? effectiveNonBlockingInteraction : nil
         let dockEnabled: Bool = {
@@ -594,10 +855,14 @@ struct ConversationChromeOverlay: View {
             return canInteract
         }()
 
-        return VStack(spacing: 10) {
-            if !conversation.queued.isEmpty {
-                queuedStrip
+        let queuedItems = effectiveQueued
+        let hasUpperDock = !queuedItems.isEmpty || nonBlockingInteraction != nil
+
+        return VStack(spacing: 8) {
+            if !queuedItems.isEmpty {
+                queuedTray(items: queuedItems)
                     .chromeRegion("queued")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if let nonBlocking = nonBlockingInteraction {
@@ -646,14 +911,22 @@ struct ConversationChromeOverlay: View {
                         canSteer: conversation.canSteer,
                         sendWhileRunning: appModel.sendWhileRunning,
                         agentLabel: agentLabel,
-                        placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
+                        placeholder: composerPlaceholder,
                         maximumEditorHeight: maximumEditorHeight,
                         controls: controls,
+                        topPadding: hasUpperDock ? 0 : 8,
                         selections: conversation.session?.selections ?? [],
                         commands: conversation.availableCommands,
                         usage: conversation.session?.usage,
                         canReferenceDeviceFile: deviceOnline && deviceAccessible,
                         canCompact: conversation.canCompact,
+                        mentionAppModel: appModel,
+                        mentionContext: MentionContextInfo(
+                            deviceID: conversation.deviceID,
+                            cwd: conversation.session?.cwd,
+                            sessionID: conversation.sessionID,
+                            isOrchesAssistant: false
+                        ),
                         onSend: onSend,
                         onStop: onStop,
                         onTakePhoto: {
@@ -683,7 +956,10 @@ struct ConversationChromeOverlay: View {
                         onCompactContext: {
                             Task { await conversation.compactContext() }
                         },
-                        onDraftTextChanged: { _ in
+                        onBrowseMentionFiles: { device, cwd in
+                            activeSheet = .mentionFilePicker(device: device, cwd: cwd)
+                        },
+                        onDraftChanged: {
                             conversation.scheduleDraftPersist()
                         },
                         glassNamespace: dockGlass
@@ -693,7 +969,7 @@ struct ConversationChromeOverlay: View {
             }
             .chromeRegion("dock_primary")
         }
-        .padding(.top, (blockingInteraction == nil && nonBlockingInteraction == nil) ? 0 : 8)
+        .padding(.top, (blockingInteraction == nil && !hasUpperDock) ? 0 : 4)
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth)
         .chromeRegion(ChromeRegion.bottomBar)
         .frame(maxWidth: .infinity)
@@ -704,6 +980,10 @@ struct ConversationChromeOverlay: View {
         .animation(
             reduceMotion ? nil : .smooth(duration: 0.24),
             value: nonBlockingInteraction?.id
+        )
+        .animation(
+            reduceMotion ? nil : .smooth(duration: 0.24),
+            value: queuedItems.map(\.id)
         )
     }
 
@@ -717,43 +997,283 @@ struct ConversationChromeOverlay: View {
         Task { await conversation.interact(interactionID: id, actionID: actionID, input: input) }
     }
 
-    private var queuedStrip: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(conversation.queued) { item in
-                HStack(spacing: 8) {
-                    AppSymbol("clock", size: 14)
-                        .foregroundStyle(.secondary)
-                    Text(queuePreviewText(item))
-                        .font(.caption)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if conversation.canSteer {
-                        Button("插话") {
-                            Task { await conversation.promoteQueued(queueID: item.id, mode: "steer") }
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                    Button {
-                        Task { await conversation.cancelQueued(queueID: item.id) }
-                    } label: {
-                        AppSymbol("xmark.circle", size: 15)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
+    private var queueTrailingInset: CGFloat {
+        max(6, (controls.diameter - controls.actionCircleDiameter) / 2)
+    }
+
+    private var queuePrimaryCircleFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+    }
+
+    private var queueSecondaryCircleFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.045)
+    }
+
+    /// Unified Liquid Glass queue tray matching `ChatComposer`'s exact outer width (`14pt` horizontal inset,
+    /// spanning `[+] + [composer]`), single-row thickness (`controls.diameter` = 48pt), corner geometry
+    /// (`controls.collapsedCornerRadius` = 24pt), and 34pt circular action icons aligned with the Send/Stop circle below.
+    private func queuedTray(items: [AAPQueuedMessage]) -> some View {
+        let content = VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(AppTheme.border(colorScheme))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, controls.textInset)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .glassEffect(.regular, in: .capsule)
+                queuedRow(item)
             }
         }
-        .padding(.horizontal, 24)
+
+        return Group {
+            if items.count > 3 {
+                ScrollView(.vertical, showsIndicators: false) {
+                    content
+                }
+                .frame(maxHeight: controls.diameter * 3 + 12)
+            } else {
+                content
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .glassEffect(.regular, in: .rect(cornerRadius: controls.collapsedCornerRadius))
+        .padding(.horizontal, ChatControlMetrics.collapsedHorizontalInset)
+    }
+
+    @ViewBuilder
+    private func queuedRow(_ item: AAPQueuedMessage) -> some View {
+        let preview = queuePreviewText(item)
+        let attachmentCount = queueAttachmentCount(item)
+        let steerKey = "steer:\(item.id)"
+        let editKey = "edit:\(item.id)"
+        let cancelKey = "cancel:\(item.id)"
+        let rowBusy = busyQueueActionKey == steerKey || busyQueueActionKey == editKey || busyQueueActionKey == cancelKey
+
+        HStack(spacing: 10) {
+            AppSymbol("clock", size: 17)
+                .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                .frame(width: 20, height: 20)
+
+            HStack(spacing: 6) {
+                Text(preview)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if attachmentCount > 0 {
+                    HStack(spacing: 3) {
+                        AppSymbol("doc", size: 12)
+                        Text("\(attachmentCount)")
+                            .font(.caption2.weight(.medium))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(queueSecondaryCircleFill, in: Capsule())
+                    .fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if effectiveCanSteer {
+                    queuedActionCircleButton(
+                        symbol: "bolt",
+                        iconSize: 16,
+                        isPrimary: true,
+                        isLoading: busyQueueActionKey == steerKey,
+                        disabled: rowBusy,
+                        accessibilityLabel: "立即插话"
+                    ) {
+                        performSteerQueued(item)
+                    }
+                }
+
+                queuedActionCircleButton(
+                    symbol: "pencil",
+                    iconSize: 15.5,
+                    isPrimary: false,
+                    isLoading: busyQueueActionKey == editKey,
+                    disabled: rowBusy,
+                    accessibilityLabel: "编辑排队消息"
+                ) {
+                    performEditQueued(item)
+                }
+
+                queuedActionCircleButton(
+                    symbol: "xmark",
+                    iconSize: 16,
+                    isPrimary: false,
+                    isLoading: busyQueueActionKey == cancelKey,
+                    disabled: rowBusy,
+                    accessibilityLabel: "取消排队"
+                ) {
+                    performCancelQueued(item)
+                }
+            }
+        }
+        .padding(.leading, controls.textInset)
+        .padding(.trailing, queueTrailingInset)
+        .frame(maxWidth: .infinity, minHeight: controls.diameter, alignment: .leading)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if effectiveCanSteer {
+                Button {
+                    performSteerQueued(item)
+                } label: {
+                    MenuSymbolLabel("立即插话", appSymbol: "bolt")
+                }
+                .disabled(rowBusy)
+            }
+            Button {
+                performEditQueued(item)
+            } label: {
+                MenuSymbolLabel("编辑并撤回输入框", appSymbol: "pencil")
+            }
+            .disabled(rowBusy)
+            if let copyText = queueCopyableText(item), !copyText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = copyText
+                } label: {
+                    MenuSymbolLabel("复制内容", appSymbol: "doc.on.doc")
+                }
+            }
+            Divider()
+            Button(role: .destructive) {
+                performCancelQueued(item)
+            } label: {
+                MenuSymbolLabel("移出队列", appSymbol: "trash")
+            }
+            .disabled(rowBusy)
+        }
+    }
+
+    @ViewBuilder
+    private func queuedActionCircleButton(
+        symbol: String,
+        iconSize: CGFloat,
+        isPrimary: Bool,
+        isLoading: Bool,
+        disabled: Bool,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isPrimary ? queuePrimaryCircleFill : queueSecondaryCircleFill)
+                if isLoading {
+                    WebSpinner(size: 15, color: isPrimary ? .primary : AppTheme.secondaryText(colorScheme))
+                } else {
+                    AppSymbol(symbol, size: iconSize)
+                        .foregroundStyle(isPrimary ? AnyShapeStyle(.primary) : AnyShapeStyle(AppTheme.secondaryText(colorScheme)))
+                }
+            }
+            .frame(width: controls.actionCircleDiameter, height: controls.actionCircleDiameter)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled && !isLoading ? 0.5 : 1)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func performSteerQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            return
+        }
+        #endif
+        let key = "steer:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            _ = await conversation.promoteQueued(queueID: item.id, mode: "steer")
+        }
+    }
+
+    private func performEditQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            conversation.restoreQueuedItemIntoDraft(item)
+            editor.focus()
+            return
+        }
+        #endif
+        let key = "edit:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            if await conversation.editQueued(item) {
+                editor.focus()
+            }
+        }
+    }
+
+    private func performCancelQueued(_ item: AAPQueuedMessage) {
+        #if DEBUG
+        if var preview = debugPreviewQueued {
+            preview.removeAll { $0.id == item.id }
+            debugPreviewQueued = preview.isEmpty ? nil : preview
+            return
+        }
+        #endif
+        let key = "cancel:\(item.id)"
+        busyQueueActionKey = key
+        Task {
+            defer { if busyQueueActionKey == key { busyQueueActionKey = nil } }
+            _ = await conversation.cancelQueued(queueID: item.id)
+        }
     }
 
     private func queuePreviewText(_ item: AAPQueuedMessage) -> String {
         for part in item.parts {
-            if case .text(let t) = part, !t.isEmpty { return t }
+            if case .text(let t) = part {
+                let singleLine = t
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !singleLine.isEmpty { return singleLine }
+            }
+        }
+        for part in item.parts {
+            switch part {
+            case .attachment(_, _, let name, _) where name != nil && !(name ?? "").isEmpty:
+                return name ?? "待发送附件"
+            case .fileRef(let path, let label, _, _):
+                return label ?? (path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path)
+            default:
+                break
+            }
         }
         return "待发送附件"
+    }
+
+    private func queueAttachmentCount(_ item: AAPQueuedMessage) -> Int {
+        item.parts.reduce(into: 0) { count, part in
+            switch part {
+            case .attachment, .fileRef:
+                count += 1
+            default:
+                break
+            }
+        }
+    }
+
+    private func queueCopyableText(_ item: AAPQueuedMessage) -> String? {
+        let chunks = item.parts.compactMap { part -> String? in
+            if case .text(let t) = part, !t.isEmpty { return t }
+            return nil
+        }
+        return chunks.isEmpty ? nil : chunks.joined(separator: "\n")
     }
 
     #if DEBUG
@@ -904,6 +1424,27 @@ struct ConversationChromeOverlay: View {
         ]
         debugForceEndButton = true
         isTodoExpanded = (mode == "expanded")
+    }
+
+    private func loadDebugPreviewQueued(mode: String) {
+        let single = AAPQueuedMessage(
+            id: "debug_q_1",
+            clientMsgID: "debug_q_1",
+            parts: [.text("这是一条排队消息，完成后请继续验证真机效果")],
+            command: nil,
+            createdAt: "2026-12-12T13:00:00Z"
+        )
+        let second = AAPQueuedMessage(
+            id: "debug_q_2",
+            clientMsgID: "debug_q_2",
+            parts: [
+                .text("顺便帮我看一下第二个附件的构建日志"),
+                .fileRef(path: "/repo/build.log", label: "build.log", startLine: nil, endLine: nil),
+            ],
+            command: nil,
+            createdAt: "2026-12-12T13:01:00Z"
+        )
+        debugPreviewQueued = (mode == "2" || mode == "multi") ? [single, second] : [single]
     }
     #endif
 }

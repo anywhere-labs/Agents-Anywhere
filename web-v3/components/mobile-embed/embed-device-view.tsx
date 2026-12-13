@@ -225,12 +225,13 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   }, [bridge, deviceId])
 
   const { device, tunnelDevice, info, reload, tunnelManager } = useDevice(deviceId)
+  const isShared = Boolean(device && isSharedDevice(device))
+  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
+  const activeTab: DeviceTab = isShared && tab === "logs" ? "overview" : tab
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
   const online = (device?.presence ?? "online") === "online"
-  const isShared = isSharedDevice(device)
-  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
 
   const isUnpaired = Boolean(
     encrypted &&
@@ -298,7 +299,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     deviceId,
     isShared ? (device?.color ?? settings?.device_color ?? null) : (settings?.device_color ?? device?.color ?? null)
   )
-  const effectiveTab: DeviceTab = isShared && tab === "logs" ? "overview" : tab
 
   // Enrich synthetic device record with live `Device/info` metadata once loaded.
   useEffect(() => {
@@ -495,6 +495,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   }
 
   const moveProject = async (list: DeviceProjectGroup[], fromIndex: number, toIndex: number) => {
+    if (isShared) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     if (list[toIndex]!.pinned !== target.pinned) return
@@ -516,6 +517,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   }
 
   const moveSession = async (list: SessionSummary[], fromIndex: number, toIndex: number) => {
+    if (isShared) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     const targetPinned = Boolean(target.pinned)
@@ -536,7 +538,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   }
 
   const changeSortMode = (nextMode: SortMode) => {
-    if (!tunnelManager || !effectiveDevice || !online) return
+    if (isShared || !tunnelManager || !effectiveDevice || !online) return
     void call(async () => {
       const updated = await tunnelManager.updateDeviceSettings(effectiveDevice, { sort_mode: nextMode })
       deviceInfoCache.patchSettings(tunnelManager, deviceId, updated)
@@ -581,7 +583,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       { id: "rename", label: t("projects.rename"), symbol: "pencil", disabled: !online },
       { id: "pin", label: p.pinned ? t("projects.unpin") : t("projects.pin"), symbol: p.pinned ? "pin.slash" : "pin", disabled: !online },
     ]
-    if (online && samePartition.length > 1) {
+    if (!isShared && online && samePartition.length > 1) {
       options.push(
         { id: "move_up", label: t("projects.moveUp"), symbol: "arrow.up", disabled: partIdx <= 0 },
         {
@@ -653,7 +655,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       { id: "open", label: t("contextMenu.openConversation"), symbol: "bubble.left" },
       { id: "pin", label: pinned ? t("wb.unpin") : t("wb.pin"), symbol: pinned ? "pin.slash" : "pin", disabled: !online },
     ]
-    if (groupSessions && online && !filter.trim()) {
+    if (!isShared && groupSessions && online && !filter.trim()) {
       const samePartition = groupSessions.filter((item) => Boolean(item.pinned) === pinned)
       const partIdx = samePartition.findIndex((item) => item.id === s.id)
       if (samePartition.length > 1) {
@@ -717,7 +719,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           <div
             className={cn("flex min-w-0 items-center gap-2", editingName !== null && "flex-1")}
           >
-            {editingName !== null ? (
+            {editingName !== null && !isShared ? (
               <input
                 autoFocus
                 value={editingName}
@@ -737,29 +739,24 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                 }}
                 className="h-10 max-w-sm min-w-0 flex-1 rounded-lg bg-card px-2 font-heading text-2xl font-semibold tracking-tight text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
               />
+            ) : isShared ? (
+              <h1 className="min-w-0 truncate font-heading text-2xl font-semibold tracking-tight text-foreground">
+                {deviceName}
+              </h1>
             ) : (
               <h1 className="flex min-w-0 items-center gap-2">
-                {isShared ? (
-                  <span
-                    title={deviceName}
-                    className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground"
-                  >
-                    {deviceName}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    title={deviceName}
-                    disabled={!online || isUnpaired}
-                    onClick={() => {
-                      cancelNameEditRef.current = false
-                      setEditingName(deviceName)
-                    }}
-                    className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground underline-offset-4 hover:underline disabled:no-underline"
-                  >
-                    {deviceName}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  title={deviceName}
+                  disabled={!online || isUnpaired}
+                  onClick={() => {
+                    cancelNameEditRef.current = false
+                    setEditingName(deviceName)
+                  }}
+                  className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground underline-offset-4 hover:underline disabled:no-underline"
+                >
+                  {deviceName}
+                </button>
               </h1>
             )}
             {isShared && (
@@ -842,7 +839,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
         </div>
       ) : (
         <Tabs
-          value={effectiveTab}
+          value={activeTab}
           onValueChange={(next) => {
             bridge.haptic("selection")
             setTab(resolveDeviceTab(next))
@@ -866,10 +863,10 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               online={online}
               state={deviceAgents}
               agents={agents}
-              readOnly={isShared}
               loading={!status && !deviceAgents.entries && !agentsError}
               error={agentsError}
               refreshing={refreshingAll || info.loading}
+              readOnly={isShared}
               onRefresh={refreshAll}
               onOpenTerminal={() => {
                 setTab("terminals")

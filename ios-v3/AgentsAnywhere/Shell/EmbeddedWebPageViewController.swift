@@ -87,7 +87,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
     private let bannerLayer = ChromeLayerView()
     private var bannerHosting: UIHostingController<ConversationBannerOverlay>?
+    private var deviceRecoveryBannerHosting: UIHostingController<DeviceRecoveryBannerOverlay>?
+    private var deviceRecoveryBannerDeviceID: String?
     private var bottomBarFrame: CGRect?
+    private var restingCollapsedBarHeight: CGFloat?
+    private var currentKeyboardOverlap: CGFloat = 0
     private var insetSyncTask: Task<Void, Never>?
     private var isKeyboardAnimating = false
     private var lastSyncedInsets: BridgeInsets?
@@ -364,20 +368,32 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         let nc = NotificationCenter.default
         lifecycleObservers = [
-            nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
+            nc.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] notification in
+                let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+                let curveRaw = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? UIView.AnimationCurve.easeInOut.rawValue
                 MainActor.assumeIsolated {
-                    self?.isKeyboardAnimating = true
-                    self?.insetSyncTask?.cancel()
+                    self?.handleKeyboardWillChangeFrame(endFrameScreen: endFrame, duration: duration, curveRaw: curveRaw)
                 }
             },
             nc.addObserver(forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.isKeyboardAnimating = false
-                    self.scheduleInsetOnlySync(delayNanoseconds: 40_000_000)
+                    self?.handleKeyboardDidChangeFrame()
                 }
             },
         ]
+    }
+
+    private var lastSyncedDeviceRouteRecord: ListDevicesResponseDeviceRecord?
+    private var lastSyncedDeviceRoutePaired: Bool?
+    private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
+    private var lastConversationTrustRevision: UInt64 = 0
+
+    private func encodedDevicesJSON() -> JSONValue? {
+        guard let data = try? JSONEncoder().encode(model.devices),
+              let val = try? JSONValue(json: data)
+        else { return nil }
+        return val
     }
 
     private func observeAppModelDevices() {
@@ -385,14 +401,55 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = model.devices
             _ = model.devicesLoaded
             _ = model.chatFontSize
+            _ = model.trustRevision
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.syncActiveDeviceRouteIfNeeded()
+                self.syncActiveConversationTrustChangeIfNeeded()
+                self.updateDeviceRecoveryBanner()
                 self.updateNavigationBar()
                 self.pushThemeAndInsets()
                 self.observeAppModelDevices()
             }
         }
+    }
+
+    private func syncActiveConversationTrustChangeIfNeeded() {
+        guard model.trustRevision != lastConversationTrustRevision else { return }
+        lastConversationTrustRevision = model.trustRevision
+        guard case .conversation(let deviceID, _) = currentDestination,
+              let conv = conversationModel,
+              let dev = model.devices.first(where: { $0.id == deviceID }),
+              model.isDeviceAccessible(dev)
+        else { return }
+        // User just confirmed standard-mode fallback or completed re-pairing while viewing a conversation:
+        // immediately clear stale error and reconnect the conversation watch stream.
+        conv.errorBanner = nil
+        conv.reconnectIfNeeded(force: true)
+    }
+
+    private func syncActiveDeviceRouteIfNeeded() {
+        guard case .device(let deviceID) = currentDestination else { return }
+        let device = model.devices.first(where: { $0.id == deviceID })
+        let isEncrypted = device?.modeHint == "encrypted"
+        let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+        let trustRev = model.trustRevision
+        guard device != lastSyncedDeviceRouteRecord
+            || paired != lastSyncedDeviceRoutePaired
+            || trustRev != lastSyncedDeviceRouteTrustRevision
+        else { return }
+        lastSyncedDeviceRouteRecord = device
+        lastSyncedDeviceRoutePaired = paired
+        lastSyncedDeviceRouteTrustRevision = trustRev
+        webHost.send(.chromeRoute(BridgeRoute(
+            kind: "device",
+            deviceID: deviceID,
+            encrypted: isEncrypted,
+            paired: paired,
+            userID: model.currentUser?.id,
+            devices: encodedDevicesJSON()
+        )))
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -549,7 +606,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sessionID: sessionID,
                 encrypted: isEncrypted,
                 paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
-                me: model.currentUser?.label
+                me: model.currentUser?.label,
+                userID: model.currentUser?.id
             )))
 
         case .device(let deviceID):
@@ -558,11 +616,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             setWebViewCoveredByNativeCanvas(false)
             let device = model.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
+            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+            lastSyncedDeviceRouteRecord = device
+            lastSyncedDeviceRoutePaired = paired
+            lastSyncedDeviceRouteTrustRevision = model.trustRevision
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
                 encrypted: isEncrypted,
-                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil
+                paired: paired,
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON()
             )))
 
         case .drive(let path):
@@ -572,6 +636,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             webHost.send(.chromeRoute(BridgeRoute(kind: "drive", path: path)))
         }
 
+        updateDeviceRecoveryBanner()
         updateDeviceTerminalExtraKeys()
         updateNavigationBar()
         updateTopScrollEdgeMode()
@@ -693,10 +758,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             },
             onScrollToBottom: { [weak self] in
                 guard let self else { return }
-                // Halt any residual upward fling deceleration so WebKit's smooth scroll-to-bottom
-                // starts cleanly from rest and never gets cancelled by active UIScrollView momentum.
+                // Halt any residual upward fling deceleration so smooth scroll-to-bottom starts cleanly from rest.
                 if let sv = self.webView?.scrollView, sv.isDecelerating || sv.isDragging {
                     sv.setContentOffset(sv.contentOffset, animated: false)
+                }
+                if self.webHost.dynamicBottomInset > 0, self.webHost.isWithinDirectSmoothScrollRange {
+                    self.webHost.scrollToBottomIncludingDynamicInset(animated: true)
                 }
                 self.webHost.send(.scroll(to: "bottom"))
             },
@@ -721,7 +788,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 if self.bottomBarFrame != barFrame {
                     self.bottomBarFrame = barFrame
                     if !self.isKeyboardAnimating {
-                        self.scheduleInsetOnlySync()
+                        self.syncConversationDynamicBottomInset(duration: 0.25, curveOptions: .curveEaseOut, allowOffsetFollow: true)
                     }
                 }
             }
@@ -744,6 +811,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         chromeLayer.isHidden = false
         view.bringSubviewToFront(chromeLayer)
 
+        teardownDeviceRecoveryBanner()
         let bannerOverlay = ConversationBannerOverlay(
             conversation: conv,
             appModel: model,
@@ -803,6 +871,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = conv.interactions.count
             _ = conv.errorBanner
             _ = model.connectivityEpoch
+            _ = model.mergedSessions
         } onChange: { [weak self, weak conv] in
             DispatchQueue.main.async {
                 guard let self, let conv, self.conversationModel === conv else { return }
@@ -813,6 +882,62 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 self.observeConversationChanges(conv)
             }
         }
+    }
+
+    private func teardownDeviceRecoveryBanner() {
+        if let host = deviceRecoveryBannerHosting {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            deviceRecoveryBannerHosting = nil
+        }
+        deviceRecoveryBannerDeviceID = nil
+        if bannerHosting == nil {
+            bannerLayer.regions = []
+            bannerLayer.isHidden = true
+        }
+    }
+
+    private func updateDeviceRecoveryBanner() {
+        guard case .device(let deviceID) = currentDestination,
+              let dev = model.devices.first(where: { $0.id == deviceID }),
+              (model.isDeviceDowngraded(dev) || (dev.modeHint == "encrypted" && !model.isDevicePaired(dev.id)))
+        else {
+            teardownDeviceRecoveryBanner()
+            return
+        }
+        if deviceRecoveryBannerHosting != nil && deviceRecoveryBannerDeviceID == deviceID {
+            return
+        }
+        teardownDeviceRecoveryBanner()
+        let overlay = DeviceRecoveryBannerOverlay(
+            appModel: model,
+            deviceID: deviceID,
+            onRegionsChanged: { [weak self] regions in
+                guard let self else { return }
+                if self.bannerLayer.regions != regions {
+                    self.bannerLayer.regions = regions
+                }
+            }
+        )
+        let host = UIHostingController(rootView: overlay)
+        host.safeAreaRegions = []
+        host.sizingOptions = [.intrinsicContentSize]
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        bannerLayer.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: bannerLayer.topAnchor),
+            host.view.leadingAnchor.constraint(equalTo: bannerLayer.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: bannerLayer.trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bannerLayer.bottomAnchor),
+        ])
+        host.didMove(toParent: self)
+        deviceRecoveryBannerHosting = host
+        deviceRecoveryBannerDeviceID = deviceID
+        bannerLayer.isHidden = false
+        view.bringSubviewToFront(bannerLayer)
     }
 
     private func teardownConversationChrome() {
@@ -838,15 +963,18 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         bannerLayer.regions = []
         bannerLayer.isHidden = true
         bottomBarFrame = nil
+        currentKeyboardOverlap = 0
+        isKeyboardAnimating = false
+        webHost.resetDynamicBottomInset()
     }
 
     private func triggerSend(delivery: String) {
         guard let conv = conversationModel else { return }
         Task { [weak self, weak conv] in
             guard let self, let conv else { return }
-            guard let committed = await self.editorController.committedTextForSend() else { return }
+            guard let committed = await self.editorController.committedSegmentsForSend() else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            await conv.send(committedText: committed, delivery: delivery)
+            await conv.send(committedSegments: committed, delivery: delivery)
         }
     }
 
@@ -882,6 +1010,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             // When the native sidebar is visibly tiled right beside New Session, avoid duplicating
             // the `Agents Anywhere` wordmark and account avatar that already sit in the sidebar.
             syncTitleView(isPrimaryTiled ? nil : wordmarkTitleView, on: navigationItem)
@@ -892,8 +1021,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
             let device = model.devices.first { $0.id == deviceID }
             let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
-            let rawTitle = conversationModel?.session?.title ?? summary?.title ?? ""
-            let nextTitle = rawTitle.isEmpty ? "对话" : rawTitle
+            let resolvedTitle = SessionTitles.conversationTitle(
+                live: conversationModel?.session?.title,
+                summary: summary?.title
+            )
+            let nextTitle = (resolvedTitle?.isEmpty == false) ? resolvedTitle! : "对话"
             if headerModel.title != nextTitle { headerModel.title = nextTitle }
 
             let agentID = conversationModel?.session?.agent.id ?? summary?.agent ?? ""
@@ -905,6 +1037,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             if headerModel.subtitle != nextSubtitle { headerModel.subtitle = nextSubtitle }
+
+            let normalizedAgentID = agentID.isEmpty ? nil : agentID
+            if !headerModel.showsIdentityMark { headerModel.showsIdentityMark = true }
+            if headerModel.agentID != normalizedAgentID { headerModel.agentID = normalizedAgentID }
+            if headerModel.agentName != agentDisplay { headerModel.agentName = agentDisplay }
+            if headerModel.deviceID != deviceID { headerModel.deviceID = deviceID }
+            if headerModel.deviceName != device?.name { headerModel.deviceName = device?.name }
+            if headerModel.deviceColor != device?.color { headerModel.deviceColor = device?.color }
 
             let deviceOnline = (device?.presence == "online")
             let nextStatus: ChatHeaderStatus?
@@ -933,6 +1073,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             syncTitleView(nil, on: navigationItem)
 
             let device = model.devices.first { $0.id == deviceID }
@@ -945,6 +1086,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             syncTitleView(nil, on: navigationItem)
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }
@@ -1074,7 +1216,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                         filename: item.filename,
                         mimeType: item.mimeType,
                         data: item.data,
-                        folder: folder
+                        folder: folder,
+                        onUploadCreated: { [weak self] _ in
+                            Task { @MainActor [weak self] in
+                                self?.webHost.send(.chromeActionTrigger(actionID: "drive.transfers_refresh"))
+                            }
+                        }
                     )
                     succeeded += 1
                 } catch {
@@ -1083,6 +1230,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             if succeeded > 0 {
                 self.webHost.send(.chromeActionTrigger(actionID: "drive.refresh"))
+            } else {
+                self.webHost.send(.chromeActionTrigger(actionID: "drive.transfers_refresh"))
             }
             if let lastError, succeeded == 0 {
                 self.overlays.presentToast(message: "上传失败：\(lastError)", tone: "error")
@@ -1247,20 +1396,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             openDeviceAction,
         ])
 
-        var deleteAttributes: UIMenuElement.Attributes = [.destructive]
-        if !(conv?.canDelete ?? !isRunning) {
-            deleteAttributes.insert(.disabled)
-        }
-        let deleteAction = UIAction(
-            title: "删除对话",
-            image: AppSymbolImage.named("trash", pointSize: 18),
-            attributes: deleteAttributes
+        let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
+        let isHidden = summary?.archived ?? conv?.session?.isArchived ?? false
+        let device = model.devices.first { $0.id == deviceID }
+        let canHide = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
+        let hideAction = UIAction(
+            title: isHidden ? "恢复显示" : "隐藏对话",
+            image: AppSymbolImage.named(isHidden ? "eye" : "eye.slash", pointSize: 18),
+            attributes: canHide ? [] : .disabled
         ) { [weak self] _ in
-            self?.confirmDeleteSession()
+            self?.toggleHideCurrentSession(deviceID: deviceID, sessionID: sessionID, currentlyHidden: isHidden, wasPinned: isPinned)
         }
 
-        let dangerGroup = UIMenu(options: .displayInline, children: [deleteAction])
-        return [primaryGroup, infoGroup, dangerGroup]
+        let hideGroup = UIMenu(options: .displayInline, children: [hideAction])
+        return [primaryGroup, infoGroup, hideGroup]
     }
 
     private func presentSessionDetails(deviceID: String, sessionID: String) {
@@ -1356,28 +1505,67 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         present(alert, animated: true)
     }
 
-    private func confirmDeleteSession() {
-        let alert = UIAlertController(
-            title: "删除对话",
-            message: "将永久删除该对话及其设备端附件目录。",
-            preferredStyle: .actionSheet
-        )
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
-            guard let self, let conv = self.conversationModel else { return }
-            Task {
-                if await conv.deleteSession() {
-                    let next = MainDestination.newSession(deviceID: conv.deviceID)
+    private func toggleHideCurrentSession(
+        deviceID: String,
+        sessionID: String,
+        currentlyHidden: Bool,
+        wasPinned: Bool
+    ) {
+        let nextHidden = !currentlyHidden
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let restoredParent = try await self.model.setSessionHidden(
+                    deviceID: deviceID,
+                    sessionID: sessionID,
+                    hidden: nextHidden,
+                    unpin: nextHidden && wasPinned
+                )
+                if nextHidden {
+                    let next = MainDestination.newSession(deviceID: deviceID)
                     self.model.destination = next
                     self.configure(for: next)
-                    self.model.refreshSessionLists()
+                    self.overlays.presentToast(
+                        message: "已隐藏对话，可在设备设置中找回。",
+                        tone: "success",
+                        actionTitle: "撤销"
+                    ) { [weak self] in
+                        guard let self else { return }
+                        Task {
+                            do {
+                                _ = try await self.model.setSessionHidden(
+                                    deviceID: deviceID,
+                                    sessionID: sessionID,
+                                    hidden: false
+                                )
+                                if wasPinned {
+                                    let client = try await self.model.tunnels.deviceClient(for: deviceID)
+                                    _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: true)
+                                    await self.model.refreshDeviceSessionsDirect(deviceID: deviceID)
+                                }
+                                self.overlays.presentToast(message: "对话已恢复显示。", tone: "success")
+                            } catch {
+                                self.overlays.presentToast(message: error.localizedDescription, tone: "error")
+                            }
+                        }
+                    }
+                } else if let parent = restoredParent {
+                    let projName = SidebarTree.formatProjectDisplayName(
+                        cwd: parent.cwd,
+                        customName: parent.name,
+                        homeLabel: "主目录"
+                    )
+                    self.overlays.presentToast(
+                        message: "已恢复显示，所属项目「\(projName)」已同步恢复。",
+                        tone: "success"
+                    )
+                } else {
+                    self.overlays.presentToast(message: "对话已恢复显示。", tone: "success")
                 }
+            } catch {
+                self.overlays.presentToast(message: error.localizedDescription, tone: "error")
             }
-        })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = alert.popoverPresentationController {
-            pop.sourceItem = conversationMenuBarItem
         }
-        present(alert, animated: true)
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
@@ -1493,16 +1681,140 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
     }
 
+    private func restingConversationBarHeight() -> CGFloat {
+        restingCollapsedBarHeight ?? 66.0
+    }
+
+    private func computeConversationDynamicBottomInset(
+        keyboardOverlap: CGFloat,
+        expectExpandedComposer: Bool? = nil
+    ) -> CGFloat {
+        guard case .conversation = currentDestination else { return 0 }
+        let safeBottom = view.safeAreaInsets.bottom
+        let measuredBarH = bottomBarFrame?.height ?? restingConversationBarHeight()
+
+        // Capture exact resting collapsed bar height once (no keyboard, collapsed composer, no queue/approval dock)
+        // so CSS `--aa-inset-bottom` stays rock-steady and dynamic overhang tracks exact deltas above resting height.
+        let conv = conversationModel
+        let isRestingCollapsed =
+            keyboardOverlap <= 0.5 &&
+            !(conv?.draft.isExpanded ?? false) &&
+            (conv?.interactions.isEmpty ?? true) &&
+            (conv?.queued.isEmpty ?? true) &&
+            measuredBarH >= 48 &&
+            measuredBarH <= 96
+        if isRestingCollapsed {
+            let rounded = measuredBarH.rounded()
+            if restingCollapsedBarHeight != rounded {
+                restingCollapsedBarHeight = rounded
+                scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
+            }
+        }
+
+        let baseBarH = restingConversationBarHeight()
+        let restingTotal = safeBottom + baseBarH
+        let expectedBarH: CGFloat = {
+            if let expectExpanded = expectExpandedComposer {
+                if expectExpanded {
+                    return max(measuredBarH, baseBarH + 44.0)
+                }
+                // Collapsing back to 1-row pill (keep queue/dock height if still mounted).
+                let hasDock = !(conv?.interactions.isEmpty ?? true) || !(conv?.queued.isEmpty ?? true)
+                return hasDock ? measuredBarH : baseBarH
+            }
+            return measuredBarH
+        }()
+        let liveTotal = max(safeBottom, keyboardOverlap) + expectedBarH
+        return max(0, (liveTotal - restingTotal).rounded())
+    }
+
+    private func handleKeyboardWillChangeFrame(endFrameScreen: CGRect?, duration: Double, curveRaw: Int) {
+        guard let endFrameScreen else {
+            isKeyboardAnimating = true
+            insetSyncTask?.cancel()
+            return
+        }
+
+        let endFrameInWindow = view.window?.convert(endFrameScreen, from: nil) ?? endFrameScreen
+        let endFrameInView = view.convert(endFrameInWindow, from: nil)
+        // Only treat docked bottom keyboards as lifting the conversation (ignore iPad floating/undocked keyboard).
+        let isDocked = endFrameInView.maxY >= view.bounds.maxY - 2 && endFrameInView.width >= view.bounds.width * 0.7
+        let overlap = isDocked ? max(0, view.bounds.maxY - endFrameInView.minY) : 0
+        currentKeyboardOverlap = overlap
+
+        guard case .conversation = currentDestination else {
+            isKeyboardAnimating = duration > 0
+            insetSyncTask?.cancel()
+            return
+        }
+
+        isKeyboardAnimating = duration > 0
+        webHost.isKeyboardTransitioning = duration > 0
+        insetSyncTask?.cancel()
+
+        let conv = conversationModel
+        let hasDraftContent = !(conv?.draft.text.isEmpty ?? true) || !(conv?.draft.attachments.isEmpty ?? true)
+        let expectExpanded = overlap > 0 || hasDraftContent
+        let targetDynamic = computeConversationDynamicBottomInset(
+            keyboardOverlap: overlap,
+            expectExpandedComposer: expectExpanded
+        )
+        let curveOptions = UIView.AnimationOptions(rawValue: UInt(curveRaw) << 16)
+        webHost.applyDynamicBottomInset(
+            targetDynamic,
+            duration: duration,
+            curveOptions: curveOptions,
+            allowOffsetFollow: true
+        )
+    }
+
+    private func handleKeyboardDidChangeFrame() {
+        isKeyboardAnimating = false
+        guard case .conversation = currentDestination else {
+            webHost.refreshEndButtonAfterKeyboardTransition()
+            scheduleInsetOnlySync(delayNanoseconds: 40_000_000)
+            return
+        }
+        // Reconcile any 1–2pt difference between predicted and actual settled bar height without jarring jumps.
+        let settledDynamic = computeConversationDynamicBottomInset(keyboardOverlap: currentKeyboardOverlap)
+        if abs(settledDynamic - webHost.dynamicBottomInset) >= 2 {
+            webHost.applyDynamicBottomInset(
+                settledDynamic,
+                duration: 0.14,
+                curveOptions: .curveEaseOut,
+                allowOffsetFollow: true
+            )
+        }
+        webHost.refreshEndButtonAfterKeyboardTransition()
+    }
+
+    private func syncConversationDynamicBottomInset(
+        duration: TimeInterval,
+        curveOptions: UIView.AnimationOptions,
+        allowOffsetFollow: Bool
+    ) {
+        guard case .conversation = currentDestination else { return }
+        let targetDynamic = computeConversationDynamicBottomInset(keyboardOverlap: currentKeyboardOverlap)
+        webHost.applyDynamicBottomInset(
+            targetDynamic,
+            duration: duration,
+            curveOptions: curveOptions,
+            allowOffsetFollow: allowOffsetFollow
+        )
+    }
+
     private func currentInsets() -> BridgeInsets {
-        let top = Double(view.safeAreaInsets.top)
+        let top = Double(view.safeAreaInsets.top.rounded())
         let bottom: Double
         if case .conversation = currentDestination {
-            let barTop = bottomBarFrame.map { chromeLayer.convert($0, to: view).minY } ?? chromeLayer.frame.maxY
-            bottom = Double(max(view.safeAreaInsets.bottom, view.bounds.maxY - barTop))
+            // Keep CSS `--aa-inset-bottom` fixed at the resting collapsed bottom bar height.
+            // All dynamic keyboard & expanded-composer/dock lift rides natively on `WKWebView.scrollView.contentInset.bottom`
+            // so keyboard open/close & interactive swipe-to-dismiss stay 120Hz spring-locked with zero post-dismiss snap.
+            bottom = Double((view.safeAreaInsets.bottom + restingConversationBarHeight()).rounded())
         } else if showsDeviceTerminalExtraKeys {
-            bottom = Double(view.safeAreaInsets.bottom) + 54.0
+            bottom = Double((view.safeAreaInsets.bottom + 54.0).rounded())
         } else {
-            bottom = Double(view.safeAreaInsets.bottom)
+            bottom = Double(view.safeAreaInsets.bottom.rounded())
         }
         // `webViewportVC.view` is already pinned horizontally to `view.safeAreaLayoutGuide` so WebView content
         // centers cleanly inside the visible detail column (clearing both iPadOS 26 floating sidebar insets and
@@ -1637,6 +1949,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
             }
             self.pushThemeAndInsets(force: true)
+            self.seedWebViewSubscriptionUsageCacheIfNeeded()
             self.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -1651,6 +1964,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         model.onChromePrefsChanged = { [weak self] prefs in
             self?.lastPushedPrefs = prefs
             self?.webHost.send(.chromePrefs(prefs))
+        }
+
+        model.onPresentToast = { [weak self] message, tone, actionTitle, onAction in
+            self?.overlays.presentToast(message: message, tone: tone, actionTitle: actionTitle, onAction: onAction)
         }
     }
 
@@ -1844,11 +2161,55 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     method: method,
                     payload: payload
                 )
+                syncSubscriptionUsageStoreFromBridgeRPC(
+                    deviceID: deviceID,
+                    service: service,
+                    method: method,
+                    payload: payload,
+                    result: result
+                )
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: result, errorCode: nil, errorMessage: nil))
             } catch {
                 let mapped = BridgeErrorMapper.wireError(for: error)
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
             }
+        }
+    }
+
+    private func seedWebViewSubscriptionUsageCacheIfNeeded() {
+        guard let webView,
+              let seedJSON = model.subscriptionUsageStore.webLocalStorageSeedJSON()
+        else { return }
+        webView.callAsyncJavaScript(
+            "try { if (p && !window.localStorage.getItem('aa-v3.subscription-usage-cache')) { window.localStorage.setItem('aa-v3.subscription-usage-cache', p); } } catch (_) {}",
+            arguments: ["p": seedJSON],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    private func syncSubscriptionUsageStoreFromBridgeRPC(
+        deviceID: String,
+        service: String,
+        method: String,
+        payload: JSONValue,
+        result: JSONValue
+    ) {
+        guard service == "aa.v3.Agents" else { return }
+        if method == "subscription_usage",
+           let agentID = payload["agent_id"]?.stringValue,
+           let data = try? result.jsonData(),
+           let decoded = try? JSONDecoder().decode(SubscriptionUsageResponse.self, from: data) {
+            model.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: decoded.supported)
+            model.subscriptionUsageStore.ingestExternalResponse(
+                deviceID: deviceID,
+                agentID: agentID,
+                response: decoded
+            )
+        } else if (method == "switch_provider" || method == "sign_out"),
+                  let agentID = payload["agent_id"]?.stringValue {
+            model.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
         }
     }
 
@@ -1869,10 +2230,87 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
                 webHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
             } catch {
-                let mapped = BridgeErrorMapper.wireError(for: error)
+                let classified = await model.tunnels.classifyStreamError(deviceID: deviceID, error: error)
+                let mapped = BridgeErrorMapper.wireError(for: classified)
                 webHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
             }
             activeStreams.removeValue(forKey: streamID)
+        }
+    }
+}
+
+private struct DeviceRecoveryBannerOverlay: View {
+    @Bindable var appModel: AppModel
+    let deviceID: String
+    let onRegionsChanged: ([CGRect]) -> Void
+
+    private var device: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first(where: { $0.id == deviceID })
+    }
+
+    private var isDowngraded: Bool {
+        device.map { appModel.isDeviceDowngraded($0) } ?? false
+    }
+
+    private var isUnpairedEncrypted: Bool {
+        guard let dev = device else { return false }
+        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
+    }
+
+    var body: some View {
+        ZStack {
+            if isDowngraded {
+                HStack(spacing: 8) {
+                    AppSymbol("exclamationmark.shield", size: 15)
+                        .foregroundStyle(.orange)
+                    Text("已切回标准保护并拦截")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("以标准保护重新连接") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.requestNormalModeFallbackPrompt(deviceID: deviceID)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("device_recovery_banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+            } else if isUnpairedEncrypted, let dev = device {
+                HStack(spacing: 8) {
+                    AppSymbol("lock", size: 14)
+                        .foregroundStyle(.secondary)
+                    Text("端到端加密设备未配对")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if dev.presence == "online" {
+                        Button("核对安全码并连接") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.pairingDeviceTarget = dev
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("device_recovery_banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .coordinateSpace(.named(ChromeRegion.space))
+        .onPreferenceChange(ChromeRegion.Key.self) { map in
+            onRegionsChanged(Array(map.values))
         }
     }
 }

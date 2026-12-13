@@ -361,3 +361,48 @@ func mobileLoginAndAuthContractDecoding() throws {
     #expect(user.plan == "pro")
     #expect(user.entitlements?["aa.max_devices"]?.intValue == 8)
 }
+
+@Test("BridgeOutboundQueue coalesces consecutive item_upsert bursts without reordering across control events")
+func bridgeQueueCoalescesItemUpserts() {
+    let queue = BridgeOutboundQueue()
+    _ = queue.markReady()
+
+    func makeUpsert(itemID: String, text: String) -> NativeToWebMessage {
+        .aapEvent(
+            deviceID: "dev1",
+            sessionID: "ses1",
+            event: .object([
+                "type": .string("item_upsert"),
+                "turn_id": .string("turn1"),
+                "item": .object([
+                    "id": .string(itemID),
+                    "type": .string("message"),
+                    "text": .string(text),
+                ]),
+            ])
+        )
+    }
+
+    // Three bursts for item A + one for item B in the same frame coalesce to 2 events (latest A + B).
+    queue.enqueue(makeUpsert(itemID: "itemA", text: "hel"))
+    queue.enqueue(makeUpsert(itemID: "itemA", text: "hello "))
+    queue.enqueue(makeUpsert(itemID: "itemB", text: "tool"))
+    queue.enqueue(makeUpsert(itemID: "itemA", text: "hello world"))
+
+    let batch = queue.flushIfReady()
+    let msgs = batch?["messages"]?.arrayValue
+    #expect(msgs?.count == 2)
+    #expect(msgs?[0]["event"]?["item"]?["text"]?.stringValue == "hello world")
+    #expect(msgs?[1]["event"]?["item"]?["text"]?.stringValue == "tool")
+
+    // A non-item_upsert event (e.g. session_upsert) acts as an ordering barrier.
+    queue.enqueue(makeUpsert(itemID: "itemA", text: "before"))
+    queue.enqueue(.aapEvent(
+        deviceID: "dev1",
+        sessionID: "ses1",
+        event: .object(["type": .string("session_upsert")])
+    ))
+    queue.enqueue(makeUpsert(itemID: "itemA", text: "after"))
+    let barrierBatch = queue.flushIfReady()
+    #expect(barrierBatch?["messages"]?.arrayValue?.count == 3)
+}

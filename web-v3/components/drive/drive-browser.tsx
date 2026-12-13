@@ -355,6 +355,9 @@ export function DriveBrowser({
   const activeTab: DriveTab = filePage ? "files" : tab
   const handleTabChange = (next: string) => {
     const resolved: DriveTab = next === "transfers" ? "transfers" : "files"
+    if (embedMode && resolved === "transfers") {
+      transfers.refreshTransfers()
+    }
     onTabChange?.(resolved)
   }
 
@@ -386,14 +389,22 @@ export function DriveBrowser({
     canMutateFolder,
     openCreateFolder: () => nameDialog.show({ mode: "create" }),
     openUploadPicker: () => fileInput.current?.click(),
-    reload: () => void load(),
+    reload: () => {
+      void load()
+      transfers.refreshTransfers()
+    },
+    refreshTransfers: () => transfers.refreshTransfers(),
   })
   useEffect(() => {
     driveActionHandlersRef.current = {
       canMutateFolder,
       openCreateFolder: () => nameDialog.show({ mode: "create" }),
       openUploadPicker: () => fileInput.current?.click(),
-      reload: () => void load(),
+      reload: () => {
+        void load()
+        transfers.refreshTransfers()
+      },
+      refreshTransfers: () => transfers.refreshTransfers(),
     }
   })
 
@@ -402,6 +413,10 @@ export function DriveBrowser({
     return getMobileBridge().on("chrome.action_trigger", (msg) => {
       if (msg.action_id === "drive.refresh") {
         driveActionHandlersRef.current.reload()
+        return
+      }
+      if (msg.action_id === "drive.transfers_refresh") {
+        driveActionHandlersRef.current.refreshTransfers()
         return
       }
       if (!driveActionHandlersRef.current.canMutateFolder) return

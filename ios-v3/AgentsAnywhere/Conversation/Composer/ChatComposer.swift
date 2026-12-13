@@ -37,6 +37,8 @@ struct ChatComposer: View {
     var isLoadingSelections: Bool = false
     var canReferenceDeviceFile: Bool = false
     var canCompact: Bool = false
+    var mentionAppModel: AppModel? = nil
+    var mentionContext: MentionContextInfo = .init()
 
     let onSend: (_ delivery: String) -> Void
     let onStop: () -> Void
@@ -48,7 +50,8 @@ struct ChatComposer: View {
     let onExecuteSlashCommand: (_ command: AAPCommand) -> Void
     let onPreviewAttachment: (_ attachment: DraftAttachment) -> Void
     var onCompactContext: (() -> Void)? = nil
-    var onDraftTextChanged: ((String) -> Void)? = nil
+    var onBrowseMentionFiles: ((_ device: ListDevicesResponseDeviceRecord, _ cwd: String) -> Void)? = nil
+    var onDraftChanged: (() -> Void)? = nil
     /// Optional parent-owned `GlassEffectContainer` namespace (used in `ConversationChromeOverlay` so
     /// blocking `ApprovalDock` morphs directly out of `ChatComposer`'s Liquid Glass surface).
     var glassNamespace: Namespace.ID? = nil
@@ -58,6 +61,7 @@ struct ChatComposer: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Namespace private var ownGlass
     @State private var slashMenuForced = false
+    @State private var mentionDismissed = false
 
     private var activeGlass: Namespace.ID {
         glassNamespace ?? ownGlass
@@ -93,7 +97,7 @@ struct ChatComposer: View {
     }
 
     private var activeSlashCommands: [AAPCommand] {
-        guard draft.isExpanded, !commands.isEmpty else { return [] }
+        guard draft.isExpanded, !draft.hasMentions, !commands.isEmpty else { return [] }
         if let query = SlashCommandMatcher.activeQuery(in: draft.text) {
             return SlashCommandMatcher.filter(commands, query: query)
         }
@@ -101,6 +105,14 @@ struct ChatComposer: View {
             return SlashCommandMatcher.filter(commands, query: "")
         }
         return []
+    }
+
+    private var isMentionPickerOpen: Bool {
+        canSend
+            && mentionAppModel != nil
+            && activeSlashCommands.isEmpty
+            && draft.activeAtTrigger != nil
+            && !mentionDismissed
     }
 
     private var contextFraction: Double? {
@@ -162,6 +174,28 @@ struct ChatComposer: View {
                 }
                 .padding(.horizontal, expandedHorizontalInset)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isMentionPickerOpen, let appModel = mentionAppModel, let trigger = draft.activeAtTrigger {
+                MentionPickerPopover(
+                    appModel: appModel,
+                    context: mentionContext,
+                    query: trigger.query,
+                    onPick: { mention in
+                        editor.replaceActiveTrigger(with: mention)
+                        mentionDismissed = false
+                        onDraftChanged?()
+                    },
+                    onDismiss: {
+                        mentionDismissed = true
+                    },
+                    onBrowseFiles: { device, cwd in
+                        editor.saveInsertionSnapshot()
+                        editor.finishEditing()
+                        mentionDismissed = false
+                        onBrowseMentionFiles?(device, cwd)
+                    }
+                )
+                .padding(.horizontal, expandedHorizontalInset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             Group {
@@ -184,12 +218,19 @@ struct ChatComposer: View {
         // composer morph stays phase-locked with the rising/falling keyboard at 120Hz.
         .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 1.0), value: expanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isMentionPickerOpen)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
         .onChange(of: draft.text) { _, _ in
             if slashMenuForced { slashMenuForced = false }
         }
+        .onChange(of: draft.activeAtTrigger) { _, _ in
+            if mentionDismissed { mentionDismissed = false }
+        }
         .onChange(of: draft.isExpanded) { _, expanded in
-            if !expanded, slashMenuForced { slashMenuForced = false }
+            if !expanded {
+                if slashMenuForced { slashMenuForced = false }
+                if mentionDismissed { mentionDismissed = false }
+            }
         }
     }
 
@@ -204,22 +245,23 @@ struct ChatComposer: View {
                 // Pure standard SwiftUI padding + VStack layout with zero structural view insertion/removal
                 // ensures true 120Hz frame-by-frame interpolation alongside the rising/falling iOS keyboard.
                 ZStack(alignment: .topLeading) {
-                    if draft.text.isEmpty {
-                        Text(placeholder)
-                            .font(.body)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                            .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
-                            .allowsHitTesting(false)
-                    }
+                    Text(placeholder)
+                        .font(.body)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
+                        .opacity(draft.hasVisualContent ? 0 : 1)
+                        .animation(nil, value: draft.hasVisualContent)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(draft.hasVisualContent)
                     NativeComposerEditor(
                         draft: draft,
                         controller: editor,
                         maximumHeight: maximumEditorHeight,
                         onCommandSend: { onSend("auto") },
-                        onTextChange: { newText, _ in
-                            onDraftTextChanged?(newText)
+                        onDraftChange: {
+                            onDraftChanged?()
                         }
                     )
                 }
@@ -335,7 +377,19 @@ struct ChatComposer: View {
                 }
             }
 
-            if commands.contains(where: { $0.disabled != true }) {
+            if mentionAppModel != nil {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    slashMenuForced = false
+                    mentionDismissed = false
+                    editor.insertAtTrigger()
+                    onDraftChanged?()
+                } label: {
+                    Label("引用资源", systemImage: "at")
+                }
+            }
+
+            if !draft.hasMentions && commands.contains(where: { $0.disabled != true }) {
                 Divider()
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -343,7 +397,7 @@ struct ChatComposer: View {
                     if existing.isEmpty {
                         slashMenuForced = false
                         editor.setText("/", focus: true)
-                        onDraftTextChanged?("/")
+                        onDraftChanged?()
                     } else if existing.hasPrefix("/") {
                         slashMenuForced = false
                         editor.setText(draft.text, focus: true)
@@ -818,12 +872,12 @@ struct ChatComposer: View {
         slashMenuForced = false
         if cmd.execution == "action" {
             editor.setText("", focus: false)
-            onDraftTextChanged?("")
+            onDraftChanged?()
             onExecuteSlashCommand(cmd)
         } else {
             let filled = "/\(cmd.name) "
             editor.setText(filled, focus: true)
-            onDraftTextChanged?(filled)
+            onDraftChanged?()
         }
     }
 }

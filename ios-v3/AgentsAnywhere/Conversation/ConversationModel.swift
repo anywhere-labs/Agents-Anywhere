@@ -10,6 +10,7 @@ struct DraftAttachment: Identifiable, Hashable {
     enum Source: Hashable {
         case localFile(data: Data)
         case workspaceFile(path: String, sizeBytes: Int?)
+        case uploadedAttachment(path: String, mediaType: String?, sizeBytes: Int?)
     }
 
     let id = UUID()
@@ -33,6 +34,14 @@ struct DraftAttachment: Identifiable, Hashable {
         self.thumbnailData = nil
     }
 
+    init(uploadedPath: String, filename: String? = nil, mediaType: String? = nil, sizeBytes: Int? = nil) {
+        let resolvedName = filename ?? (uploadedPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? uploadedPath)
+        self.filename = resolvedName
+        self.mimeType = mediaType
+        self.source = .uploadedAttachment(path: uploadedPath, mediaType: mediaType, sizeBytes: sizeBytes)
+        self.thumbnailData = nil
+    }
+
     var isWorkspaceReference: Bool {
         if case .workspaceFile = source { return true }
         return false
@@ -52,6 +61,7 @@ struct DraftAttachment: Identifiable, Hashable {
         switch source {
         case .localFile(let data): return data.count
         case .workspaceFile(_, let bytes): return bytes ?? 0
+        case .uploadedAttachment(_, _, let bytes): return bytes ?? 0
         }
     }
 
@@ -87,6 +97,11 @@ struct DraftAttachment: Identifiable, Hashable {
         case .localFile(let data):
             let sz = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
             return transfersViaCloudDrive ? "\(sz) · 云盘" : sz
+        case .uploadedAttachment(_, _, let bytes):
+            if let bytes, bytes > 0 {
+                return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            }
+            return "已上传附件"
         }
     }
 }
@@ -94,27 +109,71 @@ struct DraftAttachment: Identifiable, Hashable {
 @MainActor
 @Observable
 final class ComposerDraft {
+    var segments: [ComposerSegment] = []
+    /// Plain text view of `segments` (used for slash-command matching when `!hasMentions` and legacy helpers).
     var text: String = ""
+    var activeAtTrigger: AtTriggerMatch? = nil
     var attachments: [DraftAttachment] = []
     var isComposing: Bool = false
     var isFocused: Bool = false
     var isValid: Bool = true
 
+    var hasMentions: Bool {
+        ComposerMentions.hasMentions(segments)
+    }
+
+    var hasVisualContent: Bool {
+        !segments.isEmpty
+    }
+
     var isExpandedForTextLayout: Bool {
-        text.contains("\n") || text.count > 26
+        hasMentions || text.contains("\n") || text.count > 26
     }
 
     var isExpanded: Bool {
-        isFocused || !text.isEmpty || !attachments.isEmpty
+        isFocused || hasVisualContent || !attachments.isEmpty
     }
 
     var canAttemptSend: Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !isComposing && (!trimmed.isEmpty || !attachments.isEmpty)
+        !isComposing && (ComposerMentions.hasComposerContent(segments) || !attachments.isEmpty)
+    }
+
+    var encodedDraft: String {
+        ComposerMentions.encodeComposerDraft(segments)
+    }
+
+    func setSegments(_ next: [ComposerSegment]) {
+        let normalized = ComposerMentions.normalizeSegments(next)
+        if !ComposerMentions.segmentsEqual(segments, normalized) {
+            segments = normalized
+        }
+        let plain = ComposerMentions.segmentsToPlainText(normalized)
+        if text != plain {
+            text = plain
+        }
+    }
+
+    func setPlainText(_ raw: String) {
+        let next: [ComposerSegment] = raw.isEmpty ? [] : [.text(raw)]
+        setSegments(next)
+        if activeAtTrigger != nil { activeAtTrigger = nil }
+    }
+
+    func restore(fromEncoded raw: String) {
+        let decoded = ComposerMentions.decodeComposerDraft(raw)
+        setSegments(decoded)
+        activeAtTrigger = nil
+    }
+
+    func appendPlainText(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        setSegments(ComposerMentions.appendTextToSegments(segments, raw))
     }
 
     func clear() {
+        segments.removeAll()
         text = ""
+        activeAtTrigger = nil
         attachments.removeAll()
     }
 }
@@ -133,6 +192,10 @@ final class ConversationModel {
     private var watchedTodoSlotID: String?
     private var draftSaveTask: Task<Void, Never>?
     private var lastRawSnapshot: JSONValue?
+    private var lastSnapshotReceivedAt: Date?
+    private var lastForegroundResumeAt: Date?
+    private var syncStateMachine = ConversationSyncStateMachine()
+    private var syncClearTask: Task<Void, Never>?
 
     var session: AAPSession?
     var loadState: AAPLoadState = AAPLoadState(state: "loading")
@@ -152,9 +215,14 @@ final class ConversationModel {
     @ObservationIgnored private(set) var toolItemsByID: [String: JSONValue] = [:]
 
     var isStaleOffline = false
-    var isReconnecting = false
+    var syncPhase: ConversationSyncPhase = .live
+    var isReconnecting: Bool { syncPhase.isVisibleBanner }
     var isSending = false
     private var isStreamLive = false
+    private var isWatchRunning = false
+    private var isInRetryBackoff = false
+    private var watchGeneration: UInt64 = 0
+    var isWatchStreamLive: Bool { isStreamLive }
     var isUploadingAttachment = false
     var isReloading = false
     var isCompacting = false
@@ -310,51 +378,123 @@ final class ConversationModel {
         self.webHost = webHost
         let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
         if !restored.isEmpty {
-            self.draft.text = restored
+            self.draft.restore(fromEncoded: restored)
         }
     }
 
     func scheduleDraftPersist() {
         let key = draftKey
-        let text = draft.text
+        let encoded = draft.encodedDraft
         draftSaveTask?.cancel()
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, self != nil else { return }
-            Self.draftStore.save(text, for: key)
+            Self.draftStore.save(encoded, for: key)
         }
     }
 
     func flushDraftPersist() {
         draftSaveTask?.cancel()
-        Self.draftStore.save(draft.text, for: draftKey)
+        Self.draftStore.save(draft.encodedDraft, for: draftKey)
     }
 
     func start() {
+        watchGeneration &+= 1
+        let generation = watchGeneration
         watchTask?.cancel()
+        syncClearTask?.cancel()
+        syncClearTask = nil
         isStreamLive = false
+        isWatchRunning = true
+        isInRetryBackoff = false
         watchTask = Task { [weak self] in
-            await self?.runWatchLoop()
+            await self?.runWatchLoop(generation: generation)
+        }
+    }
+
+    /// Surfaces reconnect/sync feedback immediately on foreground wake before the 4s tunnel health check finishes.
+    func prepareForForegroundResume(awayDuration: TimeInterval) {
+        lastForegroundResumeAt = Date()
+        guard lastRawSnapshot != nil else { return }
+        let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+        guard deviceOnline else { return }
+        if !isStreamLive || awayDuration >= 5.0 {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
+            syncPhase = syncStateMachine.phase
+        }
+    }
+
+    /// Coordinates recovery once `AppModel.recoverConnections` finishes probing live tunnels.
+    func handleConnectivityRecovery(deviceTunnelPruned: Bool, awayDuration: TimeInterval) {
+        let syncedSinceResume: Bool = {
+            guard isStreamLive, let snapAt = lastSnapshotReceivedAt, let resumeAt = lastForegroundResumeAt else {
+                return false
+            }
+            return snapAt >= resumeAt
+        }()
+
+        if deviceTunnelPruned {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginForegroundResume(hasExistingSnapshot: lastRawSnapshot != nil, streamAlive: false)
+            syncPhase = syncStateMachine.phase
+            start()
+        } else if !isStreamLive || (lastRawSnapshot != nil && awayDuration >= 5.0 && !syncedSinceResume) {
+            if lastRawSnapshot != nil {
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
+                syncPhase = syncStateMachine.phase
+            }
+            start()
         }
     }
 
     /// Immediately wakes and restarts the watch stream when connectivity recovers, app returns to foreground,
-    /// or the target device transitions back online.
+    /// user taps Retry, or the target device transitions back online.
     func reconnectIfNeeded(force: Bool = false) {
-        if force || !isStreamLive {
+        if force {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginManualReconnect(hasExistingSnapshot: lastRawSnapshot != nil)
+            syncPhase = syncStateMachine.phase
+            start()
+        } else if !isWatchRunning || isInRetryBackoff {
             start()
         }
     }
 
     func stopWatching() {
         flushDraftPersist()
+        watchGeneration &+= 1
         watchTask?.cancel()
         watchTask = nil
+        syncClearTask?.cancel()
+        syncClearTask = nil
         commandsFetchTask?.cancel()
         commandsFetchTask = nil
         stopWatchingTodo()
         isStreamLive = false
-        isReconnecting = false
+        isWatchRunning = false
+        isInRetryBackoff = false
+        syncStateMachine.resetToLive()
+        syncPhase = .live
+    }
+
+    private func scheduleSyncPhaseClear() {
+        syncClearTask?.cancel()
+        // Wait briefly (~50ms) so WKWebView paints the freshly dispatched `aap.snapshot` right as the
+        // syncing pill lifts away, avoiding any gap between pill dismissal and updated messages appearing.
+        syncClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self, !Task.isCancelled else { return }
+            if self.syncStateMachine.phase == .live && self.syncPhase != .live {
+                self.syncPhase = .live
+            }
+            self.syncClearTask = nil
+        }
     }
 
     /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
@@ -454,16 +594,8 @@ final class ConversationModel {
         return true
     }
 
-    private func withFreshTunnelRetry<T>(_ operation: (AAPSessionsClient) async throws -> T) async throws -> T {
-        let first = try await appModel.tunnels.aapSessions(for: deviceID)
-        do {
-            return try await operation(first)
-        } catch {
-            guard isRetryableTransportError(error) else { throw error }
-            await appModel.tunnels.invalidate(deviceID: deviceID)
-            let fresh = try await appModel.tunnels.aapSessions(for: deviceID)
-            return try await operation(fresh)
-        }
+    private func withFreshTunnelRetry<T: Sendable>(_ operation: @Sendable (AAPSessionsClient) async throws -> T) async throws -> T {
+        try await appModel.tunnels.withAAPSessions(for: deviceID, operation: operation)
     }
 
     private func fetchCommandsLazilyIfNeeded() {
@@ -496,13 +628,24 @@ final class ConversationModel {
         }
     }
 
-    private func runWatchLoop() async {
+    private func runWatchLoop(generation: UInt64) async {
+        defer {
+            if watchGeneration == generation {
+                isStreamLive = false
+                isWatchRunning = false
+                isInRetryBackoff = false
+            }
+        }
         // Align 1:1 with Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`):
         // - Never persist or hydrate conversation content from disk cache; every session opens fresh
         //   directly from live `watchRaw` (and keeps in-memory turns visible if the tunnel blinks).
         let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
         if knownOffline {
             if !isStaleOffline { isStaleOffline = true }
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.resetToLive()
+            if syncPhase != .live { syncPhase = .live }
             if session == nil {
                 loadState = AAPLoadState(
                     state: "failed",
@@ -516,82 +659,130 @@ final class ConversationModel {
         var backoffSeconds: Double = 1.0
         var consecutiveFailures = 0
 
-        while !Task.isCancelled {
+        while !Task.isCancelled && watchGeneration == generation {
+            var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
-                let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+                let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+                activeTunnel = pooled
+                let sessions = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
                 let stream = try await sessions.watchRaw(
                     sessionID: sessionID,
                     maxTurns: 16,
                     includeCommands: false,
                     slotKinds: ["timeline", "checklist"]
                 )
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = true
-                if isReconnecting { isReconnecting = false }
                 if errorBanner != nil { errorBanner = nil }
+                // Transition from `.reconnecting` -> `.syncing` (or enter `.syncing` on warm resync)
+                // and keep the status capsule visible until the fresh snapshot actually arrives & settles.
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleStreamOpened(hasExistingSnapshot: lastRawSnapshot != nil)
+                if syncPhase != syncStateMachine.phase {
+                    syncPhase = syncStateMachine.phase
+                }
 
                 for try await rawEvent in stream {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || watchGeneration != generation { break }
                     backoffSeconds = 1.0
                     consecutiveFailures = 0
                     if isStaleOffline { isStaleOffline = false }
-                    if isReconnecting { isReconnecting = false }
                     let envelope = AAPRawWatchEnvelope(raw: rawEvent)
                     let liveActivityRelevant = applyEnvelope(envelope)
 
                     if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
                         lastRawSnapshot = snapshotJSON
+                        lastSnapshotReceivedAt = Date()
                         toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
                         fetchCommandsLazilyIfNeeded()
+                        if syncStateMachine.handleSnapshotReceived(loadState: envelope.snapshotMetadata?.load.state) {
+                            scheduleSyncPhaseClear()
+                        } else if syncPhase != syncStateMachine.phase {
+                            syncPhase = syncStateMachine.phase
+                        }
                     } else {
                         indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
+                        if let load = envelope.load, syncStateMachine.handleLoadStateEvent(load.state) {
+                            scheduleSyncPhaseClear()
+                        }
                     }
                     if liveActivityRelevant {
                         onLiveActivityRelevantChange?()
                     }
                 }
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = false
-                if Task.isCancelled { break }
                 // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
-                isReconnecting = true
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleTransportDropped(deviceOnline: true)
+                syncPhase = syncStateMachine.phase
                 await appModel.tunnels.invalidate(deviceID: deviceID)
             } catch {
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = false
-                if Task.isCancelled { break }
                 consecutiveFailures += 1
-                if isRetryableTransportError(error) {
+                let classified = await appModel.tunnels.classifyStreamError(
+                    deviceID: deviceID,
+                    error: error,
+                    tunnelID: activeTunnel?.id,
+                    wasEncrypted: activeTunnel?.info.encrypted,
+                    pinnedPub: activeTunnel?.pinnedPub
+                )
+                if let pairing = classified as? PairingError {
+                    syncClearTask?.cancel()
+                    syncClearTask = nil
+                    syncStateMachine.resetToLive()
+                    syncPhase = .live
+                    if pairing.code != .e2eRequiredLocally && pairing.code != .e2eNotPaired && pairing.code != .tunnelRevoked {
+                        errorBanner = pairing.localizedDescription
+                    } else if lastRawSnapshot == nil {
+                        loadState = AAPLoadState(
+                            state: "failed",
+                            error: AAPDomainError(code: pairing.code.rawValue, message: pairing.message, retryable: false)
+                        )
+                    }
+                    break
+                }
+                if isRetryableTransportError(classified) {
                     await appModel.tunnels.invalidate(deviceID: deviceID)
+                    if Task.isCancelled || watchGeneration != generation { break }
                 }
                 let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleTransportDropped(deviceOnline: deviceOnline)
                 if lastRawSnapshot != nil {
                     if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
-                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
                     if errorBanner != nil { errorBanner = nil }
                 } else {
-                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
                     if !deviceOnline || consecutiveFailures >= 2 {
-                        errorBanner = error.localizedDescription
+                        errorBanner = classified.localizedDescription
                         if session == nil {
                             loadState = AAPLoadState(
                                 state: "failed",
-                                error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
+                                error: AAPDomainError(code: "watch_failed", message: classified.localizedDescription, retryable: true)
                             )
                         }
                     }
                 }
-                // Stop rapid spinning on non-retryable auth/pairing errors (e.g. E2EE not paired).
-                if error is PairingError {
-                    isReconnecting = false
-                    break
-                }
             }
 
+            if watchGeneration == generation {
+                isInRetryBackoff = true
+            }
             let jitter = Double.random(in: 0...0.35)
             try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+            if watchGeneration == generation {
+                isInRetryBackoff = false
+            }
             backoffSeconds = min(15.0, backoffSeconds * 2.0)
         }
-        isStreamLive = false
     }
 
     private func indexToolItemIfPresent(in rawEvent: JSONValue) {
@@ -656,14 +847,17 @@ final class ConversationModel {
 
     // MARK: - User Actions
 
-    func send(committedText: String, delivery: String = "auto") async {
-        let trimmed = committedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(committedSegments: [ComposerSegment], delivery: String = "auto") async {
+        let normalized = ComposerMentions.normalizeSegments(committedSegments)
+        let containsMentions = ComposerMentions.hasMentions(normalized)
+        let plainTrimmed = ComposerMentions.segmentsToPlainText(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = draft.attachments
-        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return }
 
-        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command`.
-        if pendingAttachments.isEmpty,
-           let slash = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands),
+        // Handle action-style slash commands (e.g., `/compact`) directly via `run_command` (only when no mention pills).
+        if !containsMentions,
+           pendingAttachments.isEmpty,
+           let slash = SlashCommandMatcher.parseSubmission(plainTrimmed, commands: availableCommands),
            slash.command.execution == "action" {
             let ok = await executeActionCommand(slash.command, args: slash.args)
             if ok {
@@ -673,12 +867,23 @@ final class ConversationModel {
             return
         }
 
-        let turnCommand: AAPCommandInvocation? = SlashCommandMatcher.parseSubmission(trimmed, commands: availableCommands)
-            .flatMap { parsed in
-                parsed.command.execution == "turn"
-                    ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
-                    : nil
-            }
+        let turnCommand: AAPCommandInvocation? = containsMentions
+            ? nil
+            : SlashCommandMatcher.parseSubmission(plainTrimmed, commands: availableCommands)
+                .flatMap { parsed in
+                    parsed.command.execution == "turn"
+                        ? AAPCommandInvocation(id: parsed.command.id, name: parsed.command.name, args: parsed.args)
+                        : nil
+                }
+
+        let compiledPrompt = ComposerMentions.compileComposerPrompt(
+            normalized,
+            context: CompilePromptContext(
+                currentDeviceId: deviceID,
+                isOrchesAssistant: false,
+                locale: "zh-CN"
+            )
+        )
 
         isSending = true
         errorBanner = nil
@@ -690,7 +895,7 @@ final class ConversationModel {
         do {
             var parts: [AAPContentPart] = []
             if !pendingAttachments.isEmpty {
-                let localFiles = pendingAttachments.filter { !$0.isWorkspaceReference }
+                let localFiles = pendingAttachments.filter { $0.localData != nil }
                 if !localFiles.isEmpty {
                     isUploadingAttachment = true
                 }
@@ -699,10 +904,13 @@ final class ConversationModel {
                     switch att.source {
                     case .workspaceFile(let path, _):
                         parts.append(.fileRef(path: path, label: att.filename))
+                    case .uploadedAttachment(let path, let mediaType, let sizeBytes):
+                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: deviceID,
+                            deviceName: appModel.resolveDeviceDisplayName(deviceID: deviceID),
                             sessionID: sessionID,
                             cwd: session?.cwd
                         )
@@ -711,8 +919,8 @@ final class ConversationModel {
                 }
                 isUploadingAttachment = false
             }
-            if !trimmed.isEmpty {
-                parts.append(.text(trimmed))
+            if !compiledPrompt.isEmpty {
+                parts.append(.text(compiledPrompt))
             }
 
             let effectiveDelivery: String
@@ -729,10 +937,12 @@ final class ConversationModel {
                 effectiveDelivery = delivery
             }
 
+            let finalParts = parts
+            let targetSessionID = sessionID
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.send(
-                    sessionID: sessionID,
-                    parts: parts,
+                    sessionID: targetSessionID,
+                    parts: finalParts,
                     command: turnCommand,
                     delivery: effectiveDelivery
                 )
@@ -804,24 +1014,70 @@ final class ConversationModel {
         }
     }
 
-    func cancelQueued(queueID: String) async {
+    @discardableResult
+    func cancelQueued(queueID: String) async -> Bool {
         do {
             try await withFreshTunnelRetry { sessions in
                 try await sessions.cancelQueued(sessionID: sessionID, queueID: queueID)
             }
+            return true
         } catch {
             errorBanner = error.localizedDescription
+            return false
         }
     }
 
-    func promoteQueued(queueID: String, mode: String) async {
+    @discardableResult
+    func promoteQueued(queueID: String, mode: String) async -> Bool {
         do {
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
             }
+            return true
         } catch {
             errorBanner = error.localizedDescription
+            return false
         }
+    }
+
+    /// Cancels a queued item on the device and pulls its text & attachments back into the composer draft.
+    @discardableResult
+    func editQueued(_ item: AAPQueuedMessage) async -> Bool {
+        guard await cancelQueued(queueID: item.id) else { return false }
+        restoreQueuedItemIntoDraft(item)
+        return true
+    }
+
+    func restoreQueuedItemIntoDraft(_ item: AAPQueuedMessage) {
+        var textChunks: [String] = []
+        var restoredAttachments: [DraftAttachment] = []
+        for part in item.parts {
+            switch part {
+            case .text(let text) where !text.isEmpty:
+                textChunks.append(text)
+            case .fileRef(let path, let label, _, _):
+                restoredAttachments.append(DraftAttachment(workspacePath: path, filename: label))
+            case .attachment(let path, let mediaType, let name, let sizeBytes):
+                restoredAttachments.append(DraftAttachment(
+                    uploadedPath: path,
+                    filename: name,
+                    mediaType: mediaType,
+                    sizeBytes: sizeBytes
+                ))
+            case .snippet(let text, _, _) where !text.isEmpty:
+                textChunks.append(text)
+            default:
+                break
+            }
+        }
+        let restoredText = textChunks.joined(separator: "\n")
+        if !restoredText.isEmpty {
+            draft.appendPlainText(restoredText)
+        }
+        if !restoredAttachments.isEmpty {
+            draft.attachments.append(contentsOf: restoredAttachments)
+        }
+        scheduleDraftPersist()
     }
 
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
@@ -855,12 +1111,14 @@ final class ConversationModel {
 
     func loadOlder(beforeTurnSeq: Int?, requestedEpoch: String?) async {
         do {
+            let targetSessionID = sessionID
+            let resolvedEpoch = requestedEpoch ?? (epoch.isEmpty ? nil : epoch)
             let slice = try await withFreshTunnelRetry { sessions in
                 try await sessions.getTimelineRaw(
-                    sessionID: sessionID,
-                    epoch: requestedEpoch ?? (epoch.isEmpty ? nil : epoch),
+                    sessionID: targetSessionID,
+                    epoch: resolvedEpoch,
                     beforeTurnSeq: beforeTurnSeq,
-                    maxTurns: 10
+                    maxTurns: 6
                 )
             }
             webHost.send(.aapOlder(deviceID: deviceID, sessionID: sessionID, slice: slice))

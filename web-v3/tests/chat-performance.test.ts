@@ -10,6 +10,7 @@ import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/wor
 import { TurnCache } from "@/components/conversation/turns"
 import {
   computeContentTopDelta,
+  isBrowserShrinkClamp,
   resolveAnchoredScrollTarget,
   shouldLeapBeforeSmoothScrollToEnd,
 } from "@/components/mobile-embed/embed-chat-view"
@@ -335,5 +336,139 @@ describe("Chat rendering performance regressions", () => {
     expect(shouldLeapBeforeSmoothScrollToEnd(800, 844)).toBe(false)
     expect(shouldLeapBeforeSmoothScrollToEnd(2800, 844)).toBe(false)
     expect(shouldLeapBeforeSmoothScrollToEnd(6000, 844)).toBe(true)
+
+    // Native iOS/Android shells render their own queue tray above the composer; embed WebView must not duplicate queued bubbles in the timeline.
+    expect(embedView).toContain("showQueued={false}")
+    expect(embedView).not.toMatch(/<Thread[^>]*\sshowQueued(?:\s|>)/)
+  })
+
+  it("prevents scroll-remount collapsible height animations, UserTurn fold flashes, and reconnect blanking", () => {
+    const collapsible = readFileSync(path.join(root, "components/ui/collapsible.tsx"), "utf8")
+    expect(collapsible).toContain("[[data-instant]_&]:transition-none")
+
+    const steps = readFileSync(path.join(root, "components/conversation/steps.tsx"), "utf8")
+    expect(steps).toContain("toggledInMount")
+
+    const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
+    expect(thread).toContain("threadMemory.userFold")
+    expect(thread).toContain("mayNeedMobileFold")
+
+    const markdown = readFileSync(path.join(root, "components/conversation/markdown.tsx"), "utf8")
+    expect(markdown).toContain("mountedStatic")
+    expect(markdown).toContain("mode={mountedStatic ? 'static' : 'streaming'}")
+
+    const controller = readFileSync(path.join(root, "lib/mobile-embed/aap-chat-controller.ts"), "utf8")
+    expect(controller).toContain("sameMessageContent")
+    expect(controller).toContain('snapshot.load.state === "loading"')
+
+    // Prepending older turns must record `recentPrependedBeforeSeq` so mobile-embed mounts the newly
+    // prepended batch eagerly on frame 0 (no blank placeholder flash or 1-frame-later height jump).
+    const store = new TimelineStore()
+    store.apply({
+      type: "snapshot",
+      session: makeSession(),
+      messages: [makeUser("u2", 20000, "second"), makeAssistant("a2", 20001, "reply 2", true, "u2")],
+      has_more: true,
+      control: { state: "idle", steer: "interrupt", pending: [], queued: [] },
+    })
+    store.prependOlder([makeUser("u1", 10000, "first"), makeAssistant("a1", 10001, "reply 1", true, "u1")], false)
+    expect(store.snapshot().recentPrependedBeforeSeq).toBe(20000)
+    expect(thread).toContain("recentPrependedBeforeSeq")
+    expect(thread).toContain("eagerSegments={isRecentlyPrepended}")
+
+    // Container-relative anchor resolution stays 100% immune to iOS top rubber-band overscroll
+    // where `scrollTop` clamps to 0 while both container and turn shift downward by +90px.
+    const savedOffsetInContainer = 184 - 112 // 72px (pt-4 + spinner + gap)
+    const afterPrepend = resolveAnchoredScrollTarget({
+      currentScrollTop: 0,
+      savedTurnContentTop: savedOffsetInContainer,
+      currentTurnViewportTop: 2784,
+      currentContainerViewportTop: 112,
+    })
+    expect(afterPrepend).toEqual({ delta: 2600, nextScrollTop: 2600 })
+
+    // Even if WKWebView reports negative scrollTop during top bounce alongside +90px shifted rects,
+    // container-relative offset yields the exact prepend delta without +90px anchor corruption.
+    const rubberBandPrepend = resolveAnchoredScrollTarget({
+      currentScrollTop: -90,
+      savedTurnContentTop: savedOffsetInContainer,
+      currentTurnViewportTop: 2784 + 90,
+      currentContainerViewportTop: 112 + 90,
+    })
+    expect(rubberBandPrepend).toEqual({ delta: 2600, nextScrollTop: 2600 })
+
+    // Subsequent ResizeObserver settle in the same frame (after captureAnchor refreshed the
+    // container-relative offset to 2672) must compute delta = 0 so it never double-adds +2600px.
+    const secondSettleSameFrame = resolveAnchoredScrollTarget({
+      currentScrollTop: 2600,
+      savedTurnContentTop: 2784 - 112,
+      currentTurnViewportTop: 2784 - 2600,
+      currentContainerViewportTop: 112 - 2600,
+    })
+    expect(secondSettleSameFrame).toEqual({ delta: 0, nextScrollTop: 2600 })
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("currentContainerViewportTop")
+    expect(embedView).toContain("prependCooldownUntilRef")
+    expect(embedView).toContain("!props.loadingOlder")
+    expect(embedView).toContain("scrolledDown && curTop > 16")
+    expect(embedView).not.toContain("prependGuardTargetRef")
+  })
+
+  it("prevents post-loadOlder bottom teleport when a prepended prompt folds or content shrinks above viewport", () => {
+    // Reproduces the exact iOS WKWebView shrink-clamp sequence:
+    // Prepend wrote scrollTop=10891 into scrollHeight=15315 (viewport=834). Before ResizeObserver
+    // ran, content shrank by -6214px to scrollHeight=9101 so the browser clamped scrollTop down to
+    // maxScrollTop=8267 (dist=0, bottom of page).
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 15315,
+        currentScrollHeight: 9101,
+        prevScrollTop: 10891,
+        currentScrollTop: 8267,
+        clientHeight: 834,
+      })
+    ).toBe(true)
+
+    // Normal user upward scroll (scrollHeight unchanged) must NEVER be classified as shrink-clamp.
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 9101,
+        currentScrollHeight: 9101,
+        prevScrollTop: 8267,
+        currentScrollTop: 7200,
+        clientHeight: 834,
+      })
+    ).toBe(false)
+
+    // Shrinking content when scrollTop was NOT clamped to the new bottom is not a shrink-clamp.
+    expect(
+      isBrowserShrinkClamp({
+        prevScrollHeight: 15315,
+        currentScrollHeight: 9101,
+        prevScrollTop: 4000,
+        currentScrollTop: 4000,
+        clientHeight: 834,
+      })
+    ).toBe(false)
+
+    // Compensating from the pre-clamp scrollTop (10891) instead of clamped bottom (8267) restores
+    // the exact reading offset (4677, preserving distToEnd=3590) instead of stranding at bottom.
+    const recovered = resolveAnchoredScrollTarget({
+      currentScrollTop: 10891,
+      savedTurnContentTop: 10967,
+      currentTurnViewportTop: 4753 - 8267 + 98,
+      currentContainerViewportTop: 98 - 8267,
+    })
+    expect(recovered).toEqual({ delta: -6214, nextScrollTop: 4677 })
+
+    const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
+    expect(thread).toContain("mobileHeuristicLong")
+    expect(thread).toContain("el.style.maxHeight = `${collapsedMaxPx}px`")
+
+    const embedView = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
+    expect(embedView).toContain("isBrowserShrinkClamp")
+    expect(embedView).toContain("else if (!isProgrammatic && !stickRef.current && !smoothScrollingToEndRef.current && !suppressIntent)")
+    expect(embedView).toContain("didPrependOlder && container && turnNode && turnNode.isConnected")
   })
 })

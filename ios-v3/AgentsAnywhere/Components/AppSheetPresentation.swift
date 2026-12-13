@@ -6,8 +6,8 @@ enum AppSheetSize {
 }
 
 extension View {
-    func appSheetPresentation(_ size: AppSheetSize) -> some View {
-        modifier(AppSheetPresentationModifier(size: size))
+    func appSheetPresentation(_ size: AppSheetSize, preferLarge: Bool = false) -> some View {
+        modifier(AppSheetPresentationModifier(size: size, preferLarge: preferLarge))
     }
 
     /// Styles native SwiftUI `List` / `Form` sheets with Web v3's exact monochrome canvas
@@ -19,10 +19,17 @@ extension View {
 
 private struct AppSheetPresentationModifier: ViewModifier {
     let size: AppSheetSize
+    let preferLarge: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var compactDetent: PresentationDetent = .medium
+
+    init(size: AppSheetSize, preferLarge: Bool = false) {
+        self.size = size
+        self.preferLarge = preferLarge
+        self._compactDetent = State(initialValue: preferLarge ? .large : .medium)
+    }
 
     private var forcesFullSheet: Bool {
         size == .expanded || horizontalSizeClass == .regular || verticalSizeClass == .compact
@@ -41,6 +48,11 @@ private struct AppSheetPresentationModifier: ViewModifier {
             .presentationContentInteraction(.scrolls)
             .presentationDragIndicator(horizontalSizeClass == .regular ? .hidden : .visible)
             .presentationBackground(AppTheme.appBackground(colorScheme))
+            .onChange(of: preferLarge) { _, expand in
+                if expand && !forcesFullSheet {
+                    compactDetent = .large
+                }
+            }
         if size == .expanded {
             base.presentationSizing(.page)
         } else {
