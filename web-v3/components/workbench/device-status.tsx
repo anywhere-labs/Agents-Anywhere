@@ -9,14 +9,14 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
 import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
-import type { ClientDeviceTrustRecord, DeviceRecord, SessionSummary } from "@/lib/types/v3"
+import { isSharedDevice, type ClientDeviceTrustRecord, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -218,11 +218,12 @@ export function resolveDeviceError({
 
 /** The device's state, with the last status/mesh/session read's error (nothing is fetched here). */
 export function useDeviceState(
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
 ): {
   state: DeviceState
   label: string
   color: DeviceColorSwatch
+  shared: boolean
 } {
   const { t } = useI18n()
   const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
@@ -236,12 +237,16 @@ export function useDeviceState(
     encryptedMeshState: encryptedMeshStates[device.id] ?? null,
     mergeSlice: mergeState.byDevice[device.id] ?? null,
   })
+  const shared = isSharedDevice(device)
   const local = Boolean(device.is_local || isLocalDevice(device.id))
   const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
-  const persistedColor = device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id]
+  // Collaborators personalize shared device colors locally without mutating the owner's device color.
+  const persistedColor = shared
+    ? (preferences.deviceColors?.[device.id] ?? device.color)
+    : (device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id])
   const color = resolveDeviceColor(device.id, persistedColor)
-  const label =
+  const baseLabel =
     state === "offline"
       ? t("devices.offline")
       : state === "online"
@@ -253,26 +258,49 @@ export function useDeviceState(
             : error && error.code !== "e2e_not_paired"
               ? `${t("devices.stateProblem")}: ${error.message}`
               : t("devices.stateProblemPinned")
-  return { state, label, color }
+  const owner = device.owner_display_name?.trim()
+  const label = shared
+    ? owner
+      ? `${t("devices.sharedBy", { owner })} · ${baseLabel}`
+      : `${t("devices.sharedBadge")} · ${baseLabel}`
+    : baseLabel
+  return { state, label, color, shared }
 }
 
 export function DeviceStatusIcon({
   device,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
   className?: string
 }) {
-  const { state, label, color } = useDeviceState(device)
+  const { state, label, color, shared } = useDeviceState(device)
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
       data-state={state}
+      data-shared={shared ? "true" : undefined}
       className={cn("relative flex size-4 shrink-0 items-center justify-center", className)}
     >
-      {state === "locked" ? (
+      {shared ? (
+        <>
+          <UsersIcon className={cn("size-3.5!", state === "offline" ? "text-muted-foreground" : "text-foreground")} />
+          <span
+            className={cn(
+              "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
+              state === "online" || state === "unlocked"
+                ? color.dotClass
+                : state === "problem"
+                  ? "bg-warning"
+                  : state === "locked"
+                    ? "bg-muted-foreground/75"
+                    : "bg-muted-foreground/40"
+            )}
+          />
+        </>
+      ) : state === "locked" ? (
         <LockIcon className="size-3.5! text-foreground" />
       ) : state === "unlocked" ? (
         <>
@@ -297,7 +325,7 @@ export function DeviceProblemIcon({
   withTooltip = true,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
   withTooltip?: boolean
   className?: string
 }) {

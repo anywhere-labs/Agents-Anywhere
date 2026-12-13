@@ -93,15 +93,16 @@ import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
-import type {
-  CommandDescriptorView,
-  Control,
-  FilePart,
-  ImagePart,
-  Message,
-  QueuedMessage,
-  Session,
-  ToolPart,
+import {
+  isSharedDevice,
+  type CommandDescriptorView,
+  type Control,
+  type FilePart,
+  type ImagePart,
+  type Message,
+  type QueuedMessage,
+  type Session,
+  type ToolPart,
 } from "@/lib/types/v3"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -2089,10 +2090,12 @@ export default function SessionWorkspacePage() {
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
       me: myName,
-      whoIs: (author, authorPlatform) =>
+      whoIs: (author, authorPlatform, authorUserId, authorName) =>
         resolveMessageAuthorLabel({
           author,
           authorPlatform,
+          authorUserId,
+          authorName,
           currentPlatform: currentAuthorPlatform,
           myUserId: myId,
           myClientId: clientIdentity?.clientId,
@@ -2382,7 +2385,9 @@ export default function SessionWorkspacePage() {
     }),
     [canFork, compact, copy, exportJson, forkAt, handleToggleHide, handleTogglePin, lastAssistantId, reload, rename, sessionId]
   )
-  const runtimeSupportsUsage = Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage)
+  const runtimeSupportsUsage = Boolean(
+    (!device || !isSharedDevice(device)) && info.status?.runtimes.find((r) => r.id === agentId)?.usage
+  )
   const composerUsageContext = useMemo(
     () => ({
       tunnelManager,

@@ -61,11 +61,14 @@ export function DevicePreviewsPanel({
   device,
   online,
   encrypted,
+  privateOnly = false,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   online: boolean
   encrypted: boolean
+  /** Collaborators on shared devices may only open private previews. */
+  privateOnly?: boolean
 }) {
   const { t, locale } = useI18n()
   const { activeAccount, desktopState, getFreshAccessToken, isLocalDevice } = useWorkbench()
@@ -280,7 +283,7 @@ export function DevicePreviewsPanel({
       const created = await tunnelManager.openPreview(device, {
         local_port: port,
         local_host: hostInput.trim() || "127.0.0.1",
-        visibility,
+        visibility: privateOnly ? "private" : visibility,
         ...(titleInput.trim() ? { title: titleInput.trim() } : {}),
       })
       setPreviews((prev) => [created, ...prev.filter((p) => p.preview_id !== created.preview_id)])
@@ -295,7 +298,7 @@ export function DevicePreviewsPanel({
   }
 
   const toggleVisibility = async (p: PreviewInfo) => {
-    if (!tunnelManager || !device) return
+    if (!tunnelManager || !device || privateOnly) return
     const nextVis = p.visibility === "private" ? "public" : "private"
     try {
       const updated = await tunnelManager.updatePreview(device, {
@@ -629,26 +632,33 @@ export function DevicePreviewsPanel({
                 aria-label={t("previews.titlePlaceholder")}
                 className="h-9 min-w-36 flex-1 text-xs"
               />
-              <div className="flex items-center gap-1 rounded-xl bg-background p-1">
-                <Button
-                  type="button"
-                  variant={visibility === "private" ? "secondary" : "ghost"}
-                  size="xs"
-                  onClick={() => setVisibility("private")}
-                >
+              {privateOnly ? (
+                <Badge variant="outline" className="h-9 gap-1.5 rounded-xl px-3">
                   <LockIcon className="size-3" />
                   {t("previews.private")}
-                </Button>
-                <Button
-                  type="button"
-                  variant={visibility === "public" ? "secondary" : "ghost"}
-                  size="xs"
-                  onClick={() => setVisibility("public")}
-                >
-                  <GlobeIcon className="size-3" />
-                  {t("previews.public")}
-                </Button>
-              </div>
+                </Badge>
+              ) : (
+                <div className="flex items-center gap-1 rounded-xl bg-background p-1">
+                  <Button
+                    type="button"
+                    variant={visibility === "private" ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => setVisibility("private")}
+                  >
+                    <LockIcon className="size-3" />
+                    {t("previews.private")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={visibility === "public" ? "secondary" : "ghost"}
+                    size="xs"
+                    onClick={() => setVisibility("public")}
+                  >
+                    <GlobeIcon className="size-3" />
+                    {t("previews.public")}
+                  </Button>
+                </div>
+              )}
               <Button type="submit" size="sm" disabled={submitting || !portInput.trim()}>
                 {submitting ? (
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -667,6 +677,11 @@ export function DevicePreviewsPanel({
                 <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
               </Button>
             </form>
+            {privateOnly && (
+              <p className="mt-2 px-1 text-xs text-muted-foreground">
+                {t("sharing.previewsPrivateOnlyHint")}
+              </p>
+            )}
           </section>
 
           {!hasStatusScope && error && previews.length > 0 && (
@@ -732,15 +747,17 @@ export function DevicePreviewsPanel({
                               .then(() => toast.success(t("common.copied")))
                               .catch(() => toast.error(t("common.copyFailed"))),
                         },
-                        {
-                          id: "toggle-visibility",
-                          label:
-                            p.visibility === "private"
-                              ? t("previews.makePublic")
-                              : t("previews.makePrivate"),
-                          icon: p.visibility === "private" ? "globe" : "lock",
-                          onSelect: () => void toggleVisibility(p),
-                        },
+                        !privateOnly
+                          ? {
+                              id: "toggle-visibility",
+                              label:
+                                p.visibility === "private"
+                                  ? t("previews.makePublic")
+                                  : t("previews.makePrivate"),
+                              icon: p.visibility === "private" ? "globe" : "lock",
+                              onSelect: () => void toggleVisibility(p),
+                            }
+                          : null,
                         { type: "separator" },
                         {
                           id: "close",
@@ -796,11 +813,13 @@ export function DevicePreviewsPanel({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      <Button variant="outline" size="xs" onClick={() => void toggleVisibility(p)}>
-                        {p.visibility === "private"
-                          ? t("previews.makePublic")
-                          : t("previews.makePrivate")}
-                      </Button>
+                      {!privateOnly && (
+                        <Button variant="outline" size="xs" onClick={() => void toggleVisibility(p)}>
+                          {p.visibility === "private"
+                            ? t("previews.makePublic")
+                            : t("previews.makePrivate")}
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon-xs"
