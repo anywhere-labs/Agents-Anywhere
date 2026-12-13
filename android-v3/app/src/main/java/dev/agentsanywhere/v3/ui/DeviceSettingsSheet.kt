@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -42,14 +40,14 @@ import dev.agentsanywhere.v3.DeviceSettingsRequest
 import dev.agentsanywhere.v3.DeviceSettingsSection
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
-import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView
 import dev.agentsanywhere.v3.core.auth.DeviceShareMemberView
-import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
 import dev.agentsanywhere.v3.core.security.SasCrypto
+import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
@@ -57,6 +55,7 @@ import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
+import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AgentIcon
@@ -701,7 +700,7 @@ private fun CollaboratorEncryptionSection(
     }
 }
 
-// ── Owner Native Sharing Section (`device-share-panel.tsx` 1:1 parity) ──
+// ── Owner Native Sharing Section (`device-share-panel.tsx` PR #1068 1:1 parity) ──
 
 @Composable
 private fun OwnerSharingSection(
@@ -713,30 +712,46 @@ private fun OwnerSharingSection(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var data by remember(deviceId) { mutableStateOf<DeviceSharesListResponse?>(null) }
+    var shares by remember(deviceId) { mutableStateOf<List<DeviceShareMemberView>>(emptyList()) }
+    var invites by remember(deviceId) { mutableStateOf<List<DeviceShareInviteView>>(emptyList()) }
     var loading by remember(deviceId) { mutableStateOf(true) }
+    var loaded by remember(deviceId) { mutableStateOf(false) }
     var errorMsg by remember(deviceId) { mutableStateOf<String?>(null) }
-    var emailInput by remember(deviceId) { mutableStateOf("") }
+    var userEnabled by remember(deviceId) { mutableStateOf(false) }
+
+    // Secondary "Create Share Link" modal state (expiry-only, reusable max_uses = 20)
+    var createModalOpen by remember(deviceId) { mutableStateOf(false) }
     var expiryHours by remember(deviceId) { mutableIntStateOf(168) } // 7 days default
-    var maxUses by remember(deviceId) { mutableIntStateOf(1) }
     var creating by remember(deviceId) { mutableStateOf(false) }
-    var latestCreated by remember(deviceId) { mutableStateOf<CreateShareInviteResponse?>(null) }
+    var createdShareUrl by remember(deviceId) { mutableStateOf<String?>(null) }
+
+    // Disable-all confirmation state
+    var disableConfirmOpen by remember(deviceId) { mutableStateOf(false) }
+    var disabling by remember(deviceId) { mutableStateOf(false) }
+
+    // Per-item removal / revocation state
     var removingMember by remember(deviceId) { mutableStateOf<DeviceShareMemberView?>(null) }
     var removingBusy by remember(deviceId) { mutableStateOf(false) }
     var revokingInviteId by remember(deviceId) { mutableStateOf<String?>(null) }
+
+    fun formatShareError(err: Throwable, fallback: String): String =
+        if (err is ControlHttpException && err.isNotFound) {
+            "当前服务端暂未启用设备共享接口，请确认服务端已升级至支持设备共享的版本。"
+        } else {
+            err.message?.takeIf { it.isNotBlank() } ?: fallback
+        }
 
     fun reload() {
         scope.launch {
             loading = true
             errorMsg = null
             try {
-                data = state.listDeviceShares(deviceId)
+                val res = state.listDeviceShares(deviceId)
+                shares = res.shares
+                invites = res.invites
+                loaded = true
             } catch (err: Throwable) {
-                errorMsg = if (err is ControlHttpException && err.isNotFound) {
-                    "当前服务端暂未启用设备共享接口，请确认服务端已升级至支持设备共享的版本。"
-                } else {
-                    err.message?.takeIf { it.isNotBlank() } ?: "无法加载共享成员列表。"
-                }
+                errorMsg = formatShareError(err, "无法加载共享成员列表。")
             } finally {
                 loading = false
             }
@@ -744,8 +759,19 @@ private fun OwnerSharingSection(
     }
 
     LaunchedEffect(deviceId) {
+        userEnabled = false
+        loaded = false
+        createModalOpen = false
+        createdShareUrl = null
         reload()
     }
+
+    val hasActive = shares.isNotEmpty() || invites.isNotEmpty()
+    val sharingOn = DeviceSync.isDeviceSharingMasterEnabled(
+        sharesCount = shares.size,
+        invitesCount = invites.size,
+        userEnabled = userEnabled,
+    )
 
     Column(
         Modifier
@@ -754,6 +780,13 @@ private fun OwnerSharingSection(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        AAText(
+            "开启后可生成邀请链接，让他人协作使用这台电脑上的对话、文件与终端。协作者无法修改设备设置、查看日志或管理 Agent。",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+
         if (isEncrypted) {
             HiddenNoticeCard(
                 symbol = "Lock",
@@ -761,211 +794,131 @@ private fun OwnerSharingSection(
             )
         }
 
-        // 1. Create invite card
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("新建邀请链接", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Optional email restriction
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AAText("限定接收人邮箱（可选）", font = AAFonts.caption, color = c.secondaryLabel)
+        // 1. Master toggle card (+ "生成分享链接" entry once turned ON)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .background(c.sheetCard),
+        ) {
+            if (errorMsg != null && !loaded) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AAText(errorMsg!!, font = AAFonts.subheadline, color = c.red, align = TextAlign.Center)
                     Box(
                         Modifier
-                            .fillMaxWidth()
-                            .clip(continuousRect(12.dp))
-                            .background(c.background)
-                            .border(1.dp, c.separator, continuousRect(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                            .clip(RoundedCornerShape(50))
+                            .background(c.groupedFill)
+                            .pressable(Press.Dim) { reload() }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
-                        if (emailInput.isEmpty()) {
-                            AAText("留空则任何收到链接的人都可接受", font = AAFonts.subheadline, color = c.tertiaryLabel)
+                        AAText("重试", font = AAFonts.footnote, weight = 500, color = c.label)
+                    }
+                }
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        AAText("允许分享这台电脑", font = AAFonts.body, weight = 500, color = c.label)
+                        if (sharingOn) {
+                            AAText(
+                                "关闭后将断开并移除全部协作者与有效邀请链接。",
+                                font = AAFonts.caption,
+                                color = c.secondaryLabel,
+                            )
                         }
-                        BasicTextField(
-                            value = emailInput,
-                            onValueChange = { emailInput = it },
-                            singleLine = true,
-                            textStyle = AAFonts.subheadline.style(color = c.label),
-                            cursorBrush = SolidColor(c.label),
-                            modifier = Modifier.fillMaxWidth(),
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (loading && !loaded) {
+                            AASpinner(14.dp, color = c.secondaryLabel)
+                        }
+                        AASwitch(
+                            checked = sharingOn,
+                            enabled = loaded || !loading,
+                            onChange = { checked ->
+                                if (checked) {
+                                    userEnabled = true
+                                } else if (!hasActive) {
+                                    userEnabled = false
+                                } else {
+                                    disableConfirmOpen = true
+                                }
+                            },
                         )
                     }
                 }
 
-                // Expiry options
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AAText("链接有效期", font = AAFonts.caption, color = c.secondaryLabel)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1 to "1 小时", 24 to "24 小时", 168 to "7 天", 720 to "30 天").forEach { (hrs, label) ->
-                            OptionChipPill(
-                                label = label,
-                                selected = expiryHours == hrs,
+                if (sharingOn) {
+                    AAHairline(indent = 16.dp)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AAText(
+                                "生成分享链接",
+                                font = AAFonts.body,
+                                weight = 500,
+                                color = c.label,
                                 modifier = Modifier.weight(1f),
-                                onClick = { expiryHours = hrs },
                             )
-                        }
-                    }
-                }
-
-                // Max uses options
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AAText("最多使用次数", font = AAFonts.caption, color = c.secondaryLabel)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1 to "1 次", 5 to "5 次", 10 to "10 次").forEach { (uses, label) ->
-                            OptionChipPill(
-                                label = label,
-                                selected = maxUses == uses,
-                                modifier = Modifier.weight(1f),
-                                onClick = { maxUses = uses },
-                            )
-                        }
-                    }
-                }
-
-                // Primary Create CTA
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.primaryControlBackground)
-                        .pressable(Press.Dim, enabled = !creating) {
-                            creating = true
-                            scope.launch {
-                                try {
-                                    val resp = state.createDeviceShareInvite(
-                                        deviceId = deviceId,
-                                        inviteeEmail = emailInput,
-                                        expiresInHours = expiryHours,
-                                        maxUses = maxUses,
-                                    )
-                                    latestCreated = resp
-                                    emailInput = ""
-                                    state.copyToClipboard(resp.shareUrl)
-                                    state.showToast("已创建并复制邀请链接", "success")
-                                    reload()
-                                } catch (err: Throwable) {
-                                    val msg = if (err is ControlHttpException && err.isNotFound) {
-                                        "当前服务端暂未启用设备共享接口"
-                                    } else {
-                                        err.message?.takeIf { it.isNotBlank() } ?: "创建邀请链接失败"
+                            Row(
+                                Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(c.primaryControlBackground)
+                                    .pressable(Press.Dim) {
+                                        expiryHours = 168
+                                        createdShareUrl = null
+                                        createModalOpen = true
                                     }
-                                    state.showToast(msg, "danger")
-                                } finally {
-                                    creating = false
-                                }
+                                    .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AASymbol("Link", size = 14.dp, tint = c.primaryControlForeground)
+                                AAText(
+                                    "生成分享链接",
+                                    font = AAFonts.footnote,
+                                    weight = 600,
+                                    color = c.primaryControlForeground,
+                                )
                             }
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (creating) {
-                        AASpinner(15.dp, color = c.primaryControlForeground)
-                        AAText("正在创建…", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                    } else {
-                        AASymbol("UserPlus", size = 16.dp, tint = c.primaryControlForeground)
-                        AAText("创建邀请链接", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
+                        }
+                        AAText(
+                            "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                        )
                     }
                 }
             }
         }
 
-        // Latest created share URL card
-        latestCreated?.let { created ->
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.green.copy(alpha = 0.10f))
-                    .border(1.dp, c.green.copy(alpha = 0.28f), continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AAText("邀请链接（请仅发给可信任的人）", font = AAFonts.caption, weight = 600, color = c.green)
-                AAText(created.shareUrl, font = AAFonts.caption, color = c.label, mono = true, maxLines = 3)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.background)
-                            .pressable(Press.Dim) {
-                                state.copyToClipboard(created.shareUrl)
-                                state.showToast("已复制邀请链接", "success")
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AASymbol("Copy", size = 14.dp, tint = c.label)
-                        AAText("复制链接", font = AAFonts.footnote, weight = 600, color = c.label)
-                    }
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.background)
-                            .pressable(Press.Dim) {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, created.shareUrl)
-                                }
-                                runCatching { ctx.startActivity(Intent.createChooser(intent, "分享设备邀请链接")) }
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AASymbol("Share2", size = 14.dp, tint = c.label)
-                        AAText("分享", font = AAFonts.footnote, weight = 600, color = c.label)
-                    }
-                }
-            }
-        }
-
-        // Loading / Error state
-        if (loading && data == null) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AASpinner(16.dp)
-                AAText("正在加载共享列表…", font = AAFonts.subheadline, color = c.secondaryLabel)
-            }
-        } else if (errorMsg != null && data == null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                AAText(errorMsg!!, font = AAFonts.subheadline, color = c.red, align = TextAlign.Center)
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(c.groupedFill)
-                        .pressable(Press.Dim) { reload() }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                ) {
-                    AAText("重试", font = AAFonts.footnote, weight = 500, color = c.label)
-                }
-            }
-        }
-
-        // 2. Active collaborator members
-        data?.let { list ->
+        // 2 & 3. Collaborators and Active Share Links (shown only while sharing is ON)
+        if (sharingOn) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AAText(
-                    "协作者 (${list.shares.size})",
+                    if (shares.isNotEmpty()) "协作者 (${shares.size})" else "协作者",
                     font = AAFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
@@ -977,15 +930,24 @@ private fun OwnerSharingSection(
                         .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
-                    if (list.shares.isEmpty()) {
+                    if (loading && shares.isEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AASpinner(14.dp, color = c.secondaryLabel)
+                            AAText("正在加载…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                        }
+                    } else if (shares.isEmpty()) {
                         AAText(
-                            "还没有与任何人共享这台电脑。",
+                            "还没有已加入的协作者。",
                             font = AAFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
-                        list.shares.forEachIndexed { idx, member ->
+                        shares.forEachIndexed { idx, member ->
                             if (idx > 0) AAHairline(indent = 62.dp)
                             val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
                             Row(
@@ -1041,10 +1003,9 @@ private fun OwnerSharingSection(
                 }
             }
 
-            // 3. Pending invite links
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AAText(
-                    "待使用的邀请链接 (${list.invites.size})",
+                    if (invites.isNotEmpty()) "有效的分享链接 (${invites.size})" else "有效的分享链接",
                     font = AAFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
@@ -1056,19 +1017,30 @@ private fun OwnerSharingSection(
                         .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
-                    if (list.invites.isEmpty()) {
+                    if (loading && invites.isEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AASpinner(14.dp, color = c.secondaryLabel)
+                            AAText("正在加载…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                        }
+                    } else if (invites.isEmpty()) {
                         AAText(
-                            "没有有效的邀请链接。",
+                            "没有有效的分享链接。",
                             font = AAFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
-                        list.invites.forEachIndexed { idx, inv ->
+                        invites.forEachIndexed { idx, inv ->
                             if (idx > 0) AAHairline(indent = 16.dp)
-                            val targetLabel = inv.inviteeEmail?.takeIf { it.isNotBlank() }?.let { "仅限 $it" } ?: "不限接收人"
-                            val expLabel = formatShortDateTime(inv.expiresAt)?.let { "有效期至 $it" }
-                            val sub = listOfNotNull("已使用 ${inv.useCount}/${inv.maxUses} 次", expLabel).joinToString(" · ")
+                            val headline = DeviceSync.formatShareInviteHeadline(
+                                formattedExpiry = formatShortDateTime(inv.expiresAt) ?: inv.expiresAt,
+                                legacyInviteeEmail = inv.inviteeEmail,
+                            )
+                            val subtitle = DeviceSync.formatShareInviteSubtitle(inv.useCount)
                             val revoking = revokingInviteId == inv.inviteId
                             Row(
                                 Modifier
@@ -1079,8 +1051,8 @@ private fun OwnerSharingSection(
                             ) {
                                 AASymbol("Link", size = 16.dp, tint = c.secondaryLabel)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    AAText(targetLabel, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
-                                    AAText(sub, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                    AAText(headline, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                                    AAText(subtitle, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                                 if (revoking) {
                                     AASpinner(14.dp, color = c.red)
@@ -1090,14 +1062,15 @@ private fun OwnerSharingSection(
                                         font = AAFonts.subheadline,
                                         color = c.red,
                                         modifier = Modifier.pressable(Press.Dim) {
+                                            if (revokingInviteId != null) return@pressable
                                             revokingInviteId = inv.inviteId
                                             scope.launch {
                                                 try {
                                                     state.revokeDeviceShareInvite(deviceId, inv.inviteId)
-                                                    state.showToast("已撤销邀请链接。", "success")
-                                                    reload()
+                                                    invites = invites.filterNot { it.inviteId == inv.inviteId }
+                                                    state.showToast("已撤销分享链接。", "success")
                                                 } catch (err: Throwable) {
-                                                    state.showToast(err.message ?: "撤销失败", "danger")
+                                                    state.showToast(formatShareError(err, "撤销失败"), "danger")
                                                 } finally {
                                                     revokingInviteId = null
                                                 }
@@ -1113,6 +1086,92 @@ private fun OwnerSharingSection(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    // Secondary Modal: Create Share Link (expiry-only; reusable max_uses = 20)
+    if (createModalOpen) {
+        CreateShareLinkModal(
+            expiryHours = expiryHours,
+            creating = creating,
+            createdShareUrl = createdShareUrl,
+            onExpiryChange = { expiryHours = it },
+            onCreate = {
+                if (creating) return@CreateShareLinkModal
+                creating = true
+                scope.launch {
+                    try {
+                        val resp = state.createDeviceShareInvite(
+                            deviceId = deviceId,
+                            expiresInHours = expiryHours,
+                            maxUses = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
+                        )
+                        createdShareUrl = resp.shareUrl
+                        invites = listOf(resp.invite) + invites.filterNot { it.inviteId == resp.invite.inviteId }
+                        state.showToast("已生成分享链接。", "success")
+                    } catch (err: Throwable) {
+                        state.showToast(formatShareError(err, "生成分享链接失败"), "danger")
+                    } finally {
+                        creating = false
+                    }
+                }
+            },
+            onCopy = { url ->
+                state.copyToClipboard(url)
+                state.showToast("已复制邀请链接", "success")
+            },
+            onSystemShare = { url ->
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, url)
+                }
+                runCatching { ctx.startActivity(Intent.createChooser(intent, "分享设备邀请链接")) }
+            },
+            onCreateAnother = { createdShareUrl = null },
+            onDismiss = { if (!creating) createModalOpen = false },
+        )
+    }
+
+    // Disable-all confirmation dialog when turning OFF master switch with active collaborators/links
+    if (disableConfirmOpen) {
+        NativeConfirmDialog(
+            title = "关闭这台电脑的共享？",
+            message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。再次开启时需重新生成链接邀请。",
+            confirmLabel = "关闭共享",
+            cancelLabel = "取消",
+            destructive = true,
+            busy = disabling,
+            onDismiss = { if (!disabling) disableConfirmOpen = false },
+            onConfirm = {
+                if (disabling) return@NativeConfirmDialog
+                disabling = true
+                scope.launch {
+                    try {
+                        val res = state.disableAllDeviceSharing(deviceId, shares, invites)
+                        if (!res.allSucceeded) {
+                            reload()
+                            val msg = res.firstFailure?.let { formatShareError(it, "关闭共享失败") } ?: "关闭共享失败"
+                            state.showToast(msg, "danger")
+                            return@launch
+                        }
+                        shares = emptyList()
+                        invites = emptyList()
+                        userEnabled = false
+                        disableConfirmOpen = false
+                        val note = if (isEncrypted && res.anyDeviceNotifyDeferred) {
+                            "已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。"
+                        } else {
+                            "已关闭共享，并清空全部协作者与邀请链接。"
+                        }
+                        state.showToast(note, "success")
+                    } catch (err: Throwable) {
+                        reload()
+                        state.showToast(formatShareError(err, "关闭共享失败"), "danger")
+                    } finally {
+                        disabling = false
+                    }
+                }
+            },
+        )
     }
 
     removingMember?.let { member ->
@@ -1131,22 +1190,189 @@ private fun OwnerSharingSection(
                 scope.launch {
                     try {
                         val resp = state.revokeDeviceShare(deviceId, member.shareId)
+                        shares = shares.filterNot { it.shareId == member.shareId }
                         removingMember = null
-                        val note = if (resp.deviceNotified) {
-                            "已移除协作者「$display」。"
-                        } else {
+                        val note = if (isEncrypted && !resp.deviceNotified) {
                             "已移除「$display」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。"
+                        } else {
+                            "已移除协作者「$display」。"
                         }
                         state.showToast(note, "success")
-                        reload()
                     } catch (err: Throwable) {
-                        state.showToast(err.message ?: "移除协作者失败", "danger")
+                        state.showToast(formatShareError(err, "移除协作者失败"), "danger")
                     } finally {
                         removingBusy = false
                     }
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun CreateShareLinkModal(
+    expiryHours: Int,
+    creating: Boolean,
+    createdShareUrl: String?,
+    onExpiryChange: (Int) -> Unit,
+    onCreate: () -> Unit,
+    onCopy: (String) -> Unit,
+    onSystemShare: (String) -> Unit,
+    onCreateAnother: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = AA.colors
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(24.dp))
+                .background(c.sheetBackgroundOpaque)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AAText("生成分享链接", font = AAFonts.headline, color = c.label)
+                AAText(
+                    "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
+                    font = AAFonts.footnote,
+                    color = c.secondaryLabel,
+                )
+            }
+
+            if (createdShareUrl != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(16.dp))
+                        .background(c.green.copy(alpha = 0.10f))
+                        .border(1.dp, c.green.copy(alpha = 0.28f), continuousRect(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AAText("邀请链接（请仅发给可信任的人）", font = AAFonts.caption, weight = 600, color = c.green)
+                    AAText(createdShareUrl, font = AAFonts.caption, color = c.label, mono = true, maxLines = 4)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(c.background)
+                                .pressable(Press.Dim) { onCopy(createdShareUrl) },
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AASymbol("Copy", size = 14.dp, tint = c.label)
+                            AAText("复制链接", font = AAFonts.footnote, weight = 600, color = c.label)
+                        }
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(c.background)
+                                .pressable(Press.Dim) { onSystemShare(createdShareUrl) },
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AASymbol("Share2", size = 14.dp, tint = c.label)
+                            AAText("分享", font = AAFonts.footnote, weight = 600, color = c.label)
+                        }
+                    }
+                }
+
+                AAText(
+                    "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
+                    font = AAFonts.caption,
+                    color = c.secondaryLabel,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.primaryControlBackground)
+                            .pressable(Press.Dim, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AAText("完成", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.groupedFill)
+                            .pressable(Press.Dim, onClick = onCreateAnother),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AAText("再生成一个", font = AAFonts.subheadline, weight = 500, color = c.label)
+                    }
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(16.dp))
+                        .background(c.sheetCard)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AAText("链接有效期", font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1 to "1 小时", 24 to "24 小时", 168 to "7 天", 720 to "30 天").forEach { (hrs, label) ->
+                            OptionChipPill(
+                                label = label,
+                                selected = expiryHours == hrs,
+                                modifier = Modifier.weight(1f),
+                                onClick = { if (!creating) onExpiryChange(hrs) },
+                            )
+                        }
+                    }
+                }
+
+                AAText(
+                    "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
+                    font = AAFonts.caption,
+                    color = c.secondaryLabel,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.primaryControlBackground)
+                            .pressable(Press.Dim, enabled = !creating, onClick = onCreate),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (creating) {
+                            AASpinner(15.dp, color = c.primaryControlForeground)
+                            AAText("正在生成…", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
+                        } else {
+                            AASymbol("Link", size = 15.dp, tint = c.primaryControlForeground)
+                            AAText("生成链接", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(c.groupedFill)
+                            .pressable(Press.Dim, enabled = !creating, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AAText("取消", font = AAFonts.subheadline, weight = 500, color = c.label)
+                    }
+                }
+            }
+        }
     }
 }
 

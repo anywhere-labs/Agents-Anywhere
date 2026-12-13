@@ -1,5 +1,8 @@
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView
+import dev.agentsanywhere.v3.core.auth.DeviceShareMemberView
+import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.generated.AgentsEvent
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceInfo
@@ -9,6 +12,9 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.security.DeviceTrustRecord
 import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.MethodNotFoundException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 
 /**
  * Pure domain logic for cross-device real-time state synchronization (PR #1046).
@@ -398,6 +404,79 @@ object DeviceSync {
             "cli" -> "来自 CLI"
             else -> null
         }
+    }
+
+    /** Matches `server-v3`'s `MAX_ACTIVE_SHARES_PER_DEVICE` so share links stay reusable during validity. */
+    const val REUSABLE_SHARE_INVITE_MAX_USES: Int = 20
+
+    /**
+     * Derives the owner-side master toggle ("允许分享这台电脑") state strictly from live lists + in-session toggle:
+     * starts ON iff active shares or active invites exist, OFF when both are empty (zero local-storage drift).
+     */
+    fun isDeviceSharingMasterEnabled(
+        sharesCount: Int,
+        invitesCount: Int,
+        userEnabled: Boolean,
+    ): Boolean = sharesCount > 0 || invitesCount > 0 || userEnabled
+
+    /**
+     * Formats an active share link title matching PR #1068 (`device-share-panel.tsx`):
+     * `有效期至 {time}` (plus ` · 仅限 {email}` only when a legacy email-restricted link exists).
+     */
+    fun formatShareInviteHeadline(
+        formattedExpiry: String,
+        legacyInviteeEmail: String? = null,
+    ): String {
+        val base = "有效期至 $formattedExpiry"
+        val email = legacyInviteeEmail?.trim()?.takeIf { it.isNotEmpty() }
+        return if (email != null) "$base · 仅限 $email" else base
+    }
+
+    /** Formats active share link acceptance count (`已有 {n} 人接受` / `尚无人接受`). */
+    fun formatShareInviteSubtitle(useCount: Int): String =
+        if (useCount > 0) "已有 $useCount 人接受" else "尚无人接受"
+
+    data class DisableAllDeviceSharingResult(
+        val allSucceeded: Boolean,
+        val anyDeviceNotifyDeferred: Boolean,
+        val firstFailure: Throwable?,
+    )
+
+    /**
+     * Concurrently revokes every active collaborator share and every active invite link
+     * (matching `Promise.allSettled` in `web-v3/components/workbench/device-share-panel.tsx`).
+     * Never silently swallows failures: returns [DisableAllDeviceSharingResult.firstFailure] so the caller
+     * reloads the authoritative list and surfaces the error.
+     */
+    suspend fun disableAllDeviceSharing(
+        shares: List<DeviceShareMemberView>,
+        invites: List<DeviceShareInviteView>,
+        revokeShare: suspend (shareId: String) -> RevokeShareResponse,
+        revokeInvite: suspend (inviteId: String) -> Boolean,
+    ): DisableAllDeviceSharingResult = supervisorScope {
+        val shareDeferreds = shares.map { s ->
+            async { runCatching { revokeShare(s.shareId) } }
+        }
+        val inviteDeferreds = invites.map { inv ->
+            async { runCatching { revokeInvite(inv.inviteId) } }
+        }
+        val shareResults = shareDeferreds.awaitAll()
+        val inviteResults = inviteDeferreds.awaitAll()
+        val firstFailure = shareResults.firstNotNullOfOrNull { it.exceptionOrNull() }
+            ?: inviteResults.firstNotNullOfOrNull { it.exceptionOrNull() }
+        if (firstFailure != null) {
+            return@supervisorScope DisableAllDeviceSharingResult(
+                allSucceeded = false,
+                anyDeviceNotifyDeferred = false,
+                firstFailure = firstFailure,
+            )
+        }
+        val anyDeferred = shareResults.any { it.getOrNull()?.deviceNotified == false }
+        DisableAllDeviceSharingResult(
+            allSucceeded = true,
+            anyDeviceNotifyDeferred = anyDeferred,
+            firstFailure = null,
+        )
     }
 
     /**

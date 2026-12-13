@@ -1,7 +1,10 @@
 package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.CreateShareInviteRequest
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView
+import dev.agentsanywhere.v3.core.auth.DeviceShareMemberView
 import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
 import dev.agentsanywhere.v3.core.auth.MobileQrParser
 import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
@@ -16,6 +19,8 @@ import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import java.util.Collections
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -311,5 +316,86 @@ class DeviceSharingTest {
         )
         assertEquals("collaborator", paired.role)
         assertEquals("Bob", paired.userDisplayName)
+    }
+
+    @Test
+    fun masterToggleDerivationAndReusableExpiryOnlyInvitePayload() {
+        assertFalse(DeviceSync.isDeviceSharingMasterEnabled(sharesCount = 0, invitesCount = 0, userEnabled = false))
+        assertTrue(DeviceSync.isDeviceSharingMasterEnabled(sharesCount = 1, invitesCount = 0, userEnabled = false))
+        assertTrue(DeviceSync.isDeviceSharingMasterEnabled(sharesCount = 0, invitesCount = 1, userEnabled = false))
+        assertTrue(DeviceSync.isDeviceSharingMasterEnabled(sharesCount = 0, invitesCount = 0, userEnabled = true))
+
+        assertEquals(20, DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES)
+        val req = CreateShareInviteRequest(
+            expiresInHours = 168,
+            maxUses = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
+        )
+        val encoded = AAJson.encodeToString(CreateShareInviteRequest.serializer(), req)
+        assertEquals("""{"expires_in_hours":168,"max_uses":20}""", encoded)
+        assertFalse(encoded.contains("invitee_email"))
+
+        assertEquals("有效期至 12/20 21:00", DeviceSync.formatShareInviteHeadline("12/20 21:00", null))
+        assertEquals("有效期至 12/20 21:00", DeviceSync.formatShareInviteHeadline("12/20 21:00", "   "))
+        assertEquals(
+            "有效期至 12/20 21:00 · 仅限 bob@example.com",
+            DeviceSync.formatShareInviteHeadline("12/20 21:00", "bob@example.com"),
+        )
+        assertEquals("尚无人接受", DeviceSync.formatShareInviteSubtitle(0))
+        assertEquals("已有 3 人接受", DeviceSync.formatShareInviteSubtitle(3))
+    }
+
+    @Test
+    fun disableAllDeviceSharingConcurrentlyRevokesAndSurfacesPartialFailure() = runBlocking {
+        val shares = listOf(
+            DeviceShareMemberView(shareId = "sh-1", deviceId = "dev-1", guestUserId = "u-1"),
+            DeviceShareMemberView(shareId = "sh-2", deviceId = "dev-1", guestUserId = "u-2"),
+        )
+        val invites = listOf(
+            DeviceShareInviteView(inviteId = "inv-1", deviceId = "dev-1"),
+            DeviceShareInviteView(inviteId = "inv-2", deviceId = "dev-1"),
+        )
+
+        // 1. All succeed, one encrypted share had deviceNotified = false
+        val calledShares = Collections.synchronizedList(mutableListOf<String>())
+        val calledInvites = Collections.synchronizedList(mutableListOf<String>())
+        val okRes = DeviceSync.disableAllDeviceSharing(
+            shares = shares,
+            invites = invites,
+            revokeShare = { id ->
+                calledShares.add(id)
+                RevokeShareResponse(ok = true, revokedTunnels = 1, deviceNotified = id != "sh-2")
+            },
+            revokeInvite = { id ->
+                calledInvites.add(id)
+                true
+            },
+        )
+        assertTrue(okRes.allSucceeded)
+        assertTrue(okRes.anyDeviceNotifyDeferred)
+        assertNull(okRes.firstFailure)
+        assertEquals(setOf("sh-1", "sh-2"), calledShares.toSet())
+        assertEquals(setOf("inv-1", "inv-2"), calledInvites.toSet())
+
+        // 2. Partial failure must NOT cancel siblings and must NOT swallow the error
+        val partialShares = Collections.synchronizedList(mutableListOf<String>())
+        val partialInvites = Collections.synchronizedList(mutableListOf<String>())
+        val failRes = DeviceSync.disableAllDeviceSharing(
+            shares = shares,
+            invites = invites,
+            revokeShare = { id ->
+                partialShares.add(id)
+                if (id == "sh-1") error("boom-share")
+                RevokeShareResponse(ok = true, revokedTunnels = 0, deviceNotified = true)
+            },
+            revokeInvite = { id ->
+                partialInvites.add(id)
+                true
+            },
+        )
+        assertFalse(failRes.allSucceeded)
+        val failure = assertNotNull(failRes.firstFailure)
+        assertEquals("boom-share", failure.message)
+        assertEquals(setOf("sh-1", "sh-2"), partialShares.toSet())
+        assertEquals(setOf("inv-1", "inv-2"), partialInvites.toSet())
     }
 }

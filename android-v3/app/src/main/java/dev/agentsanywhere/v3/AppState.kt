@@ -3586,7 +3586,7 @@ class AppState(
         deviceId: String,
         inviteeEmail: String? = null,
         expiresInHours: Int? = 168,
-        maxUses: Int? = 1,
+        maxUses: Int? = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
     ): CreateShareInviteResponse = auth.createDeviceShareInvite(
         deviceId = deviceId,
         req = CreateShareInviteRequest(
@@ -3594,6 +3594,17 @@ class AppState(
             expiresInHours = expiresInHours,
             maxUses = maxUses,
         ),
+    )
+
+    suspend fun disableAllDeviceSharing(
+        deviceId: String,
+        shares: List<dev.agentsanywhere.v3.core.auth.DeviceShareMemberView>,
+        invites: List<dev.agentsanywhere.v3.core.auth.DeviceShareInviteView>,
+    ): DeviceSync.DisableAllDeviceSharingResult = DeviceSync.disableAllDeviceSharing(
+        shares = shares,
+        invites = invites,
+        revokeShare = { shareId -> auth.revokeDeviceShare(deviceId, shareId) },
+        revokeInvite = { inviteId -> auth.revokeDeviceShareInvite(deviceId, inviteId).ok },
     )
 
     suspend fun revokeDeviceShareInvite(deviceId: String, inviteId: String): Boolean =
