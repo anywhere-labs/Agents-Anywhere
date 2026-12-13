@@ -15,7 +15,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-- 扩充设备标识色可选项至 16 种配色（在原有 8 色基础上新增青瓷、湖青、晴空、靛蓝、丁香紫、品红、青柠与明黄，以双行 8 列整齐排布并显示当前颜色名称；未手动设置颜色的已有设备保持原默认配色不变），并全端同步至 Web、桌面端、服务端推送与 iOS 通知徽标。
+- 扩充设备标识色可选项至 16 种配色（在原有 8 色基础上新增青瓷、湖青、晴空、靛蓝、丁香紫、品红、青柠与明黄，以双行 8 列整齐排布并显示当前颜色名称；未手动设置颜色的已有设备保持原默认配色不变），并全端同步至 Web、桌面端、服务端推送与 iOS 通知徽标。（[#1061](https://github.com/anywhere-labs/Agents-Anywhere/pull/1061)）
 - 优化订阅用量加载与缓存体验：打开模型选择器或 Agent 设置查看订阅用量时优先直接展示设备端与本地缓存的用量快照（10 分钟内复用缓存不再重复发起耗时查询，超期时先立即展示缓存并在后台静默更新）；即使用户因等待较久关闭弹窗或取消等待，设备端仍会在后台把该次用量请求跑完并写入本机缓存供后续秒开，且异常失败不会覆盖已有可用缓存；界面通过醒目的琥珀色虚线框与「缓存数据」时间标签、绿色实线框与「最新数据」标签显著区分缓存快照与刚拉取的最新用量，并支持随时一键「刷新最新」。（[#1060](https://github.com/anywhere-labs/Agents-Anywhere/pull/1060)）
 - 网页端「添加设备 › Agents Anywhere Desktop」新增一键唤起本机桌面端登录（Deep Link）：点击「打开本机桌面端并登录」即可通过 `dev.agentsanywhere.desktop.v3://` 唤起本机离线桌面端，并在网页端点击「批准登录」双向确认后完成账号登录与上线引导（若本机已登录其他账号会先提示确认切换）。（[#1058](https://github.com/anywhere-labs/Agents-Anywhere/pull/1058)）
 - 桌面端升级为标准跨平台应用图标实现：macOS 改用 Apple Icon Composer `.icon` 源码由 `actool` 编译输出原生 `Assets.car`（支持 macOS 26+ 液态玻璃与深浅色/着色外观）及标准回退 `icon.icns`，并在正式打包版不再用静态 PNG 覆盖程序坞原生图标；Windows（多尺寸 `icon.ico`）与 Linux（`icon.png`）移除原有的 macOS 留白缩放，改用满幅连续圆角图标，解决 Windows 任务栏、桌面与窗口标题栏图标偏小的问题。（[#1056](https://github.com/anywhere-labs/Agents-Anywhere/pull/1056)）
