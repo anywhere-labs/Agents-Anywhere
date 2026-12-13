@@ -736,7 +736,11 @@ export class AgentsService {
           });
           continue;
         }
-        if (!this.hub.isKnownAgent(next)) continue;
+        if (!this.hub.isKnownAgent(next)) {
+          const snapshot = await this.list_(false);
+          yield { type: "snapshot" as const, agents: snapshot.agents };
+          continue;
+        }
         yield { type: "upsert" as const, agent: this.infoOf(next, this.hub.lastScanEntries()) };
       }
     } finally {
@@ -888,7 +892,7 @@ export class AgentsService {
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
+      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -940,6 +944,7 @@ export class AgentsService {
     this.cacheDb.invalidateAgentsScan();
     if (enabled) await this.hub.enableAgent(agent_id);
     const scan = await this.hub.scan(true);
+    this.hub.notifyAgentChanged(agent_id);
     return this.infoOf(agent_id, scan);
   }
 
@@ -959,6 +964,9 @@ export class AgentsService {
     this.hub.purgeAgentSessions(agent_id);
     const removed = this.stateDb.removeCustomAgent(agent_id);
     await this.hub.onAgentSettingsChanged(agent_id);
+    if (removed) {
+      this.hub.notifyAgentChanged(agent_id);
+    }
     return { agent_id, removed };
   }
 

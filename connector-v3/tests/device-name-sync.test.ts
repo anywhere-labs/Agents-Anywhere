@@ -367,4 +367,96 @@ test("ConnectorHost reconciles server-side offline rename and syncs Device/updat
     `expected PATCH with name & clear_color, got ${JSON.stringify(patchPayloads)}`,
   );
   assert.deepEqual(host.stateDb.getPendingCloudAppearanceSync(), { name: false, color: false });
+
+  // 4. Offline switchMode -> goOnline() must push mode_hint and e2e_public_key_hint in PATCH /devices/:id.
+  await host.goOffline();
+  await host.switchMode("normal");
+  patchPayloads.length = 0;
+  await host.goOnline({});
+  assert.equal(patchPayloads.length, 1);
+  assert.equal(patchPayloads[0]?.mode_hint, "normal");
+  assert.equal("e2e_public_key_hint" in patchPayloads[0]!, false);
+
+  await host.goOffline();
+  await host.switchMode("encrypted");
+  patchPayloads.length = 0;
+  await host.goOnline({});
+  assert.equal(patchPayloads.length, 1);
+  assert.equal(patchPayloads[0]?.mode_hint, "encrypted");
+  assert.equal(patchPayloads[0]?.e2e_public_key_hint, host.getStatus().e2e_public_key);
+
+  // 5. Agents/watch emits upsert on custom add/rename and updated snapshot on custom removal.
+  const watchAbort = new AbortController();
+  const receivedAgentEvents: Array<{
+    type: string;
+    agents?: Array<{ agent_id: string; name: string }>;
+    agent?: { agent_id: string; name: string };
+  }> = [];
+  const watchDone = (async () => {
+    try {
+      for await (const ev of localClient.serverStream<
+        Record<string, never>,
+        {
+          type: string;
+          agents?: Array<{ agent_id: string; name: string }>;
+          agent?: { agent_id: string; name: string };
+        }
+      >("aa.v3.Agents", "watch", {}, { instance: localDeviceId, signal: watchAbort.signal })) {
+        receivedAgentEvents.push(ev);
+      }
+    } catch {
+      // aborted
+    }
+  })();
+
+  const waitForAgentEvent = async (pred: () => boolean, label: string) => {
+    const end = Date.now() + 3_000;
+    while (Date.now() < end) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`timed out waiting for ${label}; events=${JSON.stringify(receivedAgentEvents.map((e) => ({ type: e.type, agent: e.agent?.agent_id, name: e.agent?.name, count: e.agents?.length })))}`);
+  };
+
+  await waitForAgentEvent(() => receivedAgentEvents.some((e) => e.type === "snapshot"), "initial agents snapshot");
+
+  await localClient.unary(
+    "aa.v3.Agents",
+    "add_custom",
+    { agent_id: "custom_sync_test", name: "Custom One", protocol: "acp", command: "echo", enabled: false },
+    { instance: localDeviceId },
+  );
+  await waitForAgentEvent(
+    () => receivedAgentEvents.some((e) => e.type === "upsert" && e.agent?.agent_id === "custom_sync_test" && e.agent?.name === "Custom One"),
+    "custom agent add upsert",
+  );
+
+  await localClient.unary(
+    "aa.v3.Agents",
+    "update_settings",
+    { agent_id: "custom_sync_test", name: "Custom Renamed" },
+    { instance: localDeviceId },
+  );
+  await waitForAgentEvent(
+    () => receivedAgentEvents.some((e) => e.type === "upsert" && e.agent?.agent_id === "custom_sync_test" && e.agent?.name === "Custom Renamed"),
+    "custom agent rename upsert",
+  );
+
+  const countBeforeRemove = receivedAgentEvents.length;
+  await localClient.unary(
+    "aa.v3.Agents",
+    "remove_custom",
+    { agent_id: "custom_sync_test" },
+    { instance: localDeviceId },
+  );
+  await waitForAgentEvent(
+    () =>
+      receivedAgentEvents
+        .slice(countBeforeRemove)
+        .some((e) => e.type === "snapshot" && !(e.agents ?? []).some((a) => a.agent_id === "custom_sync_test")),
+    "custom agent removal snapshot",
+  );
+
+  watchAbort.abort();
+  await watchDone;
 });

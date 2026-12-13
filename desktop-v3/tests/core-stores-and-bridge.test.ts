@@ -154,7 +154,11 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(env.FOO, "bar=baz");
 
   assert.equal(isCompatibleConnectorVersion("3.0.0-alpha.1", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.5", "3.0.0-beta.5"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.3", "3.0.0-beta.5"), false);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.5", "3.0.0"), false);
   assert.equal(isCompatibleConnectorVersion("3.0.4", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.1", "3.0.5"), true);
   assert.equal(isCompatibleConnectorVersion("3.1.0", "3.0.0-alpha.1"), false);
   assert.equal(isCompatibleConnectorVersion("2.2.0", "3.0.0-alpha.1"), false);
 });

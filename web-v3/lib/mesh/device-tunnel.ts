@@ -225,7 +225,7 @@ function toWebSocketUrl(url: string): string {
   return url
 }
 
-function mapGeneratedAgentToEntry(
+export function mapGeneratedAgentToEntry(
   info: AgentsListResponseAgentInfo,
   settings?: GeneratedAgentSettings | null
 ): AgentEntry {

@@ -123,7 +123,6 @@ export function DeviceSettingsDialog({
     activeAccount,
     preferences,
     desktopState,
-    devices,
     sessions,
     deviceProjectsMap,
     updateDeviceAppearance,
@@ -140,7 +139,11 @@ export function DeviceSettingsDialog({
   const [restoringKey, setRestoringKey] = useState<string | null>(null)
   const online = device?.presence === "online"
   const deviceColorId = device
-    ? device.color ?? settings?.device_color ?? preferences.deviceColors?.[device.id]
+    ? device.color !== undefined
+      ? device.color
+      : settings?.device_color !== undefined
+        ? settings.device_color
+        : preferences.deviceColors?.[device.id]
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
@@ -328,13 +331,26 @@ export function DeviceSettingsDialog({
     }
   }, [canReadPaired, device, encrypted, localBridge, online, tunnelManager])
 
-  const refreshLocalAfterModeChange = async () => {
+  const refreshLocalAfterModeChange = async (
+    nextStatus?: { device_id?: string | null; mode?: DeviceMode | null; e2e_public_key?: string | null } | null
+  ) => {
     await refreshDesktopState()
     await refreshDevices()
-    const localId = localConn?.deviceId ?? device?.id
-    const localDev = localId ? devices.find((d) => d.id === localId) : null
-    if (tunnelManager && localDev && localDev.presence === "online") {
-      void deviceInfoCache.load(tunnelManager, localDev, true)
+    const localId = nextStatus?.device_id ?? localConn?.deviceId ?? device?.id
+    if (tunnelManager && localId) {
+      const nextMode: DeviceMode = nextStatus?.mode ?? device?.mode_hint ?? "normal"
+      void deviceInfoCache.load(
+        tunnelManager,
+        {
+          id: localId,
+          mode_hint: nextMode,
+          presence: "online",
+          ...(nextStatus?.e2e_public_key !== undefined
+            ? { e2e_public_key_hint: nextStatus.e2e_public_key }
+            : {}),
+        },
+        true
+      )
     }
   }
 
@@ -345,21 +361,22 @@ export function DeviceSettingsDialog({
       if (localConn?.deviceId && tunnelManager) {
         await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
       }
+      let nextStatus: Awaited<ReturnType<typeof localBridge.auth.goOnline>> | null = null
       if (checked) {
         if (localEnrolled) {
-          await localBridge.auth.goOnline()
+          nextStatus = await localBridge.auth.goOnline()
         } else {
           if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
             const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
             setLocalOnlyProfiles(next)
             await localBridge.settings.update?.({ localOnlyProfiles: next }).catch(() => undefined)
           }
-          await localBridge.auth.enrollOnline(preferMode)
+          nextStatus = await localBridge.auth.enrollOnline(preferMode)
         }
       } else {
-        await localBridge.auth.goOffline()
+        nextStatus = await localBridge.auth.goOffline()
       }
-      await refreshLocalAfterModeChange()
+      await refreshLocalAfterModeChange(nextStatus)
       toast.success(t("common.saved"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -375,8 +392,8 @@ export function DeviceSettingsDialog({
       if (localConn?.deviceId && tunnelManager) {
         await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
       }
-      await localBridge.auth.switchMode(nextMode)
-      await refreshLocalAfterModeChange()
+      const nextStatus = await localBridge.auth.switchMode(nextMode)
+      await refreshLocalAfterModeChange(nextStatus)
       setConfirmMode(null)
       toast.success(t("common.saved"))
     } catch (err) {

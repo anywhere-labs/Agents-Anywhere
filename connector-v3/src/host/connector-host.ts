@@ -287,6 +287,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #deviceAdminService!: DeviceAdminService;
   #deviceService!: DeviceService;
   #businessServices: object[] = [];
+  #unsubscribeHubRuntime: (() => void) | null = null;
   #appearanceSyncPromise: Promise<void> | null = null;
   #appearanceSyncRequested = false;
 
@@ -483,6 +484,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         checkNotStopped();
 
         this.#hub.start();
+        let lastPresenceRuntimes = this.#hub.getPresenceSummary().runtimes.join(",");
+        this.#unsubscribeHubRuntime = this.#hub.subscribeRuntime(() => {
+          const nextRuntimes = this.#hub.getPresenceSummary().runtimes.join(",");
+          if (nextRuntimes !== lastPresenceRuntimes) {
+            lastPresenceRuntimes = nextRuntimes;
+            this.#presence?.reportNow();
+          }
+        });
         await this.#syncLocalMcpServer();
         checkNotStopped();
 
@@ -577,6 +586,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#appearanceSyncPromise);
     await quiet(() => this.#disconnectRemoteInternal());
     await quiet(() => this.#localMcp?.stop());
+    this.#unsubscribeHubRuntime?.();
+    this.#unsubscribeHubRuntime = null;
     await quiet(() => this.#previews?.disposeAll());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
@@ -1454,6 +1465,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         try {
           serverDevice = await this.#cloud.updateDevice(profile.serverUrl, auth.accessToken, existingBinding.deviceId, {
             connectorVersion: this.connectorVersion,
+            modeHint: existingBinding.mode,
+            ...(existingBinding.mode === "encrypted" ? { e2ePublicKeyHint: existingBinding.e2ePublicKey } : {}),
             ...(shouldPushName ? { name: deviceName } : {}),
             ...(shouldPushColor
               ? settingsColor
@@ -1835,7 +1848,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       platform: devicePlatform(),
       connectorVersion: this.connectorVersion,
       getMode: () => this.#activeProfile()?.binding?.mode ?? binding.mode,
-      getColor: () => this.#stateDb.getSettings().deviceColor,
+      getColor: () =>
+        this.#stateDb.getPendingCloudAppearanceSync().color ? this.#stateDb.getSettings().deviceColor : null,
       shouldClearColor: () =>
         this.#stateDb.getPendingCloudAppearanceSync().color && this.#stateDb.getSettings().deviceColor === null,
       e2ePublicKey: binding.e2ePublicKey,
