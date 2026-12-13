@@ -33,6 +33,7 @@ export function SplitDialog<Id extends string>({
   sections,
   section,
   onSection,
+  navFooter,
   footer,
   inline = false,
   hideInlineHeader = false,
@@ -50,6 +51,8 @@ export function SplitDialog<Id extends string>({
   /** null: phones show the section list (wider screens the first section). */
   section: Id | null
   onSection: (section: Id | null) => void
+  /** Optional footer pinned at the bottom of the left navigation rail (e.g. jump to this device's settings). */
+  navFooter?: React.ReactNode
   footer?: React.ReactNode
   /** Render inline directly inside a native sheet WebView without portal/close chrome. */
   inline?: boolean
@@ -79,7 +82,7 @@ export function SplitDialog<Id extends string>({
   }, [inline, nativeEmbed, open])
 
   const nav = (
-    <nav aria-label={title} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : "px-3 pb-4")}>
+    <nav aria-label={title} className={cn("flex flex-col gap-0.5", phone ? "px-4 pt-4 pb-8" : navFooter ? "px-3 pb-2" : "px-3 pb-4")}>
       {sections.map(({ id, label, Icon, group, groupLabel, groupBadge }, idx) => {
         const current = !phone && shown?.id === id
         const prevGroup = idx > 0 ? sections[idx - 1]?.group : undefined
@@ -92,7 +95,7 @@ export function SplitDialog<Id extends string>({
                 data-group={group}
                 className={cn(
                   "flex items-center justify-between gap-2 px-3 pb-1.5",
-                  idx === 0 ? "pt-1" : "mt-3 border-t border-border/60 pt-3.5"
+                  idx === 0 ? "pt-0.5" : "mt-2.5 border-t border-border/60 pt-3"
                 )}
               >
                 <span className="text-[11px] font-medium tracking-wide text-muted-foreground">
@@ -200,7 +203,14 @@ export function SplitDialog<Id extends string>({
               {close}
             </header>
             <div ref={scrollRef} data-slot="split-dialog-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
-              {showList ? nav : <div className="px-4 pt-2 pb-[max(2rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>}
+              {showList ? (
+                <>
+                  {nav}
+                  {navFooter && <div className="border-t border-border/60 px-4 py-3">{navFooter}</div>}
+                </>
+              ) : (
+                <div className="px-4 pt-2 pb-[max(2rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{children}</div>
+              )}
             </div>
             {!showList && footer && (
               <div className="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]">{footer}</div>
@@ -208,9 +218,14 @@ export function SplitDialog<Id extends string>({
           </div>
         ) : (
           <>
-            <aside className="flex w-56 shrink-0 flex-col overflow-y-auto bg-card">
-              <DialogTitle className="min-w-0 px-6 pt-6 pb-4 text-base font-semibold">{heading ?? title}</DialogTitle>
-              {nav}
+            <aside className="flex w-56 shrink-0 flex-col bg-card">
+              <DialogTitle className="min-w-0 shrink-0 px-6 pt-5 pb-3 text-base font-semibold">{heading ?? title}</DialogTitle>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{nav}</div>
+              {navFooter && (
+                <div data-slot="split-dialog-nav-footer" className="shrink-0 border-t border-border/60 px-3 py-2.5">
+                  {navFooter}
+                </div>
+              )}
             </aside>
             <div className="flex min-w-0 flex-1 flex-col">
               <header className="flex h-16 shrink-0 items-center gap-2 pr-4 pl-8">

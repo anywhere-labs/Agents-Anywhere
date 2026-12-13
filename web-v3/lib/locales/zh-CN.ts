@@ -606,6 +606,7 @@ export const zhCN: Messages = {
   "settings.signpost.deviceTitle": "设备设置 · {name}",
   "settings.signpost.devicesFallbackTitle": "设备设置",
   "settings.signpost.openDeviceSettings": "打开设备设置",
+  "settings.openThisDeviceSettings": "此设备设置",
   "settings.signpost.openDeviceEncryption": "打开远程与加密",
   "settings.signpost.openDevicePermissions": "打开外部控制",
   "settings.signpost.statusEncrypted": "端到端加密",

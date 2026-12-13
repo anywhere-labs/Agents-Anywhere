@@ -8,14 +8,17 @@
 // Per-device settings (Remote Access, E2EE protection level, Approved Devices, External Tool Control / MCP,
 // Idle Sleep, Default Folder) live uniquely in DeviceSettingsDialog, bridged via cross-layer signposts.
 
+import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
+  ArrowUpRightIcon,
   BellIcon,
   CloudIcon,
   ExternalLinkIcon,
   InfoIcon,
   KeyRoundIcon,
+  LaptopIcon,
   LayersIcon,
   ListPlusIcon,
   LockIcon,
@@ -47,7 +50,10 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { AccountProvidersSettings } from "@/components/workbench/account-providers-settings"
-import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
+import {
+  buildDeviceSettingsDeepLink,
+  DeviceSettingsSignpost,
+} from "@/components/workbench/device-settings-signpost"
 import { NotificationsSettingsSection } from "@/components/workbench/notifications-settings"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
@@ -73,6 +79,7 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
+import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { resolveTrustedDeviceLabel } from "@/lib/workbench/device-sync"
 import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
@@ -275,12 +282,24 @@ export function SettingsDialog({
   onSection: (section: SettingsSection | null) => void
 }) {
   const { t } = useI18n()
-  const { activeAccount } = useWorkbench()
+  const router = useRouter()
+  const { activeAccount, desktopState, devices, isLocalDevice } = useWorkbench()
   const cachedDriveQuota = useDriveQuota()
   const signedIn = Boolean(activeAccount)
   const driveEnabled = Boolean(signedIn && cachedDriveQuota?.enabled)
   const previewEnabled = Boolean(signedIn && isPreviewServiceEnabled(activeAccount?.user))
   const desktop = isDesktopApp()
+  const localDeviceId = useMemo(
+    () =>
+      desktop
+        ? resolveDesktopLocalDeviceId({
+            desktopState,
+            devices,
+            isLocalDevice,
+          })
+        : null,
+    [desktop, desktopState, devices, isLocalDevice]
+  )
 
   const sections = useMemo<SplitSection<SettingsSection>[]>(
     () =>
@@ -301,6 +320,23 @@ export function SettingsDialog({
 
   const defaultSection = sections[0]?.id ?? "general"
   const shown = section !== null && !sections.some((x) => x.id === section) ? defaultSection : section
+  const navFooter =
+    desktop && localDeviceId ? (
+      <button
+        type="button"
+        data-settings-device-shortcut=""
+        onClick={() => {
+          onOpenChange(false)
+          router.push(buildDeviceSettingsDeepLink(localDeviceId, "general"))
+        }}
+        className="flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <LaptopIcon className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t("settings.openThisDeviceSettings")}</span>
+        <ArrowUpRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </button>
+    ) : undefined
+
   return (
     <SplitDialog
       open={open}
@@ -310,6 +346,7 @@ export function SettingsDialog({
       sections={sections}
       section={shown}
       onSection={onSection}
+      navFooter={navFooter}
     >
       <SettingsBody
         section={shown ?? defaultSection}
