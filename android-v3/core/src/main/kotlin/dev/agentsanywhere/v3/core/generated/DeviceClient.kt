@@ -446,6 +446,10 @@ public data class PairedClientInfo(
     val platform: String?,
     @SerialName("paired_at") val pairedAt: String,
     @SerialName("last_seen_at") val lastSeenAt: String?,
+    val role: String? = null,
+    @SerialName("share_id") val shareId: String? = null,
+    @SerialName("user_id") val userId: String? = null,
+    @SerialName("user_display_name") val userDisplayName: String? = null,
 )
 
 @Serializable

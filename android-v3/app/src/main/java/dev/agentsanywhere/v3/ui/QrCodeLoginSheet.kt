@@ -141,6 +141,10 @@ fun QrCodeLoginSheet(
                 is MobileQrScanOutcome.ClaimUrl -> {
                     CustomTabsLauncher.open(context, parsed.url, darkTheme = dark)
                 }
+                is MobileQrScanOutcome.ShareInvite -> {
+                    onDismiss()
+                    state.openShareInvite(parsed.token, parsed.serverOrigin)
+                }
                 is MobileQrScanOutcome.Invalid -> {
                     parseError = parsed.message
                 }

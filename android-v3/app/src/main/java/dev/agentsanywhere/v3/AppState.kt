@@ -39,8 +39,15 @@ import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
+import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.auth.CreateShareInviteRequest
+import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
+import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
+import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
+import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.auth.UserView
 import dev.agentsanywhere.v3.core.bridge.BridgeAnchorRect
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
@@ -162,6 +169,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
     GENERAL("general", "通用", "SlidersHorizontal"),
     ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
     PERMISSIONS("permissions", "外部控制", "Zap"),
+    SHARING("sharing", "分享", "Users"),
     HIDDEN("hidden", "已隐藏", "EyeOff");
 
     companion object {
@@ -287,7 +295,15 @@ class AppState(
     private var subscriptionUsageObserverJob: Job? = null
 
     val control = ControlPlaneClient(auth)
-    var tunnelPool: DeviceTunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
+    private fun currentUserDisplayName(): String? =
+        auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: auth.currentUser?.label
+
+    var tunnelPool: DeviceTunnelPool = DeviceTunnelPool(
+        issuer = control,
+        trustStore = trustStore,
+        identityStore = identityStore,
+        userDisplayNameProvider = ::currentUserDisplayName,
+    )
         private set
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
@@ -308,6 +324,7 @@ class AppState(
     var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); private set
     var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); private set
     var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); private set
+    var sharedDeviceColors by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var subscriptionUsageRevision by mutableIntStateOf(0); private set
     var trustStoreRevision by mutableIntStateOf(0); private set
     var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
@@ -369,6 +386,9 @@ class AppState(
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
     var sasPairingSheet by mutableStateOf<SasPairingUiState?>(null)
+    var shareAcceptToken by mutableStateOf<String?>(null)
+    var pendingShareInviteToken by mutableStateOf<String?>(null)
+    var pendingShareServerOrigin by mutableStateOf<String?>(null)
     var sessionDetailsOpen by mutableStateOf(false)
     var panelSheetPrefersLarge by mutableStateOf(prefs.getBoolean("panel_sheet_prefers_large", false))
     var exportContextOpen by mutableStateOf(false)
@@ -515,6 +535,7 @@ class AppState(
                 deviceInfoById = emptyMap()
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
+                sharedDeviceColors = emptyMap()
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
@@ -552,7 +573,12 @@ class AppState(
                 accountCacheStore = FileCacheStore(app, accountScope)
                 trustStore = TrustStore(secureStore, accountScope)
                 cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
-                tunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
+                tunnelPool = DeviceTunnelPool(
+                    issuer = control,
+                    trustStore = trustStore,
+                    identityStore = identityStore,
+                    userDisplayNameProvider = ::currentUserDisplayName,
+                )
                 wireTunnelPoolRevocation()
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
@@ -561,6 +587,7 @@ class AppState(
                 deviceInfoById = emptyMap()
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
+                sharedDeviceColors = loadSharedDeviceColors(accountScope)
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
@@ -584,6 +611,10 @@ class AppState(
 
                 startControlPlaneSync()
                 syncPush()
+                pendingShareInviteToken?.let { token ->
+                    pendingShareInviteToken = null
+                    shareAcceptToken = token
+                }
             }
         }
     }
@@ -914,6 +945,10 @@ class AppState(
     }
 
     fun handleDeepLink(uri: Uri) {
+        ShareInviteLinkParser.parse(uri.toString())?.let { parsed ->
+            openShareInvite(parsed.token, parsed.serverOrigin)
+            return
+        }
         if (uri.scheme == "agents-anywhere" && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
             val code = uri.getQueryParameter("code") ?: return
             val state = uri.getQueryParameter("state") ?: return
@@ -944,6 +979,30 @@ class AppState(
         }
     }
 
+    fun openShareInvite(token: String, serverOrigin: String? = null) {
+        val clean = token.trim()
+        if (clean.isEmpty()) return
+        pendingShareServerOrigin = serverOrigin?.trim()?.takeIf { it.isNotEmpty() }
+        if (authState is AuthState.SignedIn) {
+            pendingShareInviteToken = null
+            shareAcceptToken = clean
+        } else {
+            pendingShareInviteToken = clean
+            shareAcceptToken = null
+            showToast("请先登录账号以接受设备共享邀请")
+        }
+    }
+
+    fun dismissShareAcceptSheet() {
+        shareAcceptToken = null
+    }
+
+    fun switchAccountForShareInvite(token: String) {
+        pendingShareInviteToken = token.trim().takeIf { it.isNotEmpty() }
+        shareAcceptToken = null
+        signOut()
+    }
+
     fun signOut() {
         debugDemoActive = false
         scope.launch {
@@ -960,9 +1019,68 @@ class AppState(
         return trustStore.record(deviceId) != null
     }
 
+    fun isSharedDevice(device: ListDevicesResponseDeviceRecord?): Boolean =
+        DeviceSync.isSharedDevice(device)
+
+    fun isSharedDevice(deviceId: String): Boolean =
+        DeviceSync.isSharedDevice(devices.firstOrNull { it.id == deviceId })
+
     /** True when the remote device is treated as E2EE-protected in UI (either `mode_hint == "encrypted"` OR locally pinned). */
     fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean =
         DeviceSync.isRemoteEncryptedDevice(device, hasTrust = isDevicePaired(device.id))
+
+    /** True when the device stays isolated under "Work Devices" (shared OR remote E2EE) and drills into Pane 2. */
+    fun isIsolatedSidebarDevice(device: ListDevicesResponseDeviceRecord): Boolean =
+        DeviceSync.isIsolatedSidebarDevice(device, hasTrust = isDevicePaired(device.id))
+
+    /**
+     * Resolves the effective device color token for rendering:
+     * collaborator local preference overrides server color on shared devices.
+     */
+    fun resolveDeviceColor(deviceId: String): String? {
+        val dev = devices.firstOrNull { it.id == deviceId }
+        return DeviceSync.resolveEffectiveDeviceColor(
+            deviceId = deviceId,
+            serverColor = dev?.color,
+            isShared = DeviceSync.isSharedDevice(dev),
+            localOverrides = sharedDeviceColors,
+        )
+    }
+
+    fun setLocalSharedDeviceColor(deviceId: String, color: String?) {
+        val normalized = DeviceSync.normalizeDeviceColor(color)
+        val next = if (normalized == null) {
+            sharedDeviceColors - deviceId
+        } else {
+            sharedDeviceColors + (deviceId to normalized)
+        }
+        sharedDeviceColors = next
+        persistSharedDeviceColors(activeAccountScopeKey ?: auth.accountScopeKey(), next)
+        pushDevicesToActiveWebViews()
+        refreshLiveUpdatesForDeviceChange()
+    }
+
+    private fun sharedColorsPrefsKey(scopeKey: String): String = "shared_device_colors_${scopeKey.hashCode()}"
+
+    private fun loadSharedDeviceColors(scopeKey: String): Map<String, String> {
+        val raw = prefs.getString(sharedColorsPrefsKey(scopeKey), null) ?: return emptyMap()
+        return runCatching {
+            val obj = AAJson.parseToJsonElement(raw) as? JsonObject ?: return emptyMap()
+            buildMap<String, String> {
+                for ((k, v) in obj) {
+                    val col = DeviceSync.normalizeDeviceColor((v as? JsonPrimitive)?.content)
+                    if (col != null) put(k, col)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistSharedDeviceColors(scopeKey: String, map: Map<String, String>) {
+        val encoded = buildJsonObject {
+            for ((k, v) in map) put(k, v)
+        }.toString()
+        prefs.edit().putString(sharedColorsPrefsKey(scopeKey), encoded).apply()
+    }
 
     /** True when a locally pinned E2EE device now reports `mode_hint == "normal"` (Scenario 2 anti-downgrade block). */
     fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
@@ -1174,6 +1292,15 @@ class AppState(
         slicePersistJobs.remove(deviceId)?.cancel()
         tunnelPool.removeDeviceHints(deviceId)
         scope.launch { tunnelPool.invalidate(deviceId) }
+        if (trustStore.record(deviceId) != null) {
+            trustStore.remove(deviceId)
+            trustStoreRevision += 1
+        }
+        if (deviceId in sharedDeviceColors) {
+            val nextColors = sharedDeviceColors - deviceId
+            sharedDeviceColors = nextColors
+            persistSharedDeviceColors(activeAccountScopeKey ?: auth.accountScopeKey(), nextColors)
+        }
         deviceInfoById = deviceInfoById - deviceId
         deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
@@ -1181,11 +1308,18 @@ class AppState(
         sortModeByDevice = sortModeByDevice - deviceId
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         activatedEncryptedDevices.remove(deviceId)
+        subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
         cache.removeSessionSlice(deviceId)
+        if (deviceSettingsRequest?.deviceId == deviceId) {
+            deviceSettingsRequest = null
+        }
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
             stopConversationWatch(clearState = true)
+            destination = PrimaryDestination.NewSession()
+        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+            destination = PrimaryDestination.NewSession()
         }
     }
 
@@ -2072,7 +2206,16 @@ class AppState(
 
     /** Serializes devices with explicit `"color": null` so WebView `MobileEmbedProviders` clears stale cached colors. */
     fun devicesJsonForBridge(): JsonElement =
-        AAJsonExplicitNulls.encodeToJsonElement(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), devices)
+        AAJsonExplicitNulls.encodeToJsonElement(
+            ListSerializer(ListDevicesResponseDeviceRecord.serializer()),
+            devices.map { dev ->
+                if (DeviceSync.isSharedDevice(dev)) {
+                    dev.copy(color = resolveDeviceColor(dev.id))
+                } else {
+                    dev
+                }
+            },
+        )
 
     private fun pushDevicesToActiveWebViews() {
         val dest = destination
@@ -3127,7 +3270,7 @@ class AppState(
         liveUpdates.update(
             deviceId = deviceId,
             deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
-            deviceColor = dev?.color,
+            deviceColor = resolveDeviceColor(deviceId),
             sessionId = sessionId,
             agentId = session.agent.id,
             agentName = session.agent.title,
@@ -3170,7 +3313,7 @@ class AppState(
         liveUpdates.update(
             deviceId = winner.deviceId,
             deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(winner.deviceId),
-            deviceColor = dev?.color,
+            deviceColor = resolveDeviceColor(winner.deviceId),
             sessionId = winner.sessionId,
             agentId = summary.agent,
             agentName = null,
@@ -3432,6 +3575,49 @@ class AppState(
             removeLocalDeviceTrust(deviceId)
             showToast("已移除「$deviceName」的加密配对记录")
         }
+    }
+
+    // ── Device Sharing REST Actions (`server-v3` PR #1063) ──
+
+    suspend fun listDeviceShares(deviceId: String): DeviceSharesListResponse =
+        auth.listDeviceShares(deviceId)
+
+    suspend fun createDeviceShareInvite(
+        deviceId: String,
+        inviteeEmail: String? = null,
+        expiresInHours: Int? = 168,
+        maxUses: Int? = 1,
+    ): CreateShareInviteResponse = auth.createDeviceShareInvite(
+        deviceId = deviceId,
+        req = CreateShareInviteRequest(
+            inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
+            expiresInHours = expiresInHours,
+            maxUses = maxUses,
+        ),
+    )
+
+    suspend fun revokeDeviceShareInvite(deviceId: String, inviteId: String): Boolean =
+        auth.revokeDeviceShareInvite(deviceId, inviteId).ok
+
+    suspend fun revokeDeviceShare(deviceId: String, shareId: String): RevokeShareResponse =
+        auth.revokeDeviceShare(deviceId, shareId)
+
+    suspend fun previewShareInvite(token: String): ShareInvitePreviewResponse =
+        auth.previewShareInvite(token)
+
+    suspend fun acceptShareInvite(token: String): AcceptShareInviteResponse {
+        val resp = auth.acceptShareInvite(token)
+        applyDeviceUpsert(resp.device)
+        return resp
+    }
+
+    suspend fun leaveSharedDevice(deviceId: String) {
+        val name = resolveDeviceName(deviceId)
+        auth.leaveSharedDevice(deviceId)
+        removeLocalDeviceTrust(deviceId)
+        applyDeviceRemoved(deviceId)
+        deviceSettingsRequest = null
+        showToast("已退出「$name」的共享。", "success")
     }
 
     /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */

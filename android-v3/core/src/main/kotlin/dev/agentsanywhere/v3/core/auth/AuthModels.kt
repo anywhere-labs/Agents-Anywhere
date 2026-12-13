@@ -181,7 +181,59 @@ data class MobileLoginPayload(
 sealed interface MobileQrScanOutcome {
     data class MobileLogin(val payload: MobileLoginPayload) : MobileQrScanOutcome
     data class ClaimUrl(val url: String) : MobileQrScanOutcome
+    data class ShareInvite(val token: String, val rawUrl: String, val serverOrigin: String? = null) : MobileQrScanOutcome
     data class Invalid(val message: String) : MobileQrScanOutcome
+}
+
+data class ParsedShareInviteLink(
+    val token: String,
+    val serverOrigin: String? = null,
+)
+
+/**
+ * Parses Device Sharing invite links (`https://<host>/share/accept#token=...`,
+ * `https://<host>/share/accept?token=...`, or `agents-anywhere://share/accept?token=...`).
+ */
+object ShareInviteLinkParser {
+    fun parse(raw: String): ParsedShareInviteLink? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path.orEmpty()
+        val isHttpShare = (scheme == "https" || scheme == "http") && path.contains("/share/accept")
+        val isAppShare = scheme == "agents-anywhere" && (
+            (host == "share" && path.startsWith("/accept")) || path.contains("/share/accept")
+            )
+        if (!isHttpShare && !isAppShare) return null
+
+        val token = extractQueryParam(uri.rawFragment, "token")
+            ?: extractQueryParam(uri.rawQuery, "token")
+            ?: return null
+        val origin = if (isHttpShare && host.isNotEmpty()) {
+            val portPart = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://${uri.host}$portPart"
+        } else {
+            null
+        }
+        return ParsedShareInviteLink(token = token, serverOrigin = origin)
+    }
+
+    private fun extractQueryParam(raw: String?, key: String): String? {
+        val source = raw?.trim()?.removePrefix("#")?.removePrefix("?")?.takeIf { it.isNotEmpty() } ?: return null
+        for (part in source.split('&')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val k = part.substring(0, idx)
+            if (k == key) {
+                val decoded = runCatching { java.net.URLDecoder.decode(part.substring(idx + 1), Charsets.UTF_8.name()) }
+                    .getOrNull()?.trim()
+                if (!decoded.isNullOrEmpty()) return decoded
+            }
+        }
+        return null
+    }
 }
 
 object MobileQrParser {
@@ -192,6 +244,13 @@ object MobileQrParser {
         }
         if (trimmed.startsWith("aa-pair://", ignoreCase = true)) {
             return MobileQrScanOutcome.Invalid("旧版设备配对码已停用，请先登录账号，再在对应设备里通过 8 位安全码完成配对。")
+        }
+        ShareInviteLinkParser.parse(trimmed)?.let { share ->
+            return MobileQrScanOutcome.ShareInvite(
+                token = share.token,
+                rawUrl = trimmed,
+                serverOrigin = share.serverOrigin,
+            )
         }
         val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
@@ -302,6 +361,89 @@ data class McpGrantItem(
 @Serializable
 data class McpGrantListResponse(
     val grants: List<McpGrantItem> = emptyList(),
+)
+
+// ── Device Sharing REST Models (`server-v3/aa_control/api/shares.py`, PR #1063) ──
+
+@Serializable
+data class DeviceShareMemberView(
+    @SerialName("share_id") val shareId: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("guest_user_id") val guestUserId: String,
+    @SerialName("guest_email") val guestEmail: String? = null,
+    @SerialName("guest_display_name") val guestDisplayName: String = "",
+    @SerialName("guest_avatar") val guestAvatar: String? = null,
+    val role: String = "collaborator",
+    val status: String = "active",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class DeviceShareInviteView(
+    @SerialName("invite_id") val inviteId: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("invitee_email") val inviteeEmail: String? = null,
+    val role: String = "collaborator",
+    @SerialName("max_uses") val maxUses: Int = 1,
+    @SerialName("use_count") val useCount: Int = 0,
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class DeviceSharesListResponse(
+    @SerialName("device_id") val deviceId: String = "",
+    val shares: List<DeviceShareMemberView> = emptyList(),
+    val invites: List<DeviceShareInviteView> = emptyList(),
+)
+
+@Serializable
+data class CreateShareInviteRequest(
+    @SerialName("invitee_email") val inviteeEmail: String? = null,
+    @SerialName("expires_in_hours") val expiresInHours: Int? = null,
+    @SerialName("max_uses") val maxUses: Int? = null,
+)
+
+@Serializable
+data class CreateShareInviteResponse(
+    val invite: DeviceShareInviteView,
+    val token: String,
+    @SerialName("share_url") val shareUrl: String,
+)
+
+@Serializable
+data class ShareInvitePreviewResponse(
+    @SerialName("invite_id") val inviteId: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("device_platform") val devicePlatform: String = "macos",
+    @SerialName("device_mode_hint") val deviceModeHint: String = "normal",
+    @SerialName("device_presence") val devicePresence: String = "offline",
+    @SerialName("owner_display_name") val ownerDisplayName: String = "",
+    @SerialName("invitee_email") val inviteeEmail: String? = null,
+    val role: String = "collaborator",
+    @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("requires_host_pairing") val requiresHostPairing: Boolean = false,
+    @SerialName("already_accepted") val alreadyAccepted: Boolean = false,
+)
+
+@Serializable
+data class AcceptShareInviteResponse(
+    val share: DeviceShareMemberView,
+    val device: dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord,
+    @SerialName("requires_host_pairing") val requiresHostPairing: Boolean = false,
+)
+
+@Serializable
+data class RevokeShareResponse(
+    val ok: Boolean = true,
+    @SerialName("revoked_tunnels") val revokedTunnels: Int = 0,
+    @SerialName("device_notified") val deviceNotified: Boolean = false,
+)
+
+@Serializable
+data class OkResponse(
+    val ok: Boolean = true,
 )
 
 /** Raw HTTP response returned to the `aa.native/3` `http.request` proxy. */

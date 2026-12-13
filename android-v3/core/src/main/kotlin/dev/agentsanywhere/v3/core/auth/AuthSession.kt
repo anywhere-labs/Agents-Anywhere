@@ -256,6 +256,40 @@ class AuthSession(
         return client.proxyRelativeRequest(method, relativePath, headers, body, refreshed)
     }
 
+    private suspend fun <T> withAuthenticatedClient(block: suspend (ControlHttpClient, String) -> T): T {
+        val client = httpClient()
+        return try {
+            block(client, validAccessToken(forceRefresh = false))
+        } catch (err: ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            block(client, validAccessToken(forceRefresh = true))
+        }
+    }
+
+    suspend fun listDeviceShares(deviceId: String): DeviceSharesListResponse =
+        withAuthenticatedClient { client, token -> client.listDeviceShares(token, deviceId) }
+
+    suspend fun createDeviceShareInvite(
+        deviceId: String,
+        req: CreateShareInviteRequest,
+    ): CreateShareInviteResponse =
+        withAuthenticatedClient { client, token -> client.createDeviceShareInvite(token, deviceId, req) }
+
+    suspend fun revokeDeviceShareInvite(deviceId: String, inviteId: String): OkResponse =
+        withAuthenticatedClient { client, token -> client.revokeDeviceShareInvite(token, deviceId, inviteId) }
+
+    suspend fun revokeDeviceShare(deviceId: String, shareId: String): RevokeShareResponse =
+        withAuthenticatedClient { client, token -> client.revokeDeviceShare(token, deviceId, shareId) }
+
+    suspend fun leaveSharedDevice(deviceId: String): RevokeShareResponse =
+        withAuthenticatedClient { client, token -> client.leaveSharedDevice(token, deviceId) }
+
+    suspend fun previewShareInvite(inviteToken: String): ShareInvitePreviewResponse =
+        withAuthenticatedClient { client, token -> client.previewShareInvite(token, inviteToken) }
+
+    suspend fun acceptShareInvite(inviteToken: String): AcceptShareInviteResponse =
+        withAuthenticatedClient { client, token -> client.acceptShareInvite(token, inviteToken) }
+
     suspend fun refreshProfile(force: Boolean = false): UserView {
         val client = httpClient()
         val user = try {

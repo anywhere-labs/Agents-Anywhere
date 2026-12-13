@@ -158,6 +158,18 @@ object AAIcons {
             P("M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8", fill = false, stroke = true),
             P("M10 12h4", fill = false, stroke = true),
         )),
+        "Users" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", fill = false, stroke = true),
+            P("M9 3a4 4 0 1 0 0 8a4 4 0 1 0 0 -8Z", fill = false, stroke = true),
+            P("M22 21v-2a4 4 0 0 0-3-3.87", fill = false, stroke = true),
+            P("M16 3.13a4 4 0 0 1 0 7.75", fill = false, stroke = true),
+        )),
+        "UserPlus" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", fill = false, stroke = true),
+            P("M9 3a4 4 0 1 0 0 8a4 4 0 1 0 0 -8Z", fill = false, stroke = true),
+            P("M19 8v6", fill = false, stroke = true),
+            P("M22 11h-6", fill = false, stroke = true),
+        )),
         "ArchiveRestore" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("M3 3H21A1 1 0 0 1 22 4V7A1 1 0 0 1 21 8H3A1 1 0 0 1 2 7V4A1 1 0 0 1 3 3Z", fill = false, stroke = true),
             P("M4 8v11a2 2 0 0 0 2 2h2", fill = false, stroke = true),

@@ -300,6 +300,106 @@ object DeviceSync {
         )
     }
 
+    /** True when the control plane reports this device as shared from another owner (`ownership == "shared"`). */
+    fun isSharedDevice(device: ListDevicesResponseDeviceRecord?): Boolean =
+        device?.ownership == "shared"
+
+    /**
+     * Mirrors Web v3 `isIsolatedDrill`: both remote encrypted devices and shared devices stay isolated
+     * inside "Work Devices" (never mixed into the personal top-level sidebar feed) and drill into Pane 2.
+     */
+    fun isIsolatedSidebarDevice(
+        device: ListDevicesResponseDeviceRecord,
+        hasTrust: Boolean,
+    ): Boolean = isSharedDevice(device) || isRemoteEncryptedDevice(device, hasTrust)
+
+    /**
+     * Formats the Pane-2 subtitle for a shared device, matching Web/Desktop v3 `workbench-sidebar.tsx`:
+     * `由 {owner} 共享 · 在线 / 离线 / 端到端加密 / 未配对 · 端到端加密 / 正在连接…`.
+     */
+    fun formatSharedDeviceSubtitle(
+        ownerDisplayName: String?,
+        online: Boolean,
+        remoteEncrypted: Boolean,
+        paired: Boolean,
+        connecting: Boolean = false,
+        fallbackOwner: String = "共享设备",
+    ): String {
+        val owner = ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackOwner
+        val suffix = if (remoteEncrypted) {
+            when {
+                !online -> "离线"
+                !paired -> "未配对 · 端到端加密"
+                connecting -> "正在连接…"
+                else -> "端到端加密"
+            }
+        } else {
+            if (online) "在线" else "离线"
+        }
+        return "由 $owner 共享 · $suffix"
+    }
+
+    /**
+     * Resolves the effective device color token for rendering:
+     * - For shared devices, collaborator's local preference takes priority over server `device.color`.
+     * - For owned devices, authoritative server `device.color` takes priority over local fallback.
+     */
+    fun resolveEffectiveDeviceColor(
+        deviceId: String,
+        serverColor: String?,
+        isShared: Boolean,
+        localOverrides: Map<String, String> = emptyMap(),
+    ): String? {
+        val local = normalizeDeviceColor(localOverrides[deviceId])
+        val remote = normalizeDeviceColor(serverColor)
+        return if (isShared) (local ?: remote) else (remote ?: local)
+    }
+
+    /**
+     * 1:1 Kotlin port of `web-v3/lib/workbench/authors.ts` `resolveMessageAuthorLabel`:
+     * When `authorUserId` is present and differs from `myUserId`, ALWAYS returns the collaborator's
+     * display name (even when sent from the same client platform), falling back to [collaboratorFallback].
+     */
+    fun resolveMessageAuthorLabel(
+        author: String?,
+        authorPlatform: String?,
+        authorUserId: String?,
+        authorName: String?,
+        myUserId: String?,
+        currentPlatform: String = "android",
+        collaboratorFallback: String = "协作者",
+    ): String? {
+        val trimmedAuthor = author?.trim().orEmpty()
+        val trimmedAuthorUserId = authorUserId?.trim().orEmpty()
+        val trimmedAuthorName = authorName?.trim().orEmpty()
+        val trimmedMyUserId = myUserId?.trim().orEmpty()
+
+        if (trimmedAuthorUserId.isNotEmpty() && trimmedMyUserId.isNotEmpty() && trimmedAuthorUserId != trimmedMyUserId) {
+            if (trimmedAuthorName.isNotEmpty()) return trimmedAuthorName
+            if (trimmedAuthor.isNotEmpty() &&
+                !trimmedAuthor.startsWith("principal:") &&
+                !trimmedAuthor.startsWith("share:") &&
+                !trimmedAuthor.startsWith("user:") &&
+                !trimmedAuthor.startsWith("e2e:") &&
+                !trimmedAuthor.startsWith("local:")
+            ) {
+                return trimmedAuthor
+            }
+            return collaboratorFallback
+        }
+
+        val platform = authorPlatform?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (platform != null && platform == currentPlatform.lowercase()) return null
+        return when (platform) {
+            "ios" -> "来自 iPhone / iPad"
+            "android" -> "来自 Android"
+            "desktop" -> "来自桌面端"
+            "web" -> "来自网页端"
+            "cli" -> "来自 CLI"
+            else -> null
+        }
+    }
+
     /**
      * Mirrors Web v3 `isRemoteEncryptedDevice`: as long as a local E2EE pin exists,
      * the device stays treated as a protected device even if `mode_hint` flips to `"normal"`.
@@ -372,6 +472,8 @@ object DeviceSync {
     ): Map<String, String>? {
         var next: MutableMap<String, String>? = null
         for (dev in devices) {
+            // Collaborators keep their own local color overrides for shared devices; never overwrite from server.
+            if (isSharedDevice(dev)) continue
             val normalized = normalizeDeviceColor(dev.color)
             val existing = (next ?: current)?.get(dev.id)
             if (existing == normalized) continue

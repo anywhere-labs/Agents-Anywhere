@@ -111,11 +111,7 @@ class BridgeTransportDispatcher(
         attachTerminal = { params ->
             val (pooled, call) = tunnelPool.withTunnel(params.deviceId) { p ->
                 val client = dev.agentsanywhere.v3.core.generated.TerminalsClient(p.mesh, params.deviceId)
-                    .withOptions(
-                        io.github.t4wefan.meshcall.CallOptions.DEFAULT.withMetadata(
-                            mapOf(DeviceTunnelPool.CLIENT_PLATFORM_METADATA_KEY to DeviceTunnelPool.CLIENT_PLATFORM_METADATA_VALUE),
-                        ),
-                    )
+                    .withOptions(tunnelPool.clientCallOptions())
                 p to client.attach(
                     terminalId = params.terminalId,
                     mode = params.mode,

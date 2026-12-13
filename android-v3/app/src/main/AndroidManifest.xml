@@ -46,6 +46,24 @@
                     android:pathPrefix="/callback"
                     android:scheme="agents-anywhere" />
             </intent-filter>
+            <!-- Device Sharing invite deep link (agents-anywhere://share/accept?token=... and https://*/share/accept) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="share"
+                    android:pathPrefix="/accept"
+                    android:scheme="agents-anywhere" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="*" />
+                <data android:pathPrefix="/share/accept" />
+            </intent-filter>
         </activity>
 
         <service

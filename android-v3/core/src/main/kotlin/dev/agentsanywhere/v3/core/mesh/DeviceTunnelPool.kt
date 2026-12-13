@@ -92,6 +92,7 @@ class DeviceTunnelPool(
     private val okHttpClient: OkHttpClient? = null,
     private val meshFactory: ((String, MeshOptions) -> Mesh)? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val userDisplayNameProvider: () -> String? = { null },
 ) {
     data class PooledTunnel(
         val id: String = UUID.randomUUID().toString(),
@@ -238,7 +239,7 @@ class DeviceTunnelPool(
         return try {
             val pooled = tunnel(deviceId, forceRefresh = true)
             try {
-                val info = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).info()
+                val info = DeviceClient(pooled.mesh, deviceId).withOptions(clientCallOptions()).info()
                 pooled.info to info
             } catch (err: Throwable) {
                 invalidate(deviceId, ifMatching = pooled.id)
@@ -457,7 +458,7 @@ class DeviceTunnelPool(
 
     suspend fun <T> withAapAgents(deviceId: String, operation: suspend (AapAgentsClient) -> T): T =
         withTunnel(deviceId) { pooled ->
-            operation(AapAgentsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId))
+            operation(AapAgentsClient(pooled.mesh.withOptions(clientCallOptions()), deviceId))
         }
 
     suspend fun <T> withAapSessions(
@@ -465,51 +466,51 @@ class DeviceTunnelPool(
         preDispatchOnly: Boolean = false,
         operation: suspend (AapSessionsClient) -> T,
     ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
-        operation(AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId))
+        operation(AapSessionsClient(pooled.mesh.withOptions(clientCallOptions()), deviceId))
     }
 
     suspend fun <T> withDeviceClient(deviceId: String, operation: suspend (DeviceClient) -> T): T =
         withTunnel(deviceId) { pooled ->
-            operation(DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS))
+            operation(DeviceClient(pooled.mesh, deviceId).withOptions(clientCallOptions()))
         }
 
     suspend fun <T> withAgentsClient(deviceId: String, operation: suspend (AgentsClient) -> T): T =
         withTunnel(deviceId) { pooled ->
-            operation(AgentsClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS))
+            operation(AgentsClient(pooled.mesh, deviceId).withOptions(clientCallOptions()))
         }
 
     suspend fun <T> withTerminalsClient(deviceId: String, operation: suspend (TerminalsClient) -> T): T =
         withTunnel(deviceId) { pooled ->
-            operation(TerminalsClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS))
+            operation(TerminalsClient(pooled.mesh, deviceId).withOptions(clientCallOptions()))
         }
 
     // ── Direct Typed Accessors (prefer `with*` for unary calls; streams use these directly) ──
 
     suspend fun aapAgents(deviceId: String): AapAgentsClient =
-        AapAgentsClient(tunnel(deviceId).mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+        AapAgentsClient(tunnel(deviceId).mesh.withOptions(clientCallOptions()), deviceId)
 
     suspend fun aapSessions(deviceId: String): AapSessionsClient =
-        AapSessionsClient(tunnel(deviceId).mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+        AapSessionsClient(tunnel(deviceId).mesh.withOptions(clientCallOptions()), deviceId)
 
     suspend fun deviceClient(deviceId: String): DeviceClient =
-        DeviceClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
+        DeviceClient(tunnel(deviceId).mesh, deviceId).withOptions(clientCallOptions())
 
     suspend fun agentsClient(deviceId: String): AgentsClient =
-        AgentsClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
+        AgentsClient(tunnel(deviceId).mesh, deviceId).withOptions(clientCallOptions())
 
     suspend fun terminalsClient(deviceId: String): TerminalsClient =
-        TerminalsClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
+        TerminalsClient(tunnel(deviceId).mesh, deviceId).withOptions(clientCallOptions())
 
     suspend fun logsClient(deviceId: String): LogsClient =
-        LogsClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
+        LogsClient(tunnel(deviceId).mesh, deviceId).withOptions(clientCallOptions())
 
     suspend fun previewsClient(deviceId: String): PreviewsClient =
-        PreviewsClient(tunnel(deviceId).mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS)
+        PreviewsClient(tunnel(deviceId).mesh, deviceId).withOptions(clientCallOptions())
 
     /** Opens `aa.v3.Device/watch` returning `(tunnelInstanceId, stream)` so callers can invalidate exact failed tunnels. */
     suspend fun openDeviceWatchStream(deviceId: String): Pair<String, Flow<DeviceWatchEvent>> {
         val pooled = tunnel(deviceId)
-        val flow = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+        val flow = DeviceClient(pooled.mesh, deviceId).withOptions(clientCallOptions()).watch()
             .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
@@ -517,7 +518,7 @@ class DeviceTunnelPool(
     /** Opens `aa.v3.Agents/watch` returning `(tunnelInstanceId, stream)`. */
     suspend fun openAgentsWatchStream(deviceId: String): Pair<String, Flow<AgentsEvent>> {
         val pooled = tunnel(deviceId)
-        val flow = AgentsClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+        val flow = AgentsClient(pooled.mesh, deviceId).withOptions(clientCallOptions()).watch()
             .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
@@ -528,7 +529,7 @@ class DeviceTunnelPool(
         summaryOnly: Boolean = true,
     ): Pair<String, Flow<AapSessionsWatchEvent>> {
         val pooled = tunnel(deviceId)
-        val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+        val flow = AapSessionsClient(pooled.mesh.withOptions(clientCallOptions()), deviceId)
             .watchSessions(summaryOnly = summaryOnly)
             .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
@@ -546,7 +547,7 @@ class DeviceTunnelPool(
         slotKinds: List<String>? = null,
     ): Pair<String, Flow<AapRawWatchEnvelope>> {
         val pooled = tunnel(deviceId)
-        val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+        val flow = AapSessionsClient(pooled.mesh.withOptions(clientCallOptions()), deviceId)
             .watch(
                 sessionId = sessionId,
                 maxTurns = maxTurns,
@@ -710,14 +711,30 @@ class DeviceTunnelPool(
         connectScope.launch { runCatching { mesh.close() } }
     }
 
+    /** Builds standard MeshCall client metadata (`aa-client-platform` + `aa-client-user-name` <= 64 chars). */
+    fun clientMetadata(): Map<String, String> = buildMap {
+        put(CLIENT_PLATFORM_METADATA_KEY, CLIENT_PLATFORM_METADATA_VALUE)
+        val userName = userDisplayNameProvider()?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_USER_NAME_LENGTH)
+        if (userName != null) {
+            put(CLIENT_USER_NAME_METADATA_KEY, userName)
+        }
+    }
+
+    fun clientCallOptions(): CallOptions = CallOptions.DEFAULT.withMetadata(clientMetadata())
+
     private fun mergePlatformMetadata(options: CallOptions): CallOptions {
         val current = options.metadata
-        if (current != null && current.containsKey(CLIENT_PLATFORM_METADATA_KEY)) {
+        val defaults = clientMetadata()
+        val needsPlatform = current == null || !current.containsKey(CLIENT_PLATFORM_METADATA_KEY)
+        val defaultUserName = defaults[CLIENT_USER_NAME_METADATA_KEY]
+        val needsUserName = defaultUserName != null && (current == null || !current.containsKey(CLIENT_USER_NAME_METADATA_KEY))
+        if (!needsPlatform && !needsUserName) {
             return options
         }
         val merged = buildMap {
             if (current != null) putAll(current)
-            put(CLIENT_PLATFORM_METADATA_KEY, CLIENT_PLATFORM_METADATA_VALUE)
+            if (needsPlatform) put(CLIENT_PLATFORM_METADATA_KEY, CLIENT_PLATFORM_METADATA_VALUE)
+            if (needsUserName) put(CLIENT_USER_NAME_METADATA_KEY, defaultUserName)
         }
         return options.withMetadata(merged)
     }
@@ -725,9 +742,9 @@ class DeviceTunnelPool(
     companion object {
         const val CLIENT_PLATFORM_METADATA_KEY = "aa-client-platform"
         const val CLIENT_PLATFORM_METADATA_VALUE = "android"
+        const val CLIENT_USER_NAME_METADATA_KEY = "aa-client-user-name"
+        const val MAX_USER_NAME_LENGTH = 64
         private const val TUNNEL_FRESH_MARGIN_MS = 60_000L
-        private val DEFAULT_PLATFORM_OPTIONS = CallOptions.DEFAULT
-            .withMetadata(mapOf(CLIENT_PLATFORM_METADATA_KEY to CLIENT_PLATFORM_METADATA_VALUE))
 
         /** Errors guaranteed to happen before the server ever received the RPC (safe for `sessions.create`). */
         fun isPreDispatchTunnelError(err: Throwable): Boolean = when (err) {

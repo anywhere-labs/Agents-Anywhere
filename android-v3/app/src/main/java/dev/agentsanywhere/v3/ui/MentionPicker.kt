@@ -314,7 +314,7 @@ private fun MentionPickerBody(
                             label = title,
                             deviceId = s.deviceId,
                             deviceName = devName,
-                            deviceColor = dev?.color,
+                            deviceColor = state.resolveDeviceColor(s.deviceId),
                             deviceEncrypted = encrypted,
                             sessionId = s.id,
                             agent = s.agent,
@@ -361,7 +361,7 @@ private fun MentionPickerBody(
                                     label = label,
                                     deviceId = d.id,
                                     deviceName = devName,
-                                    deviceColor = d.color,
+                                    deviceColor = state.resolveDeviceColor(d.id),
                                     deviceEncrypted = encrypted,
                                     cwd = proj.cwd,
                                 ),
@@ -408,7 +408,7 @@ private fun MentionPickerBody(
                                     label = if (state.devices.size > 1) "$aName · $devName" else aName,
                                     deviceId = d.id,
                                     deviceName = devName,
-                                    deviceColor = d.color,
+                                    deviceColor = state.resolveDeviceColor(d.id),
                                     deviceEncrypted = encrypted,
                                     agentId = aid,
                                     agentName = aName,
@@ -480,7 +480,7 @@ private fun MentionPickerBody(
                         label = entry.name,
                         deviceId = dev.id,
                         deviceName = devName,
-                        deviceColor = dev.color,
+                        deviceColor = state.resolveDeviceColor(dev.id),
                         deviceEncrypted = encrypted,
                         path = entry.path,
                         isDir = entry.isDir,
@@ -570,7 +570,7 @@ private fun MentionPickerBody(
                                     Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(semanticDeviceColor(dev.id, dev.color)),
+                                        .background(semanticDeviceColor(dev.id, state.resolveDeviceColor(dev.id))),
                                 )
                                 AAText(state.resolveDeviceName(dev.id), font = AAFonts.caption2, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
                             }

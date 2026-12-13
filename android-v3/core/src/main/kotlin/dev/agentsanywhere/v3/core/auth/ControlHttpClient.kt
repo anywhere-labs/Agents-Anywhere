@@ -293,6 +293,72 @@ class ControlHttpClient(
         executeRaw("DELETE", "/mcp/grants/$encoded", emptyMap(), null, accessToken, throwOnHttpError = true)
     }
 
+    // ── Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`) ──
+
+    suspend fun listDeviceShares(accessToken: String, deviceId: String): DeviceSharesListResponse {
+        val id = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
+        return requestJson("GET", "/devices/$id/shares", null, accessToken, serializer())
+    }
+
+    suspend fun createDeviceShareInvite(
+        accessToken: String,
+        deviceId: String,
+        req: CreateShareInviteRequest,
+    ): CreateShareInviteResponse {
+        val id = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
+        return requestJson(
+            method = "POST",
+            path = "/devices/$id/shares/invites",
+            bodyJson = AAJson.encodeToString(CreateShareInviteRequest.serializer(), req),
+            accessToken = accessToken,
+            responseSerializer = serializer(),
+        )
+    }
+
+    suspend fun revokeDeviceShareInvite(
+        accessToken: String,
+        deviceId: String,
+        inviteId: String,
+    ): OkResponse {
+        val did = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
+        val iid = URLEncoder.encode(inviteId, Charsets.UTF_8.name())
+        return requestJson("DELETE", "/devices/$did/shares/invites/$iid", null, accessToken, serializer())
+    }
+
+    suspend fun revokeDeviceShare(
+        accessToken: String,
+        deviceId: String,
+        shareId: String,
+    ): RevokeShareResponse {
+        val did = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
+        val sid = URLEncoder.encode(shareId, Charsets.UTF_8.name())
+        return requestJson("DELETE", "/devices/$did/shares/$sid", null, accessToken, serializer())
+    }
+
+    suspend fun leaveSharedDevice(
+        accessToken: String,
+        deviceId: String,
+    ): RevokeShareResponse {
+        val did = URLEncoder.encode(deviceId, Charsets.UTF_8.name())
+        return requestJson("DELETE", "/devices/$did/shares/me", null, accessToken, serializer())
+    }
+
+    suspend fun previewShareInvite(
+        accessToken: String,
+        inviteToken: String,
+    ): ShareInvitePreviewResponse {
+        val tok = URLEncoder.encode(inviteToken, Charsets.UTF_8.name())
+        return requestJson("GET", "/shares/invites/$tok", null, accessToken, serializer())
+    }
+
+    suspend fun acceptShareInvite(
+        accessToken: String,
+        inviteToken: String,
+    ): AcceptShareInviteResponse {
+        val tok = URLEncoder.encode(inviteToken, Charsets.UTF_8.name())
+        return requestJson("POST", "/shares/invites/$tok/accept", null, accessToken, serializer())
+    }
+
     // ── Push ──
 
     suspend fun pushConfig(): PushConfigResponse =

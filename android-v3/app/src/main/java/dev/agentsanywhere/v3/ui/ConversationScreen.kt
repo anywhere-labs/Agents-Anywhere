@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -73,6 +76,7 @@ import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
@@ -168,7 +172,9 @@ fun ConversationScreen(
     val session = state.activeSession
     val summary = state.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
     val title = session?.title ?: summary?.title ?: "对话"
-    val agentLabel = session?.agent?.title?.takeIf { it.isNotBlank() } ?: session?.agent?.id ?: summary?.agent ?: "Agent"
+    val agentId = session?.agent?.id?.takeIf { it.isNotBlank() } ?: summary?.agent?.takeIf { it.isNotBlank() }
+    val agentLabel = session?.agent?.title?.takeIf { it.isNotBlank() } ?: agentId ?: "Agent"
+    val deviceSwatchColor = semanticDeviceColor(deviceId, state.resolveDeviceColor(deviceId))
     val isEncrypted = state.tunnelPool.requiresE2ee(deviceId)
     val isPaired = state.isDevicePaired(deviceId)
     val isRunning = session?.status == "running" || summary?.state == "running"
@@ -227,40 +233,53 @@ fun ConversationScreen(
                                 label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
                                 onClick = onOpenDrawer,
                             )
-                            // 1:1 iOS `PageLeadingTitleView`
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    AAText(
-                                        title,
-                                        font = AAFonts.headline,
-                                        color = c.label,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (isEncrypted && isPaired) {
-                                        AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                            // 1:1 desktop `conversation-header.tsx` (L175-201) + iOS `PageLeadingTitleView`:
+                            // Leading Agent icon + 6dp device-color dot (1dp top-bar background ring),
+                            // or 8dp device-color dot when no agent is resolved yet.
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ConversationHeaderIdentityIcon(
+                                    agentId = agentId,
+                                    deviceSwatchColor = deviceSwatchColor,
+                                    ringColor = c.background,
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        AAText(
+                                            title,
+                                            font = AAFonts.headline,
+                                            color = c.label,
+                                            maxLines = 1,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isEncrypted && isPaired) {
+                                            AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                        }
                                     }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    when {
-                                        isRunning && blockingInteraction == null -> AASpinner(11.dp, color = c.controlSecondaryLabel)
-                                        blockingInteraction != null -> AASymbol("Hand", size = 11.dp, tint = c.orange)
-                                        isOffline -> AASymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        when {
+                                            isRunning && blockingInteraction == null -> AASpinner(11.dp, color = c.controlSecondaryLabel)
+                                            blockingInteraction != null -> AASymbol("Hand", size = 11.dp, tint = c.orange)
+                                            isOffline -> AASymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
+                                        }
+                                        val statusText = when {
+                                            isOffline -> "设备离线"
+                                            blockingInteraction != null -> "等待回应"
+                                            isRunning -> "正在处理任务"
+                                            else -> null
+                                        }
+                                        val sub = listOfNotNull(agentLabel, state.resolveDeviceName(deviceId), statusText).joinToString(" · ")
+                                        AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                     }
-                                    val statusText = when {
-                                        isOffline -> "设备离线"
-                                        blockingInteraction != null -> "等待回应"
-                                        isRunning -> "正在处理任务"
-                                        else -> null
-                                    }
-                                    val sub = listOfNotNull(agentLabel, state.resolveDeviceName(deviceId), statusText).joinToString(" · ")
-                                    AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                 }
                             }
                             // 1:1 iOS `EmbeddedWebPageViewController`: [PanelBottom (工作区面板) | Ellipsis (对话菜单)]
@@ -879,6 +898,51 @@ fun TerminalExtraKeysBar(
                     AAText(label, font = AAFonts.caption, weight = 500, mono = true, color = c.label)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Matches desktop `conversation-header.tsx` (L175-201):
+ * - With agent: foreground primary Agent icon with a 6dp device-color dot + 1dp top-bar background ring at bottom-right.
+ * - Without agent: degrades to an 8dp device-color dot.
+ */
+@Composable
+private fun ConversationHeaderIdentityIcon(
+    agentId: String?,
+    deviceSwatchColor: Color,
+    ringColor: Color,
+) {
+    val c = AA.colors
+    if (agentId != null) {
+        Box(
+            Modifier.size(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AgentIcon(agentId, size = 18.dp, tint = c.label)
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 2.dp, y = 1.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(ringColor)
+                    .padding(1.dp)
+                    .clip(CircleShape)
+                    .background(deviceSwatchColor),
+            )
+        }
+    } else {
+        Box(
+            Modifier.size(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(deviceSwatchColor),
+            )
         }
     }
 }

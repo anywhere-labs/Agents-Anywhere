@@ -483,6 +483,7 @@ fun NewSessionScreen(
                                         selectedDevice != null -> DeviceStatusBadge(
                                             device = selectedDevice,
                                             isPaired = state.isDevicePaired(selectedDevice.id),
+                                            resolvedColor = state.resolveDeviceColor(selectedDevice.id),
                                         )
                                         else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                                     }
@@ -778,12 +779,17 @@ private fun WebCapsuleChip(
 }
 
 @Composable
-private fun DeviceStatusBadge(device: ListDevicesResponseDeviceRecord, isPaired: Boolean) {
+private fun DeviceStatusBadge(
+    device: ListDevicesResponseDeviceRecord,
+    isPaired: Boolean,
+    resolvedColor: String? = device.color,
+) {
     DeviceStatusDotWithLock(
         device = device,
         isPaired = isPaired,
         isDowngraded = false,
         compactLeading = true,
+        resolvedColor = resolvedColor,
     )
 }
 
@@ -845,6 +851,8 @@ private fun DevicePickerRow(
     val c = AA.colors
     val online = device.presence == "online"
     val paired = state.isDevicePaired(device.id)
+    val shared = state.isSharedDevice(device)
+    val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
     val (statusText, isWarning) = when {
         !online -> "离线" to false
         device.modeHint == "encrypted" && !paired -> "待配对" to true
@@ -861,15 +869,24 @@ private fun DevicePickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DeviceStatusBadge(device, paired)
-        AAText(
-            state.resolveDeviceName(device.id),
-            font = AAFonts.body,
-            weight = if (selected) 600 else 400,
-            color = if (online) c.label else c.secondaryLabel,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        DeviceStatusBadge(device, paired, resolvedColor = state.resolveDeviceColor(device.id))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            AAText(
+                state.resolveDeviceName(device.id),
+                font = AAFonts.body,
+                weight = if (selected) 600 else 400,
+                color = if (online) c.label else c.secondaryLabel,
+                maxLines = 1,
+            )
+            if (shared) {
+                AAText(
+                    if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
+                    font = AAFonts.caption,
+                    color = c.secondaryLabel,
+                    maxLines = 1,
+                )
+            }
+        }
         AAText(statusText, font = AAFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)
         if (selected) {
             AASymbol("Check", size = 16.dp, tint = c.label)

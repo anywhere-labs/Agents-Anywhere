@@ -343,6 +343,7 @@ fun Root(
                     DeviceSettingsSheet(state = state, request = state.deviceSettingsRequest)
                     SettingsSheet(state = state, glass = app.glass, visible = state.settingsOpen)
                     SasPairingSheet(state = state, pairing = state.sasPairingSheet)
+                    ShareAcceptSheet(state = state, token = state.shareAcceptToken)
                     val conv = state.destination as? PrimaryDestination.Conversation
                     SessionDetailsSheet(
                         visible = state.sessionDetailsOpen && conv != null,

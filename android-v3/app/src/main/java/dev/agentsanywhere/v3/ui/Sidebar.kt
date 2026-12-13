@@ -61,6 +61,7 @@ import dev.agentsanywhere.v3.core.merge.ResolvedSidebarProject
 import dev.agentsanywhere.v3.core.merge.SessionTimeBucket
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
+import dev.agentsanywhere.v3.core.sync.DeviceSync
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
@@ -189,6 +190,8 @@ fun Sidebar(state: AppState) {
     var filterMenuAnchor by remember { mutableStateOf(Rect.Zero) }
     var renamingProject by remember { mutableStateOf<ResolvedSidebarProject?>(null) }
     var creatingProjectForDevice by remember { mutableStateOf<String?>(null) }
+    var pasteShareInviteOpen by remember { mutableStateOf(false) }
+    var addDeviceBtnAnchor by remember { mutableStateOf(Rect.Zero) }
 
     val drillProgress by animateFloatAsState(
         targetValue = if (drillDeviceId != null) 1f else 0f,
@@ -212,21 +215,22 @@ fun Sidebar(state: AppState) {
     LaunchedEffect(state.devices, state.trustStoreRevision, drillDeviceId) {
         val current = drillDeviceId ?: return@LaunchedEffect
         val dev = state.devices.firstOrNull { it.id == current }
-        if (dev == null || !state.isRemoteEncryptedDevice(dev)) drillDeviceId = null
+        if (dev == null || !state.isIsolatedSidebarDevice(dev)) drillDeviceId = null
     }
 
     BackHandler(enabled = drillDeviceId != null) {
         drillDeviceId = null
     }
 
-    val encryptedDeviceIds = remember(state.devices, state.trustStoreRevision) {
-        state.devices.filter { state.isRemoteEncryptedDevice(it) }.map { it.id }.toSet()
+    // Both remote encrypted devices and shared devices stay isolated under "Work Devices" and drill into Pane 2.
+    val isolatedDeviceIds = remember(state.devices, state.trustStoreRevision) {
+        state.devices.filter { state.isIsolatedSidebarDevice(it) }.map { it.id }.toSet()
     }
-    val homeNonEncryptedDevices = remember(state.devices, encryptedDeviceIds) {
-        state.devices.filterNot { it.id in encryptedDeviceIds }
+    val homeNonIsolatedDevices = remember(state.devices, isolatedDeviceIds) {
+        state.devices.filterNot { it.id in isolatedDeviceIds }
     }
-    val homeDeviceIds = remember(homeNonEncryptedDevices) {
-        homeNonEncryptedDevices.map { it.id }
+    val homeDeviceIds = remember(homeNonIsolatedDevices) {
+        homeNonIsolatedDevices.map { it.id }
     }
     val filteredDeviceIds = remember(homeDeviceIds, filterDeviceId) {
         if (filterDeviceId == "all") homeDeviceIds else homeDeviceIds.filter { it == filterDeviceId }
@@ -307,10 +311,20 @@ fun Sidebar(state: AppState) {
     }
 
     fun openDeviceContextMenu(device: ListDevicesResponseDeviceRecord, anchor: Rect) {
+        val shared = state.isSharedDevice(device)
         val items = mutableListOf(
             MenuItem("打开设备页", "Monitor") { state.openDevice(device.id) },
             MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
-            MenuItem("在此设备新建对话", "SquarePen") { state.openNewConversation(deviceId = device.id) },
+        )
+        if (!shared) {
+            items.add(
+                MenuItem("分享设备", "Users") {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
+                },
+            )
+        }
+        items.add(MenuItem("在此设备新建对话", "SquarePen") { state.openNewConversation(deviceId = device.id) })
+        items.add(
             MenuItem("复制设备 ID", "Copy", divider = true) {
                 state.copyToClipboard(device.id)
                 state.showToast("已复制设备 ID", "success")
@@ -334,6 +348,13 @@ fun Sidebar(state: AppState) {
             items.add(
                 MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
                     state.requestUnpairDeviceConfirm(device.id)
+                },
+            )
+        }
+        if (shared) {
+            items.add(
+                MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                 },
             )
         }
@@ -418,8 +439,20 @@ fun Sidebar(state: AppState) {
                             Box(
                                 Modifier
                                     .size(28.dp)
+                                    .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
                                     .pressable(Press.Dim, label = "添加工作设备") {
-                                        state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                        state.activeMenu = MenuRequest(
+                                            anchor = addDeviceBtnAnchor,
+                                            alignEnd = true,
+                                            items = listOf(
+                                                MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
+                                                    pasteShareInviteOpen = true
+                                                },
+                                                MenuItem("添加自己的电脑", "Laptop") {
+                                                    state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                                },
+                                            ),
+                                        )
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -455,17 +488,18 @@ fun Sidebar(state: AppState) {
                         }
                     } else {
                         items(state.devices, key = { "dev_${it.id}" }) { device ->
-                            val isEnc = state.isRemoteEncryptedDevice(device)
+                            val isIsolated = state.isIsolatedSidebarDevice(device)
                             SidebarDeviceRow(
                                 device = device,
                                 displayName = state.resolveDeviceName(device.id),
+                                resolvedColor = state.resolveDeviceColor(device.id),
                                 isPaired = state.isDevicePaired(device.id),
                                 isDowngraded = state.isDeviceDowngraded(device),
-                                showsDrillChevron = isEnc,
+                                showsDrillChevron = isIsolated,
                                 selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (isEnc) {
+                                    if (isIsolated) {
                                         drillDeviceId = device.id
                                         state.openDevice(device.id, closeDrawer = false)
                                     } else {
@@ -577,7 +611,7 @@ fun Sidebar(state: AppState) {
                                                 if (filterDeviceId == "all") "Check" else null,
                                             ) { filterDeviceId = "all" },
                                         )
-                                        for (dev in homeNonEncryptedDevices) {
+                                        for (dev in homeNonIsolatedDevices) {
                                             menuItems.add(
                                                 MenuItem(
                                                     state.resolveDeviceName(dev.id),
@@ -645,7 +679,7 @@ fun Sidebar(state: AppState) {
                             }
                         },
                         trailing = {
-                            val accessibleDev = homeNonEncryptedDevices.firstOrNull { it.presence == "online" }
+                            val accessibleDev = homeNonIsolatedDevices.firstOrNull { it.presence == "online" }
                             if (accessibleDev != null) {
                                 Box(
                                     Modifier
@@ -827,15 +861,18 @@ fun Sidebar(state: AppState) {
             }
         }
 
-        // ── Pane 2: Encrypted Device Drill-Down Pane (full-width `+paneWidthPx -> 0` track, stays mounted during exit slide!) ──
+        // ── Pane 2: Isolated Device Drill-Down Pane (Remote Encrypted + Shared Devices) ──
         val targetId = drillDeviceId ?: retainedDrillDeviceId
         if (targetId != null && (drillDeviceId != null || drillProgress > 0.005f)) {
             val dev = state.devices.firstOrNull { it.id == targetId }
+            val isShared = state.isSharedDevice(dev)
+            val isRemoteEnc = dev != null && state.isRemoteEncryptedDevice(dev)
             val isPaired = state.isDevicePaired(targetId)
             val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
             val isDowngradedAny = dev != null && state.isDeviceDowngraded(dev)
             val encConnError = state.encryptedConnectionErrorByDevice[targetId]
             val isOnline = dev?.presence == "online"
+            val devResolvedColor = state.resolveDeviceColor(targetId)
             val encSections = remember(targetId, state.mergeState, state.projectsByDevice, state.sortMode) {
                 state.sidebarSections(deviceIds = listOf(targetId))
             }
@@ -886,9 +923,10 @@ fun Sidebar(state: AppState) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             DeviceStatusDotWithLock(
-                                dev,
-                                isPaired,
-                                state.isDeviceDowngraded(dev),
+                                device = dev,
+                                isPaired = isPaired,
+                                isDowngraded = state.isDeviceDowngraded(dev),
+                                resolvedColor = devResolvedColor,
                                 ringColorOverride = if (devActive) surface.selectionFill else surface.background,
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -896,6 +934,12 @@ fun Sidebar(state: AppState) {
                                 AAText(
                                     when {
                                         isNormalDowngraded -> "已切回标准保护 · 已拦截"
+                                        isShared -> DeviceSync.formatSharedDeviceSubtitle(
+                                            ownerDisplayName = dev.ownerDisplayName,
+                                            online = isOnline,
+                                            remoteEncrypted = isRemoteEnc,
+                                            paired = isPaired,
+                                        )
                                         !isOnline -> "端到端加密 · 离线"
                                         isPaired && encConnError != null -> "端到端加密 · 连接受阻"
                                         isPaired -> "端到端加密 · 已连接"
@@ -953,14 +997,18 @@ fun Sidebar(state: AppState) {
                                 }
                             }
                         }
-                    } else if (!isPaired) {
+                    } else if (isRemoteEnc && !isPaired) {
                         item(key = "enc_unpaired") {
                             Column(
                                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 AAText(
-                                    "这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。",
+                                    if (isShared) {
+                                        "这台共享设备已开启端到端加密。点击发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
+                                    } else {
+                                        "这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。"
+                                    },
                                     font = AAFonts.footnote,
                                     color = c.secondaryLabel,
                                 )
@@ -1061,7 +1109,7 @@ fun Sidebar(state: AppState) {
                                     SidebarProjectRow(
                                         project = proj,
                                         collapsed = collapsed,
-                                        deviceColor = dev.color,
+                                        deviceColor = devResolvedColor,
                                         showDeviceDot = false,
                                         onToggle = {
                                             collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
@@ -1146,7 +1194,7 @@ fun Sidebar(state: AppState) {
                                     SidebarProjectRow(
                                         project = proj,
                                         collapsed = collapsed,
-                                        deviceColor = dev.color,
+                                        deviceColor = devResolvedColor,
                                         showDeviceDot = false,
                                         onToggle = {
                                             collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
@@ -1315,6 +1363,17 @@ fun Sidebar(state: AppState) {
         }
     }
 
+    // Paste Share Invite Link Dialog
+    PasteShareInviteDialog(
+        visible = pasteShareInviteOpen,
+        onDismiss = { pasteShareInviteOpen = false },
+        onParsed = { token, serverOrigin ->
+            pasteShareInviteOpen = false
+            state.drawerOpen = false
+            state.openShareInvite(token, serverOrigin)
+        },
+    )
+
     // Rename Project Dialog
     renamingProject?.let { proj ->
         NativeRenameDialog(
@@ -1432,6 +1491,7 @@ internal fun DeviceStatusDotWithLock(
     isPaired: Boolean,
     isDowngraded: Boolean,
     compactLeading: Boolean = false,
+    resolvedColor: String? = device.color,
     ringColorOverride: Color? = null,
 ) {
     val c = AA.colors
@@ -1439,14 +1499,38 @@ internal fun DeviceStatusDotWithLock(
     val ringColor = ringColorOverride ?: surface?.background ?: c.background
     val online = device.presence == "online"
     val isEncrypted = device.modeHint == "encrypted"
-    val swatchColor = semanticDeviceColor(device.id, device.color)
-    val isDotVariant = !online || isDowngraded || !isEncrypted
+    val isShared = DeviceSync.isSharedDevice(device)
+    val swatchColor = semanticDeviceColor(device.id, resolvedColor)
+    val isDotVariant = !isShared && (!online || isDowngraded || !isEncrypted)
 
     Box(
         Modifier.size(width = if (compactLeading && isDotVariant) 8.dp else 16.dp, height = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
+            isShared -> {
+                // Dedicated group icon (`Users`) + bottom-right 6dp device-color dot (1:1 `device-status.tsx`).
+                val dotColor = when {
+                    !online -> c.secondaryLabel.copy(alpha = 0.40f)
+                    isDowngraded -> c.orange
+                    isEncrypted && !isPaired -> c.secondaryLabel.copy(alpha = 0.75f)
+                    else -> swatchColor
+                }
+                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                    AASymbol("Users", size = 14.dp, tint = if (online) c.label else c.secondaryLabel)
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(ringColor)
+                            .padding(1.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
+            }
             !online -> {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c.secondaryLabel.copy(alpha = 0.42f)))
             }
@@ -1484,6 +1568,7 @@ internal fun DeviceStatusDotWithLock(
 private fun SidebarDeviceRow(
     device: ListDevicesResponseDeviceRecord,
     displayName: String,
+    resolvedColor: String?,
     isPaired: Boolean,
     isDowngraded: Boolean,
     showsDrillChevron: Boolean,
@@ -1514,9 +1599,10 @@ private fun SidebarDeviceRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         DeviceStatusDotWithLock(
-            device,
-            isPaired,
-            isDowngraded,
+            device = device,
+            isPaired = isPaired,
+            isDowngraded = isDowngraded,
+            resolvedColor = resolvedColor,
             ringColorOverride = if (selected) surface.selectionFill else surface.background,
         )
         AAText(

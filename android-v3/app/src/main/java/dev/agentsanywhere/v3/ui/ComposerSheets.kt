@@ -132,30 +132,34 @@ fun ModelAndThinkingSheet(
         mutableStateOf(usagePrefKey != null && prefs.getBoolean(usagePrefKey, false))
     }
 
+    val isSharedDevice = remember(state?.devices, deviceId) {
+        state != null && !deviceId.isNullOrBlank() && state.isSharedDevice(deviceId)
+    }
     val deviceOnlineAndAccessible = remember(state?.devices, deviceId) {
         val dev = state?.devices?.firstOrNull { it.id == deviceId }
         dev != null && dev.presence == "online" && state.isDeviceAccessible(dev)
     }
-    val usageEntry: SubscriptionUsageEntry = if (state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+    val usageEntry: SubscriptionUsageEntry = if (!isSharedDevice && state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
         state.subscriptionUsageEntry(deviceId, agentId)
     } else {
         SubscriptionUsageEntry()
     }
-    val knownUsageSupported = if (state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+    val knownUsageSupported = if (!isSharedDevice && state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
         state.subscriptionUsageSupported(deviceId, agentId)
     } else {
         false
     }
     // Strictly capability-driven (`usage_supported == true` from `aa.v3.Agents/list` / `Agents/watch`,
     // 1:1 mirror of iOS `829baced9` and Web v3 `PickerUsageSection`). Never defaults to visible for
-    // agents without subscription quota support (DSH, Antigravity, Pi, custom agents, etc.).
-    val showsUsageSection = deviceOnlineAndAccessible &&
+    // agents without subscription quota support or for collaborator shared devices.
+    val showsUsageSection = !isSharedDevice &&
+        deviceOnlineAndAccessible &&
         !agentId.isNullOrBlank() &&
         (usageEntry.response?.supported ?: (knownUsageSupported == true))
 
-    // Lazily populate `Agents/list` capability metadata once per device when unknown (zero `subscriptionUsage` RPC for unsupported agents).
-    LaunchedEffect(visible, deviceId, agentId, deviceOnlineAndAccessible, knownUsageSupported) {
-        if (visible && deviceOnlineAndAccessible && !deviceId.isNullOrBlank() && knownUsageSupported == null) {
+    // Lazily populate `Agents/list` capability metadata once per device when unknown (zero `subscriptionUsage` RPC for unsupported/shared devices).
+    LaunchedEffect(visible, deviceId, agentId, isSharedDevice, deviceOnlineAndAccessible, knownUsageSupported) {
+        if (visible && !isSharedDevice && deviceOnlineAndAccessible && !deviceId.isNullOrBlank() && knownUsageSupported == null) {
             state?.ensureAgentUsageCapabilities(deviceId)
         }
     }

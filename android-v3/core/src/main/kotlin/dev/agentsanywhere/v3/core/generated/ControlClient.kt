@@ -36,6 +36,12 @@ public data class ListDevicesResponseDeviceRecord(
     @SerialName("last_seen_at") val lastSeenAt: String,
     val summary: NormalDeviceSummary? = null,
     @SerialName("e2e_public_key_hint") val e2ePublicKeyHint: String? = null,
+    val ownership: String? = null,
+    @SerialName("share_id") val shareId: String? = null,
+    @SerialName("share_role") val shareRole: String? = null,
+    @SerialName("shared_at") val sharedAt: String? = null,
+    @SerialName("owner_user_id") val ownerUserId: String? = null,
+    @SerialName("owner_display_name") val ownerDisplayName: String? = null,
 )
 
 /** Reported ONLY by normal-mode devices. Encrypted devices MUST omit this. */
@@ -69,6 +75,12 @@ public data class DeviceRecord(
     @SerialName("last_seen_at") val lastSeenAt: String,
     val summary: NormalDeviceSummary? = null,
     @SerialName("e2e_public_key_hint") val e2ePublicKeyHint: String? = null,
+    val ownership: String? = null,
+    @SerialName("share_id") val shareId: String? = null,
+    @SerialName("share_role") val shareRole: String? = null,
+    @SerialName("shared_at") val sharedAt: String? = null,
+    @SerialName("owner_user_id") val ownerUserId: String? = null,
+    @SerialName("owner_display_name") val ownerDisplayName: String? = null,
 )
 
 @Serializable
