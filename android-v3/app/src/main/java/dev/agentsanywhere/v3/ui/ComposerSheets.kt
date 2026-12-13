@@ -122,7 +122,7 @@ fun ModelAndThinkingSheet(
     var subscriptionUsage by remember(visible, deviceId, agentId) { mutableStateOf<SubscriptionUsageResponse?>(null) }
     var usageError by remember(visible, deviceId, agentId) { mutableStateOf<String?>(null) }
     var loadingQuota by remember(visible, deviceId, agentId) { mutableStateOf(false) }
-    var usageSupported by remember(visible, deviceId, agentId) { mutableStateOf(false) }
+    var rpcUsageSupportedOverride by remember(visible, deviceId, agentId) { mutableStateOf<Boolean?>(null) }
 
     val usagePrefKey = remember(deviceId, agentId) {
         if (!deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) "aa.v3.pickerUsageExpanded.$deviceId:$agentId" else null
@@ -136,9 +136,17 @@ fun ModelAndThinkingSheet(
         val dev = state?.devices?.firstOrNull { it.id == deviceId }
         dev != null && dev.presence == "online" && state.isDeviceAccessible(dev)
     }
-    // Only show the Subscription Usage card once the device confirms `supported == true` and non-signed-out usage;
-    // agents without subscription info (DSH, Pi, custom agents, etc.) never display a stray usage section.
-    val showsUsageSection = deviceOnlineAndAccessible && !agentId.isNullOrBlank() && usageSupported
+    val knownUsageSupported = if (state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+        state.subscriptionUsageSupported(deviceId, agentId)
+    } else {
+        false
+    }
+    // Strictly capability-driven (`usage_supported == true` from `aa.v3.Agents/list` / `Agents/watch`,
+    // 1:1 mirror of iOS `829baced9` and Web v3 `PickerUsageSection`). Never defaults to visible for
+    // agents without subscription quota support (DSH, Antigravity, Pi, custom agents, etc.).
+    val showsUsageSection = deviceOnlineAndAccessible &&
+        !agentId.isNullOrBlank() &&
+        (rpcUsageSupportedOverride ?: (knownUsageSupported == true))
 
     suspend fun loadSubscriptionQuota(refresh: Boolean, surfaceError: Boolean) {
         if (state == null || state.debugDemoActive || deviceId.isNullOrBlank() || agentId.isNullOrBlank() || !deviceOnlineAndAccessible) return
@@ -146,10 +154,9 @@ fun ModelAndThinkingSheet(
         if (surfaceError) usageError = null
         try {
             val res = state.fetchSubscriptionUsage(deviceId, agentId, refresh = refresh)
-            val usagePayload = res.usage
-            val hasSubscriptionInfo = res.supported && usagePayload != null && usagePayload.status != "signed_out"
-            usageSupported = hasSubscriptionInfo
-            if (hasSubscriptionInfo) {
+            rpcUsageSupportedOverride = res.supported
+            state.recordAgentUsageSupport(deviceId, agentId, res.supported)
+            if (res.supported) {
                 subscriptionUsage = res
                 usageError = null
             } else {
@@ -159,7 +166,7 @@ fun ModelAndThinkingSheet(
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {
-            if (surfaceError && usageSupported) {
+            if (surfaceError && showsUsageSection) {
                 usageError = err.message ?: "请求失败"
             }
         } finally {
@@ -167,10 +174,17 @@ fun ModelAndThinkingSheet(
         }
     }
 
-    // Quietly probe subscription support on sheet open (hits Connector's local cache / fast `supported: false` path).
-    LaunchedEffect(visible, deviceId, agentId, deviceOnlineAndAccessible) {
-        if (visible && deviceOnlineAndAccessible) {
-            loadSubscriptionQuota(refresh = false, surfaceError = usageExpanded)
+    // Lazily populate `Agents/list` capability metadata once per device when unknown (zero `subscriptionUsage` RPC for unsupported agents).
+    LaunchedEffect(visible, deviceId, agentId, deviceOnlineAndAccessible, knownUsageSupported) {
+        if (visible && deviceOnlineAndAccessible && !deviceId.isNullOrBlank() && knownUsageSupported == null) {
+            state?.ensureAgentUsageCapabilities(deviceId)
+        }
+    }
+
+    // Only fetch live subscription quota when the section is both supported and expanded.
+    LaunchedEffect(visible, deviceId, agentId, showsUsageSection, usageExpanded) {
+        if (visible && showsUsageSection && usageExpanded) {
+            loadSubscriptionQuota(refresh = false, surfaceError = true)
         }
     }
 

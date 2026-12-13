@@ -13,13 +13,15 @@ import android.content.Intent
 data class DebugLaunchOptions(
     val darkOverride: Boolean? = null,
     val demoScreen: String? = null,
+    val previewSyncPhase: String? = null,
 ) {
     companion object {
         fun parse(intent: Intent?): DebugLaunchOptions {
             if (!BuildConfig.DEBUG || intent == null) return DebugLaunchOptions()
             val dark = if (intent.hasExtra("dark")) intent.getBooleanExtra("dark", false) else null
             val demo = intent.getStringExtra("demo_screen")?.trim()?.takeIf { it.isNotEmpty() }
-            return DebugLaunchOptions(darkOverride = dark, demoScreen = demo)
+            val syncPhase = intent.getStringExtra("preview_sync_phase")?.trim()?.takeIf { it.isNotEmpty() }
+            return DebugLaunchOptions(darkOverride = dark, demoScreen = demo, previewSyncPhase = syncPhase)
         }
     }
 }

@@ -86,9 +86,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val parsedDebug = DebugLaunchOptions.parse(intent)
-        if (parsedDebug.darkOverride != null || parsedDebug.demoScreen != null) {
+        if (parsedDebug.darkOverride != null || parsedDebug.demoScreen != null || parsedDebug.previewSyncPhase != null) {
             debugOptions = parsedDebug
-            appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
+            if (parsedDebug.demoScreen != null) {
+                appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
+            }
+            appInstance.state.applyDebugSyncPhasePreview(parsedDebug.previewSyncPhase)
         }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
         AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->

@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient
+import dev.agentsanywhere.v3.core.aap.AapRawWatchEnvelope
 import dev.agentsanywhere.v3.core.aap.AapSessionsClient
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.generated.AgentsClient
@@ -438,6 +439,28 @@ class DeviceTunnelPool(
         val pooled = tunnel(deviceId)
         val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
             .watchSessions(summaryOnly = summaryOnly)
+        return pooled.id to flow
+    }
+
+    /**
+     * Opens `aap.v1.Sessions/watch` for a single conversation returning `(tunnelInstanceId, stream)`
+     * so callers can invalidate ONLY the failed tunnel instance on EOF / transport error.
+     */
+    suspend fun openAapSessionWatchStream(
+        deviceId: String,
+        sessionId: String,
+        maxTurns: Int? = AapSessionsClient.DEFAULT_INITIAL_MAX_TURNS,
+        includeCommands: Boolean? = null,
+        slotKinds: List<String>? = null,
+    ): Pair<String, Flow<AapRawWatchEnvelope>> {
+        val pooled = tunnel(deviceId)
+        val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
+            .watch(
+                sessionId = sessionId,
+                maxTurns = maxTurns,
+                includeCommands = includeCommands,
+                slotKinds = slotKinds,
+            )
         return pooled.id to flow
     }
 

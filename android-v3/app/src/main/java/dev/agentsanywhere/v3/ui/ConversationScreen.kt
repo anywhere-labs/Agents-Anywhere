@@ -3,8 +3,14 @@ package dev.agentsanywhere.v3.ui
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -57,6 +63,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
@@ -64,7 +71,6 @@ import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
@@ -161,8 +167,10 @@ fun ConversationScreen(
     val isEncrypted = state.tunnelPool.requiresE2ee(deviceId)
     val isPaired = state.isDevicePaired(deviceId)
     val isRunning = session?.status == "running" || summary?.state == "running"
-    val isDeviceOnline = device == null || device.presence == "online"
-    val isOffline = !isDeviceOnline || state.activeConversationStale
+    val isDeviceOnline = if (device != null) device.presence == "online" else !state.devicesLoaded
+    val effectiveSyncPhase = state.debugSyncPhaseOverride ?: state.activeConversationSyncPhase
+    val showsOfflineCachedNotice = !isDeviceOnline || state.activeConversationStale
+    val isOffline = showsOfflineCachedNotice
 
     val blockingInteraction = if (isOffline) null else state.activeInteractions.firstOrNull { it.blocking }
     val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else state.activeInteractions.firstOrNull { !it.blocking }
@@ -196,9 +204,9 @@ fun ConversationScreen(
             )
 
             // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner
-            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth()) {
-                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                Column(Modifier.fillMaxWidth()) {
                     OnGlass(topBarBackdrop) {
                         Row(
                             Modifier
@@ -340,48 +348,137 @@ fun ConversationScreen(
                             }
                         }
                     }
-                }
 
-                // Top status banner overlay (mirrors iOS `ConversationBannerOverlay`)
-                val bannerError = state.activeConversationErrorBanner
-                AnimatedVisibility(
-                    visible = bannerError != null || (isDeviceOnline && state.activeConversationReconnecting) || !isDeviceOnline,
-                    enter = fadeIn() + slideInVertically { -it / 2 },
-                    exit = fadeOut() + slideOutVertically { -it / 2 },
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, start = 18.dp, end = 18.dp),
-                ) {
-                    GlassCapsule(minHeight = 36.dp, horizontal = 14.dp, modifier = Modifier.claimTouches()) {
-                        when {
-                            bannerError != null -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AASymbol("TriangleAlert", size = 14.dp, tint = c.orange)
-                                AAText(bannerError, font = AAFonts.footnote, color = c.label, maxLines = 2, modifier = Modifier.weight(1f, fill = false))
-                                Box(Modifier.pressable(Press.Dim) { state.activeConversationErrorBanner = null }) {
-                                    AASymbol("X", size = 13.dp, tint = c.controlSecondaryLabel)
-                                }
-                            }
-                            isDeviceOnline && state.activeConversationReconnecting -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AASpinner(13.dp)
-                                AAText("连接已断开，正在自动重连…", font = AAFonts.footnote, color = c.label, maxLines = 1)
-                                AAText(
-                                    "重试",
-                                    font = AAFonts.footnote,
-                                    weight = 600,
-                                    color = c.controlSecondaryLabel,
-                                    modifier = Modifier.pressable(Press.Dim) { state.reconnectActiveConversation() },
+                    // Top status banner overlay (1:1 mirror of iOS `ConversationBannerOverlay` in `8c18f8eca`):
+                    // Floats directly 8dp beneath the TopBar; Reconnecting and Syncing share ONE persistent glass
+                    // capsule node so width animates smoothly, spinner rotation never resets, text crossfades,
+                    // and Retry button fades cleanly in/out.
+                    val bannerError = state.activeConversationErrorBanner
+                    val activeBannerKind = when {
+                        bannerError != null -> 1
+                        isDeviceOnline && effectiveSyncPhase.isVisibleBanner -> 2
+                        showsOfflineCachedNotice -> 3
+                        else -> 0
+                    }
+                    var renderedBannerKind by remember { mutableStateOf(activeBannerKind) }
+                    var renderedError by remember { mutableStateOf(bannerError) }
+                    var renderedSyncPhase by remember { mutableStateOf(effectiveSyncPhase) }
+                    if (activeBannerKind != 0) {
+                        renderedBannerKind = activeBannerKind
+                        if (bannerError != null) renderedError = bannerError
+                        if (effectiveSyncPhase.isVisibleBanner) renderedSyncPhase = effectiveSyncPhase
+                    }
+                    val bannerFade = if (reduceMotion) tween<Float>(0) else tween<Float>(220)
+                    AnimatedVisibility(
+                        visible = activeBannerKind != 0,
+                        enter = fadeIn(bannerFade) + slideInVertically { if (reduceMotion) 0 else -it / 2 },
+                        exit = fadeOut(bannerFade) + slideOutVertically { if (reduceMotion) 0 else -it / 2 },
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, start = 18.dp, end = 18.dp),
+                    ) {
+                        val capsuleAnim = if (reduceMotion) {
+                            Modifier
+                        } else {
+                            Modifier.animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .claimTouches()
+                                .glass(RoundedCornerShape(50))
+                                .background(
+                                    c.glassTint.copy(alpha = if (dark) 0.56f else 0.68f),
+                                    RoundedCornerShape(50),
                                 )
-                            }
-                            else -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                AASymbol("WifiOff", size = 14.dp, tint = c.controlSecondaryLabel)
-                                AAText("设备离线，当前仅可查看。", font = AAFonts.footnote, color = c.label, maxLines = 1)
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (renderedBannerKind) {
+                                1 -> Row(
+                                    modifier = capsuleAnim,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASymbol("TriangleAlert", size = 15.dp, tint = c.orange)
+                                    AAText(
+                                        renderedError.orEmpty(),
+                                        font = AAFonts.subheadline,
+                                        weight = 500,
+                                        color = c.label,
+                                        maxLines = 2,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Box(Modifier.pressable(Press.Dim) { state.activeConversationErrorBanner = null }) {
+                                        AASymbol("X", size = 14.dp, tint = c.controlSecondaryLabel)
+                                    }
+                                }
+                                2 -> Row(
+                                    modifier = capsuleAnim,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    // Continuous spinner shared across Reconnecting -> Syncing(true) -> Syncing(false)
+                                    AASpinner(14.dp)
+                                    AnimatedContent(
+                                        targetState = renderedSyncPhase.bannerText,
+                                        transitionSpec = {
+                                            if (reduceMotion) {
+                                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                                            } else {
+                                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                            }
+                                        },
+                                        label = "sync_banner_text",
+                                    ) { text ->
+                                        AAText(
+                                            text,
+                                            font = AAFonts.footnote,
+                                            weight = 500,
+                                            color = c.label,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    AnimatedVisibility(
+                                        visible = renderedSyncPhase.showsRetryAction,
+                                        enter = if (reduceMotion) {
+                                            fadeIn(tween(0))
+                                        } else {
+                                            fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End)
+                                        },
+                                        exit = if (reduceMotion) {
+                                            fadeOut(tween(0))
+                                        } else {
+                                            fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                                        },
+                                    ) {
+                                        AAText(
+                                            "重试",
+                                            font = AAFonts.footnote,
+                                            weight = 600,
+                                            color = c.controlSecondaryLabel,
+                                            modifier = Modifier.pressable(Press.Dim) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                state.reconnectActiveConversation(force = true)
+                                            },
+                                        )
+                                    }
+                                }
+                                else -> Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASymbol("WifiOff", size = 15.dp, tint = c.controlSecondaryLabel)
+                                    AAText(
+                                        "设备离线，正在显示缓存的对话，只能查看。",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        maxLines = 2,
+                                    )
+                                }
                             }
                         }
                     }

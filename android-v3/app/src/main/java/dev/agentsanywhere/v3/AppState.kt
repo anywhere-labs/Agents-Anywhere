@@ -22,6 +22,7 @@ import dev.agentsanywhere.v3.core.aap.AapCapabilityState
 import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.aap.AapDomainError
 import dev.agentsanywhere.v3.core.aap.AapInspectContextResponse
 import dev.agentsanywhere.v3.core.aap.AapInteraction
 import dev.agentsanywhere.v3.core.aap.AapInteractionAction
@@ -85,6 +86,8 @@ import dev.agentsanywhere.v3.core.security.SasPairingChallenge
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
+import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
+import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
@@ -92,17 +95,24 @@ import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveUpdateManager
+import io.github.t4wefan.meshcall.DeadlineExceededException
+import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.MethodNotFoundException
 import io.github.t4wefan.meshcall.PermissionDeniedException
+import io.github.t4wefan.meshcall.UnauthenticatedException
+import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -278,6 +288,8 @@ class AppState(
     var devicesLoaded by mutableStateOf(false); private set
     var devicesError by mutableStateOf<String?>(null); private set
     var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); private set
+    var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); private set
+    var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); private set
     var trustStoreRevision by mutableIntStateOf(0); private set
     var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
@@ -310,7 +322,8 @@ class AppState(
     var activeTodoLoading by mutableStateOf(false); private set
     var activeTodoError by mutableStateOf<String?>(null); private set
     var activeConversationStale by mutableStateOf(false); private set
-    var activeConversationReconnecting by mutableStateOf(false); private set
+    var activeConversationSyncPhase by mutableStateOf<ConversationSyncPhase>(ConversationSyncPhase.Live); private set
+    var debugSyncPhaseOverride by mutableStateOf<ConversationSyncPhase?>(null); private set
     var activeConversationErrorBanner by mutableStateOf<String?>(null)
     var isSendingMessage by mutableStateOf(false); private set
     var isUploadingAttachment by mutableStateOf(false); private set
@@ -345,13 +358,26 @@ class AppState(
     private var controlWatchJob: Job? = null
     private var sessionWatchJob: Job? = null
     private var todoWatchJob: Job? = null
+    private var syncClearJob: Job? = null
+    private var debugSyncPreviewJob: Job? = null
+    private var backgroundIdleCloseJob: Job? = null
     private var sasPollJob: Job? = null
     private var mainDispatcher: BridgeTransportDispatcher? = null
     private var sheetDispatcher: BridgeTransportDispatcher? = null
     private val deviceSessionWatchers = ConcurrentHashMap<String, Job>()
     private val deviceWatchers = ConcurrentHashMap<String, Job>()
+    private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
     private val slicePersistJobs = ConcurrentHashMap<String, Job>()
     private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
+    private val syncStateMachine = ConversationSyncStateMachine()
+    private var conversationWatchGeneration: Long = 0L
+    private var watchedConversationKey: String? = null
+    @Volatile private var isConversationStreamLive = false
+    @Volatile private var isConversationWatchRunning = false
+    @Volatile private var isConversationInRetryBackoff = false
+    private var lastSnapshotReceivedAtMs: Long? = null
+    private var lastForegroundResumeAtMs: Long? = null
+    private var backgroundedAtMs: Long? = null
     private var activeAccountScopeKey: String? = null
     @Volatile private var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
@@ -413,9 +439,10 @@ class AppState(
         when (next) {
             AuthState.SignedOut -> {
                 activeAccountScopeKey = null
+                backgroundIdleCloseJob?.cancel()
+                backgroundIdleCloseJob = null
                 controlWatchJob?.cancel()
-                sessionWatchJob?.cancel()
-                todoWatchJob?.cancel()
+                stopConversationWatch(clearState = true)
                 sasPollJob?.cancel()
                 cancelAllDeviceWatchers()
                 mainDispatcher?.cancelAllStreams()
@@ -424,14 +451,16 @@ class AppState(
                 devicesLoaded = false
                 devicesError = null
                 deviceInfoById = emptyMap()
+                deviceUsageSupportedAgents = emptyMap()
+                deviceAgentMetadataLoaded = emptySet()
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 activatedEncryptedDevices.clear()
+                deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
                 destination = PrimaryDestination.NewSession()
-                clearActiveConversation()
                 liveUpdates.dismiss()
                 scope.launch {
                     control.close()
@@ -446,9 +475,10 @@ class AppState(
                     return
                 }
                 activeAccountScopeKey = accountScope
+                backgroundIdleCloseJob?.cancel()
+                backgroundIdleCloseJob = null
                 controlWatchJob?.cancel()
-                sessionWatchJob?.cancel()
-                todoWatchJob?.cancel()
+                stopConversationWatch(clearState = true)
                 sasPollJob?.cancel()
                 cancelAllDeviceWatchers()
                 mainDispatcher?.cancelAllStreams()
@@ -459,11 +489,14 @@ class AppState(
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
                 deviceInfoById = emptyMap()
+                deviceUsageSupportedAgents = emptyMap()
+                deviceAgentMetadataLoaded = emptySet()
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 activatedEncryptedDevices.clear()
                 activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
+                deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
                 wireMainBridge()
 
@@ -556,56 +589,87 @@ class AppState(
         }
     }
 
-    // ── Lifecycle (`e868433ff` + `a46cf8752`: immediate background stop, clean foreground rebuild) ──
+    // ── Lifecycle (`8c18f8eca` + `e868433ff` + `a46cf8752`: seamless foreground resume & battery-safe backgrounding) ──
 
     fun onForeground() {
         isAppForegrounded = true
+        backgroundIdleCloseJob?.cancel()
+        backgroundIdleCloseJob = null
         if (debugDemoActive || authState !is AuthState.SignedIn) return
         // Match iOS `handleForegroundWake`: only recover connections when returning from background,
         // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
         if (!hasEnteredBackground) return
         hasEnteredBackground = false
-        wakeRealtimeSync()
+        val awayDurationMs = backgroundedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L
+        backgroundedAtMs = null
+        // Surface Reconnecting / Syncing feedback IMMEDIATELY before the 4s tunnel health check starts.
+        prepareConversationForForegroundResume(awayDurationMs)
+        scope.launch {
+            recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
+        }
     }
 
     /** Immediately wakes watch streams & refreshes projects on Android network recovery. */
     fun onNetworkAvailable() {
         if (!isAppForegrounded || debugDemoActive || authState !is AuthState.SignedIn) return
-        wakeRealtimeSync()
+        scope.launch {
+            recoverConnections(forceWatcherRestart = true, awayDurationMs = 0L)
+        }
     }
 
-    private fun wakeRealtimeSync() {
-        scope.launch {
-            val alive = control.checkConnection(3_000L)
-            val pruned = tunnelPool.checkAllConnections(3_000L)
-            connectivityEpoch += 1
-            if (!alive || controlWatchJob?.isActive != true) {
-                startControlPlaneSync()
-            } else {
-                syncDeviceWatchers(forceRebuild = true)
-                refreshAllDeviceProjects()
-            }
-            val current = destination
-            if (current is PrimaryDestination.Conversation &&
-                (sessionWatchJob?.isActive != true || activeConversationStale || current.deviceId in pruned)
-            ) {
-                startConversationWatch(current.deviceId, current.sessionId)
-            }
+    private suspend fun recoverConnections(forceWatcherRestart: Boolean, awayDurationMs: Long) {
+        val (alive, pruned) = coroutineScope {
+            val controlTask = async { control.checkConnection(4_000L) }
+            val tunnelsTask = async { tunnelPool.checkAllConnections(4_000L) }
+            controlTask.await() to tunnelsTask.await()
         }
+        if (!alive || controlWatchJob?.isActive != true || devicesError != null) {
+            startControlPlaneSync()
+        } else {
+            if (pruned.isNotEmpty()) {
+                scope.launch { refreshAllSessions() }
+            }
+            syncDeviceWatchers(forceRebuild = forceWatcherRestart || pruned.isNotEmpty())
+            refreshAllDeviceProjects()
+        }
+        val current = destination
+        if (current is PrimaryDestination.Conversation) {
+            handleConversationConnectivityRecovery(
+                deviceId = current.deviceId,
+                sessionId = current.sessionId,
+                deviceTunnelPruned = current.deviceId in pruned,
+                awayDurationMs = awayDurationMs,
+            )
+        }
+        connectivityEpoch += 1
     }
 
     fun onBackground() {
         isAppForegrounded = false
         hasEnteredBackground = true
+        backgroundedAtMs = System.currentTimeMillis()
         if (debugDemoActive) return
-        // Immediately stop background watch streams to save battery (NEVER sends AAP interrupt!).
+        // Immediately stop background per-device sidebar watchers to save battery (matches iOS `handleDidEnterBackground`,
+        // NEVER sends AAP interrupt). Keep the active conversation socket alive during brief (<30s) switches such as
+        // system photo picker / Custom Tabs / notification shade so returning feels instantaneous, then cleanly close
+        // idle sockets if the app remains backgrounded beyond the grace window.
         cancelAllDeviceWatchers()
-        sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        controlWatchJob?.cancel()
-        mainDispatcher?.cancelAllStreams()
-        sheetDispatcher?.cancelAllStreams()
-        scope.launch {
+        backgroundIdleCloseJob?.cancel()
+        backgroundIdleCloseJob = scope.launch {
+            delay(BACKGROUND_IDLE_CLOSE_DELAY_MS)
+            if (isAppForegrounded || debugDemoActive) return@launch
+            conversationWatchGeneration += 1L
+            sessionWatchJob?.cancel()
+            sessionWatchJob = null
+            todoWatchJob?.cancel()
+            todoWatchJob = null
+            controlWatchJob?.cancel()
+            controlWatchJob = null
+            isConversationStreamLive = false
+            isConversationWatchRunning = false
+            isConversationInRetryBackoff = false
+            mainDispatcher?.cancelAllStreams()
+            sheetDispatcher?.cancelAllStreams()
             control.close()
             tunnelPool.closeAll()
         }
@@ -706,6 +770,50 @@ class AppState(
 
     fun pairedClientsRevision(deviceId: String): Int =
         deviceInfoById[deviceId]?.pairedClientsRevision ?: 0
+
+    /**
+     * Returns `true` when [agentId] on [deviceId] explicitly supports `subscription_usage`,
+     * `false` when known unsupported, or `null` if agent metadata hasn't been fetched yet (`829baced9`).
+     */
+    fun subscriptionUsageSupported(deviceId: String, agentId: String): Boolean? {
+        if (deviceId !in deviceAgentMetadataLoaded) return null
+        return deviceUsageSupportedAgents[deviceId]?.contains(agentId) == true
+    }
+
+    fun updateAgentUsageCapabilities(deviceId: String, agents: List<AgentsListResponseAgentInfo>) {
+        val supported = agents.filter { it.usageSupported }.mapTo(LinkedHashSet()) { it.agentId }
+        if (deviceUsageSupportedAgents[deviceId] != supported) {
+            deviceUsageSupportedAgents = deviceUsageSupportedAgents + (deviceId to supported)
+        }
+        if (deviceId !in deviceAgentMetadataLoaded) {
+            deviceAgentMetadataLoaded = deviceAgentMetadataLoaded + deviceId
+        }
+    }
+
+    fun recordAgentUsageSupport(deviceId: String, agentId: String, supported: Boolean) {
+        val current = deviceUsageSupportedAgents[deviceId].orEmpty()
+        val updated = if (supported) current + agentId else current - agentId
+        if (updated != current || deviceId !in deviceUsageSupportedAgents) {
+            deviceUsageSupportedAgents = deviceUsageSupportedAgents + (deviceId to updated)
+        }
+        if (deviceId !in deviceAgentMetadataLoaded) {
+            deviceAgentMetadataLoaded = deviceAgentMetadataLoaded + deviceId
+        }
+    }
+
+    suspend fun ensureAgentUsageCapabilities(deviceId: String) {
+        if (debugDemoActive || deviceId in deviceAgentMetadataLoaded) return
+        val dev = devices.firstOrNull { it.id == deviceId } ?: return
+        if (!isDeviceAccessible(dev)) return
+        try {
+            val resp = tunnelPool.withAgentsClient(deviceId) { it.list() }
+            updateAgentUsageCapabilities(deviceId, resp.agents)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Leave unknown on transient errors; sheet stays clean without spurious usage section.
+        }
+    }
 
     fun activateEncryptedDevice(deviceId: String) {
         if (isDevicePaired(deviceId)) {
@@ -820,10 +928,13 @@ class AppState(
     private fun cleanupRemovedDevice(deviceId: String) {
         deviceSessionWatchers.remove(deviceId)?.cancel()
         deviceWatchers.remove(deviceId)?.cancel()
+        deviceWatchUnsupported.remove(deviceId)
         slicePersistJobs.remove(deviceId)?.cancel()
         tunnelPool.removeDeviceHints(deviceId)
         scope.launch { tunnelPool.invalidate(deviceId) }
         deviceInfoById = deviceInfoById - deviceId
+        deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
+        deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
         projectsByDevice = projectsByDevice - deviceId
         sortModeByDevice = sortModeByDevice - deviceId
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
@@ -832,9 +943,7 @@ class AppState(
         cache.removeSessionSlice(deviceId)
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
-            sessionWatchJob?.cancel()
-            todoWatchJob?.cancel()
-            clearActiveConversation()
+            stopConversationWatch(clearState = true)
         }
     }
 
@@ -890,6 +999,14 @@ class AppState(
             }
             // Preserve cached sessions read-only while marking slice offline & stale.
             mergeState = SessionMerge.markDeviceOffline(mergeState, id)
+            val conv = destination as? PrimaryDestination.Conversation
+            if (conv?.deviceId == id) {
+                syncClearJob?.cancel()
+                syncClearJob = null
+                syncStateMachine.resetToLive()
+                activeConversationSyncPhase = ConversationSyncPhase.Live
+                activeConversationStale = true
+            }
         }
 
         if (transition.switchedToEncryptedUnpaired) {
@@ -899,6 +1016,8 @@ class AppState(
             slicePersistJobs.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
             deviceInfoById = deviceInfoById - id
+            deviceUsageSupportedAgents = deviceUsageSupportedAgents - id
+            deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - id
             projectsByDevice = projectsByDevice - id
             sortModeByDevice = sortModeByDevice - id
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
@@ -906,9 +1025,7 @@ class AppState(
             cache.removeSessionSlice(id)
             val conv = destination as? PrimaryDestination.Conversation
             if (conv?.deviceId == id) {
-                sessionWatchJob?.cancel()
-                todoWatchJob?.cancel()
-                clearActiveConversation()
+                stopConversationWatch(clearState = true)
                 sasPairingSheet = SasPairingUiState.Ready(id, resolveDeviceName(id))
             }
         }
@@ -924,6 +1041,7 @@ class AppState(
         }
 
         if (transition.shouldAutoReconnectEncrypted) {
+            deviceWatchUnsupported.remove(id)
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             deviceInfoById[id]?.let { existing ->
                 deviceInfoById = deviceInfoById + (id to existing.clearError())
@@ -936,13 +1054,14 @@ class AppState(
                 refreshDeviceProjects(id)
                 restartWatchersForDevice(id)
                 val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == id && (sessionWatchJob?.isActive != true || activeConversationStale)) {
-                    startConversationWatch(conv.deviceId, conv.sessionId)
+                if (conv?.deviceId == id) {
+                    reconnectActiveConversation(force = false)
                 }
             }
         }
 
         if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
+            deviceWatchUnsupported.remove(id)
             deviceInfoById[id]?.let { existing ->
                 deviceInfoById = deviceInfoById + (id to existing.clearError())
             }
@@ -950,8 +1069,8 @@ class AppState(
                 refreshDeviceProjects(id)
                 restartWatchersForDevice(id)
                 val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == id && (sessionWatchJob?.isActive != true || activeConversationStale)) {
-                    startConversationWatch(conv.deviceId, conv.sessionId)
+                if (conv?.deviceId == id) {
+                    reconnectActiveConversation(force = false)
                 }
             }
         }
@@ -976,7 +1095,9 @@ class AppState(
         deviceSessionWatchers.remove(deviceId)?.cancel()
         deviceWatchers.remove(deviceId)?.cancel()
         deviceSessionWatchers[deviceId] = scope.launch { runDeviceSessionsWatchLoop(deviceId) }
-        deviceWatchers[deviceId] = scope.launch { runDeviceWatchLoop(deviceId) }
+        if (deviceId !in deviceWatchUnsupported) {
+            deviceWatchers[deviceId] = scope.launch { runDeviceWatchLoop(deviceId) }
+        }
     }
 
     private fun syncDeviceWatchers(forceRebuild: Boolean) {
@@ -998,7 +1119,7 @@ class AppState(
                     runDeviceSessionsWatchLoop(deviceId)
                 }
             }
-            if (deviceWatchers[deviceId]?.isActive != true) {
+            if (deviceId !in deviceWatchUnsupported && deviceWatchers[deviceId]?.isActive != true) {
                 deviceWatchers[deviceId] = scope.launch {
                     runDeviceWatchLoop(deviceId)
                 }
@@ -1106,6 +1227,7 @@ class AppState(
                 throw e
             } catch (err: Throwable) {
                 if (DeviceSync.isMethodNotFoundError(err)) {
+                    deviceWatchUnsupported.add(deviceId)
                     Log.i(TAG, "Device/watch($deviceId) not supported by older Connector; using fallback polling")
                     return
                 }
@@ -1192,6 +1314,7 @@ class AppState(
                     byId.clear()
                     byId.putAll(updated)
                     val list = byId.values.toList()
+                    updateAgentUsageCapabilities(deviceId, list)
                     deviceInfoById[deviceId]?.let { existing ->
                         val synced = existing.syncAgentInfos(list)
                         if (synced !== existing) {
@@ -1724,16 +1847,19 @@ class AppState(
             ),
         )
         if (!debugDemoActive) {
-            startConversationWatch(deviceId, sessionId)
+            val targetKey = "$deviceId:$sessionId"
+            if (watchedConversationKey == targetKey) {
+                reconnectActiveConversation(force = false)
+            } else {
+                startConversationWatch(deviceId, sessionId, resetState = true)
+            }
         }
     }
 
     fun openDevice(deviceId: String, tab: String? = null) {
         activeMenu = null
         drawerOpen = false
-        sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        clearActiveConversation()
+        stopConversationWatch(clearState = true)
         val device = devices.firstOrNull { it.id == deviceId }
         if (device != null && device.modeHint == "encrypted" && !isDevicePaired(deviceId)) {
             sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
@@ -1759,9 +1885,7 @@ class AppState(
     fun openDrive(path: String = "/") {
         activeMenu = null
         drawerOpen = false
-        sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        clearActiveConversation()
+        stopConversationWatch(clearState = true)
         destination = PrimaryDestination.Drive(path)
         webPool.main.navigate(
             BridgeRoute(
@@ -1776,9 +1900,7 @@ class AppState(
     fun openNewConversation(deviceId: String? = null, agentId: String? = null, cwd: String? = null) {
         activeMenu = null
         drawerOpen = false
-        sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        clearActiveConversation()
+        stopConversationWatch(clearState = true)
         newSessionPrefill = NewSessionPrefill(deviceId, agentId, cwd)
         destination = PrimaryDestination.NewSession(deviceId, agentId, cwd)
     }
@@ -1856,9 +1978,31 @@ class AppState(
         }
     }
 
-    // ── Active Conversation AAP Streaming, Todo Slot Watch & Actions ──
+    // ── Active Conversation AAP Streaming, 3-Stage Sync Lifecycle (`8c18f8eca`), Todo Slot Watch & Actions ──
+
+    private fun stopConversationWatch(clearState: Boolean) {
+        conversationWatchGeneration += 1L
+        sessionWatchJob?.cancel()
+        sessionWatchJob = null
+        todoWatchJob?.cancel()
+        todoWatchJob = null
+        syncClearJob?.cancel()
+        syncClearJob = null
+        isConversationStreamLive = false
+        isConversationWatchRunning = false
+        isConversationInRetryBackoff = false
+        if (clearState) {
+            watchedConversationKey = null
+            lastSnapshotReceivedAtMs = null
+            lastForegroundResumeAtMs = null
+            clearActiveConversation()
+        }
+    }
 
     private fun clearActiveConversation() {
+        syncClearJob?.cancel()
+        syncClearJob = null
+        syncStateMachine.resetToLive()
         activeSession = null
         activeLoadState = null
         activeInteractions = emptyList()
@@ -1870,83 +2014,333 @@ class AppState(
         activeTodoLoading = false
         activeTodoError = null
         activeConversationStale = false
-        activeConversationReconnecting = false
+        activeConversationSyncPhase = ConversationSyncPhase.Live
         activeConversationErrorBanner = null
     }
 
-    fun reconnectActiveConversation() {
+    /** Surfaces Reconnecting / Syncing feedback immediately on foreground wake BEFORE the 4s tunnel probe finishes. */
+    private fun prepareConversationForForegroundResume(awayDurationMs: Long) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
-        startConversationWatch(conv.deviceId, conv.sessionId)
+        lastForegroundResumeAtMs = System.currentTimeMillis()
+        if (activeSnapshotRaw == null) return
+        val deviceOnline = devices.firstOrNull { it.id == conv.deviceId }?.let { it.presence == "online" } ?: true
+        if (!deviceOnline) return
+        if (!isConversationStreamLive || awayDurationMs >= FOREGROUND_RESYNC_THRESHOLD_MS) {
+            syncClearJob?.cancel()
+            syncClearJob = null
+            syncStateMachine.beginForegroundResume(
+                hasExistingSnapshot = true,
+                streamAlive = isConversationStreamLive,
+            )
+            activeConversationSyncPhase = syncStateMachine.phase
+        }
     }
 
-    private fun startConversationWatch(deviceId: String, sessionId: String) {
+    /** Coordinates active conversation recovery once `recoverConnections` finishes probing live tunnels. */
+    private fun handleConversationConnectivityRecovery(
+        deviceId: String,
+        sessionId: String,
+        deviceTunnelPruned: Boolean,
+        awayDurationMs: Long,
+    ) {
+        val syncedSinceResume = isConversationStreamLive &&
+            lastSnapshotReceivedAtMs != null &&
+            lastForegroundResumeAtMs != null &&
+            lastSnapshotReceivedAtMs!! >= lastForegroundResumeAtMs!!
+
+        if (deviceTunnelPruned) {
+            syncClearJob?.cancel()
+            syncClearJob = null
+            syncStateMachine.beginForegroundResume(
+                hasExistingSnapshot = activeSnapshotRaw != null,
+                streamAlive = false,
+            )
+            activeConversationSyncPhase = syncStateMachine.phase
+            startConversationWatch(deviceId, sessionId, resetState = false)
+        } else if (
+            !isConversationStreamLive ||
+            (activeSnapshotRaw != null && awayDurationMs >= FOREGROUND_RESYNC_THRESHOLD_MS && !syncedSinceResume)
+        ) {
+            if (activeSnapshotRaw != null) {
+                syncClearJob?.cancel()
+                syncClearJob = null
+                syncStateMachine.beginForegroundResume(
+                    hasExistingSnapshot = true,
+                    streamAlive = isConversationStreamLive,
+                )
+                activeConversationSyncPhase = syncStateMachine.phase
+            }
+            startConversationWatch(deviceId, sessionId, resetState = false)
+        }
+    }
+
+    /**
+     * Immediately wakes and restarts the active conversation watch stream when user taps Retry,
+     * connectivity recovers, or the target device transitions back online.
+     */
+    fun reconnectActiveConversation(force: Boolean = true) {
+        val conv = destination as? PrimaryDestination.Conversation ?: return
+        if (force) {
+            syncClearJob?.cancel()
+            syncClearJob = null
+            syncStateMachine.beginManualReconnect(hasExistingSnapshot = activeSnapshotRaw != null)
+            activeConversationSyncPhase = syncStateMachine.phase
+            startConversationWatch(conv.deviceId, conv.sessionId, resetState = false)
+        } else if (!isConversationWatchRunning || isConversationInRetryBackoff || activeConversationStale) {
+            startConversationWatch(conv.deviceId, conv.sessionId, resetState = false)
+        }
+    }
+
+    /**
+     * Waits briefly (~50ms) after sync settles so WebView finishes painting the freshly dispatched
+     * `aap.snapshot` right as the syncing pill lifts away (mirrors iOS `scheduleSyncPhaseClear`).
+     */
+    private fun scheduleSyncPhaseClear() {
+        syncClearJob?.cancel()
+        syncClearJob = scope.launch {
+            delay(SYNC_SETTLE_CLEAR_DELAY_MS)
+            if (syncStateMachine.phase == ConversationSyncPhase.Live &&
+                activeConversationSyncPhase != ConversationSyncPhase.Live
+            ) {
+                activeConversationSyncPhase = ConversationSyncPhase.Live
+            }
+            syncClearJob = null
+        }
+    }
+
+    private fun isRetryableTransportError(err: Throwable): Boolean = when (err) {
+        is UnauthenticatedException, is UnavailableException, is DeadlineExceededException -> true
+        is MeshCallException -> false
+        else -> true
+    }
+
+    private fun startConversationWatch(deviceId: String, sessionId: String, resetState: Boolean) {
+        conversationWatchGeneration += 1L
+        val generation = conversationWatchGeneration
         sessionWatchJob?.cancel()
-        todoWatchJob?.cancel()
-        clearActiveConversation()
+        syncClearJob?.cancel()
+        syncClearJob = null
+        watchedConversationKey = "$deviceId:$sessionId"
+        if (resetState) {
+            todoWatchJob?.cancel()
+            todoWatchJob = null
+            lastSnapshotReceivedAtMs = null
+            lastForegroundResumeAtMs = null
+            clearActiveConversation()
+        }
+        isConversationStreamLive = false
+        isConversationWatchRunning = true
+        isConversationInRetryBackoff = false
 
         sessionWatchJob = scope.launch {
-            var attempt = 0
-            while (isActive) {
-                try {
-                    val flow = tunnelPool.withAapSessions(deviceId) { it.watch(sessionId = sessionId) }
-                    flow.collect { env ->
-                        attempt = 0
-                        activeConversationStale = false
-                        activeConversationReconnecting = false
-                        env.session?.let { activeSession = it }
-                        env.load?.let { activeLoadState = it }
-                        env.queued?.let { activeQueued = it }
-                        env.interactions?.let { activeInteractions = it }
-                        env.snapshotMetadata?.let { meta ->
-                            activeSlots = meta.slots
-                            val rawSnapshot = (env.raw as? JsonObject)?.get("snapshot")
-                            if (rawSnapshot != null) {
-                                activeSnapshotRaw = rawSnapshot
-                                activeToolItems = InteractionToolContext.indexToolItems(rawSnapshot)
-                                webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
-                            }
-                        } ?: run {
-                            env.slotSummary?.let { updated ->
-                                activeSlots = if (activeSlots.any { it.id == updated.id }) {
-                                    activeSlots.map { if (it.id == updated.id) updated else it }
-                                } else {
-                                    activeSlots + updated
+            try {
+                val knownOffline = devices.firstOrNull { it.id == deviceId }?.let { it.presence != "online" } ?: false
+                if (knownOffline) {
+                    if (!activeConversationStale) activeConversationStale = true
+                    syncClearJob?.cancel()
+                    syncClearJob = null
+                    syncStateMachine.resetToLive()
+                    if (activeConversationSyncPhase != ConversationSyncPhase.Live) {
+                        activeConversationSyncPhase = ConversationSyncPhase.Live
+                    }
+                    if (activeSession == null) {
+                        activeLoadState = AapLoadState(
+                            state = "failed",
+                            error = AapDomainError(code = "device_offline", message = "设备当前离线", retryable = true),
+                        )
+                    }
+                    return@launch
+                }
+
+                var backoffMs = 1_000L
+                var consecutiveFailures = 0
+
+                while (isActive && conversationWatchGeneration == generation) {
+                    var openedTunnelId: String? = null
+                    try {
+                        val (tunnelId, flow) = tunnelPool.openAapSessionWatchStream(deviceId, sessionId)
+                        openedTunnelId = tunnelId
+                        if (!isActive || conversationWatchGeneration != generation) break
+                        isConversationStreamLive = true
+                        if (activeConversationErrorBanner != null) activeConversationErrorBanner = null
+                        // Transition Reconnecting -> Syncing(true) (or enter Syncing(false) on warm resync)
+                        // and keep the capsule visible until the fresh snapshot actually arrives & settles.
+                        syncClearJob?.cancel()
+                        syncClearJob = null
+                        syncStateMachine.handleStreamOpened(hasExistingSnapshot = activeSnapshotRaw != null)
+                        if (activeConversationSyncPhase != syncStateMachine.phase) {
+                            activeConversationSyncPhase = syncStateMachine.phase
+                        }
+
+                        flow.collect { env ->
+                            if (!isActive || conversationWatchGeneration != generation) return@collect
+                            backoffMs = 1_000L
+                            consecutiveFailures = 0
+                            if (activeConversationStale) activeConversationStale = false
+
+                            env.session?.let { activeSession = it }
+                            env.load?.let { activeLoadState = it }
+                            env.queued?.let { activeQueued = it }
+                            env.interactions?.let { activeInteractions = it }
+
+                            if (env.type == "snapshot") {
+                                env.snapshotMetadata?.let { meta -> activeSlots = meta.slots }
+                                val rawSnapshot = (env.raw as? JsonObject)?.get("snapshot")
+                                if (rawSnapshot != null) {
+                                    activeSnapshotRaw = rawSnapshot
+                                    lastSnapshotReceivedAtMs = System.currentTimeMillis()
+                                    activeToolItems = InteractionToolContext.indexToolItems(rawSnapshot)
+                                    webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
                                 }
-                            }
-                            env.deletedSlotId?.let { id ->
-                                activeSlots = activeSlots.filterNot { it.id == id }
-                            }
-                            val rawObj = env.raw as? JsonObject
-                            if (rawObj?.get("type")?.let { (it as? JsonPrimitive)?.content } == "item_upsert") {
-                                val item = rawObj["item"]
-                                val itemObj = item as? JsonObject
-                                if ((itemObj?.get("type") as? JsonPrimitive)?.content == "tool") {
-                                    val id = (itemObj["id"] as? JsonPrimitive)?.content
-                                    if (!id.isNullOrEmpty()) {
-                                        activeToolItems = activeToolItems + (id to item)
+                                val loadState = env.snapshotMetadata?.load?.state ?: env.load?.state
+                                if (syncStateMachine.handleSnapshotReceived(loadState = loadState)) {
+                                    scheduleSyncPhaseClear()
+                                } else if (activeConversationSyncPhase != syncStateMachine.phase) {
+                                    activeConversationSyncPhase = syncStateMachine.phase
+                                }
+                            } else {
+                                env.slotSummary?.let { updated ->
+                                    activeSlots = if (activeSlots.any { it.id == updated.id }) {
+                                        activeSlots.map { if (it.id == updated.id) updated else it }
+                                    } else {
+                                        activeSlots + updated
+                                    }
+                                }
+                                env.deletedSlotId?.let { id ->
+                                    activeSlots = activeSlots.filterNot { it.id == id }
+                                }
+                                val rawObj = env.raw as? JsonObject
+                                if (rawObj?.get("type")?.let { (it as? JsonPrimitive)?.content } == "item_upsert") {
+                                    val item = rawObj["item"]
+                                    val itemObj = item as? JsonObject
+                                    if ((itemObj?.get("type") as? JsonPrimitive)?.content == "tool") {
+                                        val id = (itemObj["id"] as? JsonPrimitive)?.content
+                                        if (!id.isNullOrEmpty()) {
+                                            activeToolItems = activeToolItems + (id to item)
+                                        }
+                                    }
+                                }
+                                webPool.main.send(NativeToWebMessage.AapEvent(deviceId, sessionId, env.raw))
+                                env.load?.let { load ->
+                                    if (syncStateMachine.handleLoadStateEvent(load.state)) {
+                                        scheduleSyncPhaseClear()
                                     }
                                 }
                             }
-                            webPool.main.send(NativeToWebMessage.AapEvent(deviceId, sessionId, env.raw))
+                            syncLiveUpdateFromActive(deviceId, sessionId)
                         }
-                        syncLiveUpdateFromActive(deviceId, sessionId)
+                        if (!isActive || conversationWatchGeneration != generation) break
+                        isConversationStreamLive = false
+                        // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
+                        syncClearJob?.cancel()
+                        syncClearJob = null
+                        syncStateMachine.handleTransportDropped(deviceOnline = true)
+                        activeConversationSyncPhase = syncStateMachine.phase
+                        tunnelPool.invalidate(deviceId, ifMatching = openedTunnelId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (err: PairingException) {
+                        if (!isActive || conversationWatchGeneration != generation) break
+                        isConversationStreamLive = false
+                        syncClearJob?.cancel()
+                        syncClearJob = null
+                        syncStateMachine.resetToLive()
+                        activeConversationSyncPhase = ConversationSyncPhase.Live
+                        if (err.code == PairingErrorCode.E2E_NOT_PAIRED) {
+                            sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
+                        } else {
+                            activeConversationErrorBanner = err.message
+                        }
+                        return@launch
+                    } catch (err: Throwable) {
+                        if (!isActive || conversationWatchGeneration != generation) break
+                        isConversationStreamLive = false
+                        consecutiveFailures += 1
+                        if (isRetryableTransportError(err)) {
+                            openedTunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
+                            if (!isActive || conversationWatchGeneration != generation) break
+                        }
+                        val deviceOnline = devices.firstOrNull { it.id == deviceId }?.let { it.presence == "online" } ?: true
+                        syncClearJob?.cancel()
+                        syncClearJob = null
+                        syncStateMachine.handleTransportDropped(deviceOnline = deviceOnline)
+                        if (activeSnapshotRaw != null) {
+                            if (activeConversationStale != !deviceOnline) activeConversationStale = !deviceOnline
+                            if (activeConversationSyncPhase != syncStateMachine.phase) {
+                                activeConversationSyncPhase = syncStateMachine.phase
+                            }
+                            if (activeConversationErrorBanner != null) activeConversationErrorBanner = null
+                        } else {
+                            if (activeConversationSyncPhase != syncStateMachine.phase) {
+                                activeConversationSyncPhase = syncStateMachine.phase
+                            }
+                            if (!deviceOnline || consecutiveFailures >= 2) {
+                                activeConversationErrorBanner = err.message ?: "连接对话失败"
+                                if (activeSession == null) {
+                                    activeLoadState = AapLoadState(
+                                        state = "failed",
+                                        error = AapDomainError(
+                                            code = "watch_failed",
+                                            message = err.message ?: "连接对话失败",
+                                            retryable = true,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: PairingException) {
-                    activeConversationReconnecting = false
-                    if (err.code == PairingErrorCode.E2E_NOT_PAIRED) {
-                        sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
-                    } else {
-                        activeConversationErrorBanner = err.message
+
+                    if (!isActive || conversationWatchGeneration != generation) break
+                    isConversationInRetryBackoff = true
+                    delay(backoffMs + Random.nextLong(0L, 350L))
+                    if (conversationWatchGeneration == generation) {
+                        isConversationInRetryBackoff = false
                     }
-                    return@launch
-                } catch (_: Throwable) {
-                    activeConversationStale = true
-                    activeConversationReconnecting = true
-                    delay((1_500L shl attempt.coerceAtMost(4)).coerceAtMost(15_000L))
-                    attempt += 1
+                    backoffMs = (backoffMs * 2L).coerceAtMost(15_000L)
                 }
+            } finally {
+                if (conversationWatchGeneration == generation) {
+                    isConversationStreamLive = false
+                    isConversationWatchRunning = false
+                    isConversationInRetryBackoff = false
+                }
+            }
+        }
+    }
+
+    /** Debug-only helper mirroring iOS `AA_DEBUG_PREVIEW_SYNC_PHASE` (`reconnecting | syncing_reconnect | syncing_refresh | cycle`). */
+    fun applyDebugSyncPhasePreview(mode: String?) {
+        debugSyncPreviewJob?.cancel()
+        debugSyncPreviewJob = null
+        if (!BuildConfig.DEBUG || mode.isNullOrBlank()) {
+            debugSyncPhaseOverride = null
+            return
+        }
+        debugSyncPreviewJob = scope.launch {
+            when (mode) {
+                "reconnecting" -> {
+                    delay(600L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Reconnecting
+                }
+                "syncing_reconnect" -> {
+                    delay(600L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = true)
+                }
+                "syncing_refresh" -> {
+                    delay(600L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = false)
+                }
+                "cycle" -> {
+                    delay(800L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Reconnecting
+                    delay(1_600L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = true)
+                    delay(1_600L)
+                    debugSyncPhaseOverride = ConversationSyncPhase.Live
+                    delay(200L)
+                    debugSyncPhaseOverride = null
+                }
+                else -> debugSyncPhaseOverride = null
             }
         }
     }
@@ -2540,6 +2934,7 @@ class AppState(
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         deviceSessionWatchers.remove(deviceId)?.cancel()
         deviceWatchers.remove(deviceId)?.cancel()
+        deviceWatchUnsupported.remove(deviceId)
         slicePersistJobs.remove(deviceId)?.cancel()
         scope.launch { tunnelPool.invalidate(deviceId) }
         val dev = devices.firstOrNull { it.id == deviceId }
@@ -3252,5 +3647,8 @@ class AppState(
         private const val TAG = "AAv3State"
         private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
         private const val HEALTHY_WATCH_RESET_MS = 10_000L
+        private const val FOREGROUND_RESYNC_THRESHOLD_MS = 5_000L
+        private const val SYNC_SETTLE_CLEAR_DELAY_MS = 50L
+        private const val BACKGROUND_IDLE_CLOSE_DELAY_MS = 30_000L
     }
 }
