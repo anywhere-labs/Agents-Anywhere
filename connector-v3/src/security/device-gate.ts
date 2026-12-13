@@ -9,8 +9,12 @@ import {
 
 import {
   CLIENT_PLATFORM_METADATA_KEY,
+  CLIENT_USER_NAME_METADATA_KEY,
+  collaboratorForbiddenError,
   mcpForbiddenError,
   parseClientAuthorPlatform,
+  parseClientUserName,
+  parseSharePrincipal,
   runWithCaller,
   type CallerIdentity,
   type ClientAuthorPlatform,
@@ -80,6 +84,84 @@ export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<stri
   [AAP_MESHCALL_AGENTS_SERVICE, new Set(["get_agents"])],
   ["aa.v3.Device", new Set(["info", "list_projects"])],
 ]);
+
+/**
+ * Exact collaborator method-level allowlist enforced by Connector `DeviceGate` in BOTH `normal`
+ * and `encrypted` modes (mirrors `server-v3` `COLLABORATOR_TUNNEL_SERVICE_METHODS` 1:1).
+ * `aa.v3.Logs` is intentionally omitted (owner-only).
+ */
+export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    AAP_MESHCALL_AGENTS_SERVICE,
+    new Set(["get_agents", "watch_agents", "inspect_context"]),
+  ],
+  [
+    AAP_MESHCALL_SESSIONS_SERVICE,
+    new Set([
+      "get_sessions",
+      "watch_sessions",
+      "get_session",
+      "create_session",
+      "rename_session",
+      "archive_session",
+      "fork_session",
+      "rewind_session",
+      "run_session_action",
+      "get_snapshot",
+      "get_timeline",
+      "watch_session",
+      "send",
+      "cancel_queued",
+      "promote_queued",
+      "interrupt",
+      "run_command",
+      "interact",
+      "get_commands",
+      "get_slots",
+      "watch_slots",
+      "get_slot",
+      "watch_slot",
+    ]),
+  ],
+  [
+    "aa.v3.Device",
+    new Set([
+      "info",
+      "list_projects",
+      "fs_list",
+      "fs_search",
+      "fs_stat",
+      "fs_read",
+      "fs_write",
+      "git_status",
+      "git_diff",
+      "save_attachment",
+      "fetch_drive_file",
+      "push_drive_file",
+      "ensure_project",
+      "update_project",
+      "set_session_pinned",
+      "mark_session_read",
+      "set_session_layout",
+      "open_session_tab",
+      "update_session_tab",
+      "close_session_tabs",
+      "reorder_session_tabs",
+      "rename_session",
+      "set_session_archived",
+      "watch",
+    ]),
+  ],
+  ["aa.v3.Agents", new Set(["list", "watch", "refresh_sessions"])],
+  ["aa.v3.Terminals", new Set(["*"])],
+  ["aa.v3.Previews", new Set(["list", "list_ports", "open", "update", "close", "watch"])],
+]);
+
+export function isCollaboratorMethodAllowed(serviceName: string, methodName: string): boolean {
+  const allowed = COLLABORATOR_ALLOWED_METHODS.get(serviceName);
+  if (!allowed) return false;
+  return allowed.has("*") || allowed.has(methodName);
+}
 
 const NOISE_IK_PROTOCOL = "Noise_IK_25519_AESGCM_SHA256";
 const DEFAULT_PROFILE_SCOPE = "__default__";
@@ -170,6 +252,8 @@ export class DeviceGate {
   private readonly callers = new WeakMap<RpcContext, CallerIdentity>();
   private readonly peerControllers = new Map<string, AbortController>();
   private readonly activeCallCounts = new Map<string, number>();
+  private readonly tunnelControllers = new Map<string, AbortController>();
+  private readonly activeTunnelCallCounts = new Map<string, number>();
   private readonly revokedPeers = new Set<string>();
   private readonly peerRevokedListeners = new Set<PeerRevokedListener>();
 
@@ -197,6 +281,15 @@ export class DeviceGate {
     if (!controller || controller.signal.aborted) {
       controller = new AbortController();
       this.peerControllers.set(key, controller);
+    }
+    return controller;
+  }
+
+  private getOrCreateTunnelController(tunnelId: string): AbortController {
+    let controller = this.tunnelControllers.get(tunnelId);
+    if (!controller || controller.signal.aborted) {
+      controller = new AbortController();
+      this.tunnelControllers.set(tunnelId, controller);
     }
     return controller;
   }
@@ -241,6 +334,10 @@ export class DeviceGate {
    */
   resolveCaller(surface: MeshSurface, ctx: RpcContext): CallerIdentity {
     const declaredPlatform = parseClientAuthorPlatform(ctx.metadata[CLIENT_PLATFORM_METADATA_KEY]);
+    const declaredUserName = parseClientUserName(ctx.metadata[CLIENT_USER_NAME_METADATA_KEY]);
+    const activeProfile = this.getActiveProfile();
+    const ownerUserId = activeProfile?.userId;
+    const ownerDisplayName = activeProfile?.auth?.user.name || activeProfile?.auth?.user.email || undefined;
     if (surface === "local") {
       const machineId = this.stateDb.getMachineId();
       const clientId = `local:${machineId}`;
@@ -268,6 +365,9 @@ export class DeviceGate {
         label: isAdmin
           ? "Local Admin"
           : (ctx.tunnel?.principal || ctx.tokenPrincipal || "Local Client"),
+        role: "owner",
+        ...(ownerUserId ? { userId: ownerUserId } : {}),
+        ...(ownerDisplayName ? { userDisplayName: ownerDisplayName } : {}),
         ...(clientPlatform ? { clientPlatform } : {}),
         ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
@@ -275,18 +375,35 @@ export class DeviceGate {
     }
 
     // surface === "remote"
+    const parsedShare = parseSharePrincipal(ctx.tunnel?.principal);
     if (ctx.tunnel?.sealed === true && ctx.e2e?.peerKey != null && ctx.e2e.peerKey.length > 0) {
-      const profile = this.getActiveProfile();
-      const paired = profile
-        ? this.stateDb.getPairedClient(profile.profileId, ctx.e2e.peerKey)
+      const paired = activeProfile
+        ? this.stateDb.getPairedClient(activeProfile.profileId, ctx.e2e.peerKey)
         : null;
       const clientPlatform = declaredPlatform ?? parseClientAuthorPlatform(paired?.platform);
+      // Hard E2EE invariant: local `paired.role === "collaborator"` ALWAYS pins the peer to collaborator
+      // even if a compromised control plane tries to pass an owner tunnel principal (shrink-only).
+      const effectiveRole =
+        paired?.role === "collaborator" || parsedShare !== null ? "collaborator" : "owner";
+      const shareId = paired?.shareId ?? parsedShare?.shareId ?? undefined;
+      const userId =
+        effectiveRole === "collaborator"
+          ? (paired?.userId ?? parsedShare?.userId ?? undefined)
+          : ownerUserId;
+      const userDisplayName =
+        effectiveRole === "collaborator"
+          ? (paired?.userDisplayName ?? declaredUserName ?? paired?.clientLabel ?? undefined)
+          : ownerDisplayName;
       return {
         surface: "remote",
         kind: "remote_e2e_client",
         clientId: `e2e:${ctx.e2e.peerKey}`,
         ...(paired ? { label: paired.clientLabel } : {}),
         ...(clientPlatform ? { clientPlatform } : {}),
+        role: effectiveRole,
+        ...(shareId ? { shareId } : {}),
+        ...(userId ? { userId } : {}),
+        ...(userDisplayName ? { userDisplayName } : {}),
         e2ePeerKey: ctx.e2e.peerKey,
         tunnelId: ctx.tunnel.id,
         tunnelSealed: true,
@@ -297,12 +414,20 @@ export class DeviceGate {
     if (ctx.tunnel !== null) {
       const principal = ctx.tunnel.principal;
       const clientId = principal.startsWith("principal:") ? principal : `principal:${principal}`;
+      const effectiveRole = parsedShare !== null ? "collaborator" : "owner";
+      const userId = effectiveRole === "collaborator" ? parsedShare?.userId : ownerUserId;
+      const userDisplayName =
+        effectiveRole === "collaborator" ? declaredUserName : ownerDisplayName;
       return {
         surface: "remote",
         kind: "remote_plain_client",
         clientId,
         label: principal,
         ...(declaredPlatform ? { clientPlatform: declaredPlatform } : {}),
+        role: effectiveRole,
+        ...(parsedShare ? { shareId: parsedShare.shareId } : {}),
+        ...(userId ? { userId } : {}),
+        ...(userDisplayName ? { userDisplayName } : {}),
         tunnelId: ctx.tunnel.id,
         tunnelSealed: ctx.tunnel.sealed,
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
@@ -440,6 +565,91 @@ export class DeviceGate {
     return count;
   }
 
+  /**
+   * Immediately aborts all in-flight calls and streams arriving over `tunnelId`
+   * (triggered on `onTunnelClosed` from MeshCall Router or explicit `DeviceAdmin/close_tunnel_sessions`).
+   */
+  closeTunnel(tunnelId: string, reason = "tunnel_closed"): number {
+    const cleaned = tunnelId.trim();
+    if (!cleaned) return 0;
+    const controller = this.tunnelControllers.get(cleaned);
+    const active = this.activeTunnelCallCounts.get(cleaned) ?? 0;
+    if (controller) {
+      this.tunnelControllers.delete(cleaned);
+      controller.abort(
+        new UnauthenticatedError("Tunnel session was closed", {
+          retryable: false,
+          details: { reason },
+        }),
+      );
+    }
+    return active;
+  }
+
+  /** Immediately aborts all active tunnel-scoped calls and streams across every remote tunnel. */
+  closeAllTunnels(reason = "sessions_closed"): number {
+    const err = new UnauthenticatedError("Tunnel sessions were closed by the device", {
+      retryable: true,
+      details: { reason },
+    });
+    let count = 0;
+    for (const [tid, controller] of [...this.tunnelControllers.entries()]) {
+      count += this.activeTunnelCallCounts.get(tid) ?? 0;
+      this.tunnelControllers.delete(tid);
+      controller.abort(err);
+    }
+    return count;
+  }
+
+  /**
+   * Shrink-only revocation for collaborator E2EE clients & live tunnels.
+   * Strictly deletes ONLY `role = 'collaborator'` rows in `StateDb` (NEVER touches owner keys),
+   * aborts in-flight calls/streams for every revoked collaborator key and tunnel id, and notifies listeners.
+   */
+  revokeCollaboratorClients(
+    profileId: string,
+    input: { shareId?: string; userId?: string; tunnelIds?: string[] },
+  ): { revokedClients: number; closedSessions: number } {
+    const revokedKeys = this.stateDb.revokeCollaboratorClients(profileId, {
+      ...(input.shareId ? { shareId: input.shareId } : {}),
+      ...(input.userId ? { userId: input.userId } : {}),
+    });
+    const revokeError = createClientRevokedError();
+    let closedSessions = 0;
+
+    for (const clientPubKey of revokedKeys) {
+      const scopeKey = peerScopeKey(profileId, clientPubKey);
+      this.revokedPeers.add(scopeKey);
+      if (this.revokedPeers.size > 512) {
+        const oldest = this.revokedPeers.values().next().value;
+        if (oldest !== undefined) this.revokedPeers.delete(oldest);
+      }
+      closedSessions += this.activeCallCounts.get(scopeKey) ?? 0;
+      const controller = this.peerControllers.get(scopeKey);
+      if (controller) {
+        this.peerControllers.delete(scopeKey);
+        controller.abort(revokeError);
+      }
+      const event: RevokedPeerEvent = { profileId, clientPubKey, removed: true };
+      for (const listener of [...this.peerRevokedListeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Isolate subscriber failures.
+        }
+      }
+    }
+
+    for (const tid of input.tunnelIds ?? []) {
+      closedSessions += this.closeTunnel(tid, "share_revoked");
+    }
+
+    return {
+      revokedClients: revokedKeys.length,
+      closedSessions,
+    };
+  }
+
   /** Server interceptor for `LocalMesh`. */
   createLocalInterceptor(): ServerInterceptor {
     return async (ctx: RpcContext, _request: unknown, next: ServerCallNext): Promise<unknown> => {
@@ -545,12 +755,25 @@ export class DeviceGate {
             });
           }
 
-          return this.runWithPeerRevocation(profile.profileId, peerKey, next);
+          if (
+            (paired.role === "collaborator" || caller.role === "collaborator") &&
+            !isCollaboratorMethodAllowed(ctx.service, ctx.method)
+          ) {
+            throw collaboratorForbiddenError(ctx.service, ctx.method);
+          }
+
+          return this.runWithPeerRevocation(profile.profileId, peerKey, ctx.tunnel.id, next);
         }
 
         if (mode === "normal") {
           if (ctx.tunnel !== null) {
-            return next();
+            if (
+              caller.role === "collaborator" &&
+              !isCollaboratorMethodAllowed(ctx.service, ctx.method)
+            ) {
+              throw collaboratorForbiddenError(ctx.service, ctx.method);
+            }
+            return this.runWithTunnelAbort(ctx.tunnel.id, next);
           }
 
           if (DIRECT_CALL_FORBIDDEN_SERVICES.has(ctx.service)) {
@@ -598,25 +821,43 @@ export class DeviceGate {
   private async runWithPeerRevocation(
     profileId: string,
     peerKey: string,
+    tunnelId: string | undefined,
     next: ServerCallNext,
   ): Promise<unknown> {
     const scopeKey = peerScopeKey(profileId, peerKey);
     const controller = this.getOrCreatePeerController(profileId, peerKey);
     const peerSignal = controller.signal;
+    const tunnelController = tunnelId ? this.getOrCreateTunnelController(tunnelId) : null;
+    const tunnelSignal = tunnelController?.signal ?? null;
 
     if (peerSignal.aborted) {
       throw createClientRevokedError();
     }
+    if (tunnelSignal?.aborted) {
+      const reason = tunnelSignal.reason;
+      throw reason instanceof UnauthenticatedError ? reason : createClientRevokedError();
+    }
 
     this.activeCallCounts.set(scopeKey, (this.activeCallCounts.get(scopeKey) ?? 0) + 1);
+    if (tunnelId) {
+      this.activeTunnelCallCounts.set(tunnelId, (this.activeTunnelCallCounts.get(tunnelId) ?? 0) + 1);
+    }
 
-    let onAbort: (() => void) | undefined;
+    let onPeerAbort: (() => void) | undefined;
+    let onTunnelAbort: (() => void) | undefined;
     const revokedPromise = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
+      onPeerAbort = () => {
         const reason = peerSignal.reason;
         reject(reason instanceof UnauthenticatedError ? reason : createClientRevokedError());
       };
-      peerSignal.addEventListener("abort", onAbort, { once: true });
+      peerSignal.addEventListener("abort", onPeerAbort, { once: true });
+      if (tunnelSignal) {
+        onTunnelAbort = () => {
+          const reason = tunnelSignal.reason;
+          reject(reason instanceof UnauthenticatedError ? reason : createClientRevokedError());
+        };
+        tunnelSignal.addEventListener("abort", onTunnelAbort, { once: true });
+      }
     });
     revokedPromise.catch(() => undefined);
 
@@ -626,8 +867,11 @@ export class DeviceGate {
     try {
       return await Promise.race([callPromise, revokedPromise]);
     } finally {
-      if (onAbort) {
-        peerSignal.removeEventListener("abort", onAbort);
+      if (onPeerAbort) {
+        peerSignal.removeEventListener("abort", onPeerAbort);
+      }
+      if (tunnelSignal && onTunnelAbort) {
+        tunnelSignal.removeEventListener("abort", onTunnelAbort);
       }
       const nextCount = (this.activeCallCounts.get(scopeKey) ?? 1) - 1;
       if (nextCount <= 0) {
@@ -643,6 +887,60 @@ export class DeviceGate {
       } else {
         this.activeCallCounts.set(scopeKey, nextCount);
       }
+      if (tunnelId) {
+        this.releaseTunnelCallCount(tunnelId);
+      }
+    }
+  }
+
+  private async runWithTunnelAbort(
+    tunnelId: string,
+    next: ServerCallNext,
+  ): Promise<unknown> {
+    const controller = this.getOrCreateTunnelController(tunnelId);
+    const signal = controller.signal;
+    if (signal.aborted) {
+      const reason = signal.reason;
+      throw reason instanceof UnauthenticatedError ? reason : createClientRevokedError();
+    }
+    this.activeTunnelCallCounts.set(tunnelId, (this.activeTunnelCallCounts.get(tunnelId) ?? 0) + 1);
+    let onAbort: (() => void) | undefined;
+    const abortedPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        const reason = signal.reason;
+        reject(reason instanceof UnauthenticatedError ? reason : createClientRevokedError());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    abortedPromise.catch(() => undefined);
+
+    const callPromise = Promise.resolve().then(() => next());
+    callPromise.catch(() => undefined);
+
+    try {
+      return await Promise.race([callPromise, abortedPromise]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      this.releaseTunnelCallCount(tunnelId);
+    }
+  }
+
+  private releaseTunnelCallCount(tunnelId: string): void {
+    const nextCount = (this.activeTunnelCallCounts.get(tunnelId) ?? 1) - 1;
+    if (nextCount <= 0) {
+      this.activeTunnelCallCounts.delete(tunnelId);
+      if (this.tunnelControllers.size > 512) {
+        for (const [k, ctrl] of this.tunnelControllers) {
+          if (this.tunnelControllers.size <= 256) break;
+          if ((this.activeTunnelCallCounts.get(k) ?? 0) === 0 && !ctrl.signal.aborted) {
+            this.tunnelControllers.delete(k);
+          }
+        }
+      }
+    } else {
+      this.activeTunnelCallCounts.set(tunnelId, nextCount);
     }
   }
 
@@ -657,5 +955,12 @@ export class DeviceGate {
     }
     this.peerControllers.clear();
     this.activeCallCounts.clear();
+    for (const controller of this.tunnelControllers.values()) {
+      if (!controller.signal.aborted) {
+        controller.abort(err);
+      }
+    }
+    this.tunnelControllers.clear();
+    this.activeTunnelCallCounts.clear();
   }
 }

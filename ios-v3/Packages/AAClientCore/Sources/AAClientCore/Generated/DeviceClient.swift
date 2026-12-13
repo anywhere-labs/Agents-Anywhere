@@ -1183,13 +1183,21 @@ public struct PairedClientInfo: Codable, Sendable, Hashable {
     public var platform: String?
     public var pairedAt: String
     public var lastSeenAt: String?
+    public var role: String?
+    public var shareID: String?
+    public var userID: String?
+    public var userDisplayName: String?
 
-    public init(clientPubKey: String, clientLabel: String, platform: String? = nil, pairedAt: String, lastSeenAt: String? = nil) {
+    public init(clientPubKey: String, clientLabel: String, platform: String? = nil, pairedAt: String, lastSeenAt: String? = nil, role: String? = nil, shareID: String? = nil, userID: String? = nil, userDisplayName: String? = nil) {
         self.clientPubKey = clientPubKey
         self.clientLabel = clientLabel
         self.platform = platform
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
+        self.role = role
+        self.shareID = shareID
+        self.userID = userID
+        self.userDisplayName = userDisplayName
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1198,6 +1206,10 @@ public struct PairedClientInfo: Codable, Sendable, Hashable {
         case platform
         case pairedAt = "paired_at"
         case lastSeenAt = "last_seen_at"
+        case role
+        case shareID = "share_id"
+        case userID = "user_id"
+        case userDisplayName = "user_display_name"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1207,6 +1219,10 @@ public struct PairedClientInfo: Codable, Sendable, Hashable {
         try container.encode(platform, forKey: .platform)
         try container.encode(pairedAt, forKey: .pairedAt)
         try container.encode(lastSeenAt, forKey: .lastSeenAt)
+        try container.encodeIfPresent(role, forKey: .role)
+        try container.encodeIfPresent(shareID, forKey: .shareID)
+        try container.encodeIfPresent(userID, forKey: .userID)
+        try container.encodeIfPresent(userDisplayName, forKey: .userDisplayName)
     }
 }
 

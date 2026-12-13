@@ -286,7 +286,18 @@ export class TerminalsService {
       const paired = activeProfileId
         ? this.stateDb?.getPairedClient(activeProfileId, caller.e2ePeerKey)
         : null;
-      return paired?.clientLabel ?? caller.label ?? `Client ${caller.e2ePeerKey.slice(0, 8)}`;
+      const clientLabel = paired?.clientLabel ?? caller.label ?? `Client ${caller.e2ePeerKey.slice(0, 8)}`;
+      const userName = paired?.userDisplayName ?? caller.userDisplayName;
+      if (caller.role === "collaborator" && userName) {
+        return clientLabel && clientLabel !== userName ? `${userName} (${clientLabel})` : userName;
+      }
+      return clientLabel;
+    }
+    if (caller.role === "collaborator" && caller.userDisplayName) {
+      const extra = requestedLabel?.trim();
+      return extra && extra !== caller.userDisplayName
+        ? `${caller.userDisplayName} (${extra})`
+        : caller.userDisplayName;
     }
     return requestedLabel?.trim() || caller.label || caller.clientId;
   }

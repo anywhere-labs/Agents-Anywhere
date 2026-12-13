@@ -1,6 +1,12 @@
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
-import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  collaboratorForbiddenError,
+  defaultResolveCaller,
+  isCollaboratorCaller,
+  mcpForbiddenError,
+  type CallerIdentity,
+} from "../common/caller.js";
 import {
   DEFAULT_LISTENING_PORT_MAX,
   DEFAULT_LISTENING_PORT_MIN,
@@ -222,12 +228,16 @@ export class PreviewsService {
     title: string | undefined,
     ctx: RpcContext,
   ) {
-    this.assertAllowed(ctx);
+    const caller = this.assertAllowed(ctx);
+    if (isCollaboratorCaller(caller) && visibility === "public") {
+      throw collaboratorForbiddenError("aa.v3.Previews", "open_public");
+    }
+    const effectiveVisibility = isCollaboratorCaller(caller) ? "private" : visibility;
     try {
       return await this.previews.open({
         local_port,
         ...(local_host !== undefined ? { local_host } : {}),
-        ...(visibility !== undefined ? { visibility } : {}),
+        ...(effectiveVisibility !== undefined ? { visibility: effectiveVisibility } : {}),
         ...(ttl_minutes !== undefined ? { ttl_minutes } : {}),
         ...(title !== undefined ? { title } : {}),
       });
@@ -252,7 +262,10 @@ export class PreviewsService {
     title: string | undefined,
     ctx: RpcContext,
   ) {
-    this.assertAllowed(ctx);
+    const caller = this.assertAllowed(ctx);
+    if (isCollaboratorCaller(caller) && visibility === "public") {
+      throw collaboratorForbiddenError("aa.v3.Previews", "update_public");
+    }
     try {
       return await this.previews.update(preview_id, {
         ...(visibility !== undefined ? { visibility } : {}),
