@@ -1,6 +1,27 @@
 {
   "components": {
     "schemas": {
+      "AcceptShareInviteResponse": {
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceRecord"
+          },
+          "requires_host_pairing": {
+            "default": false,
+            "title": "Requires Host Pairing",
+            "type": "boolean"
+          },
+          "share": {
+            "$ref": "#/components/schemas/DeviceShareMemberView"
+          }
+        },
+        "required": [
+          "share",
+          "device"
+        ],
+        "title": "AcceptShareInviteResponse",
+        "type": "object"
+      },
       "AcknowledgeAnnouncementRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2817,6 +2838,61 @@
         "title": "CreatePreviewSlotRequest",
         "type": "object"
       },
+      "CreateShareInviteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_in_hours": {
+            "default": 24,
+            "maximum": 720.0,
+            "minimum": 1.0,
+            "title": "Expires In Hours",
+            "type": "integer"
+          },
+          "invitee_email": {
+            "anyOf": [
+              {
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invitee Email"
+          },
+          "max_uses": {
+            "default": 1,
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Max Uses",
+            "type": "integer"
+          }
+        },
+        "title": "CreateShareInviteRequest",
+        "type": "object"
+      },
+      "CreateShareInviteResponse": {
+        "properties": {
+          "invite": {
+            "$ref": "#/components/schemas/DeviceShareInviteView"
+          },
+          "share_url": {
+            "title": "Share Url",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invite",
+          "token",
+          "share_url"
+        ],
+        "title": "CreateShareInviteResponse",
+        "type": "object"
+      },
       "DeleteAssistantTokensResponse": {
         "properties": {
           "connected": {
@@ -3182,6 +3258,43 @@
             "title": "Name",
             "type": "string"
           },
+          "owner_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Display Name"
+          },
+          "owner_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner User Id"
+          },
+          "ownership": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owned",
+                  "shared"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ownership"
+          },
           "platform": {
             "enum": [
               "macos",
@@ -3198,6 +3311,40 @@
             ],
             "title": "Presence",
             "type": "string"
+          },
+          "share_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Id"
+          },
+          "share_role": {
+            "anyOf": [
+              {
+                "const": "collaborator",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Role"
+          },
+          "shared_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared At"
           },
           "summary": {
             "anyOf": [
@@ -3290,6 +3437,158 @@
           "tokens"
         ],
         "title": "DeviceRouterTokenResponse",
+        "type": "object"
+      },
+      "DeviceShareInviteView": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "invite_id": {
+            "title": "Invite Id",
+            "type": "string"
+          },
+          "invitee_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invitee Email"
+          },
+          "max_uses": {
+            "default": 1,
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "role": {
+            "const": "collaborator",
+            "default": "collaborator",
+            "title": "Role",
+            "type": "string"
+          },
+          "use_count": {
+            "default": 0,
+            "title": "Use Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "invite_id",
+          "device_id",
+          "expires_at",
+          "created_at"
+        ],
+        "title": "DeviceShareInviteView",
+        "type": "object"
+      },
+      "DeviceShareMemberView": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "guest_avatar": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guest Avatar"
+          },
+          "guest_display_name": {
+            "default": "",
+            "title": "Guest Display Name",
+            "type": "string"
+          },
+          "guest_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guest Email"
+          },
+          "guest_user_id": {
+            "title": "Guest User Id",
+            "type": "string"
+          },
+          "role": {
+            "const": "collaborator",
+            "default": "collaborator",
+            "title": "Role",
+            "type": "string"
+          },
+          "share_id": {
+            "title": "Share Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share_id",
+          "device_id",
+          "guest_user_id",
+          "created_at"
+        ],
+        "title": "DeviceShareMemberView",
+        "type": "object"
+      },
+      "DeviceSharesListResponse": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "invites": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceShareInviteView"
+            },
+            "title": "Invites",
+            "type": "array"
+          },
+          "shares": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceShareMemberView"
+            },
+            "title": "Shares",
+            "type": "array"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "DeviceSharesListResponse",
         "type": "object"
       },
       "DriveDownloadUrlResponse": {
@@ -6137,6 +6436,27 @@
         "title": "ResetAssistantEncryptionResponse",
         "type": "object"
       },
+      "RevokeShareResponse": {
+        "properties": {
+          "device_notified": {
+            "default": false,
+            "title": "Device Notified",
+            "type": "boolean"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "revoked_tunnels": {
+            "default": 0,
+            "title": "Revoked Tunnels",
+            "type": "integer"
+          }
+        },
+        "title": "RevokeShareResponse",
+        "type": "object"
+      },
       "RouterTokenEntry": {
         "properties": {
           "expires_at": {
@@ -6168,6 +6488,94 @@
           "expires_at"
         ],
         "title": "RouterTokenEntry",
+        "type": "object"
+      },
+      "ShareInvitePreviewResponse": {
+        "properties": {
+          "already_accepted": {
+            "default": false,
+            "title": "Already Accepted",
+            "type": "boolean"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_mode_hint": {
+            "enum": [
+              "normal",
+              "encrypted"
+            ],
+            "title": "Device Mode Hint",
+            "type": "string"
+          },
+          "device_name": {
+            "title": "Device Name",
+            "type": "string"
+          },
+          "device_platform": {
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ],
+            "title": "Device Platform",
+            "type": "string"
+          },
+          "device_presence": {
+            "enum": [
+              "online",
+              "offline"
+            ],
+            "title": "Device Presence",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "invite_id": {
+            "title": "Invite Id",
+            "type": "string"
+          },
+          "invitee_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invitee Email"
+          },
+          "owner_display_name": {
+            "default": "",
+            "title": "Owner Display Name",
+            "type": "string"
+          },
+          "requires_host_pairing": {
+            "default": false,
+            "title": "Requires Host Pairing",
+            "type": "boolean"
+          },
+          "role": {
+            "const": "collaborator",
+            "default": "collaborator",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invite_id",
+          "device_id",
+          "device_name",
+          "device_platform",
+          "device_mode_hint",
+          "device_presence",
+          "expires_at"
+        ],
+        "title": "ShareInvitePreviewResponse",
         "type": "object"
       },
       "TokensModelOverrideEntry": {
@@ -10843,6 +11251,324 @@
         ]
       }
     },
+    "/devices/{device_id}/shares": {
+      "get": {
+        "operationId": "list_device_shares_devices__device_id__shares_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceSharesListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Device Shares",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
+    "/devices/{device_id}/shares/invites": {
+      "post": {
+        "operationId": "create_device_share_invite_devices__device_id__shares_invites_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShareInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateShareInviteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Device Share Invite",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
+    "/devices/{device_id}/shares/invites/{invite_id}": {
+      "delete": {
+        "operationId": "revoke_device_share_invite_devices__device_id__shares_invites__invite_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "invite_id",
+            "required": true,
+            "schema": {
+              "title": "Invite Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Device Share Invite",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
+    "/devices/{device_id}/shares/me": {
+      "delete": {
+        "operationId": "leave_shared_device_devices__device_id__shares_me_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeShareResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Leave Shared Device",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
+    "/devices/{device_id}/shares/{share_id}": {
+      "delete": {
+        "operationId": "revoke_device_share_devices__device_id__shares__share_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "title": "Device Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "title": "Share Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeShareResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Device Share",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
     "/drive/entries": {
       "get": {
         "operationId": "list_drive_entries_drive_entries_get",
@@ -13731,6 +14457,122 @@
         "summary": "Readyz",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/shares/invites/{token}": {
+      "get": {
+        "operationId": "preview_share_invite_shares_invites__token__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareInvitePreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Share Invite",
+        "tags": [
+          "shares"
+        ]
+      }
+    },
+    "/shares/invites/{token}/accept": {
+      "post": {
+        "operationId": "accept_share_invite_shares_invites__token__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "title": "Token",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptShareInviteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Share Invite",
+        "tags": [
+          "shares"
         ]
       }
     }

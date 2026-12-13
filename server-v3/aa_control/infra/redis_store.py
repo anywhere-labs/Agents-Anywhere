@@ -27,6 +27,8 @@ PRESENCE_ONLINE_ZSET = "aa:v3:presence:index:online"
 PRESENCE_ONLINE_NORMAL_ZSET = "aa:v3:presence:index:normal"
 PRESENCE_ONLINE_ENCRYPTED_ZSET = "aa:v3:presence:index:encrypted"
 NORMAL_DIGEST_PREFIX = "aa:v3:digest:"
+DEVICE_DIGEST_PREFIX = "aa:v3:digest:device:"
+SHARE_TUNNELS_PREFIX = "aa:v3:share:tunnels:"
 WATCH_CHANNEL_PREFIX = "aa:v3:user:"
 RATE_LIMIT_PREFIX = "aa:v3:rl:"
 LOCK_PREFIX = "aa:v3:lock:"
@@ -836,6 +838,10 @@ class RedisControlStore:
     def _digest_key(user_id: str, device_id: str) -> str:
         return f"{NORMAL_DIGEST_PREFIX}{user_id}:{device_id}"
 
+    @staticmethod
+    def _device_digest_key(device_id: str) -> str:
+        return f"{DEVICE_DIGEST_PREFIX}{device_id}"
+
     async def set_normal_device_digest(
         self,
         *,
@@ -848,8 +854,10 @@ class RedisControlStore:
             "payload": payload.model_dump(),
             "updated_at_unix": time.time(),
         }
+        # Store by device_id so collaborators share the same normal-mode digest and switching
+        # the device to encrypted atomically purges it for owner + every collaborator at once.
         await self._redis.set(
-            self._digest_key(user_id, device_id),
+            self._device_digest_key(device_id),
             json.dumps(record, ensure_ascii=False),
             ex=max(60, self._digest_ttl),
         )
@@ -860,7 +868,9 @@ class RedisControlStore:
         user_id: str,
         device_id: str,
     ) -> NormalDeviceDigestCache | None:
-        raw = await self._redis.get(self._digest_key(user_id, device_id))
+        raw = await self._redis.get(self._device_digest_key(device_id))
+        if raw is None:
+            raw = await self._redis.get(self._digest_key(user_id, device_id))
         if raw is None:
             return None
         return _decode_digest(raw)
@@ -873,18 +883,78 @@ class RedisControlStore:
     ) -> dict[str, NormalDeviceDigestCache]:
         if not device_ids:
             return {}
-        keys = [self._digest_key(user_id, did) for did in device_ids]
-        values = await self._redis.mget(keys)
+        dev_keys = [self._device_digest_key(did) for did in device_ids]
+        values = await self._redis.mget(dev_keys)
         result: dict[str, NormalDeviceDigestCache] = {}
+        missing: list[str] = []
         for did, raw in zip(device_ids, values, strict=True):
             if raw is not None:
                 entry = _decode_digest(raw)
                 if entry is not None:
                     result[did] = entry
+                    continue
+            missing.append(did)
+        if missing:
+            legacy_keys = [self._digest_key(user_id, did) for did in missing]
+            legacy_vals = await self._redis.mget(legacy_keys)
+            for did, raw in zip(missing, legacy_vals, strict=True):
+                if raw is not None:
+                    entry = _decode_digest(raw)
+                    if entry is not None:
+                        result[did] = entry
         return result
 
     async def clear_normal_device_digest(self, *, user_id: str, device_id: str) -> None:
-        await self._redis.delete(self._digest_key(user_id, device_id))
+        await self._redis.delete(
+            self._device_digest_key(device_id),
+            self._digest_key(user_id, device_id),
+        )
+
+    # ------------------------------------------------------------------
+    # Active collaborator tunnel tracking (for instant share revocation)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _share_tunnels_key(device_id: str, guest_user_id: str) -> str:
+        return f"{SHARE_TUNNELS_PREFIX}{device_id}:{guest_user_id}"
+
+    async def record_share_tunnel(
+        self,
+        *,
+        device_id: str,
+        guest_user_id: str,
+        tunnel_id: str,
+        ttl_seconds: int,
+    ) -> None:
+        key = self._share_tunnels_key(device_id, guest_user_id)
+        pipe = self._redis.pipeline()
+        pipe.sadd(key, tunnel_id)
+        pipe.expire(key, max(60, ttl_seconds + 60))
+        await pipe.execute()
+
+    async def pop_share_tunnels(self, *, device_id: str, guest_user_id: str) -> list[str]:
+        key = self._share_tunnels_key(device_id, guest_user_id)
+        pipe = self._redis.pipeline()
+        pipe.smembers(key)
+        pipe.delete(key)
+        members, _ = await pipe.execute()
+        out: list[str] = []
+        for item in members or ():
+            text = item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else str(item)
+            if text:
+                out.append(text)
+        return out
+
+    async def remove_share_tunnel(
+        self,
+        *,
+        device_id: str,
+        guest_user_id: str,
+        tunnel_id: str,
+    ) -> bool:
+        key = self._share_tunnels_key(device_id, guest_user_id)
+        removed = await self._redis.srem(key, tunnel_id)
+        return bool(int(removed or 0))
 
     # ------------------------------------------------------------------
     # Unified RFC 8628 Device Flow state (atomic claim & one-time poll consume)

@@ -416,3 +416,49 @@ analytics_daily_rollups = Table(
     PrimaryKeyConstraint("timezone", "bucket_date"),
     Index("idx_analytics_rollups_tz_date", "timezone", "bucket_date"),
 )
+
+# ---------------------------------------------------------------------------
+# Device sharing (collaborator grants & invite tokens)
+# ---------------------------------------------------------------------------
+
+device_shares = Table(
+    "device_shares",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("device_id", Text, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False),
+    Column("owner_user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("guest_user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("role", Text, nullable=False, server_default="collaborator"),
+    Column("status", Text, nullable=False, server_default="active"),
+    Column("created_at", Text, nullable=False),
+    Column("revoked_at", Text),
+    Column("revoked_by", Text),
+    Column("device_revoked_at", Text),
+    Index("idx_device_shares_device_status", "device_id", "status"),
+    Index("idx_device_shares_guest_status", "guest_user_id", "status"),
+    Index(
+        "uq_device_shares_device_guest_active",
+        "device_id",
+        "guest_user_id",
+        unique=True,
+        postgresql_where=text("status = 'active'"),
+        sqlite_where=text("status = 'active'"),
+    ),
+)
+
+device_share_invites = Table(
+    "device_share_invites",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("device_id", Text, ForeignKey("devices.id", ondelete="CASCADE"), nullable=False),
+    Column("owner_user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("token_hash", Text, nullable=False, unique=True),
+    Column("invitee_email", Text),
+    Column("role", Text, nullable=False, server_default="collaborator"),
+    Column("max_uses", Integer, nullable=False, server_default="1"),
+    Column("use_count", Integer, nullable=False, server_default="0"),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("revoked_at", Text),
+    Column("created_at", Text, nullable=False),
+    Index("idx_device_share_invites_device", "device_id", "revoked_at", "expires_at"),
+)
