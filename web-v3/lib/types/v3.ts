@@ -671,6 +671,8 @@ export interface SubscriptionUsage {
   credits?: number
   error?: string
   queried_at: number
+  /** True when returned from the device's persistent `cache.db` snapshot (possibly revalidating in background). */
+  cached?: boolean
 }
 
 export interface AgentAuthStatus {

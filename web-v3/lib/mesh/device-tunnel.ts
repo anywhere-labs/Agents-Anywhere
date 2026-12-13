@@ -2342,7 +2342,7 @@ export class DeviceTunnelManager {
   ): Promise<SubscriptionUsage> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new AgentsClient(mesh, device.id).subscription_usage(id, refresh, {
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
       })
       if (!res.usage) {
         return {
@@ -2350,6 +2350,7 @@ export class DeviceTunnelManager {
           windows: [],
           error: res.supported ? "No subscription usage data available" : "Unsupported for this agent",
           queried_at: Date.now(),
+          cached: res.cached,
         }
       }
       return {
@@ -2373,6 +2374,7 @@ export class DeviceTunnelManager {
         ...(res.usage.credits != null ? { credits: res.usage.credits } : {}),
         ...(res.usage.error ? { error: res.usage.error } : {}),
         queried_at: res.usage.queried_at,
+        cached: res.cached,
       }
     })
   }
