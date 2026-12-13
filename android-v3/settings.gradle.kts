@@ -23,13 +23,15 @@ rootProject.name = "AAv3Android"
 include(":core", ":app")
 
 // MeshCall JVM SDK (io.github.t4wefan:meshcall:0.5.1), built from a sibling checkout as an included build.
-// Lookup order: MESHCALL_JVM_DIR -> local.properties `meshcall.jvm.dir` -> ../../meshcall/meshcall-jvm -> mavenLocal().
+// Lookup order: MESHCALL_JVM_DIR -> -Paa.meshcallJvmDir / -PmeshcallJvmDir -> local.properties `meshcall.jvm.dir` -> ../../meshcall/meshcall-jvm -> mavenLocal().
 val localProperties = java.util.Properties().apply {
     val f = file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 val meshcallDir = file(
     System.getenv("MESHCALL_JVM_DIR")?.takeIf { it.isNotBlank() }
+        ?: providers.gradleProperty("aa.meshcallJvmDir").orNull?.takeIf { it.isNotBlank() }
+        ?: providers.gradleProperty("meshcallJvmDir").orNull?.takeIf { it.isNotBlank() }
         ?: localProperties.getProperty("meshcall.jvm.dir")
         ?: "../../meshcall/meshcall-jvm",
 )

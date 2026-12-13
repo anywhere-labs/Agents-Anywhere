@@ -1,13 +1,48 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+fun resolveBuildOption(gradleProp: String, envVar: String): String? =
+    providers.gradleProperty(gradleProp).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: providers.environmentVariable(envVar).orNull?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystorePath = resolveBuildOption("aa.keystorePath", "ANDROID_KEYSTORE_PATH")
+val releaseKeystorePassword = resolveBuildOption("aa.keystorePassword", "ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveBuildOption("aa.keyAlias", "ANDROID_KEY_ALIAS")
+val releaseKeyPassword = resolveBuildOption("aa.keyPassword", "ANDROID_KEY_PASSWORD")
+val allowUnsignedRelease = resolveBuildOption("aa.allowUnsignedRelease", "AA_ALLOW_UNSIGNED_RELEASE")
+    ?.lowercase() in setOf("true", "1", "yes")
+
+val releaseSigningInputs = mapOf(
+    "ANDROID_KEYSTORE_PATH (-Paa.keystorePath)" to releaseKeystorePath,
+    "ANDROID_KEYSTORE_PASSWORD (-Paa.keystorePassword)" to releaseKeystorePassword,
+    "ANDROID_KEY_ALIAS (-Paa.keyAlias)" to releaseKeyAlias,
+    "ANDROID_KEY_PASSWORD (-Paa.keyPassword)" to releaseKeyPassword,
+)
+val hasAllReleaseSigning = releaseSigningInputs.values.all { it != null }
+val hasAnyReleaseSigning = releaseSigningInputs.values.any { it != null }
+val releaseKeystoreFile: File? = releaseKeystorePath?.let { raw ->
+    val f = File(raw)
+    if (f.isAbsolute) f else rootProject.file(raw)
+}
+
+val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.0-alpha.1"
+val resolvedVersionCode = resolveBuildOption("aa.versionCode", "AA_ANDROID_VERSION_CODE")?.let { raw ->
+    val parsed = raw.toIntOrNull()
+    if (parsed == null || parsed <= 0) {
+        throw GradleException("Invalid aa.versionCode / AA_ANDROID_VERSION_CODE: '$raw' (must be a positive integer).")
+    }
+    parsed
+} ?: 1
+
 android {
     namespace = "dev.agentsanywhere.v3"
     compileSdk {
-        // backdrop 2.0.1 and Compose 1.12 require compileSdk 37; the app targets 36.
+        // backdrop 2.0.1 and Compose 1.12 require compileSdk 37 (sdkmanager: "platforms;android-37.0"); the app targets 36.
         version = release(37)
     }
 
@@ -15,20 +50,33 @@ android {
         applicationId = "dev.agentsanywhere.v3"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "3.0.0-alpha.1"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         // Optional JPush AppKey supplied via -Paa.jpushAppKey=... or AA_JPUSH_APP_KEY env var.
-        val jpushAppKey = providers.gradleProperty("aa.jpushAppKey").orNull
-            ?: System.getenv("AA_JPUSH_APP_KEY")
-            ?: ""
+        val jpushAppKey = resolveBuildOption("aa.jpushAppKey", "AA_JPUSH_APP_KEY") ?: ""
         buildConfigField("String", "JPUSH_APP_KEY", "\"${jpushAppKey.replace("\"", "")}\"")
+    }
+
+    signingConfigs {
+        if (hasAllReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Never fall back to the debug keystore for Release builds; guarded by `verifyReleaseSigningConfig`.
+            signingConfig = if (hasAllReleaseSigning) signingConfigs.getByName("release") else null
         }
     }
 
@@ -108,6 +156,44 @@ tasks.register("verifyWebEmbedBundleForRelease") {
     }
 }
 
+// Guard Release builds against missing or partial signing credentials (NEVER silently fall back to debug key).
+tasks.register("verifyReleaseSigningConfig") {
+    val allPresent = hasAllReleaseSigning
+    val anyPresent = hasAnyReleaseSigning
+    val allowUnsigned = allowUnsignedRelease
+    val missingKeys = releaseSigningInputs.filterValues { it == null }.keys.toList()
+    val ksFile = releaseKeystoreFile
+    doLast {
+        when {
+            allPresent -> {
+                if (ksFile == null || !ksFile.isFile) {
+                    throw GradleException(
+                        "Release keystore file not found: ${ksFile?.absolutePath ?: "(null)"}. " +
+                            "Check ANDROID_KEYSTORE_PATH / -Paa.keystorePath.",
+                    )
+                }
+            }
+            anyPresent -> {
+                throw GradleException(
+                    "Incomplete release signing configuration. Missing: ${missingKeys.joinToString(", ")}. " +
+                        "Provide all four signing values or remove partial values when using -Paa.allowUnsignedRelease=true.",
+                )
+            }
+            allowUnsigned -> {
+                logger.lifecycle("[release] Building UNSIGNED release artifact (aa.allowUnsignedRelease=true).")
+            }
+            else -> {
+                throw GradleException(
+                    "Release signing credentials are required for Release builds (debug keystore fallback is disabled). " +
+                        "Set ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD " +
+                        "(or -Paa.keystorePath / -Paa.keystorePassword / -Paa.keyAlias / -Paa.keyPassword), " +
+                        "or pass -Paa.allowUnsignedRelease=true (AA_ALLOW_UNSIGNED_RELEASE=1) for an unsigned CI dry-run.",
+                )
+            }
+        }
+    }
+}
+
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-    dependsOn("verifyWebEmbedBundleForRelease")
+    dependsOn("verifyWebEmbedBundleForRelease", "verifyReleaseSigningConfig")
 }

@@ -9,6 +9,9 @@ REPO_ROOT="$(cd "$ANDROID_DIR/.." && pwd)"
 echo "==> [1/6] Checking git cleanliness for forbidden tracked artifacts"
 FORBIDDEN="$(git -C "$REPO_ROOT" ls-files \
   'android-v3/local.properties' \
+  'android-v3/keystore.properties' \
+  'android-v3/**/*.jks' \
+  'android-v3/**/*.keystore' \
   'android-v3/app/src/main/assets/web-embed/**' \
   'android-v3/**/yarn.lock' \
   'web-v3/yarn.lock' \
@@ -29,7 +32,19 @@ done
 
 echo "==> [3/6] Verifying generated MeshCall Kotlin contracts match schemas"
 if [ -x "$ANDROID_DIR/scripts/sync-contracts.sh" ]; then
-  "$ANDROID_DIR/scripts/sync-contracts.sh" --check
+  COMMON_GIT_DIR="$(git -C "$ANDROID_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  SIBLING_MESHCALL=""
+  if [ -n "$COMMON_GIT_DIR" ]; then
+    SIBLING_MESHCALL="$(dirname "$(dirname "$COMMON_GIT_DIR")")/meshcall/meshcall-router/bin/meshcall"
+  fi
+  if [ -n "${MESHCALL_BIN:-}" ] || command -v meshcall >/dev/null 2>&1 || [ -x "$SIBLING_MESHCALL" ]; then
+    "$ANDROID_DIR/scripts/sync-contracts.sh" --check
+  elif [ "${AA_REQUIRE_CONTRACTS_CHECK:-0}" = "1" ]; then
+    echo "ERROR: meshcall CLI not found and AA_REQUIRE_CONTRACTS_CHECK=1." >&2
+    exit 1
+  else
+    echo "    WARNING: meshcall CLI not found; skipped Kotlin contract drift check (install meshcall or set MESHCALL_BIN to enforce)."
+  fi
 fi
 
 echo "==> [4/6] Running :core JVM unit tests (SAS, SessionMerge, SidebarTree, Tunnel, Bridge, Push)"

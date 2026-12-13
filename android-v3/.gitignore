@@ -1,7 +1,9 @@
 # Local machine paths and secrets
 local.properties
+keystore.properties
 *.jks
 *.keystore
+*.p12
 
 # Gradle & IDE build artifacts
 .gradle/
