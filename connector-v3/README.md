@@ -8,6 +8,7 @@
   - `LocalMesh`（本机嵌入式 `meshcall-router`，仅监听 `127.0.0.1`，无匿名用户）：`aa.v3.LocalAdmin` 独立常驻 Mesh + 7 个业务服务（`aap.v1.Agents`、`aap.v1.Sessions`、`aa.v3.Agents`、`aa.v3.Terminals`、`aa.v3.Device`、`aa.v3.Logs`、`aa.v3.Previews`），本机免配对。
   - `RemoteMesh`（云端边缘 Router，仅显式上线后连接）：`aa.v3.DeviceAdmin` + 7 个业务服务，由 `DeviceGate` 强制执行 `encrypted`（仅已配对 `Noise_IK` 密封隧道 + 实时吊销）/ `normal`（客户端隧道 + 可选 `allow_mcp`）安全边界。
 - **第一方 AAP v0.1 多 Agent 中枢**：复合会话 ID（`<agent_id>:<native_session_id>`）、`ext["aa/*"]` 置顶/排序/归属叠加、10 分钟无侵入会话列表刷新、全局闲置休眠与自动唤醒、CC Switch（`~/.cc-switch`）直读直写与订阅用量查询。
+- Codex 异步提问可以选择选项、填写自己的答案或跳过，等待回答期间仍可继续发消息。回答会发给正在运行的任务，任务已结束时会开始新一轮。重新打开会话后仍可回答未处理的问题，已回答或跳过的表单不会重复出现。
 - **SQLite 双库物理分离（`0600` + WAL）**：`state.db` 仅保存不可重建真相与 Sidecar（严禁写入消息正文）；`cache/cache.db` 保存可随时清空重建的扫描/能力/会话列表缓存。
 - **跨设备 Commit-Reveal SAS 配对**：8 位 Crockford Base32 核对码（仅设备侧可见）、防暴力枚举退避锁、实时吊销立即中止在途 RPC / 流。
 - **双接口与单实例互斥**：`aa-connector serve --rpc [--shutdown-on-stdin-close]`（单行 `ready` JSON 握手，日志不污染 stdio）与单写入者 CLI；按 `dataDir` 使用原子 `wx` 锁 + `LocalAdmin/status` 活体探活互斥。

@@ -383,6 +383,7 @@ interface MetaBusEvent {
 }
 
 interface SidecarOverlay {
+  resolvedInteractions: Set<string>;
   byClientMsg: Map<
     string,
     {
@@ -462,7 +463,10 @@ export class MultiAgentAapHub implements AapHandler {
     this.logStore = options.logStore;
     this.catalog = options.catalog ?? AGENT_CATALOG;
     this.ccSwitch = options.ccSwitch;
-    this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory();
+    this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
+      hasInteractionReceipt: (agentId, childId, id) =>
+        this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
+    });
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
     this.env = options.env;
@@ -1752,7 +1756,7 @@ export class MultiAgentAapHub implements AapHandler {
   private overlayOf(composite: string): SidecarOverlay {
     let overlay = this.overlays.get(composite);
     if (overlay) return overlay;
-    overlay = { byClientMsg: new Map(), byItem: new Map() };
+    overlay = { byClientMsg: new Map(), byItem: new Map(), resolvedInteractions: new Set() };
     for (const item of this.stateDb.listSidecarItems(composite)) {
       const platform = typeof item.extra.author_platform === "string" ? item.extra.author_platform : null;
       const userId = typeof item.extra.author_user_id === "string" ? item.extra.author_user_id : null;
@@ -1767,6 +1771,9 @@ export class MultiAgentAapHub implements AapHandler {
         });
       }
       const itemId = item.extra.item_id;
+      if (item.kind === "interaction" && typeof item.extra.interaction_id === "string") {
+        overlay.resolvedInteractions.add(item.extra.interaction_id);
+      }
       if (item.kind === "interaction" && typeof itemId === "string") {
         overlay.byItem.set(itemId, {
           device_id: item.authorDeviceId,

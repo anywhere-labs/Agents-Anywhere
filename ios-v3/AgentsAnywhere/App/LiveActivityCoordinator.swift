@@ -768,7 +768,7 @@ final class LiveActivityCoordinator {
         let todoTotal = hasActiveTodos ? rawTotal : 0
 
         let detail: String? = {
-            if phase == .waitingApproval, let interaction = conversation?.activeInteraction {
+            if phase == .waitingApproval, let interaction = conversation?.primaryBlockingInteraction {
                 let raw = interaction.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !raw.isEmpty {
                     return "\(raw) · 轻点前往审批"
