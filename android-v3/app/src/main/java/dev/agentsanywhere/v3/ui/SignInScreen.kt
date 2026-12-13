@@ -771,7 +771,7 @@ private suspend fun probeServerWithFallback(state: AppState, rawInput: String): 
     val cleaned = rawInput.trim().trimEnd('/').let { s ->
         if (s.startsWith("http://", true) || s.startsWith("https://", true)) s else "https://$s"
     }
-    return try {
+    val result = try {
         cleaned to state.auth.probeConfig(cleaned)
     } catch (firstErr: Throwable) {
         if (!cleaned.endsWith("/api/control")) {
@@ -781,6 +781,8 @@ private suspend fun probeServerWithFallback(state: AppState, rawInput: String): 
             throw firstErr
         }
     }
+    state.recordServerWebOrigin(result.first, result.second.webOrigin)
+    return result
 }
 
 @Composable

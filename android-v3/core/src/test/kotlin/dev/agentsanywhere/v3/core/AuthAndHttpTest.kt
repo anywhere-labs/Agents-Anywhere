@@ -1,7 +1,9 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.auth.AuthConfigResponse
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
 import dev.agentsanywhere.v3.core.auth.UserView
 import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.auth.ControlHttpClient
@@ -290,5 +292,86 @@ class AuthAndHttpTest {
         assertEquals("https://cdn.example.com/alice-v2.png", restored.currentUser?.resolvedAvatarUrl(baseUrl()))
         assertTrue(seenPaths.contains("/auth/me"))
         assertTrue(seenPaths.contains("/auth/me?force=true"))
+    }
+
+    @Test
+    fun helpCenterUrlResolutionStripsControlSuffixPrefersWebOriginAndFallsBackToCloud() {
+        // Official cloud with /api/control (and trailing slashes / uppercase) must NEVER become /api/control/help
+        assertEquals(
+            "https://v3.agents-anywhere.com/help",
+            HelpCenterUrls.resolveHelpUrl("https://v3.agents-anywhere.com/api/control"),
+        )
+        assertEquals(
+            "https://v3.agents-anywhere.com/help",
+            HelpCenterUrls.resolveHelpUrl("https://v3.agents-anywhere.com/api/control///"),
+        )
+        assertEquals(
+            "https://v3.agents-anywhere.com/help",
+            HelpCenterUrls.resolveHelpUrl("HTTPS://V3.Agents-Anywhere.com/API/CONTROL/"),
+        )
+
+        // Self-hosted: bare domain, trailing slash, custom port, IPv4/IPv6, reverse-proxy prefix, query/fragment
+        assertEquals(
+            "https://aa.example.com/help",
+            HelpCenterUrls.resolveHelpUrl("https://aa.example.com"),
+        )
+        assertEquals(
+            "https://aa.example.com/help",
+            HelpCenterUrls.resolveHelpUrl("https://aa.example.com/"),
+        )
+        assertEquals(
+            "https://aa.example.com:8443/help",
+            HelpCenterUrls.resolveHelpUrl("https://aa.example.com:8443/api/control"),
+        )
+        assertEquals(
+            "http://192.168.1.50:8787/help",
+            HelpCenterUrls.resolveHelpUrl("http://192.168.1.50:8787/api/control/"),
+        )
+        assertEquals(
+            "http://[::1]:8080/help",
+            HelpCenterUrls.resolveHelpUrl("http://[::1]:8080/api/control"),
+        )
+        assertEquals(
+            "https://corp.example.com/aa/help",
+            HelpCenterUrls.resolveHelpUrl("https://corp.example.com/aa/api/control/?foo=1#frag"),
+        )
+
+        // Explicit server webOrigin takes priority over serverUrl
+        assertEquals(
+            "https://docs.corp.example.com/help",
+            HelpCenterUrls.resolveHelpUrl(
+                serverUrl = "https://api.corp.example.com/api/control",
+                webOrigin = "https://docs.corp.example.com/",
+            ),
+        )
+        // Invalid webOrigin falls through cleanly to serverUrl
+        assertEquals(
+            "https://selfhost.example.com/help",
+            HelpCenterUrls.resolveHelpUrl(
+                serverUrl = "https://selfhost.example.com/api/control",
+                webOrigin = "javascript:alert(1)",
+            ),
+        )
+
+        // Signed-out, blank, or unsafe URLs fall back to official cloud Help Center
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl(null))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl(""))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("   "))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("javascript:alert(1)"))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("file:///etc/passwd"))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("//evil.example/api/control"))
+        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("not a valid url"))
+
+        // AuthConfigResponse decodes optional web_origin cleanly (and defaults null when absent)
+        val withOrigin = AAJson.decodeFromString(
+            AuthConfigResponse.serializer(),
+            """{"auth_mode":"local","web_origin":"https://web.corp.example.com"}""",
+        )
+        assertEquals("https://web.corp.example.com", withOrigin.webOrigin)
+        val withoutOrigin = AAJson.decodeFromString(
+            AuthConfigResponse.serializer(),
+            """{"auth_mode":"local"}""",
+        )
+        assertNull(withoutOrigin.webOrigin)
     }
 }
