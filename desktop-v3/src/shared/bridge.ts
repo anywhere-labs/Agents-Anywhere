@@ -202,6 +202,7 @@ export interface DesktopWindowBounds {
 
 export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30;
 export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic";
+export type DesktopProxyMode = "system" | "direct" | "custom";
 
 export interface DesktopSettings {
   controlUrl: string;
@@ -225,6 +226,12 @@ export interface DesktopSettings {
   sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel;
   /** Windows 11 only: native DWM backdrop material (`mica` default; `acrylic` optional). */
   sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial;
+  /** Outbound proxy mode for Agents Anywhere services (login, tunnel, drive, updates — never Agents). Default `system`. */
+  serviceProxyMode?: DesktopProxyMode;
+  /** Custom proxy URL when `serviceProxyMode === "custom"` (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`). */
+  serviceProxyUrl?: string | null;
+  /** Comma-separated bypass hosts/suffixes (`NO_PROXY` syntax) for custom service proxy. */
+  serviceProxyNoProxy?: string | null;
   /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
   sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */

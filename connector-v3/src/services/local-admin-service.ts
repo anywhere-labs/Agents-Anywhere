@@ -10,6 +10,13 @@ import {
 } from "meshcall";
 
 import { assertX25519PublicKey, getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type ProxyConfig,
+  type ProxyMode,
+  type ProxySettingsWire,
+} from "../common/network-proxy.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
 import type {
@@ -40,6 +47,21 @@ export const LocalAdminUserSchema = z
 
 export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
 export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
+export const ProxyModeSchema = z.enum(["system", "direct", "custom"]);
+export const ProxySettingsSchema = z
+  .object({
+    mode: ProxyModeSchema,
+    url: z.string().nullable(),
+    no_proxy: z.string().nullable(),
+  })
+  .meta({ id: "ProxySettings" });
+export const ProxySettingsInputSchema = z
+  .object({
+    mode: ProxyModeSchema,
+    url: z.string().nullable().optional(),
+    no_proxy: z.string().nullable().optional(),
+  })
+  .meta({ id: "ProxySettingsInput" });
 
 export const LocalAdminStatusSchema = z
   .object({
@@ -356,6 +378,10 @@ export interface LocalAdminController {
   getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
   /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
   rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
+  /** Outbound network proxy for Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
+  getServiceProxy(): ProxyConfig | Promise<ProxyConfig>;
+  /** Persist and immediately apply the service proxy configuration (reconnects cloud tunnel if online). */
+  setServiceProxy(input: ProxyConfig): ProxyConfig | Promise<ProxyConfig>;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -1032,6 +1058,49 @@ export class LocalAdminService {
   async revoke_client(client_pub_key: string, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     return { client_pub_key, revoked: this.controller.revokeClient(client_pub_key) };
+  }
+
+  // ── service network proxy ──────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.",
+    output: ProxySettingsSchema,
+  })
+  async get_service_proxy(ctx: RpcContext): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    const config = await this.controller.getServiceProxy();
+    return proxyConfigToWire(config);
+  }
+
+  @mutates({
+    description:
+      "Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.",
+    idempotent: true,
+    input: {
+      mode: ProxyModeSchema,
+      url: z.string().nullable().optional(),
+      no_proxy: z.string().nullable().optional(),
+    },
+    output: ProxySettingsSchema,
+  })
+  async set_service_proxy(
+    mode: ProxyMode,
+    url: string | null | undefined,
+    no_proxy: string | null | undefined,
+    ctx: RpcContext,
+  ): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    let validated: ProxyConfig;
+    try {
+      validated = validateProxyConfigInput({ mode, url, no_proxy });
+    } catch (err) {
+      throw new InvalidArgumentError(err instanceof Error ? err.message : "Invalid proxy settings", {
+        details: { field: "url", reason: "invalid_proxy" },
+      });
+    }
+    const saved = await this.controller.setServiceProxy(validated);
+    return proxyConfigToWire(saved);
   }
 
   // ── cache ──────────────────────────────────────────────────────────────────────────────────────────────────────

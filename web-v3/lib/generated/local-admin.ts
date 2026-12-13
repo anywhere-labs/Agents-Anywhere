@@ -1811,6 +1811,52 @@ export const RevokePairedClientResponseSchema: JsonSchema = {
   ]
 };
 
+export interface LocalAdminServiceGetServiceProxyRequest {
+}
+
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
+export const ProxySettingsSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "direct",
+        "custom"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "no_proxy": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "url",
+    "no_proxy"
+  ]
+};
+
+export interface LocalAdminServiceSetServiceProxyRequest {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
+
 export interface LocalAdminServiceClearCacheRequest {
 }
 
@@ -2271,6 +2317,41 @@ export class LocalAdminClient {
         client_pub_key: client_pub_key,
       },
       { idempotent: true, ...options, responseSchema: RevokePairedClientResponseSchema },
+    );
+  }
+
+  /**
+   * Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.
+   */
+  public get_service_proxy(
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceGetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "get_service_proxy",
+      {},
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
+    );
+  }
+
+  /**
+   * Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.
+   */
+  public set_service_proxy(
+    mode: "system" | "direct" | "custom",
+    url?: string | null,
+    no_proxy?: string | null,
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceSetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "set_service_proxy",
+      {
+        mode: mode,
+        url: url,
+        no_proxy: no_proxy,
+      },
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
     );
   }
 

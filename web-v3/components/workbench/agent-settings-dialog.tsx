@@ -31,6 +31,7 @@ import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
+import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
@@ -39,7 +40,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode } from "@/lib/types/v3"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
@@ -174,6 +175,11 @@ function AgentSettingsBody({
   const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
   const [savingAgyStorageDir, setSavingAgyStorageDir] = useState(false)
   const [pendingAgyStorageDir, setPendingAgyStorageDir] = useState<AgyAppDataDir | null>(null)
+  const [proxyMode, setProxyMode] = useState<ProxyMode>("system")
+  const [proxyUrl, setProxyUrl] = useState("")
+  const [proxyNoProxy, setProxyNoProxy] = useState("")
+  const [proxyError, setProxyError] = useState<string | null>(null)
+  const [savingProxy, setSavingProxy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
@@ -194,6 +200,11 @@ function AgentSettingsBody({
         setSettingsError(null)
         setLoadedSettings(res)
         setForm(buildLaunchForm(entry, res))
+        const loadedProxy = res.proxy
+        setProxyMode(loadedProxy?.mode ?? "system")
+        setProxyUrl(loadedProxy?.url ?? "")
+        setProxyNoProxy(loadedProxy?.no_proxy ?? "")
+        setProxyError(null)
       })
       .catch((err) => {
         if (!alive) return
@@ -297,7 +308,9 @@ function AgentSettingsBody({
                   ? t("agent.scratchDirsTooBroad")
                   : info.reason === "args_unsupported"
                     ? t("agent.argsUnsupported")
-                    : info.message
+                    : info.reason === "invalid_proxy"
+                      ? t("proxy.urlInvalid")
+                      : info.message
       )
       return null
     }
@@ -325,6 +338,57 @@ function AgentSettingsBody({
     const next = [...effectiveScratchDirs, trimmed]
     setNewScratchDir("")
     await saveScratchDirs(next)
+  }
+
+  const savedProxyMode: ProxyMode = loadedSettings?.proxy?.mode ?? "system"
+  const savedProxyUrl = loadedSettings?.proxy?.url ?? ""
+  const savedProxyNoProxy = loadedSettings?.proxy?.no_proxy ?? ""
+  const proxyCustomDirty =
+    proxyMode === "custom" &&
+    (savedProxyMode !== "custom" ||
+      proxyUrl.trim() !== savedProxyUrl.trim() ||
+      proxyNoProxy.trim() !== savedProxyNoProxy.trim())
+
+  const saveAgentProxy = async (next: { mode: ProxyMode; url: string; noProxy: string }) => {
+    if (!tunnelManager || !device) return
+    setSavingProxy(true)
+    setProxyError(null)
+    const res = await update({
+      proxy: {
+        mode: next.mode,
+        url: next.url.trim() ? next.url.trim() : null,
+        no_proxy: next.noProxy.trim() ? next.noProxy.trim() : null,
+      },
+    })
+    setSavingProxy(false)
+    if (!res) return
+    const persisted = res.settings?.proxy
+    setProxyMode(persisted?.mode ?? next.mode)
+    setProxyUrl(persisted?.url ?? next.url.trim())
+    setProxyNoProxy(persisted?.no_proxy ?? next.noProxy.trim())
+    subscriptionUsageCache.invalidate(tunnelManager, device.id, agent.id)
+    toast.success(res.entry.restart_required ? t("agent.savedRestart") : t("proxy.saved"))
+  }
+
+  const handleAgentProxyModeChange = (nextMode: ProxyMode) => {
+    setProxyError(null)
+    setProxyMode(nextMode)
+    if (nextMode === "custom") return
+    if (nextMode === savedProxyMode) return
+    void saveAgentProxy({ mode: nextMode, url: savedProxyUrl, noProxy: savedProxyNoProxy })
+  }
+
+  const handleSaveAgentCustomProxy = () => {
+    const invalid = validateProxyUrlClient(proxyUrl)
+    if (invalid === "required") {
+      setProxyError(t("proxy.urlRequired"))
+      return
+    }
+    if (invalid === "invalid") {
+      setProxyError(t("proxy.urlInvalid"))
+      return
+    }
+    void saveAgentProxy({ mode: "custom", url: proxyUrl.trim(), noProxy: proxyNoProxy.trim() })
   }
 
   const saveAgyStorageDir = async (nextDir: AgyAppDataDir) => {
@@ -634,6 +698,44 @@ function AgentSettingsBody({
                   )}
                 </Card>
               </Group>
+              {managed && entry && (
+                <Group title={t("agent.proxyTitle")} description={t("agent.proxyDesc")}>
+                  {loadingSettings && !loadedSettings ? (
+                    <Card>
+                      <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                        <span className="sr-only">{t("common.loading")}</span>
+                        <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
+                        <Skeleton className="h-7 w-44 rounded-full bg-foreground/10" />
+                      </div>
+                    </Card>
+                  ) : (
+                    <ProxyConfigCard
+                      idPrefix={`agent-${agent.id}`}
+                      mode={proxyMode}
+                      url={proxyUrl}
+                      noProxy={proxyNoProxy}
+                      disabled={!online}
+                      saving={savingProxy}
+                      dirty={proxyCustomDirty}
+                      error={proxyError}
+                      modeHint={
+                        proxyMode === "system"
+                          ? t("proxy.agentHintSystem")
+                          : proxyMode === "direct"
+                            ? t("proxy.agentHintDirect")
+                            : t("proxy.agentHintCustom")
+                      }
+                      onModeChange={handleAgentProxyModeChange}
+                      onUrlChange={(nextUrl) => {
+                        setProxyUrl(nextUrl)
+                        if (proxyError) setProxyError(null)
+                      }}
+                      onNoProxyChange={setProxyNoProxy}
+                      onSaveCustom={handleSaveAgentCustomProxy}
+                    />
+                  )}
+                </Group>
+              )}
               {managed && entry && agent.id === "antigravity" && (
                 <Group
                   title={t("agent.agyStorageDir")}

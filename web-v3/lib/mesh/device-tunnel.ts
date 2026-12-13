@@ -2064,7 +2064,8 @@ export class DeviceTunnelManager {
         agent.command,
         agent.args,
         agent.env,
-        agent.enabled ?? false
+        agent.enabled ?? false,
+        agent.proxy
       )
       return mapGeneratedAgentToEntry(info)
     })
@@ -2122,6 +2123,7 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -2135,7 +2137,8 @@ export class DeviceTunnelManager {
             envRemove.length > 0 ? envRemove : undefined,
             update.restart_if_running ?? false,
             update.scratch_dirs,
-            update.agy_app_data_dir
+            update.agy_app_data_dir,
+            update.proxy
           )
           latestSettings = res.settings
         }

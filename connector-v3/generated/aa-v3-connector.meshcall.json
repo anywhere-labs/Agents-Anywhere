@@ -3498,6 +3498,156 @@
           "duplex_reason": null
         },
         {
+          "name": "get_service_proxy",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceGetServiceProxyRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "ProxySettings",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode",
+                "url",
+                "no_proxy"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_service_proxy",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceSetServiceProxyRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            }
+          },
+          "parameters": [
+            "mode",
+            "url",
+            "no_proxy"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "ProxySettings",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode",
+                "url",
+                "no_proxy"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "clear_cache",
           "stream": "unary",
           "request": {
@@ -5312,6 +5462,9 @@
                     }
                   ]
                 },
+                "proxy": {
+                  "$ref": "#/$defs/ProxySettings"
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -5334,7 +5487,39 @@
                 "default_scratch_dirs",
                 "agy_app_data_dir",
                 "updated_at"
-              ]
+              ],
+              "$defs": {
+                "ProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -5438,11 +5623,51 @@
                       "type": "null"
                     }
                   ]
+                },
+                "proxy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProxySettingsInput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
                 "agent_id"
-              ]
+              ],
+              "$defs": {
+                "ProxySettingsInput": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                }
+              }
             }
           },
           "parameters": [
@@ -5454,7 +5679,8 @@
             "env_remove",
             "restart_if_running",
             "scratch_dirs",
-            "agy_app_data_dir"
+            "agy_app_data_dir",
+            "proxy"
           ],
           "response": {
             "module": "typescript",
@@ -5564,6 +5790,9 @@
                         }
                       ]
                     },
+                    "proxy": {
+                      "$ref": "#/$defs/ProxySettings"
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -5586,6 +5815,36 @@
                     "default_scratch_dirs",
                     "agy_app_data_dir",
                     "updated_at"
+                  ]
+                },
+                "ProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
                   ]
                 }
               }
@@ -5653,6 +5912,16 @@
                 },
                 "enabled": {
                   "type": "boolean"
+                },
+                "proxy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProxySettingsInput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -5660,7 +5929,37 @@
                 "name",
                 "protocol",
                 "command"
-              ]
+              ],
+              "$defs": {
+                "ProxySettingsInput": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                }
+              }
             }
           },
           "parameters": [
@@ -5670,7 +5969,8 @@
             "command",
             "args",
             "env",
-            "enabled"
+            "enabled",
+            "proxy"
           ],
           "response": {
             "module": "typescript",

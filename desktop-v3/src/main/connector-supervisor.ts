@@ -122,6 +122,12 @@ export interface ConnectorSupervisorOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** Optional fallback server URL when `loginStart` is called without an explicit `serverUrl`. */
   getDefaultServerUrl?: () => string;
+  /** Optional supplier for Desktop's Agents Anywhere service proxy config, synced to Connector on connect. */
+  getServiceProxy?: () => {
+    mode: "system" | "direct" | "custom";
+    url: string | null;
+    no_proxy: string | null;
+  };
 }
 
 interface ParsedSemver {
@@ -439,6 +445,7 @@ export class ConnectorSupervisor extends EventEmitter {
     };
     this.#emitLocalConnection();
     this.#emitState();
+    void this.#syncServiceProxyBestEffort(admin);
     this.#startWatchLoops(generation);
     this.#scheduleTunnelRefresh(generation);
     return true;
@@ -628,8 +635,19 @@ export class ConnectorSupervisor extends EventEmitter {
     };
     this.#emitLocalConnection();
     this.#emitState();
+    void this.#syncServiceProxyBestEffort(admin);
     this.#startWatchLoops(generation);
     this.#scheduleTunnelRefresh(generation);
+  }
+
+  async #syncServiceProxyBestEffort(admin: LocalAdminClient): Promise<void> {
+    const proxy = this.options.getServiceProxy?.();
+    if (!proxy) return;
+    try {
+      await admin.set_service_proxy(proxy.mode, proxy.url, proxy.no_proxy);
+    } catch {
+      // Best-effort sync (older attached connectors or transient disconnect).
+    }
   }
 
   async #handleManagedCrash(
@@ -1407,5 +1425,14 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse> {
     return this.#requireAdmin().revoke_client(clientPubKey);
+  }
+
+  async setServiceProxy(input: {
+    mode: "system" | "direct" | "custom";
+    url: string | null;
+    no_proxy: string | null;
+  }): Promise<void> {
+    if (!this.#localAdmin) return;
+    await this.#localAdmin.set_service_proxy(input.mode, input.url, input.no_proxy);
   }
 }

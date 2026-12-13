@@ -771,6 +771,14 @@ export interface AgentAuthStatus {
   error: string | null
 }
 
+export type ProxyMode = "system" | "direct" | "custom"
+
+export interface AgentProxyConfig {
+  mode: ProxyMode
+  url?: string | null
+  no_proxy?: string | null
+}
+
 /** An agent of the user's own: a command that speaks ACP. */
 export interface NewAgent {
   agent_id?: string
@@ -779,6 +787,7 @@ export interface NewAgent {
   command: string
   args?: string[]
   env?: Record<string, string>
+  proxy?: AgentProxyConfig | null
   enabled?: boolean
 }
 
@@ -825,6 +834,8 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
+  proxy?: AgentProxyConfig | null
 }
 
 /**

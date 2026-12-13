@@ -5,7 +5,17 @@ import { AapError } from "@anywhere-labs/aap";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyAgentProxyEnv,
+  createProxyFetch,
+  detectSystemProxy,
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
 import { resolveScratchDir } from "../common/paths.js";
+import { ProxySettingsInputSchema, ProxySettingsSchema } from "./local-admin-service.js";
 import type { CacheDb } from "../storage/cache-db.js";
 import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
 import {
@@ -74,6 +84,8 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Per-agent outbound proxy configuration (`system` | `direct` | `custom`, isolated from service proxy). */
+    proxy: ProxySettingsSchema.optional(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -579,20 +591,35 @@ export class AgentsService {
     this.signOutRunner = options.signOutRunner ?? runAgentSignOut;
     this.usageReader =
       options.usageReader ??
-      ((agent) => {
+      (async (agent) => {
+        const agentId = agent === "antigravity" ? "antigravity" : agent;
+        const agentProxy = this.effectiveProxyOf(agentId);
         if (agent === "antigravity") {
+          const cfg = this.stateDb.getAgentConfig("antigravity");
           const agyCommand =
-            this.stateDb.getAgentConfig("antigravity")?.command ??
+            cfg?.command ??
             this.hub.lastScanEntries().find((entry) => entry.agent_id === "antigravity")?.program ??
             undefined;
-          return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
+          const systemProxy =
+            agentProxy.mode === "system"
+              ? await detectSystemProxy({ forceRefresh: true }).catch(() => ({
+                  httpUrl: null,
+                  httpsUrl: null,
+                  socksUrl: null,
+                  noProxy: null,
+                  source: "none" as const,
+                }))
+              : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
+          const env = applyAgentProxyEnv(inheritedEnv(), agentProxy, systemProxy, cfg?.env ?? undefined);
+          return readSubscriptionUsage(agent, { ...(agyCommand ? { agyCommand } : {}), env });
         }
+        const proxyFetch = createProxyFetch(() => this.effectiveProxyOf(agentId));
         if (agent === "claude") {
           const claudeDir = this.stateDb.getAgentConfig("claude")?.env?.CLAUDE_CONFIG_DIR?.trim();
-          return readSubscriptionUsage(agent, claudeDir ? { claudeDir } : {});
+          return readSubscriptionUsage(agent, { ...(claudeDir ? { claudeDir } : {}), fetch: proxyFetch });
         }
         const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
-        return readSubscriptionUsage(agent, codexHome ? { codexHome } : {});
+        return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
@@ -612,6 +639,15 @@ export class AgentsService {
     }
   }
 
+  private effectiveProxyOf(agentId: string): ProxyConfig {
+    const custom = this.stateDb.getCustomAgent(agentId);
+    const config = this.stateDb.getAgentConfig(agentId);
+    if (custom) {
+      return config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+    }
+    return config?.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+  }
+
   private isBuiltInCustomized(agentId: string): boolean {
     if (this.stateDb.getCustomAgent(agentId)) return false;
     const cfg = this.stateDb.getAgentConfig(agentId);
@@ -619,7 +655,10 @@ export class AgentsService {
     const hasArgs =
       agentSupportsArgs(this.catalog, agentId, null) && cfg.args !== null && cfg.args.length > 0;
     const hasEnv = cfg.env !== null && Object.keys(cfg.env).length > 0;
-    return cfg.command !== null || hasArgs || hasEnv;
+    const hasProxy =
+      cfg.proxy != null &&
+      (cfg.proxy.mode !== DEFAULT_PROXY_CONFIG.mode || cfg.proxy.url !== null || cfg.proxy.noProxy !== null);
+    return cfg.command !== null || hasArgs || hasEnv || hasProxy;
   }
 
   private infoOf(
@@ -680,6 +719,7 @@ export class AgentsService {
         scratch_dirs: this.hub.effectiveScratchDirs(agentId),
         default_scratch_dirs: [],
         agy_app_data_dir: null,
+        proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
         updated_at: custom.updatedAt,
       };
     }
@@ -700,6 +740,7 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -837,6 +878,7 @@ export class AgentsService {
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -850,6 +892,7 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
     agy_app_data_dir: AgyAppDataDir | null | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -860,6 +903,18 @@ export class AgentsService {
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
+    }
+    let normalizedProxy: ProxyConfig | null | undefined = undefined;
+    if (proxy !== undefined) {
+      if (proxy === null) {
+        normalizedProxy = null;
+      } else {
+        try {
+          normalizedProxy = validateProxyConfigInput(proxy);
+        } catch (err) {
+          throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+        }
+      }
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (scratch_dirs !== undefined) {
@@ -900,8 +955,12 @@ export class AgentsService {
           args: args === undefined ? custom.args : (args ?? []),
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
           scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
           enabled: custom.enabled,
         });
+        if (normalizedProxy !== undefined && this.stateDb.getAgentConfig(agent_id)) {
+          this.stateDb.upsertAgentConfig(agent_id, { proxy: normalizedProxy });
+        }
       } else {
         const existing = this.stateDb.getAgentConfig(agent_id);
         this.stateDb.upsertAgentConfig(agent_id, {
@@ -910,6 +969,7 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
       }
       if (normalizedScratchDirs !== undefined) {
@@ -918,8 +978,8 @@ export class AgentsService {
       if (agy_app_data_dir !== undefined) {
         this.hub.applyAgyAppDataDir(agent_id);
       }
-      const launchChanged = command !== undefined || args !== undefined || touchesEnv;
-      if (touchesEnv) this.invalidateUsage(agent_id);
+      const launchChanged = command !== undefined || args !== undefined || touchesEnv || normalizedProxy !== undefined;
+      if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
@@ -945,6 +1005,7 @@ export class AgentsService {
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       enabled: z.boolean().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentInfoSchema,
   })
@@ -956,12 +1017,21 @@ export class AgentsService {
     args: string[] | undefined,
     env: Record<string, string> | undefined,
     enabled: boolean | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     if (!AGENT_ID_PATTERN.test(agent_id)) throw invalid("agent_id must be letters, digits, '_', '.' or '-' (no ':')", "invalid_agent_id");
     if (this.hub.isKnownAgent(agent_id)) {
       throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
+    }
+    let normalizedProxy: ProxyConfig | null = null;
+    if (proxy !== undefined && proxy !== null) {
+      try {
+        normalizedProxy = validateProxyConfigInput(proxy);
+      } catch (err) {
+        throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+      }
     }
     this.stateDb.upsertCustomAgent({
       agentId: agent_id,
@@ -970,6 +1040,7 @@ export class AgentsService {
       command,
       args: args ?? [],
       env: env ?? {},
+      proxy: normalizedProxy,
       enabled: false,
     });
     this.cacheDb.invalidateAgentsScan();

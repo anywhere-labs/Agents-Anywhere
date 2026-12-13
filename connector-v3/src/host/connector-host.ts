@@ -26,6 +26,15 @@ import type { RunningServer } from "meshcall";
 
 import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
 import {
+  clearSystemProxyCache,
+  createProxyFetch,
+  detectSystemProxy,
+  installGlobalServiceProxyAgents,
+  redactProxyUrl,
+  resolveFrpcProxyUrl,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
+import {
   bareOriginControlFallback,
   canonicalizeServerUrl,
   computeProfileId,
@@ -166,6 +175,8 @@ export interface ConnectorHostOptions {
   remoteLinkMonitorIntervalMs?: number;
   /** Per-session push notification cooldown in ms (default 4000; 0 disables). */
   notifyPushCooldownMs?: number;
+  /** Force-install global HTTP/HTTPS proxy routing agents even when test hooks are injected. */
+  enableGlobalProxyAgents?: boolean;
 }
 
 export interface ConnectorReadyPayload {
@@ -311,6 +322,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #deviceService!: DeviceService;
   #businessServices: object[] = [];
   #unsubscribeHubRuntime: (() => void) | null = null;
+  #releaseGlobalProxyAgents: (() => void) | null = null;
+  #serviceFetch: typeof fetch | undefined;
   #appearanceSyncPromise: Promise<void> | null = null;
   #appearanceSyncRequested = false;
 
@@ -445,7 +458,18 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           stderrEcho: this.hostMode === "cli",
           asyncWrite: true,
         });
-        this.#cloud = this.options.cloudClient ?? new CloudClient({ ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}) });
+        this.#serviceFetch =
+          this.options.fetchImpl ??
+          createProxyFetch(() => this.#stateDb.getSettings().serviceProxy);
+        const shouldInstallGlobalProxy =
+          this.options.enableGlobalProxyAgents === true ||
+          (!this.options.fetchImpl && !this.options.buildRemoteMesh);
+        if (shouldInstallGlobalProxy) {
+          this.#releaseGlobalProxyAgents = installGlobalServiceProxyAgents(
+            () => this.#stateDb.getSettings().serviceProxy,
+          );
+        }
+        this.#cloud = this.options.cloudClient ?? new CloudClient({ fetchImpl: this.#serviceFetch });
         this.#ccSwitch = new CcSwitchStore(this.options.ccSwitchDir);
         this.#sas = new SasPairingManager({ stateDb: this.#stateDb, ...(this.options.sasOptions ?? {}) });
         this.#gate = new DeviceGate({ stateDb: this.#stateDb });
@@ -454,6 +478,20 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           controlApi: this.#cloud.createPreviewControlApi(() => this.#cloudCredentials()),
           logStore: this.#logStore,
           dataDir: this.dataDir,
+          getProxyUrl: async (frpHost, frpPort) => {
+            const cfg = this.#stateDb.getSettings().serviceProxy;
+            const sys =
+              cfg.mode === "system"
+                ? await detectSystemProxy().catch(() => ({
+                    httpUrl: null,
+                    httpsUrl: null,
+                    socksUrl: null,
+                    noProxy: null,
+                    source: "none" as const,
+                  }))
+                : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
+            return resolveFrpcProxyUrl(cfg, frpHost, frpPort, sys);
+          },
           ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
         });
         this.#hub = new MultiAgentAapHub({
@@ -611,6 +649,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#localMcp?.stop());
     this.#unsubscribeHubRuntime?.();
     this.#unsubscribeHubRuntime = null;
+    this.#releaseGlobalProxyAgents?.();
+    this.#releaseGlobalProxyAgents = null;
     await quiet(() => this.#previews?.disposeAll());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
@@ -683,7 +723,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onProjectsChanged: () => {
         this.#presence?.reportNow();
       },
-      ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
+      ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
@@ -1838,6 +1878,39 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#localMcp?.refreshDiscovery();
       }
       return this.#buildLocalMcpConfig();
+    });
+  }
+
+  getServiceProxy(): ProxyConfig {
+    return this.#stateDb.getSettings().serviceProxy;
+  }
+
+  async setServiceProxy(input: ProxyConfig): Promise<ProxyConfig> {
+    return this.#exclusive(async () => {
+      const prev = this.#stateDb.getSettings().serviceProxy;
+      const changed =
+        prev.mode !== input.mode || prev.url !== input.url || prev.noProxy !== input.noProxy;
+      const saved = this.#stateDb.updateSettings({ serviceProxy: input }, { markCloudSync: false }).serviceProxy;
+      clearSystemProxyCache();
+      if (changed) {
+        this.#log("info", "service proxy updated", {
+          mode: saved.mode,
+          url: redactProxyUrl(saved.url),
+          no_proxy: saved.noProxy,
+        });
+      }
+      const profile = this.#activeProfile();
+      const shouldReconnect =
+        changed &&
+        Boolean(profile?.binding?.enrollOnline) &&
+        (this.#remoteMesh !== null || this.#connection === "connecting" || this.#connection === "error");
+      if (shouldReconnect) {
+        await this.#disconnectRemoteInternal();
+        this.#remoteRetryDelay = REMOTE_RETRY_INITIAL_MS;
+        void this.#connectRemoteInternal(false);
+      }
+      this.#emitStatus();
+      return saved;
     });
   }
 

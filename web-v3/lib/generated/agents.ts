@@ -582,6 +582,12 @@ export interface AgentsServiceGetSettingsRequest {
   agent_id: string;
 }
 
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
 export interface AgentSettings {
   agent_id: string;
   kind: "builtin" | "custom";
@@ -596,6 +602,7 @@ export interface AgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -685,6 +692,9 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
+    "proxy": {
+      "$ref": "#/$defs/ProxySettings"
+    },
     "updated_at": {
       "type": [
         "string",
@@ -707,8 +717,46 @@ export const AgentSettingsSchema: JsonSchema = {
     "default_scratch_dirs",
     "agy_app_data_dir",
     "updated_at"
-  ]
+  ],
+  "$defs": {
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
+    }
+  }
 };
+
+export interface ProxySettingsInput {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
 
 export interface AgentsServiceUpdateSettingsRequest {
   agent_id: string;
@@ -720,6 +768,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -736,6 +785,7 @@ export interface AgentSettingsResultAgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -850,6 +900,9 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
+        "proxy": {
+          "$ref": "#/$defs/ProxySettings"
+        },
         "updated_at": {
           "type": [
             "string",
@@ -873,6 +926,36 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "agy_app_data_dir",
         "updated_at"
       ]
+    },
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
     }
   }
 };
@@ -885,6 +968,7 @@ export interface AgentsServiceAddCustomRequest {
   args?: Array<string>;
   env?: Record<string, string>;
   enabled?: boolean;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentInfo {
@@ -2622,6 +2706,7 @@ export class AgentsClient {
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -2637,6 +2722,7 @@ export class AgentsClient {
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
         agy_app_data_dir: agy_app_data_dir,
+        proxy: proxy,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -2653,6 +2739,7 @@ export class AgentsClient {
     args?: Array<string>,
     env?: Record<string, string>,
     enabled?: boolean,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentInfo> {
     return this.rpc.unary<AgentsServiceAddCustomRequest, AgentInfo>(
@@ -2666,6 +2753,7 @@ export class AgentsClient {
         args: args,
         env: env,
         enabled: enabled,
+        proxy: proxy,
       },
       { ...options, instance: this.#instance, responseSchema: AgentInfoSchema },
     );
