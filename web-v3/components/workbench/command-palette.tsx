@@ -3,9 +3,10 @@
 // ⌘K search (client-experience-proposal §2.6): devices, agents, projects, conversations, assistant conversations and
 // settings, in one list navigated with ↑ ↓ and Enter. Agents and projects come from what the device reported
 // (Device/status runtimes) and from its conversations' directories.
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
+  BookOpenIcon,
   BotIcon,
   CloudIcon,
   EyeOffIcon,
@@ -23,6 +24,7 @@ import {
   ZapIcon,
 } from "lucide-react"
 
+import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
@@ -79,6 +81,7 @@ export function CommandPalette({
   onShortcuts: () => void
 }) {
   const { t, locale } = useI18n()
+  const pathname = usePathname()
   const router = useRouter()
   const { activeAccount, desktopState, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
@@ -186,6 +189,17 @@ export function CommandPalette({
         label: t("shell.navPreviews"),
         haystack: `${t("shell.navPreviews")} ${t("previews.pageTitle")} port forwarding preview frp 端口 转发`,
         run: () => router.push("/previews"),
+      },
+      {
+        key: "act:help",
+        group: gActions,
+        icon: <BookOpenIcon />,
+        label: t("shell.navHelp"),
+        haystack: `${t("shell.navHelp")} help docs guide documentation settings proxy security workbuddy 帮助 文档 指南 设置 代理 加密`,
+        run: () => {
+          rememberHelpReturnPath(pathname || "/")
+          router.push("/help")
+        },
       },
       {
         key: "act:shortcuts",

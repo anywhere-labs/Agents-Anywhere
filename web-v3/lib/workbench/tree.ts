@@ -48,6 +48,8 @@ const KNOWN_AGENTS: Record<string, string> = {
   kimi: "Kimi Code",
   minimax: "MiniMax Code",
   mcode: "MiniMax Code",
+  workbuddy: "WorkBuddy",
+  wb: "WorkBuddy",
 }
 
 /** How an agent id reads: the device's own runtime name when known, else a known label, else the id capitalised. */

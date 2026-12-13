@@ -1,4 +1,4 @@
-Lucide 1.89.0
+Lucide 1.91.0
 https://lucide.dev
 
 ISC License

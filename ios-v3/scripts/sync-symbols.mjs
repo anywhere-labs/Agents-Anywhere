@@ -320,6 +320,7 @@ ${swiftAgentMarkEntries}
         if raw.hasPrefix("antigravity") || raw == "agy" { return all["antigravity"] }
         if raw.hasPrefix("dsh") || raw == "deepseek" || raw == "deepseekharness" { return all["dsh"] }
         if raw.hasPrefix("minimax") || raw == "mcode" { return all["minimax"] }
+        if raw.hasPrefix("workbuddy") || raw == "wb" { return all["workbuddy"] }
         if raw.hasPrefix("pi-") { return all["pi"] }
         return nil
     }

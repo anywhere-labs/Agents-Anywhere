@@ -14,7 +14,7 @@ import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { HighlightedText, HTML_EXT, IMAGE_EXT, MD_EXT, PDF_EXT, languageForPath } from "@/components/workbench/file-browser"
-import { HtmlFileViewer, PdfFileViewer } from "@/components/workbench/media-file-viewers"
+import { HtmlFileViewer, ImageFileViewer, PdfFileViewer } from "@/components/workbench/media-file-viewers"
 import { fetchDriveDownloadUrl } from "@/lib/api/control-http"
 import { driveExpiry, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -170,8 +170,7 @@ export function DrivePreview({
       </div>
     )
   else if (kind === "image" && blobUrl)
-    // eslint-disable-next-line @next/next/no-img-element
-    body = <img src={blobUrl} alt={label} className="mx-auto max-h-full max-w-full rounded-2xl object-contain" />
+    body = <ImageFileViewer blobUrl={blobUrl} name={label} path={row.name} />
   else if (kind === "pdf" && blobUrl)
     body = (
       <PdfFileViewer
