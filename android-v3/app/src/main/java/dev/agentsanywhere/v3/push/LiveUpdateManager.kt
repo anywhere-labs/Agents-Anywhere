@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.push
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -33,6 +34,7 @@ class LiveUpdateManager(private val context: Context) {
     @Volatile private var lastKey: String? = null
     @Volatile private var lastContext: SessionLiveUpdateContext? = null
     @Volatile private var lastState: SessionLiveUpdateState? = null
+    @Volatile private var lastBuiltNotification: Notification? = null
 
     init {
         ensureChannel()
@@ -74,7 +76,6 @@ class LiveUpdateManager(private val context: Context) {
         todoTotal: Int,
         updatedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     ) {
-        if (!hasNotificationPermission()) return
         val (ctx, sanitized) = LiveUpdatePrivacy.buildSanitized(
             deviceId = deviceId,
             deviceName = deviceName,
@@ -99,18 +100,69 @@ class LiveUpdateManager(private val context: Context) {
         lastKey = key
         lastContext = ctx
         lastState = sanitized
-        postNotification(ctx, sanitized)
+        val built = buildSessionNotification(ctx, sanitized)
+        lastBuiltNotification = built
+        if (hasNotificationPermission() || LiveKeepAliveService.isActive) {
+            manager?.notify(NOTIFICATION_ID, built)
+        }
     }
 
-    fun dismiss() {
+    fun dismiss(keepForegroundNotification: Boolean = false, hasActiveTerminal: Boolean = false) {
         lastKey = null
         lastContext = null
         lastState = null
-        manager?.cancel(NOTIFICATION_ID)
+        lastBuiltNotification = null
+        if (keepForegroundNotification) {
+            val fallback = buildKeepAliveFallbackNotification(hasActiveTerminal)
+            lastBuiltNotification = fallback
+            manager?.notify(NOTIFICATION_ID, fallback)
+        } else {
+            manager?.cancel(NOTIFICATION_ID)
+        }
     }
 
-    private fun postNotification(ctx: SessionLiveUpdateContext, state: SessionLiveUpdateState) {
-        val mgr = manager ?: return
+    /**
+     * Returns the notification to attach to [LiveKeepAliveService.startForeground] on the exact same
+     * [NOTIFICATION_ID] so users never see a duplicate second status bar notification.
+     */
+    fun currentForegroundNotification(hasActiveTerminal: Boolean): Notification {
+        val ctx = lastContext
+        val state = lastState
+        if (ctx != null && state != null && !state.phase.isTerminal) {
+            return buildSessionNotification(ctx, state)
+        }
+        return lastBuiltNotification ?: buildKeepAliveFallbackNotification(hasActiveTerminal)
+    }
+
+    private fun buildKeepAliveFallbackNotification(hasActiveTerminal: Boolean): Notification {
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = if (hasActiveTerminal) "远程终端保持连接中" else "任务连接保持中"
+        val body = if (hasActiveTerminal) "切回应用可继续终端操作，关闭终端后自动停止" else "任务空闲 1 分钟后将自动暂停后台连接"
+        return NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(pending)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setUsesChronometer(false)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun buildSessionNotification(ctx: SessionLiveUpdateContext, state: SessionLiveUpdateState): Notification {
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("aa_device_id", ctx.deviceId)
@@ -171,11 +223,11 @@ class LiveUpdateManager(private val context: Context) {
             builder.setProgress(0, 0, false)
         }
 
-        mgr.notify(NOTIFICATION_ID, builder.build())
+        return builder.build()
     }
 
     companion object {
         const val CHANNEL_LIVE_UPDATES = "aa_live_updates"
-        private const val NOTIFICATION_ID = 3001
+        const val NOTIFICATION_ID = 3001
     }
 }

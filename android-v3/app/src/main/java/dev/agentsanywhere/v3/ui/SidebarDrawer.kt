@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
@@ -84,10 +85,11 @@ fun SidebarDrawer(
     content: @Composable (isSplitLayout: Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(AA.colors.background)) {
+        val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         if (isExpandedLayout) {
             Row(Modifier.fillMaxSize()) {
-                CompositionLocalProvider(LocalSpinnersActive provides true) {
+                CompositionLocalProvider(LocalSpinnersActive provides !overlayCovering) {
                     Box(Modifier.width(320.dp).fillMaxHeight()) { sidebar() }
                 }
                 Box(Modifier.width(0.5.dp).fillMaxHeight().background(AA.colors.separator))
@@ -163,8 +165,9 @@ fun SidebarDrawer(
         }
 
         Box(Modifier.fillMaxSize()) {
-            // Sidebar layer underneath — pause all spinners when fully closed (zero offscreen GPU wakeups).
-            CompositionLocalProvider(LocalSpinnersActive provides sidebarVisible) {
+            // Sidebar layer underneath — pause all spinners when closed OR covered by a modal sheet
+            // (zero offscreen GPU wakeups & prevents background RenderThread saturation).
+            CompositionLocalProvider(LocalSpinnersActive provides (sidebarVisible && !overlayCovering)) {
                 Box(
                     Modifier.width(revealDp).fillMaxHeight()
                         .graphicsLayer {

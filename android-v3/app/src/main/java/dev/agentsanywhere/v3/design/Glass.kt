@@ -117,14 +117,26 @@ val LocalFrostedSource = staticCompositionLocalOf<FrostedSource?> { null }
 @Composable
 fun Modifier.frostedSource(source: FrostedSource?): Modifier {
     if (source == null) return this
+    val glassOn = LocalGlassMode.current == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
+    val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
+    if (!glassOn || overlayCovering) return this
     val layer = rememberGraphicsLayer()
+    val lastRecordNs = remember { LongArray(1) }
     source.layer = layer
     return this
         .onGloballyPositioned { source.origin = it.positionInRoot() }
         .drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-            source.version++
+            val now = System.nanoTime()
+            // Throttle full-list GraphicsLayer capture & RenderEffect invalidation (~15fps) so 60fps
+            // spinners inside the sidebar never saturate RenderThread or trigger an infinite draw loop.
+            if (lastRecordNs[0] == 0L || now - lastRecordNs[0] >= 66_000_000L) {
+                lastRecordNs[0] = now
+                layer.record { this@drawWithContent.drawContent() }
+                drawLayer(layer)
+                source.version++
+            } else {
+                this@drawWithContent.drawContent()
+            }
         }
 }
 

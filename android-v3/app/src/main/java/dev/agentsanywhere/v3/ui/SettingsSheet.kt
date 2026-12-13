@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -46,11 +47,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
@@ -59,6 +64,7 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AADarkColors
 import dev.agentsanywhere.v3.design.AAFont
@@ -103,7 +109,7 @@ private sealed interface SettingsPage {
     data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
     data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
     data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
-    data object Notifications : SettingsPage { override val title = "通知" }
+    data object Notifications : SettingsPage { override val title = "通知与后台" }
     data object Encryption : SettingsPage { override val title = "高级" }
     data object About : SettingsPage { override val title = "关于" }
 }
@@ -365,7 +371,7 @@ private fun SettingsRootPage(
         SettingsSection(title = "此应用") {
             SettingsNavRow("通用", "SlidersHorizontal", onClick = { onNavigate(SettingsPage.General) })
             SettingsDivider(hairline)
-            SettingsNavRow("通知", "Bell", value = pushShort, onClick = { onNavigate(SettingsPage.Notifications) })
+            SettingsNavRow("通知与后台", "Bell", value = pushShort, onClick = { onNavigate(SettingsPage.Notifications) })
             SettingsDivider(hairline)
             SettingsNavRow(
                 "高级",
@@ -1235,10 +1241,25 @@ private fun SettingsChoiceListPage(
 @Composable
 private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
     val c = AA.colors
+    val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
+    var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifPermissionGranted = granted
         if (granted) state.updatePushEnabled(true)
+    }
+
+    // Re-check OS notification & battery optimization status when returning from system Settings.
+    DisposableEffect(lifecycleOwner, ctx) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifPermissionGranted = state.liveUpdates.hasNotificationPermission()
+                ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val availability = state.pushState.availability(
@@ -1253,6 +1274,12 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
         PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未配置极光推送 AppKey，暂不可用"
         PushAvailability.PENDING_TOKEN -> "正在等待极光推送注册设备标识…"
         PushAvailability.ERROR -> "推送注册失败：${state.pushState.lastError ?: "未知错误"}"
+    }
+    val keepAliveSubtitle = when {
+        state.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
+        state.keepAliveTimedOut -> "已达系统今日后台时长上限，切回前台后自动恢复"
+        state.backgroundKeepAliveEnabled -> "有任务运行或终端打开时不易断连，耗电略增"
+        else -> "切出应用后将尽快释放连接，由推送提醒进度"
     }
 
     Column(
@@ -1287,6 +1314,50 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
         }
         AAText(
             "对开启端到端加密的设备，推送通知仅发送不含正文的通用提醒，确保对话内容不会经过推送服务商。",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+
+        SettingsSection(title = "后台连接") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsToggleRow(
+                    title = "任务运行期间保持连接",
+                    subtitle = keepAliveSubtitle,
+                    checked = state.backgroundKeepAliveEnabled,
+                    enabled = true,
+                    onCheckedChange = { state.updateBackgroundKeepAliveEnabled(it) },
+                )
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .pressable(Press.Dim) { BatteryOptimizationHelper.openBatterySettings(ctx) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AAText("电池用量设置", font = AAFonts.body, color = c.label, maxLines = 1)
+                        AAText(
+                            if (ignoringBatteryOpt) "系统不会在锁屏后主动冻结连接" else "设为「无限制」可减少锁屏断连，待机耗电略增",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            maxLines = 2,
+                        )
+                    }
+                    AAText(
+                        if (ignoringBatteryOpt) "已设为无限制" else "去设置",
+                        font = AAFonts.subheadline,
+                        color = if (ignoringBatteryOpt) c.green else c.secondaryLabel,
+                        maxLines = 1,
+                    )
+                    AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                }
+            }
+        }
+        AAText(
+            "仅在有 Agent 正在运行、等待审批或打开远程终端时生效；所有任务空闲 1 分钟后自动停止，不会全天候驻留后台。",
             font = AAFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 12.dp),

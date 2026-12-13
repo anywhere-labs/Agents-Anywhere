@@ -85,15 +85,19 @@ import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
+import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
+import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
+import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.LiveUpdateManager
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MeshCallException
@@ -304,6 +308,10 @@ class AppState(
     var composerPlacement by mutableStateOf(prefs.getString("composer_placement", "auto") ?: "auto")
     var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
     var mainHasActiveTerminals by mutableStateOf(false); private set
+    var sheetHasActiveTerminals by mutableStateOf(false); private set
+    var backgroundKeepAliveEnabled by mutableStateOf(prefs.getBoolean("background_keep_alive", true)); private set
+    var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); private set
+    var keepAliveTimedOut by mutableStateOf(false); private set
     var pushEnabled by mutableStateOf(prefs.getBoolean("push_enabled", true))
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
     var pushState by mutableStateOf(PushSyncState()); private set
@@ -361,6 +369,7 @@ class AppState(
     private var syncClearJob: Job? = null
     private var debugSyncPreviewJob: Job? = null
     private var backgroundIdleCloseJob: Job? = null
+    private var keepAliveGraceStopJob: Job? = null
     private var sasPollJob: Job? = null
     private var mainDispatcher: BridgeTransportDispatcher? = null
     private var sheetDispatcher: BridgeTransportDispatcher? = null
@@ -408,6 +417,7 @@ class AppState(
     init {
         wireDeviceFileReader()
         wireMainBridge()
+        wireKeepAliveServiceCallbacks()
         authResolved = true
         scope.launch {
             auth.state.collect { next ->
@@ -441,6 +451,12 @@ class AppState(
                 activeAccountScopeKey = null
                 backgroundIdleCloseJob?.cancel()
                 backgroundIdleCloseJob = null
+                keepAliveGraceStopJob?.cancel()
+                keepAliveGraceStopJob = null
+                keepAliveTimedOut = false
+                mainHasActiveTerminals = false
+                sheetHasActiveTerminals = false
+                LiveKeepAliveService.stop(app)
                 controlWatchJob?.cancel()
                 stopConversationWatch(clearState = true)
                 sasPollJob?.cancel()
@@ -529,7 +545,10 @@ class AppState(
                     else -> null
                 }
             },
-            onActiveTerminalsChanged = { active -> mainHasActiveTerminals = active },
+            onActiveTerminalsChanged = { active ->
+                mainHasActiveTerminals = active
+                evaluateBackgroundKeepAlive()
+            },
         )
         mainHasActiveTerminals = false
         mainDispatcher = dispatcher
@@ -540,6 +559,7 @@ class AppState(
     fun acquireSheetBridge(): NativeWebViewBridge {
         val bridge = webPool.acquireSheet()
         sheetDispatcher?.cancelAllStreams()
+        sheetHasActiveTerminals = false
         val dispatcher = BridgeTransportDispatcher(
             scope = scope,
             sendToWeb = { bridge.send(it) },
@@ -552,6 +572,10 @@ class AppState(
                     ?: (destination as? PrimaryDestination.Conversation)?.deviceId
                     ?: (destination as? PrimaryDestination.Device)?.deviceId
             },
+            onActiveTerminalsChanged = { active ->
+                sheetHasActiveTerminals = active
+                evaluateBackgroundKeepAlive()
+            },
         )
         sheetDispatcher = dispatcher
         bridge.onMessage = { msg -> handleBridgeMessage(bridge, dispatcher, msg) }
@@ -563,7 +587,9 @@ class AppState(
         if (complexWebSheet == null && deviceSettingsRequest == null) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
+            sheetHasActiveTerminals = false
             webPool.releaseSheet(hasActiveTerminal = false)
+            evaluateBackgroundKeepAlive()
         }
     }
 
@@ -572,7 +598,9 @@ class AppState(
         if (panelSheet == null && deviceSettingsRequest == null) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
+            sheetHasActiveTerminals = false
             webPool.releaseSheet(hasActiveTerminal = false)
+            evaluateBackgroundKeepAlive()
         }
     }
 
@@ -582,28 +610,155 @@ class AppState(
         if (panelSheet == null && complexWebSheet == null) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
+            sheetHasActiveTerminals = false
             webPool.releaseSheet(hasActiveTerminal = false)
+            evaluateBackgroundKeepAlive()
         }
         if (targetDeviceId != null) {
             scope.launch { refreshDeviceProjects(targetDeviceId) }
         }
     }
 
-    // ── Lifecycle (`8c18f8eca` + `e868433ff` + `a46cf8752`: seamless foreground resume & battery-safe backgrounding) ──
+    // ── Play-Safe On-Demand Foreground Service Keep-Alive (`dataSync` + `onTimeout`) ──
+
+    private fun wireKeepAliveServiceCallbacks() {
+        LiveKeepAliveService.notificationProvider = {
+            liveUpdates.currentForegroundNotification(hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals)
+        }
+        LiveKeepAliveService.onRunningChanged = { running ->
+            scope.launch { keepAliveServiceActive = running }
+        }
+        LiveKeepAliveService.onSystemTimeout = {
+            scope.launch { handleKeepAliveSystemTimeout() }
+        }
+    }
+
+    private fun currentKeepAliveSnapshot(): KeepAliveSnapshot {
+        val activeRunning = activeSession?.status == "running"
+        val activeWaiting = activeInteractions.any { it.blocking } || activeSession?.status == "waiting_interaction"
+        val mergedRunning = visibleMergedSessions.any { it.state == "running" }
+        val mergedWaiting = visibleMergedSessions.any { it.state == "waiting" || it.state == "waiting_interaction" }
+        return KeepAliveSnapshot(
+            userEnabled = backgroundKeepAliveEnabled,
+            signedIn = !debugDemoActive && authState is AuthState.SignedIn,
+            hasRunningSession = activeRunning || mergedRunning,
+            hasWaitingInteraction = activeWaiting || mergedWaiting,
+            hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
+            isForegrounded = isAppForegrounded,
+            serviceCurrentlyRunning = LiveKeepAliveService.isActive,
+            timedOutBySystem = keepAliveTimedOut,
+        )
+    }
+
+    fun updateBackgroundKeepAliveEnabled(enabled: Boolean) {
+        backgroundKeepAliveEnabled = enabled
+        prefs.edit().putBoolean("background_keep_alive", enabled).apply()
+        if (enabled && isAppForegrounded) {
+            keepAliveTimedOut = false
+        }
+        evaluateBackgroundKeepAlive()
+    }
+
+    private fun evaluateBackgroundKeepAlive() {
+        val snapshot = currentKeepAliveSnapshot()
+        when (BackgroundKeepAlivePolicy.evaluate(snapshot)) {
+            KeepAliveDecision.START_OR_KEEP_FOREGROUND -> {
+                keepAliveGraceStopJob?.cancel()
+                keepAliveGraceStopJob = null
+                backgroundIdleCloseJob?.cancel()
+                backgroundIdleCloseJob = null
+                if (!LiveKeepAliveService.isActive) {
+                    LiveKeepAliveService.start(app)
+                }
+            }
+            KeepAliveDecision.HOLD_GRACE_THEN_STOP -> {
+                if (keepAliveGraceStopJob?.isActive != true) {
+                    keepAliveGraceStopJob = scope.launch {
+                        delay(BackgroundKeepAlivePolicy.IDLE_STOP_GRACE_MS)
+                        val recheck = currentKeepAliveSnapshot()
+                        if (BackgroundKeepAlivePolicy.evaluate(recheck) != KeepAliveDecision.START_OR_KEEP_FOREGROUND) {
+                            LiveKeepAliveService.stop(app)
+                            liveUpdates.dismiss()
+                            if (!isAppForegrounded && !debugDemoActive) {
+                                closeBackgroundSocketsNow()
+                            }
+                        }
+                    }
+                }
+            }
+            KeepAliveDecision.STOP_IMMEDIATELY -> {
+                keepAliveGraceStopJob?.cancel()
+                keepAliveGraceStopJob = null
+                if (LiveKeepAliveService.isActive) {
+                    LiveKeepAliveService.stop(app)
+                    liveUpdates.dismiss()
+                }
+                if (!isAppForegrounded && !debugDemoActive && backgroundIdleCloseJob?.isActive != true) {
+                    scheduleBackgroundIdleClose()
+                }
+            }
+        }
+    }
+
+    private fun handleKeepAliveSystemTimeout() {
+        keepAliveTimedOut = true
+        keepAliveGraceStopJob?.cancel()
+        keepAliveGraceStopJob = null
+        keepAliveServiceActive = false
+        liveUpdates.dismiss()
+        if (!isAppForegrounded && !debugDemoActive) {
+            scope.launch { closeBackgroundSocketsNow() }
+        }
+    }
+
+    private fun scheduleBackgroundIdleClose() {
+        backgroundIdleCloseJob?.cancel()
+        backgroundIdleCloseJob = scope.launch {
+            delay(BACKGROUND_IDLE_CLOSE_DELAY_MS)
+            if (isAppForegrounded || debugDemoActive) return@launch
+            if (BackgroundKeepAlivePolicy.shouldKeepSocketsAliveInBackground(currentKeepAliveSnapshot())) return@launch
+            closeBackgroundSocketsNow()
+        }
+    }
+
+    private suspend fun closeBackgroundSocketsNow() {
+        cancelAllDeviceWatchers()
+        conversationWatchGeneration += 1L
+        sessionWatchJob?.cancel()
+        sessionWatchJob = null
+        todoWatchJob?.cancel()
+        todoWatchJob = null
+        controlWatchJob?.cancel()
+        controlWatchJob = null
+        isConversationStreamLive = false
+        isConversationWatchRunning = false
+        isConversationInRetryBackoff = false
+        mainDispatcher?.cancelAllStreams()
+        sheetDispatcher?.cancelAllStreams()
+        control.close()
+        tunnelPool.closeAll()
+    }
+
+    // ── Lifecycle (`8c18f8eca` + `e868433ff` + `a46cf8752`: seamless foreground resume & on-demand FGS keep-alive) ──
 
     fun onForeground() {
         isAppForegrounded = true
+        keepAliveTimedOut = false
         backgroundIdleCloseJob?.cancel()
         backgroundIdleCloseJob = null
         if (debugDemoActive || authState !is AuthState.SignedIn) return
         // Match iOS `handleForegroundWake`: only recover connections when returning from background,
         // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
-        if (!hasEnteredBackground) return
+        if (!hasEnteredBackground) {
+            evaluateBackgroundKeepAlive()
+            return
+        }
         hasEnteredBackground = false
         val awayDurationMs = backgroundedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L
         backgroundedAtMs = null
         // Surface Reconnecting / Syncing feedback IMMEDIATELY before the 4s tunnel health check starts.
         prepareConversationForForegroundResume(awayDurationMs)
+        evaluateBackgroundKeepAlive()
         scope.launch {
             recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
         }
@@ -642,6 +797,7 @@ class AppState(
             )
         }
         connectivityEpoch += 1
+        evaluateBackgroundKeepAlive()
     }
 
     fun onBackground() {
@@ -649,30 +805,26 @@ class AppState(
         hasEnteredBackground = true
         backgroundedAtMs = System.currentTimeMillis()
         if (debugDemoActive) return
-        // Immediately stop background per-device sidebar watchers to save battery (matches iOS `handleDidEnterBackground`,
-        // NEVER sends AAP interrupt). Keep the active conversation socket alive during brief (<30s) switches such as
-        // system photo picker / Custom Tabs / notification shade so returning feels instantaneous, then cleanly close
-        // idle sockets if the app remains backgrounded beyond the grace window.
-        cancelAllDeviceWatchers()
-        backgroundIdleCloseJob?.cancel()
-        backgroundIdleCloseJob = scope.launch {
-            delay(BACKGROUND_IDLE_CLOSE_DELAY_MS)
-            if (isAppForegrounded || debugDemoActive) return@launch
-            conversationWatchGeneration += 1L
-            sessionWatchJob?.cancel()
-            sessionWatchJob = null
-            todoWatchJob?.cancel()
-            todoWatchJob = null
-            controlWatchJob?.cancel()
-            controlWatchJob = null
-            isConversationStreamLive = false
-            isConversationWatchRunning = false
-            isConversationInRetryBackoff = false
-            mainDispatcher?.cancelAllStreams()
-            sheetDispatcher?.cancelAllStreams()
-            control.close()
-            tunnelPool.closeAll()
+        // Always stop low-priority device settings/projects watchers in background.
+        val devJobs = deviceWatchers.values.toList()
+        deviceWatchers.clear()
+        devJobs.forEach { it.cancel() }
+
+        // If on-demand Foreground Service is active (running Agent, pending approval, or open remote terminal),
+        // keep active conversation watch, terminal duplex stream, and session status streams alive so the
+        // Live Update stays real-time and automatically steps down 60s after work finishes.
+        if (BackgroundKeepAlivePolicy.shouldKeepSocketsAliveInBackground(currentKeepAliveSnapshot())) {
+            backgroundIdleCloseJob?.cancel()
+            backgroundIdleCloseJob = null
+            return
         }
+
+        // Otherwise stop sidebar session watchers immediately and release idle sockets after the 30s grace window
+        // (keeps brief photo-picker / Custom Tabs / notification shade hops instantaneous).
+        val sessionJobs = deviceSessionWatchers.values.toList()
+        deviceSessionWatchers.clear()
+        sessionJobs.forEach { it.cancel() }
+        scheduleBackgroundIdleClose()
     }
 
     // ── Authentication ──
@@ -2778,7 +2930,11 @@ class AppState(
             else -> LiveUpdatePhase.COMPLETED
         }
         if (phase == LiveUpdatePhase.COMPLETED && !activeInteractions.any { it.blocking }) {
-            liveUpdates.dismiss()
+            liveUpdates.dismiss(
+                keepForegroundNotification = LiveKeepAliveService.isActive,
+                hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
+            )
+            evaluateBackgroundKeepAlive()
             return
         }
         val progress = checklistProgress
@@ -2796,6 +2952,7 @@ class AppState(
             todoDone = progress?.done ?: 0,
             todoTotal = progress?.total ?: 0,
         )
+        evaluateBackgroundKeepAlive()
     }
 
     private fun syncLiveUpdateFromMerged() {
@@ -2815,7 +2972,11 @@ class AppState(
             )
         }
         val winner = LiveUpdateArbitrator.selectPrimary(candidates) ?: run {
-            liveUpdates.dismiss()
+            liveUpdates.dismiss(
+                keepForegroundNotification = LiveKeepAliveService.isActive,
+                hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
+            )
+            evaluateBackgroundKeepAlive()
             return
         }
         val summary = visibleMergedSessions.firstOrNull { it.deviceId == winner.deviceId && it.id == winner.sessionId } ?: return
@@ -2835,6 +2996,7 @@ class AppState(
             todoTotal = 0,
             updatedAtEpoch = winner.updatedAtEpoch,
         )
+        evaluateBackgroundKeepAlive()
     }
 
     // ── Commit-Reveal 8-Digit SAS Pairing ──
