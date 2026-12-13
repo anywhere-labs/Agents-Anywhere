@@ -173,16 +173,73 @@ fun AASymbol(name: String, modifier: Modifier = Modifier, size: Dp = AAMetrics.i
     Image(AAIcons.get(name), contentDescription = null, modifier = modifier.size(size), colorFilter = ColorFilter.tint(tint))
 }
 
-/** iOS `SessionAgentIcon`: the agent's mark, or Lucide Bot. */
-@Composable
-fun AgentIcon(agent: String, size: Dp = AAMetrics.sidebarAgentIcon, tint: Color = LocalContentColor.current) {
-    val name = when (agent.lowercase().filter { it.isLetterOrDigit() }) {
-        "codex" -> "AgentCodex"
-        "claude", "claudecode" -> "AgentClaudeCode"
-        "dsh", "deepseek", "deepseekharness" -> "AgentDeepSeek"
+/** 1:1 iOS `SessionAgentIcon` agent-id to asset-name resolver (all 23 Agent marks + `Bot` fallback). */
+fun resolveAgentIconName(agent: String): String {
+    val id = agent.trim().lowercase()
+    val compact = id.filter { it.isLetterOrDigit() }
+    return when {
+        compact == "pi" || id.startsWith("pi-") -> "AgentPi"
+        compact == "codex" || id.startsWith("codex") -> "AgentCodex"
+        compact == "claude" || compact == "claudecode" || id.startsWith("claude") -> "AgentClaudeCode"
+        compact == "dsh" || compact == "deepseek" || compact == "deepseekharness" || id.startsWith("dsh") -> "AgentDeepSeek"
+        compact == "antigravity" || compact == "agy" || id.startsWith("antigravity") -> "AgentAntigravity"
+        compact == "amp" -> "AgentAmp"
+        compact == "auggie" -> "AgentAuggie"
+        compact == "copilot" || compact == "githubcopilot" -> "AgentCopilot"
+        compact == "cursor" -> "AgentCursor"
+        compact == "devin" -> "AgentDevin"
+        compact == "dirac" -> "AgentDirac"
+        compact == "droid" || compact == "factorydroid" -> "AgentDroid"
+        compact == "goose" -> "AgentGoose"
+        compact == "grok" -> "AgentGrok"
+        compact == "junie" -> "AgentJunie"
+        compact == "kilo" || compact == "kilocode" -> "AgentKilo"
+        compact == "kimi" -> "AgentKimi"
+        compact == "minimax" || compact == "mcode" || id.startsWith("minimax") -> "AgentMinimax"
+        compact == "opencode" -> "AgentOpencode"
+        compact == "qoder" -> "AgentQoder"
+        compact == "qwen" || compact == "qwencode" -> "AgentQwen"
+        compact == "vibe" || compact == "mistralvibe" -> "AgentVibe"
+        compact == "vtcode" -> "AgentVtcode"
         else -> "Bot"
     }
-    AASymbol(name, size = size, tint = tint)
+}
+
+/** 1:1 iOS `SessionAgentIcon.displayName(for:fallback:)` across all 23 supported agents. */
+fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
+    if (!fallback.isNullOrBlank()) return fallback.trim()
+    return when (agent.trim().lowercase()) {
+        "claude", "claude-code", "claudecode" -> "Claude Code"
+        "codex" -> "Codex"
+        "antigravity", "agy" -> "Antigravity"
+        "dsh", "deepseek", "deepseek-harness", "deepseekharness" -> "DeepSeek Harness"
+        "copilot" -> "GitHub Copilot"
+        "cursor" -> "Cursor"
+        "devin" -> "Devin"
+        "droid" -> "Factory Droid"
+        "goose" -> "Goose"
+        "grok" -> "Grok"
+        "junie" -> "Junie"
+        "kilo" -> "Kilo Code"
+        "kimi" -> "Kimi"
+        "minimax", "mcode" -> "MiniMax"
+        "opencode" -> "OpenCode"
+        "pi" -> "Pi"
+        "qoder" -> "Qoder"
+        "qwen" -> "Qwen Code"
+        "amp" -> "Amp"
+        "auggie" -> "Auggie"
+        "dirac" -> "Dirac"
+        "vibe" -> "Mistral Vibe"
+        "vtcode" -> "VT Code"
+        else -> agent.ifBlank { "Agent" }
+    }
+}
+
+/** iOS `SessionAgentIcon`: the agent's mark (all 23 synced SVGs), or Lucide Bot. */
+@Composable
+fun AgentIcon(agent: String, size: Dp = AAMetrics.sidebarAgentIcon, tint: Color = LocalContentColor.current) {
+    AASymbol(resolveAgentIconName(agent), size = size, tint = tint)
 }
 
 /** iOS `AccountAvatarView`: the first letter on green. */

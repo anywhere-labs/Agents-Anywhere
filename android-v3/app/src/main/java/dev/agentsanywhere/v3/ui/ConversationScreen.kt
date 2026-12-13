@@ -258,6 +258,7 @@ fun ConversationScreen(
                                     symbol = "PanelBottom",
                                     label = "工作区面板",
                                     interaction = interaction,
+                                    iconSize = 19.dp,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         state.openPanelSheet(tab = "restore")
@@ -267,6 +268,7 @@ fun ConversationScreen(
                                     symbol = "Ellipsis",
                                     label = "对话菜单",
                                     interaction = interaction,
+                                    iconSize = 20.dp,
                                     modifier = Modifier.onGloballyPositioned { moreBtnAnchor = it.boundsInRoot() },
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

@@ -565,11 +565,16 @@ class AppState(
         auth.activateStoredSession()
     }
 
-    suspend fun launchOidc(context: Context, serverUrl: String, darkTheme: Boolean) {
+    suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String {
         val started = auth.startOidc(serverUrl, AuthSession.DEFAULT_OIDC_REDIRECT_URI)
         pendingOidcServerUrl = serverUrl
         pendingOidcState = started.state
-        CustomTabsLauncher.open(context, started.authorizeUrl, darkTheme = darkTheme)
+        return started.authorizeUrl
+    }
+
+    suspend fun launchOidc(context: Context, serverUrl: String, darkTheme: Boolean) {
+        val url = prepareOidcAuthorizeUrl(serverUrl)
+        CustomTabsLauncher.open(context, url, darkTheme = darkTheme)
     }
 
     fun handleDeepLink(uri: Uri) {
@@ -2339,6 +2344,16 @@ class AppState(
         )
         val demoSessions = listOf(
             MergedSessionSummary(
+                id = "antigravity:s0",
+                title = "Android v3 全量图标与液态玻璃对齐",
+                agent = "antigravity",
+                deviceId = "dev-mac",
+                cwd = "/Users/t4wefan/code/Agents-Anywhere",
+                state = "running",
+                pinned = true,
+                updatedAt = "2026-12-12T15:12:00Z",
+            ),
+            MergedSessionSummary(
                 id = "claude:s1",
                 title = "对齐 iOS 液态玻璃输入框与排队条",
                 agent = "claude",
@@ -2359,13 +2374,22 @@ class AppState(
                 updatedAt = "2026-12-12T14:20:00Z",
             ),
             MergedSessionSummary(
-                id = "claude:s3",
+                id = "dsh:s3",
                 title = "临时分析 HarmonyOS Sans CJK 字体回退",
-                agent = "claude",
+                agent = "dsh",
                 deviceId = "dev-mac",
                 cwd = "/Users/t4wefan/Documents/Claude",
                 state = "idle",
                 updatedAt = "2026-12-12T12:00:00Z",
+            ),
+            MergedSessionSummary(
+                id = "pi:s4",
+                title = "核对端到端加密 SAS 向量与隧道重试",
+                agent = "pi",
+                deviceId = "dev-mac",
+                cwd = "/Users/t4wefan/Documents/Claude",
+                state = "idle",
+                updatedAt = "2026-12-11T09:30:00Z",
             ),
             MergedSessionSummary(
                 id = "codex:s-hidden",

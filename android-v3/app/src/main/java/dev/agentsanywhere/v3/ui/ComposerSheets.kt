@@ -2,12 +2,7 @@ package dev.agentsanywhere.v3.ui
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -70,15 +65,17 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.SheetInlineRootHeader
+import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
@@ -124,8 +121,7 @@ fun ModelAndThinkingSheet(
     var subscriptionUsage by remember(visible, deviceId, agentId) { mutableStateOf<SubscriptionUsageResponse?>(null) }
     var usageError by remember(visible, deviceId, agentId) { mutableStateOf<String?>(null) }
     var loadingQuota by remember(visible, deviceId, agentId) { mutableStateOf(false) }
-    var didCheckUsageSupport by remember(visible, deviceId, agentId) { mutableStateOf(false) }
-    var usageSupported by remember(visible, deviceId, agentId) { mutableStateOf(true) }
+    var usageSupported by remember(visible, deviceId, agentId) { mutableStateOf(false) }
 
     val usagePrefKey = remember(deviceId, agentId) {
         if (!deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) "aa.v3.pickerUsageExpanded.$deviceId:$agentId" else null
@@ -139,31 +135,39 @@ fun ModelAndThinkingSheet(
         val dev = state?.devices?.firstOrNull { it.id == deviceId }
         dev != null && dev.presence == "online" && state.isDeviceAccessible(dev)
     }
-    val showsUsageSection = deviceOnlineAndAccessible && !agentId.isNullOrBlank() && (!didCheckUsageSupport || usageSupported)
+    // Only show the Subscription Usage card once the device confirms `supported == true` and non-signed-out usage;
+    // agents without subscription info (DSH, Pi, custom agents, etc.) never display a stray usage section.
+    val showsUsageSection = deviceOnlineAndAccessible && !agentId.isNullOrBlank() && usageSupported
 
-    suspend fun loadSubscriptionQuota(refresh: Boolean) {
-        if (state == null || deviceId.isNullOrBlank() || agentId.isNullOrBlank() || !deviceOnlineAndAccessible) return
+    suspend fun loadSubscriptionQuota(refresh: Boolean, surfaceError: Boolean) {
+        if (state == null || state.debugDemoActive || deviceId.isNullOrBlank() || agentId.isNullOrBlank() || !deviceOnlineAndAccessible) return
         loadingQuota = true
-        usageError = null
+        if (surfaceError) usageError = null
         try {
             val res = state.fetchSubscriptionUsage(deviceId, agentId, refresh = refresh)
-            didCheckUsageSupport = true
-            usageSupported = res.supported
-            if (res.supported) {
+            val usagePayload = res.usage
+            val hasSubscriptionInfo = res.supported && usagePayload != null && usagePayload.status != "signed_out"
+            usageSupported = hasSubscriptionInfo
+            if (hasSubscriptionInfo) {
                 subscriptionUsage = res
+                usageError = null
             } else {
+                subscriptionUsage = null
                 usageExpanded = false
             }
         } catch (err: Throwable) {
-            usageError = err.message ?: "请求失败"
+            if (surfaceError && usageSupported) {
+                usageError = err.message ?: "请求失败"
+            }
         } finally {
             loadingQuota = false
         }
     }
 
-    LaunchedEffect(visible, deviceId, agentId, usageExpanded) {
-        if (visible && usageExpanded) {
-            loadSubscriptionQuota(refresh = false)
+    // Quietly probe subscription support on sheet open (hits Connector's local cache / fast `supported: false` path).
+    LaunchedEffect(visible, deviceId, agentId, deviceOnlineAndAccessible) {
+        if (visible && deviceOnlineAndAccessible) {
+            loadSubscriptionQuota(refresh = false, surfaceError = usageExpanded)
         }
     }
 
@@ -195,64 +199,29 @@ fun ModelAndThinkingSheet(
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
 
-        val currentTitle = when (val page = subpage) {
-            OptionsSubpage.Root -> rootTitle
-            is OptionsSubpage.SingleList -> page.title
-            is OptionsSubpage.PermissionList -> "$agentLabel 可以做什么"
-            is OptionsSubpage.MultiList -> page.selection.label
-        }
+        BackHandler(enabled = subpage != OptionsSubpage.Root) { subpage = OptionsSubpage.Root }
 
-        // Inline sheet header with 44.dp Liquid Glass back & close buttons (1:1 iOS `ModelAndThinkingSheet`)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
-                if (subpage != OptionsSubpage.Root) {
-                    GlassCircleButton(
-                        symbol = "ChevronLeft",
-                        label = "返回",
-                        iconSize = 18.dp,
-                        onClick = { subpage = OptionsSubpage.Root },
-                    )
-                }
-            }
-            AAText(
-                currentTitle,
-                font = AAFonts.headline,
-                color = c.label,
-                align = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterEnd) {
-                GlassCircleButton(
-                    symbol = "X",
-                    label = "关闭",
-                    iconSize = 18.dp,
-                    onClick = onDismiss,
-                )
-            }
-        }
-
-        AnimatedContent(
-            targetState = subpage,
+        AASheetNavStack(
+            currentPage = subpage,
+            depth = if (subpage == OptionsSubpage.Root) 0 else 1,
+            onClose = onDismiss,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            transitionSpec = {
-                val forward = targetState != OptionsSubpage.Root
-                if (forward) {
-                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
-                } else {
-                    (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
-                }
-            },
-            label = "optionsSubpage",
         ) { page ->
+            val pageTitle = when (page) {
+                OptionsSubpage.Root -> rootTitle
+                is OptionsSubpage.SingleList -> page.title
+                is OptionsSubpage.PermissionList -> "$agentLabel 可以做什么"
+                is OptionsSubpage.MultiList -> page.selection.label
+            }
+            if (page == OptionsSubpage.Root) {
+                SheetInlineRootHeader(title = pageTitle)
+            } else {
+                SheetSubpageHeader(title = pageTitle, onBack = { subpage = OptionsSubpage.Root })
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -386,7 +355,7 @@ fun ModelAndThinkingSheet(
                                                     .size(28.dp)
                                                     .pressable(Press.Dim, enabled = !loadingQuota, label = "刷新用量") {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        scope.launch { loadSubscriptionQuota(refresh = true) }
+                                                        scope.launch { loadSubscriptionQuota(refresh = true, surfaceError = true) }
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {

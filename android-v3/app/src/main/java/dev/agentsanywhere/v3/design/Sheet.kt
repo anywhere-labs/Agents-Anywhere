@@ -9,8 +9,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.CompositionLocalProvider
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
@@ -302,52 +310,60 @@ private fun AASheetOverlay(
                 .clip(shape)
                 .nestedScroll(nested),
         ) {
+        Box(Modifier.fillMaxSize()) {
+            // Grabber floats cleanly over the top 15dp strip so pushed/popped pages span full sheet height
+            // from y=0 right into the `36.dp` top corners and clip seamlessly to the sheet rounded contour!
             if (showGrabberHeader) {
-                // Grabber + header area drag the sheet itself.
-                Box(
-                    Modifier.fillMaxWidth().height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
-                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Box(Modifier.padding(top = AAMetrics.sheetGrabberTop).width(AAMetrics.sheetGrabberWidth).height(AAMetrics.sheetGrabberHeight)
-                        .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)))
-                }
                 Column(
                     Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.navigationBars)
                         .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
                 ) {
                     // Sheets own an opaque monochrome canvas; clear `LocalWebBackdrop` so inner glass buttons
                     // (`[×]`, `[<]`) render crisp solid-glass circles with iOS rim & shadow instead of stale Web blur.
                     CompositionLocalProvider(LocalWebBackdrop provides null, LocalNestedGlass provides false) {
-                        Column { content() }
+                        Column(Modifier.fillMaxWidth().weight(1f)) { content() }
                     }
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
+                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Box(
+                        Modifier
+                            .padding(top = AAMetrics.sheetGrabberTop)
+                            .width(AAMetrics.sheetGrabberWidth)
+                            .height(AAMetrics.sheetGrabberHeight)
+                            .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
+                    )
                 }
             } else {
                 // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
                 // over the opaque Web canvas without eating vertical height above Web's tab strip.
-                Box(Modifier.fillMaxWidth().weight(1f)) {
-                    Column(Modifier.fillMaxSize()) { content() }
+                Column(Modifier.fillMaxSize()) { content() }
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(20.dp)
+                        .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                     Box(
                         Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(20.dp)
-                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Box(
-                            Modifier
-                                .padding(top = 6.dp)
-                                .width(AAMetrics.sheetGrabberWidth)
-                                .height(AAMetrics.sheetGrabberHeight)
-                                .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
-                        )
-                    }
+                            .padding(top = 6.dp)
+                            .width(AAMetrics.sheetGrabberWidth)
+                            .height(AAMetrics.sheetGrabberHeight)
+                            .background(AA.colors.tertiaryLabel, RoundedCornerShape(50)),
+                    )
                 }
             }
+        }
         }
     }
 }
@@ -355,13 +371,13 @@ private fun AASheetOverlay(
 /** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`‹`), centered headline title. */
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
-    // The grabber strip above is 15 dp; the button sits cleanly 16 dp from the sheet edge, as on iOS 26.
-    Box(Modifier.fillMaxWidth().height(AAMetrics.sheetHeaderHeight - 15.dp)) {
+    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(AAMetrics.sheetHeaderHeight - 15.dp)) {
         if (back) {
             GlassCircleButton(
                 "ChevronLeft",
                 "返回",
-                iconSize = 18.dp,
+                iconSize = AAMetrics.sheetBackIcon,
                 modifier = Modifier.align(Alignment.TopStart).offset(x = 16.dp),
                 onClick = onLeading,
             )
@@ -369,7 +385,7 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
             GlassCircleButton(
                 "X",
                 "关闭",
-                iconSize = 18.dp,
+                iconSize = AAMetrics.sheetCloseIcon,
                 modifier = Modifier.align(Alignment.TopEnd).offset(x = (-16).dp),
                 onClick = onLeading,
             )
@@ -382,20 +398,24 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
 
 /**
  * 1:1 iOS Large-Title Sheet Header (used on root `设置` and root `设备设置`):
- * trailing `44.dp` Liquid Glass `[×]` button at top-right, followed by left-aligned `34sp` Bold title.
+ * trailing `44.dp` Liquid Glass `[×]` button at top-right (optional when pinned by [AASheetNavStack]),
+ * followed by left-aligned `34sp` Bold title.
  */
 @Composable
-fun SheetLargeTitleHeader(title: String, onClose: () -> Unit) {
+fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) {
     val c = AA.colors
-    Column(Modifier.fillMaxWidth()) {
+    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+    Column(Modifier.fillMaxWidth().padding(top = grabberTop)) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
-            GlassCircleButton(
-                symbol = "X",
-                label = "关闭",
-                iconSize = 18.dp,
-                modifier = Modifier.align(Alignment.CenterEnd).offset(x = (-16).dp),
-                onClick = onClose,
-            )
+            if (showCloseButton) {
+                GlassCircleButton(
+                    symbol = "X",
+                    label = "关闭",
+                    iconSize = AAMetrics.sheetCloseIcon,
+                    modifier = Modifier.align(Alignment.CenterEnd).offset(x = (-16).dp),
+                    onClick = onClose,
+                )
+            }
         }
         AAText(
             title,
@@ -405,6 +425,123 @@ fun SheetLargeTitleHeader(title: String, onClose: () -> Unit) {
             maxLines = 1,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp),
         )
+    }
+}
+
+/** Inline pushed subpage header bar inside [AASheetNavStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]`). */
+@Composable
+fun SheetSubpageHeader(title: String, onBack: () -> Unit) {
+    val c = AA.colors
+    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(48.dp)) {
+        GlassCircleButton(
+            symbol = "ChevronLeft",
+            label = "返回",
+            iconSize = AAMetrics.sheetBackIcon,
+            modifier = Modifier.align(Alignment.CenterStart).offset(x = 16.dp),
+            onClick = onBack,
+        )
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 72.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+        }
+    }
+}
+
+/** Inline root header bar inside [AASheetNavStack] (centered `17sp` title, space reserved on right for pinned `[×]`). */
+@Composable
+fun SheetInlineRootHeader(title: String) {
+    val c = AA.colors
+    val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+    Box(Modifier.fillMaxWidth().padding(top = grabberTop).height(48.dp)) {
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 72.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * 1:1 iOS `UINavigationController` / `NavigationStack` inside an [AASheet]:
+ * - **Push** (`depth` grows): new page slides **full-width** from the right edge (`+fullWidth → 0`) ON TOP
+ *   of the previous page (which shifts left `-0.30 * fullWidth` with subtle dim), seamlessly clipped to
+ *   the parent sheet's `36.dp` top corners.
+ * - **Pop** (`depth` shrinks): top page slides **full-width** off to the right (`0 → +fullWidth`) ON TOP
+ *   of the returning page sliding back in from `-0.30 * fullWidth → 0`.
+ * - Keeps the `44.dp` Liquid Glass `[×]` close button cleanly pinned at top-right across pushes & pops.
+ */
+@Composable
+fun <T> AASheetNavStack(
+    currentPage: T,
+    depth: Int,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    pageContent: @Composable (T) -> Unit,
+) {
+    val c = AA.colors
+    val slideSpring = iosSpring<IntOffset>(response = 0.34f, dampingRatio = 1.0f, visibilityThreshold = IntOffset(1, 1))
+    val fadeSpec = tween<Float>(durationMillis = 260)
+
+    Box(modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = Pair(depth, currentPage),
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val pushing = targetState.first >= initialState.first
+                if (pushing) {
+                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
+                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
+                        fadeOut(animationSpec = fadeSpec, targetAlpha = 0.72f)
+                    ContentTransform(
+                        targetContentEnter = enter,
+                        initialContentExit = exit,
+                        targetContentZIndex = targetState.first.toFloat(),
+                    )
+                } else {
+                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
+                        fadeIn(animationSpec = fadeSpec, initialAlpha = 0.72f)
+                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
+                    ContentTransform(
+                        targetContentEnter = enter,
+                        initialContentExit = exit,
+                        targetContentZIndex = targetState.first.toFloat(),
+                    )
+                }
+            },
+            label = "sheetNavStack",
+        ) { (_, page) ->
+            // Each pushed page paints its own opaque sheet canvas so it cleanly covers the outgoing page as it slides.
+            Column(Modifier.fillMaxSize().background(c.sheetBackgroundOpaque)) {
+                pageContent(page)
+            }
+        }
+
+        // Pinned top-right `44.dp` Liquid Glass `[×]` button stays rock-solid while pages push/pop underneath.
+        val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = grabberTop, end = 16.dp)
+                .height(48.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            GlassCircleButton(
+                symbol = "X",
+                label = "关闭",
+                iconSize = AAMetrics.sheetCloseIcon,
+                onClick = onClose,
+            )
+        }
     }
 }
 

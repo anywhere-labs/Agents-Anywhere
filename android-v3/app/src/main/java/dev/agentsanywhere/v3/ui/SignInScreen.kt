@@ -1,6 +1,16 @@
 package dev.agentsanywhere.v3.ui
 
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +25,18 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,6 +52,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.auth.AuthConfigResponse
 import dev.agentsanywhere.v3.core.auth.DeviceAuthStartResponse
@@ -46,17 +61,23 @@ import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.GlassToolbarAction
+import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.SheetInlineRootHeader
+import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -64,6 +85,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.net.URI
 
 private sealed interface ActiveSignInSheet {
     data class Qr(val debugConfirm: MobileLoginPayload? = null) : ActiveSignInSheet
@@ -201,19 +223,34 @@ private fun ManualLoginSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
+    var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
+
     AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
         val c = AA.colors
-        val dark = LocalDark.current
-        val context = LocalContext.current
         val haptics = LocalHapticFeedback.current
         val scope = rememberCoroutineScope()
 
-        var step by remember(visible) { mutableStateOf<ManualStep>(ManualStep.Chooser) }
+        val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
+        val step = stack.lastOrNull() ?: ManualStep.Chooser
         var serverInput by remember(visible) { mutableStateOf("") }
         var email by remember(visible) { mutableStateOf("") }
         var password by remember(visible) { mutableStateOf("") }
         var busy by remember(visible) { mutableStateOf(false) }
         var error by remember(visible) { mutableStateOf<String?>(null) }
+
+        fun push(next: ManualStep) {
+            error = null
+            stack.add(next)
+        }
+
+        fun pop() {
+            if (stack.size > 1) {
+                error = null
+                stack.removeAt(stack.lastIndex)
+            }
+        }
+
+        BackHandler(enabled = stack.size > 1 && browserSheetUrl == null && step != ManualStep.Success) { pop() }
 
         suspend fun probeAndRoute(rawUrl: String) {
             busy = true
@@ -222,9 +259,9 @@ private fun ManualLoginSheet(
                 val (resolvedUrl, cfg) = probeServerWithFallback(state, rawUrl)
                 if (cfg.authMode == "oidc") {
                     val started = state.auth.startDeviceFlow(resolvedUrl, state.deviceLabel)
-                    step = ManualStep.DeviceFlowBrowser(resolvedUrl, started)
+                    push(ManualStep.DeviceFlowBrowser(resolvedUrl, started))
                 } else {
-                    step = ManualStep.Credentials(resolvedUrl, cfg)
+                    push(ManualStep.Credentials(resolvedUrl, cfg))
                 }
             } catch (err: Throwable) {
                 error = err.message ?: "无法连接到该服务器，请检查地址和网络连接后重试。"
@@ -233,120 +270,184 @@ private fun ManualLoginSheet(
             }
         }
 
-        if (step != ManualStep.Success) {
-            val title = when (step) {
+        // Active Device Flow polling hoisted above `AASheetNavStack` so credentials exchange ALWAYS
+        // closes `InAppAuthBrowserSheet` immediately and pushes `ManualStep.Success`.
+        val activeDeviceFlow = step as? ManualStep.DeviceFlowBrowser
+        LaunchedEffect(activeDeviceFlow?.started?.deviceCode) {
+            val flow = activeDeviceFlow ?: return@LaunchedEffect
+            var waitSec = flow.started.interval.coerceAtLeast(2)
+            while (isActive) {
+                delay(waitSec * 1000L)
+                try {
+                    when (val out = state.auth.pollDeviceFlow(flow.serverUrl, flow.started.deviceCode)) {
+                        is DeviceFlowPollOutcome.Pending -> waitSec = out.intervalSeconds.coerceAtLeast(2)
+                        is DeviceFlowPollOutcome.Approved -> {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (browserSheetUrl != null) {
+                                // Actively dismiss the in-app browser sheet as soon as credentials are exchanged (1:1 iOS `SignInView.swift:903`).
+                                browserSheetUrl = null
+                                delay(380L)
+                            }
+                            push(ManualStep.Success)
+                            return@LaunchedEffect
+                        }
+                        DeviceFlowPollOutcome.Denied -> {
+                            browserSheetUrl = null
+                            error = "浏览器端取消或拒绝了授权请求。"
+                            return@LaunchedEffect
+                        }
+                        DeviceFlowPollOutcome.Expired -> {
+                            browserSheetUrl = null
+                            error = "授权码已过期，请返回重试。"
+                            return@LaunchedEffect
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Keep polling smoothly across brief network hiccups while user completes browser auth.
+                }
+            }
+        }
+
+        AASheetNavStack(
+            currentPage = step,
+            depth = stack.size - 1,
+            onClose = onDismiss,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) { cur ->
+            val title = when (cur) {
                 ManualStep.Chooser -> "手动登录"
                 ManualStep.SelfHosted -> "自托管服务器"
                 is ManualStep.Credentials -> "登录账号"
-                is ManualStep.DeviceFlowBrowser -> "浏览器授权"
-                ManualStep.Success -> ""
+                is ManualStep.DeviceFlowBrowser -> "在浏览器中确认"
+                ManualStep.Success -> "登录成功"
             }
-            SheetHeader(title = title) { onDismiss() }
-        }
+            if (cur == ManualStep.Chooser || cur == ManualStep.Success) {
+                SheetInlineRootHeader(title = title)
+            } else {
+                SheetSubpageHeader(title = title, onBack = ::pop)
+            }
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .windowInsetsPadding(WindowInsets.ime)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            when (val cur = step) {
-                ManualStep.Chooser -> {
-                    Column(
-                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AAText(
-                            "选择要连接的控制面服务器，或输入你自己的自托管地址。",
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                        )
-                        GlassButton(
-                            title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
-                            symbol = "Cloud",
-                            prominent = true,
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { scope.launch { probeAndRoute(ANYWHERE_CLOUD_URL) } },
-                        )
-                        GlassButton(
-                            title = "连接自托管服务器",
-                            symbol = "Server",
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                error = null
-                                step = ManualStep.SelfHosted
-                            },
-                        )
-                        if (busy) {
-                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AASpinner(18.dp) }
-                        }
-                        error?.let {
-                            AAText(it, font = AAFonts.footnote, color = c.red)
-                        }
-                    }
-                }
-
-                ManualStep.SelfHosted -> {
-                    Column(
-                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AAText(
-                            "输入自托管服务的访问地址，支持直接填写主域名（自动探测 `/api/control`）。",
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                        )
-                        NativeField("服务器地址", serverInput, "https://aa.example.com") { serverInput = it; error = null }
-                        error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
-                        GlassButton(
-                            title = if (busy) "正在检测服务器…" else "继续",
-                            symbol = "ArrowRight",
-                            prominent = true,
-                            enabled = !busy && serverInput.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { scope.launch { probeAndRoute(serverInput) } },
-                        )
-                        GlassButton(
-                            title = "返回",
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { error = null; step = ManualStep.Chooser },
-                        )
-                    }
-                }
-
-                is ManualStep.Credentials -> {
-                    Column(
-                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AAText(cur.serverUrl, font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
-
-                        if (cur.config.oauthEnabled) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .windowInsetsPadding(WindowInsets.ime)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                when (cur) {
+                    ManualStep.Chooser -> {
+                        Column(
+                            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AAText(
+                                "选择要连接的控制面服务器，或输入你自己的自托管地址。",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                            )
                             GlassButton(
-                                title = cur.config.oauthProviderLabel?.let { "使用 $it 浏览器登录" } ?: "使用浏览器单点登录",
-                                symbol = "Globe",
+                                title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
+                                symbol = "Cloud",
+                                prominent = true,
                                 enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { scope.launch { probeAndRoute(ANYWHERE_CLOUD_URL) } },
+                            )
+                            GlassButton(
+                                title = "连接自托管服务器",
+                                symbol = "Server",
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { push(ManualStep.SelfHosted) },
+                            )
+                            if (busy) {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AASpinner(18.dp) }
+                            }
+                            error?.let {
+                                AAText(it, font = AAFonts.footnote, color = c.red)
+                            }
+                        }
+                    }
+
+                    ManualStep.SelfHosted -> {
+                        Column(
+                            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AAText(
+                                "输入自托管服务的访问地址，支持直接填写主域名（自动探测 `/api/control`）。",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                            )
+                            NativeField("服务器地址", serverInput, "https://aa.example.com") { serverInput = it; error = null }
+                            error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
+                            GlassButton(
+                                title = if (busy) "正在检测服务器…" else "继续",
+                                symbol = "ArrowRight",
+                                prominent = true,
+                                enabled = !busy && serverInput.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { scope.launch { probeAndRoute(serverInput) } },
+                            )
+                        }
+                    }
+
+                    is ManualStep.Credentials -> {
+                        Column(
+                            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AAText(cur.serverUrl, font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
+
+                            if (cur.config.oauthEnabled) {
+                                GlassButton(
+                                    title = cur.config.oauthProviderLabel?.let { "使用 $it 浏览器登录" } ?: "使用浏览器单点登录",
+                                    symbol = "Globe",
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        busy = true; error = null
+                                        scope.launch {
+                                            try {
+                                                val started = state.auth.startDeviceFlow(cur.serverUrl, state.deviceLabel)
+                                                push(ManualStep.DeviceFlowBrowser(cur.serverUrl, started))
+                                            } catch (err: Throwable) {
+                                                // Fallback to classic OIDC redirect inside the in-app browser Sheet
+                                                try {
+                                                    browserSheetUrl = state.prepareOidcAuthorizeUrl(cur.serverUrl)
+                                                } catch (oidcErr: Throwable) {
+                                                    error = oidcErr.message ?: err.message ?: "启动浏览器登录失败"
+                                                }
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+
+                            NativeField("邮箱", email, "you@example.com") { email = it; error = null }
+                            NativeField("密码", password, "输入密码", secret = true) { password = it; error = null }
+                            error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
+                            GlassButton(
+                                title = if (busy) "正在登录…" else "登录",
+                                prominent = true,
+                                enabled = !busy && email.isNotBlank() && password.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     busy = true; error = null
                                     scope.launch {
                                         try {
-                                            val started = state.auth.startDeviceFlow(cur.serverUrl, state.deviceLabel)
-                                            step = ManualStep.DeviceFlowBrowser(cur.serverUrl, started)
+                                            state.signInLocal(cur.serverUrl, email.trim(), password)
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onDismiss()
                                         } catch (err: Throwable) {
-                                            // Fallback to classic OIDC redirect if device-flow endpoint unavailable
-                                            try {
-                                                state.launchOidc(context, cur.serverUrl, darkTheme = dark)
-                                            } catch (oidcErr: Throwable) {
-                                                error = oidcErr.message ?: err.message ?: "启动浏览器登录失败"
-                                            }
+                                            error = err.message ?: "登录失败，请检查邮箱或密码。"
                                         } finally {
                                             busy = false
                                         }
@@ -354,141 +455,250 @@ private fun ManualLoginSheet(
                                 },
                             )
                         }
-
-                        NativeField("邮箱", email, "you@example.com") { email = it; error = null }
-                        NativeField("密码", password, "输入密码", secret = true) { password = it; error = null }
-                        error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
-                        GlassButton(
-                            title = if (busy) "正在登录…" else "登录",
-                            prominent = true,
-                            enabled = !busy && email.isNotBlank() && password.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                busy = true; error = null
-                                scope.launch {
-                                    try {
-                                        state.signInLocal(cur.serverUrl, email.trim(), password)
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onDismiss()
-                                    } catch (err: Throwable) {
-                                        error = err.message ?: "登录失败，请检查邮箱或密码。"
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-
-                is ManualStep.DeviceFlowBrowser -> {
-                    // Strictly manual browser opening (NEVER auto-open Chrome Custom Tabs on appear, per playbook §5.2).
-                    LaunchedEffect(cur.started.deviceCode) {
-                        var waitSec = cur.started.interval.coerceAtLeast(2)
-                        while (isActive) {
-                            delay(waitSec * 1000L)
-                            try {
-                                when (val out = state.auth.pollDeviceFlow(cur.serverUrl, cur.started.deviceCode)) {
-                                    is DeviceFlowPollOutcome.Pending -> waitSec = out.intervalSeconds.coerceAtLeast(2)
-                                    is DeviceFlowPollOutcome.Approved -> {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        step = ManualStep.Success
-                                        return@LaunchedEffect
-                                    }
-                                    DeviceFlowPollOutcome.Denied -> {
-                                        error = "浏览器端取消或拒绝了授权请求。"
-                                        return@LaunchedEffect
-                                    }
-                                    DeviceFlowPollOutcome.Expired -> {
-                                        error = "授权码已过期，请返回重试。"
-                                        return@LaunchedEffect
-                                    }
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                // Keep polling smoothly across brief network hiccups while user completes browser auth.
-                            }
-                        }
                     }
 
-                    Column(
-                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        AAText(
-                            "点击下方按钮在浏览器中完成登录并核对授权码，完成后返回本应用即可自动进入工作台。",
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .glass(continuousRect(22.dp))
-                                .padding(vertical = 20.dp, horizontal = 16.dp),
-                            contentAlignment = Alignment.Center,
+                    is ManualStep.DeviceFlowBrowser -> {
+                        // Strictly manual browser opening inside an in-app Sheet (1:1 iOS `InAppSafariSheet`).
+                        Column(
+                            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             AAText(
-                                cur.started.userCode,
-                                font = AAFont(32f, 38f, 700),
-                                color = c.label,
-                                mono = true,
+                                "核对下方确认码并在应用内浏览器中批准登录，换到凭据后将自动关闭浏览器并返回。",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
                             )
-                        }
 
-                        GlassButton(
-                            title = "打开浏览器授权",
-                            symbol = "ExternalLink",
-                            prominent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                CustomTabsLauncher.open(context, cur.started.verificationUriComplete, darkTheme = dark)
-                            },
-                        )
-
-                        if (error == null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .background(c.sheetCard)
+                                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AASpinner(14.dp)
-                                AAText("等待浏览器完成授权…", font = AAFonts.footnote, color = c.secondaryLabel)
+                                AAText("确认码", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                                AAText(
+                                    cur.started.userCode,
+                                    font = AAFont(32f, 38f, 700),
+                                    color = c.label,
+                                    mono = true,
+                                )
                             }
-                        } else {
-                            AAText(error!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+
                             GlassButton(
-                                title = "重试",
+                                title = "打开浏览器继续登录",
+                                symbol = "Globe",
+                                prominent = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { scope.launch { probeAndRoute(cur.serverUrl) } },
+                                onClick = {
+                                    val target = cur.started.verificationUriComplete.ifBlank { cur.started.verificationUri }
+                                    browserSheetUrl = target
+                                },
                             )
+
+                            if (error == null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASpinner(14.dp)
+                                    AAText("正在等待浏览器完成授权…", font = AAFonts.footnote, color = c.secondaryLabel)
+                                }
+                            } else {
+                                AAText(error!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                                GlassButton(
+                                    title = "重试",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { scope.launch { probeAndRoute(cur.serverUrl) } },
+                                )
+                            }
                         }
                     }
-                }
 
-                ManualStep.Success -> {
-                    AuthResultCard(
-                        title = "登录成功",
-                        message = "这台设备已完成登录，进入工作台即可开始使用。",
-                        buttonTitle = "进入工作台",
-                        symbol = "CircleCheck",
-                        symbolTint = c.green,
-                        loading = busy,
-                        onAction = {
-                            if (busy) return@AuthResultCard
-                            busy = true
-                            scope.launch {
-                                state.enterSignedInWorkspace()
-                                busy = false
-                                onDismiss()
-                            }
-                        },
+                    ManualStep.Success -> {
+                        AuthResultCard(
+                            title = "登录成功",
+                            message = "这台设备已完成登录，进入工作台即可开始使用。",
+                            buttonTitle = "进入工作台",
+                            symbol = "CircleCheck",
+                            symbolTint = c.green,
+                            loading = busy,
+                            onAction = {
+                                if (busy) return@AuthResultCard
+                                busy = true
+                                scope.launch {
+                                    state.enterSignedInWorkspace()
+                                    busy = false
+                                    onDismiss()
+                                }
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // In-App Auth Browser Sheet (1:1 iOS `InAppSafariSheet`): automatically dismissed as soon as
+    // RFC 8628 polling exchanges credentials OR an OIDC `agents-anywhere://auth/callback` redirect arrives.
+    InAppAuthBrowserSheet(
+        url = browserSheetUrl,
+        onOAuthCallback = { uri ->
+            browserSheetUrl = null
+            state.handleDeepLink(uri)
+            onDismiss()
+        },
+        onDismiss = { browserSheetUrl = null },
+    )
+}
+
+/**
+ * Isolated in-app browser Sheet for browser authorization flows (RFC 8628 Device Flow & OIDC).
+ * - Runs completely separate from `WebViewPool` (zero JS bridge / zero `aa.native/3` exposure).
+ * - Closes automatically when credentials are obtained or when `agents-anywhere://auth/callback` fires.
+ * - Includes an external Chrome Custom Tabs button (`ExternalLink`) for providers that mandate system browser / Passkeys.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun InAppAuthBrowserSheet(
+    url: String?,
+    onOAuthCallback: (Uri) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AASheet(
+        visible = url != null,
+        onDismiss = onDismiss,
+        allowsLarge = true,
+        initialLarge = true,
+    ) {
+        val initialUrl = url ?: return@AASheet
+        val c = AA.colors
+        val dark = LocalDark.current
+        val context = LocalContext.current
+
+        var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
+        var loadProgress by remember(initialUrl) { mutableIntStateOf(0) }
+        var isLoading by remember(initialUrl) { mutableStateOf(true) }
+        var webViewRef by remember(initialUrl) { mutableStateOf<WebView?>(null) }
+
+        val hostLabel = remember(currentUrl) {
+            runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "浏览器授权"
+        }
+        val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
+        val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+
+        Column(Modifier.fillMaxSize()) {
+            // Native Liquid Glass Sheet Browser Bar: `[×]` | `[🔒 host]` | `[↻ | ↗]`
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = grabberTop, start = 16.dp, end = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassCircleButton(
+                    symbol = "X",
+                    label = "关闭浏览器",
+                    iconSize = AAMetrics.sheetCloseIcon,
+                    onClick = onDismiss,
+                )
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                ) {
+                    if (isHttps) {
+                        AASymbol("Lock", size = 12.dp, tint = c.secondaryLabel)
+                    }
+                    AAText(hostLabel, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                }
+                GlassToolbarGroup { interaction ->
+                    GlassToolbarAction("RefreshCw", "刷新页面", interaction, iconSize = 18.dp) {
+                        webViewRef?.reload()
+                    }
+                    GlassToolbarAction("ExternalLink", "在外部浏览器打开", interaction, iconSize = 18.dp) {
+                        CustomTabsLauncher.open(context, currentUrl, darkTheme = dark)
+                    }
+                }
+            }
+
+            // Thin linear load progress bar
+            Box(Modifier.fillMaxWidth().height(2.dp).background(c.separator.copy(alpha = 0.25f))) {
+                if (isLoading && loadProgress in 1..99) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(loadProgress / 100f)
+                            .height(2.dp)
+                            .background(c.label.copy(alpha = 0.72f)),
                     )
                 }
             }
-            Spacer(Modifier.height(16.dp))
+
+            DisposableEffect(initialUrl) {
+                onDispose {
+                    webViewRef?.apply {
+                        stopLoading()
+                        loadUrl("about:blank")
+                        destroy()
+                    }
+                    webViewRef = null
+                }
+            }
+
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.ime),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(if (dark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        // Strip Android `; wv)` token so standard OAuth UIs render normally inside the auth sheet
+                        settings.userAgentString = settings.userAgentString.replace("; wv)", ")")
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                loadProgress = newProgress
+                                isLoading = newProgress < 100
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                                if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
+                                isLoading = true
+                            }
+
+                            override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                                if (!pageUrl.isNullOrBlank()) currentUrl = pageUrl
+                                isLoading = false
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val target = request?.url ?: return false
+                                val scheme = target.scheme?.lowercase()
+                                if (scheme == "agents-anywhere" && target.host == "auth" && target.path?.startsWith("/callback") == true) {
+                                    onOAuthCallback(target)
+                                    return true
+                                }
+                                if (scheme != "http" && scheme != "https") {
+                                    // Hand off external app schemes / Passkey intents safely without crashing WebView
+                                    return true
+                                }
+                                return false
+                            }
+                        }
+                        webViewRef = this
+                        loadUrl(initialUrl)
+                    }
+                },
+            )
         }
     }
 }

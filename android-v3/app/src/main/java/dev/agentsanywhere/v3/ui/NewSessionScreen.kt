@@ -1128,19 +1128,11 @@ private fun PickerDivider() {
     Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.45f)))
 }
 
-internal fun agentSymbolName(agentId: String): String = when (agentId.lowercase()) {
-    "claude", "claude-code", "claude_code" -> "AgentClaudeCode"
-    "codex" -> "AgentCodex"
-    "dsh", "deepseek" -> "AgentDeepSeek"
-    else -> "Bot"
-}
+internal fun agentSymbolName(agentId: String): String =
+    dev.agentsanywhere.v3.design.resolveAgentIconName(agentId)
 
-internal fun agentDisplayName(agentId: String, fallback: String?): String = when (agentId.lowercase()) {
-    "claude", "claude-code", "claude_code" -> "Claude Code"
-    "codex" -> "Codex"
-    "dsh", "deepseek" -> "DeepSeek Harness"
-    else -> fallback?.takeIf { it.isNotBlank() } ?: agentId
-}
+internal fun agentDisplayName(agentId: String, fallback: String?): String =
+    dev.agentsanywhere.v3.design.resolveAgentDisplayName(agentId, fallback)
 
 private val homePrefixRegex = Regex("^/(Users|home)/[^/]+")
 

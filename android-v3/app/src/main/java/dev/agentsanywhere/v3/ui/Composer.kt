@@ -447,7 +447,7 @@ fun Composer(
                             .glass(CircleShape, GlassKind.Regular),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("Plus", size = 19.dp, tint = c.label.copy(alpha = 0.90f))
+                        AASymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))
                     }
                 }
             }

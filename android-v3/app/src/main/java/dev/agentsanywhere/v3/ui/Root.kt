@@ -211,10 +211,10 @@ fun Root(
                                     trailingToolbar = {
                                         // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
                                         GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction("Plus", "新对话", interaction) {
+                                            GlassToolbarAction("Plus", "新对话", interaction, iconSize = 20.dp) {
                                                 state.openNewConversation(deviceId = dest.deviceId)
                                             }
-                                            GlassToolbarAction("Settings2", "设备设置", interaction) {
+                                            GlassToolbarAction("Settings2", "设备设置", interaction, iconSize = 19.dp) {
                                                 state.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
                                             }
                                         }
@@ -235,13 +235,14 @@ fun Root(
                                     trailingToolbar = {
                                         // 1:1 iOS Drive top-right bar: [新建文件夹 | 上传菜单]
                                         GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction("FolderPlus", "新建文件夹", interaction) {
+                                            GlassToolbarAction("FolderPlus", "新建文件夹", interaction, iconSize = 19.dp) {
                                                 app.webPool.main.triggerAction("drive.new_folder")
                                             }
                                             GlassToolbarAction(
                                                 "Upload",
                                                 "上传",
                                                 interaction,
+                                                iconSize = 19.dp,
                                                 modifier = Modifier.onGloballyPositioned { uploadAnchor = it.boundsInRoot() },
                                             ) {
                                                 state.activeMenu = MenuRequest(

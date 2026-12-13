@@ -1,12 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,14 +38,15 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
+import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 
@@ -113,38 +108,20 @@ fun DeviceSettingsSheet(
             activeSection = null
         }
 
-        // Top Bar: 1:1 iOS Large Title (`34sp` Bold) on root `设备设置`, inline Back + Title + Close on subpages.
-        if (activeSection == null) {
-            SheetLargeTitleHeader(title = "设备设置") { state.closeDeviceSettingsSheet() }
-        } else {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                GlassCircleButton(symbol = "ChevronLeft", label = "返回", iconSize = 18.dp) { activeSection = null }
-                AAText(activeSection!!.title, font = AAFonts.headline, color = c.label, maxLines = 1)
-                GlassCircleButton(symbol = "X", label = "关闭", iconSize = 18.dp) { state.closeDeviceSettingsSheet() }
-            }
-        }
-
         val hiddenItems = state.hiddenItemsForDevice(current.deviceId)
         val hiddenCount = hiddenItems.hiddenProjects.size + hiddenItems.hiddenSessions.size
 
-        AnimatedContent(
-            targetState = activeSection,
+        AASheetNavStack(
+            currentPage = activeSection,
+            depth = if (activeSection == null) 0 else 1,
+            onClose = { state.closeDeviceSettingsSheet() },
             modifier = Modifier.fillMaxWidth().weight(1f),
-            transitionSpec = {
-                if (targetState != null) {
-                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
-                } else {
-                    (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
-                }
-            },
-            label = "deviceSettingsNav",
         ) { section ->
+            if (section == null) {
+                SheetLargeTitleHeader(title = "设备设置", showCloseButton = false)
+            } else {
+                SheetSubpageHeader(title = section.title, onBack = { activeSection = null })
+            }
             when (section) {
                 null -> {
                     Column(

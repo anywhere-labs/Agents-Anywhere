@@ -5,12 +5,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -71,6 +65,7 @@ import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AALightColors
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AASwitch
@@ -78,12 +73,12 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassSettings
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
+import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.launch
@@ -101,6 +96,7 @@ private sealed interface SettingsPage {
     data object Apps : SettingsPage { override val title = "授权应用" }
     data object General : SettingsPage { override val title = "通用" }
     data object Appearance : SettingsPage { override val title = "显示与亮度" }
+    data object LiquidGlass : SettingsPage { override val title = "液态玻璃" }
     data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
     data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
     data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
@@ -162,56 +158,17 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         BackHandler(enabled = stack.size > 1) { pop() }
 
-        // 1:1 iOS `AccountSettingsSheet`: Large Title (`34sp` Bold) on root `设置`, inline nav bar on subpages.
-        if (currentPage == SettingsPage.Root) {
-            SheetLargeTitleHeader(title = currentPage.title, onClose = { state.settingsOpen = false })
-        } else {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
-                    GlassCircleButton(
-                        symbol = "ChevronLeft",
-                        label = "返回",
-                        iconSize = 18.dp,
-                        onClick = { pop() },
-                    )
-                }
-                AAText(
-                    currentPage.title,
-                    font = AAFonts.headline,
-                    color = c.label,
-                    align = TextAlign.Center,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterEnd) {
-                    GlassCircleButton(
-                        symbol = "X",
-                        label = "关闭",
-                        iconSize = 18.dp,
-                        onClick = { state.settingsOpen = false },
-                    )
-                }
-            }
-        }
-
-        AnimatedContent(
-            targetState = currentPage,
+        AASheetNavStack(
+            currentPage = currentPage,
+            depth = stack.size - 1,
+            onClose = { state.settingsOpen = false },
             modifier = Modifier.fillMaxWidth().weight(1f),
-            transitionSpec = {
-                val isRoot = targetState == SettingsPage.Root
-                if (!isRoot) {
-                    (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
-                } else {
-                    (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
-                }
-            },
-            label = "settingsNav",
         ) { page ->
+            if (page == SettingsPage.Root) {
+                SheetLargeTitleHeader(title = page.title, showCloseButton = false)
+            } else {
+                SheetSubpageHeader(title = page.title, onBack = ::pop)
+            }
             when (page) {
                 SettingsPage.Root -> SettingsRootPage(
                     state = state,
@@ -254,12 +211,17 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.General -> SettingsGeneralPage(
                     state = state,
+                    glass = glass,
                     hairline = hairline,
                     onNavigate = ::push,
                 )
 
                 SettingsPage.Appearance -> SettingsAppearancePage(
                     state = state,
+                    hairline = hairline,
+                )
+
+                SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(
                     glass = glass,
                     hairline = hairline,
                 )
@@ -720,6 +682,7 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
 @Composable
 private fun SettingsGeneralPage(
     state: AppState,
+    glass: GlassSettings,
     hairline: Color,
     onNavigate: (SettingsPage) -> Unit,
 ) {
@@ -727,6 +690,12 @@ private fun SettingsGeneralPage(
         "light" -> "浅色"
         "dark" -> "深色"
         else -> "自动"
+    }
+    val glassSummary = when {
+        !glass.supported -> "仅实色"
+        !glass.enabled -> "已关闭"
+        glass.powerSave && !glass.ignorePowerSaver -> "省电暂停"
+        else -> "已开启 · ${(glass.frost * 100).roundToInt()}%"
     }
     val fontSizeLabel = when (state.chatFontSize) {
         "small" -> "小 · 88%"
@@ -751,11 +720,13 @@ private fun SettingsGeneralPage(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         SettingsSection(title = "显示与外观") {
             SettingsNavRow("显示与亮度", "SunMoon", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
+            SettingsDivider(hairline)
+            SettingsNavRow("液态玻璃", "Sparkles", value = glassSummary, onClick = { onNavigate(SettingsPage.LiquidGlass) })
             SettingsDivider(hairline)
             SettingsNavRow("聊天字体大小", "ALargeSmall", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
         }
@@ -770,15 +741,13 @@ private fun SettingsGeneralPage(
     }
 }
 
-// ── Appearance + Liquid Glass Subpage (`AccountSettingsSheet.swift:529` + Android Glass Controls) ──
+// ── Appearance Subpage (`AccountSettingsSheet.swift:529`) ──
 
 @Composable
 private fun SettingsAppearancePage(
     state: AppState,
-    glass: GlassSettings,
     hairline: Color,
 ) {
-    val c = AA.colors
     val systemDark = isSystemInDarkTheme()
     val haptics = LocalHapticFeedback.current
     val isAutomatic = state.appearance == "system"
@@ -792,7 +761,7 @@ private fun SettingsAppearancePage(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         SettingsSection(title = "外观") {
@@ -836,47 +805,168 @@ private fun SettingsAppearancePage(
                 )
             }
         }
+        Spacer(Modifier.height(16.dp))
+    }
+}
 
-        // Android Liquid Glass controls
-        SettingsSection(title = "液态玻璃质感") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingsToggleRow(
-                    title = "液态玻璃效果",
-                    subtitle = if (glass.supported) "Android 12+ 实时模糊与边缘折射" else "当前系统低于 Android 12，已自动使用实色表面",
-                    checked = glass.enabled && glass.supported,
-                    enabled = glass.supported,
-                    onCheckedChange = { glass.updateEnabled(it) },
-                )
-                if (glass.supported && glass.enabled) {
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AAText("模糊程度", font = AAFonts.subheadline, color = c.label)
-                            AAText("${(glass.frost * 100).toInt()}%", font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
-                        }
-                        AASlider(value = glass.frost, onValueChange = { glass.updateFrost(it) })
-                    }
-                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
-                    SettingsToggleRow(
-                        title = "面板和菜单的玻璃",
-                        subtitle = "关闭可省电；顶栏与输入框仍保留液态玻璃",
-                        checked = glass.sheetGlass,
-                        enabled = true,
-                        onCheckedChange = { glass.updateSheetGlass(it) },
+// ── Dedicated Android Liquid Glass Subpage (`通用 › 显示与外观 › 液态玻璃`) ──
+
+@Composable
+private fun SettingsLiquidGlassPage(
+    glass: GlassSettings,
+    hairline: Color,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val haptics = LocalHapticFeedback.current
+    val effectiveOn = glass.supported && glass.enabled && (!glass.powerSave || glass.ignorePowerSaver)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Live visual preview of glass vs solid chrome
+        SettingsSection(title = "效果预览") {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(116.dp)
+                    .background(
+                        if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8),
                     )
-                    if (glass.powerSave) {
-                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
-                        SettingsToggleRow(
-                            title = "省电模式下保持玻璃",
-                            subtitle = "系统已开启省电模式，默认自动降级实色",
-                            checked = glass.ignorePowerSaver,
-                            enabled = true,
-                            onCheckedChange = { glass.updateIgnorePowerSaver(it) },
-                        )
+                    .padding(16.dp),
+            ) {
+                // Background mock conversation lines
+                Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.End)
+                            .size(width = 140.dp, height = 16.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (dark) Color(0xFF222226) else Color(0xFFE5E5EA)),
+                    )
+                    Box(Modifier.fillMaxWidth(0.86f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.28f)))
+                    Box(Modifier.fillMaxWidth(0.64f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.22f)))
+                    Box(Modifier.fillMaxWidth(0.75f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.18f)))
+                }
+
+                // Foreground floating glass pill preview responding live to toggle & frost level
+                val pillBg = if (effectiveOn) {
+                    val alpha = 0.35f + 0.50f * glass.frost
+                    (if (dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)).copy(alpha = alpha)
+                } else {
+                    c.glassTintOpaque
+                }
+                val rim = if (dark) Color.White.copy(alpha = if (effectiveOn) 0.24f else 0.12f) else Color.Black.copy(alpha = 0.10f)
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(pillBg)
+                        .border(0.75.dp, rim, RoundedCornerShape(50))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AASymbol("Sparkles", size = 16.dp, tint = c.label)
+                    AAText(
+                        if (effectiveOn) "液态玻璃 · 模糊 ${(glass.frost * 100).roundToInt()}%" else "实色质感表面",
+                        font = AAFonts.subheadline,
+                        weight = 500,
+                        color = c.label,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(c.primaryControlBackground),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AASymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
                     }
                 }
             }
         }
+
+        // Master switch + Frost slider
+        SettingsSection(title = "材质与模糊") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsToggleRow(
+                    title = "液态玻璃效果",
+                    subtitle = when {
+                        !glass.supported -> "当前设备系统低于 Android 12，已自动使用实色表面"
+                        Build.VERSION.SDK_INT >= 33 -> "Android 13+ 实时动态模糊与边缘折射"
+                        else -> "Android 12 实时动态模糊表面"
+                    },
+                    checked = glass.enabled && glass.supported,
+                    enabled = glass.supported,
+                    onCheckedChange = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        glass.updateEnabled(it)
+                    },
+                )
+                if (glass.supported && glass.enabled) {
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            AAText("模糊程度", font = AAFonts.body, color = c.label)
+                            AAText("${(glass.frost * 100).roundToInt()}%", font = AAFonts.subheadline, color = c.secondaryLabel, mono = true)
+                        }
+                        AASlider(value = glass.frost, onValueChange = { glass.updateFrost(it) })
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            AAText("通透", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("均衡", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("磨砂", font = AAFonts.caption2, color = c.secondaryLabel)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Granular options
+        if (glass.supported && glass.enabled) {
+            SettingsSection(title = "性能与功耗") {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingsToggleRow(
+                        title = "面板和菜单的玻璃",
+                        subtitle = "关闭可降低 GPU 采样开销；顶栏与输入框仍保留液态玻璃",
+                        checked = glass.sheetGlass,
+                        enabled = true,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            glass.updateSheetGlass(it)
+                        },
+                    )
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                    SettingsToggleRow(
+                        title = "省电模式下保持玻璃",
+                        subtitle = if (glass.powerSave) "系统当前处于省电模式，开启后将继续渲染实时模糊" else "系统开启省电模式时默认自动降级为实色以节省电量",
+                        checked = glass.ignorePowerSaver,
+                        enabled = true,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            glass.updateIgnorePowerSaver(it)
+                        },
+                    )
+                }
+            }
+        }
+
+        AAText(
+            "液态玻璃会在顶栏、输入框、排队条、侧边栏底部栏与弹出菜单实时折射下方内容。开启系统「减少透明度」或关闭动画时将自动回退为高对比实色。",
+            font = AAFonts.footnote,
+            color = c.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
         Spacer(Modifier.height(16.dp))
     }
 }

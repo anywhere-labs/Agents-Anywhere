@@ -411,7 +411,7 @@ fun GlassButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides content.copy(alpha = if (enabled) 1f else 0.4f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(AAMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
-                symbol?.let { AASymbol(it, size = 18.dp) }
+                symbol?.let { AASymbol(it, size = 19.dp) }
                 title?.let { AAText(it, font = font, maxLines = 1) }
             }
         }
@@ -432,7 +432,7 @@ fun GlassCircleButton(symbol: String, label: String, size: Dp = AAMetrics.toolba
     ) { AASymbol(symbol, size = iconSize) }
 }
 
-/** One glass surface and press spring for adjacent toolbar actions, matching iOS 26 `ToolbarItemGroup` pill geometry. */
+/** One glass surface and press spring for adjacent toolbar actions, matching iOS 26 `ToolbarItemGroup` exact `96×44pt` (`44 + 8 + 44`) geometry. */
 @Composable
 fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -442,9 +442,8 @@ fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -
         Modifier
             .height(AAMetrics.toolbarButtonDiameter)
             .graphicsLayer { liquidScale(progress) }
-            .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f)
-            .padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(interaction) }
 }
@@ -461,7 +460,7 @@ fun GlassToolbarAction(
 ) {
     Box(
         modifier
-            .size(width = 46.dp, height = AAMetrics.toolbarButtonDiameter)
+            .size(width = AAMetrics.toolbarButtonDiameter, height = AAMetrics.toolbarButtonDiameter)
             .pressable(Press.None, label = label, interaction = interaction, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { AASymbol(symbol, size = iconSize) }

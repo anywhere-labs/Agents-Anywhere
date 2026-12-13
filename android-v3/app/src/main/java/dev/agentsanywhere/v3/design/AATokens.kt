@@ -187,7 +187,9 @@ object AAMetrics {
     val toolbarHeight: Dp = 44.dp
     val toolbarHorizontalInset: Dp = 16.dp
     val toolbarButtonDiameter: Dp = 44.dp
-    val toolbarIcon: Dp = 18.dp
+    val toolbarIcon: Dp = 22.dp
+    val sheetCloseIcon: Dp = 23.dp
+    val sheetBackIcon: Dp = 21.dp
     val toolbarTitleGap: Dp = 12.dp
     val toolbarStatusIcon: Dp = 16.dp
     val dockOuterHorizontalInset: Dp = 24.dp
