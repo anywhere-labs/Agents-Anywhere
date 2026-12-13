@@ -90,7 +90,7 @@
 
 ### Codex 与 Claude
 
-- 修复 Codex 压缩完成后仍显示「正在压缩上下文」的问题，即使当前任务还在继续，提示也会及时变为「已压缩上下文」。（[f4134cd2](https://github.com/anywhere-labs/Agents-Anywhere/commit/f4134cd2cb5adee9cfb05421e11b6f14fab1cfea)）
+- 修复 Codex 压缩完成后仍显示「正在压缩上下文」的问题，即使当前任务还在继续，提示也会及时变为「已压缩上下文」。（[#1073](https://github.com/anywhere-labs/Agents-Anywhere/pull/1073)）
 - Codex 的异步提问现在会显示为可回答的表单，任务继续运行时、结束后或重新打开会话时都能补答，已回答或跳过的问题不会重复弹出。（[#1072](https://github.com/anywhere-labs/Agents-Anywhere/pull/1072)）
 - 修复浏览或重新打开 Codex 历史对话时侧边栏排序异常跳动的问题：不再仅因查看历史对话而改写 Codex 本机记录或抢占写锁，并改用 Codex 对话实际活跃时间排序，升级后也会自动修正此前受影响的对话时间。（[#1059](https://github.com/anywhere-labs/Agents-Anywhere/pull/1059)）
 - 当 Codex 对话正被其他 Codex 客户端占用（写锁冲突）时，打开会话不再直接报错，而是自动降级为只读浏览并在底部提示占用状态，提供「重试接管」按钮且在前台自动轮询同步最新历史与解锁。
