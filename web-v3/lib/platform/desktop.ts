@@ -12,6 +12,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -30,6 +31,7 @@ export type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -424,6 +426,12 @@ export interface DesktopBridge {
       openBrowser?: boolean
       watch?: boolean
     }): Promise<LocalAdminLoginStart>
+    loginHandoffStart?: (input: {
+      serverUrl: string
+      userId: string
+      loginToken: string
+      watch?: boolean
+    }) => Promise<LocalAdminLoginHandoffStart>
     loginPoll(): Promise<LocalAdminLoginState>
     loginCancel?: () => Promise<LocalAdminLoginCancelResponse>
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>

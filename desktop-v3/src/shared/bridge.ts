@@ -11,6 +11,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -28,6 +29,7 @@ export type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -62,6 +64,7 @@ export const IPC = {
   // SSO account custody & explicit enrollment (delegated to LocalAdmin)
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
+  authLoginHandoffStart: "aa:auth:login-handoff-start",
   authLoginPoll: "aa:auth:login-poll",
   authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
@@ -491,6 +494,12 @@ export interface DesktopBridge {
       openBrowser?: boolean;
       watch?: boolean;
     }): Promise<LocalAdminLoginStart>;
+    loginHandoffStart(input: {
+      serverUrl: string;
+      userId: string;
+      loginToken: string;
+      watch?: boolean;
+    }): Promise<LocalAdminLoginHandoffStart>;
     loginPoll(): Promise<LocalAdminLoginState>;
     loginCancel(): Promise<LocalAdminLoginCancelResponse>;
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>;

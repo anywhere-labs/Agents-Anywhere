@@ -132,6 +132,16 @@ class FakeController implements LocalAdminController {
       interval_seconds: 5,
     };
   }
+  async loginHandoffStart(input: { serverUrl: string; userId: string; loginToken: string }) {
+    this.calls.push(`loginHandoffStart:${input.serverUrl}:${input.userId}`);
+    return {
+      server_url: input.serverUrl,
+      user_id: input.userId,
+      status: "pending_web_confirm" as const,
+      expires_at: "2026-12-01T00:05:00.000Z",
+      interval_seconds: 2,
+    };
+  }
   #approved(): LocalAdminLoginState {
     this.setStatus({
       logged_in: true,
