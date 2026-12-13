@@ -549,6 +549,14 @@ struct ConversationChromeOverlay: View {
                     editor.focus()
                 }
             }
+            if env["AA_DEBUG_KB_CYCLE"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                    editor.focus()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.8) {
+                    editor.finishEditing()
+                }
+            }
             if DebugLaunch.shouldOpenOptionsSheetOnLaunch || env["AA_DEBUG_OPEN_MODEL_SHEET"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                     presentation.showsModelSheet = true

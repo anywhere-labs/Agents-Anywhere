@@ -285,7 +285,13 @@ describe("AapChatController (raw AAP v0.1 → timeline-adapter → TimelineStore
     expect(controller.store.get().messages[0]?.id).toBe("item_user_1")
     expect(controller.store.get().has_more).toBe(false)
 
-    // Watch reconnect delivers a fresh tail snapshot with the same epoch: turn 1 must stay preserved.
+    // Watch reconnect delivers a fresh tail snapshot with the same epoch: turn 1 must stay preserved
+    // in a SINGLE atomic store commit while reusing unchanged Message object references.
+    const beforeMessages = controller.store.get().messages
+    let reconnectNotifications = 0
+    const offStore = controller.store.subscribe(() => {
+      reconnectNotifications += 1
+    })
     bridge.receive({
       v: 3,
       type: "aap.snapshot",
@@ -293,8 +299,26 @@ describe("AapChatController (raw AAP v0.1 → timeline-adapter → TimelineStore
       session_id: snap.session.id,
       snapshot: snap,
     })
-    expect(controller.store.get().messages[0]?.id).toBe("item_user_1")
+    offStore()
+    expect(reconnectNotifications).toBe(1)
+    const afterMessages = controller.store.get().messages
+    expect(afterMessages[0]?.id).toBe("item_user_1")
+    expect(afterMessages.length).toBe(beforeMessages.length)
+    for (let i = 0; i < beforeMessages.length; i++) {
+      expect(afterMessages[i]).toBe(beforeMessages[i])
+    }
     expect(controller.store.get().has_more).toBe(false)
+
+    // Reconnect loading placeholder (`load.state === "loading"`, `turns: []`) must NOT blank existing turns.
+    bridge.receive({
+      v: 3,
+      type: "aap.snapshot",
+      device_id: "dev_mock_mac",
+      session_id: snap.session.id,
+      snapshot: { ...snap, turns: [], load: { state: "loading" } },
+    })
+    expect(controller.store.get().messages.length).toBe(beforeMessages.length)
+    expect(controller.store.get().control?.load?.state).toBe("loading")
 
     // A genuinely new epoch (e.g. rewind/reload) replaces history cleanly.
     bridge.receive({

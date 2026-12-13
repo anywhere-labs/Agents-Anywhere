@@ -27,6 +27,7 @@ export const threadMemory = {
   level: 'normal' as PressureLevel,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
+  userFold: new Map<string, { long: boolean; collapsedMaxPx: number }>(),
   listeners: new Set<() => void>(),
   setHeight(key: string, value: number) {
     if (!(value > 0)) return
@@ -46,9 +47,18 @@ export const threadMemory = {
       if (oldest !== undefined) this.opened.delete(oldest)
     }
   },
+  setUserFold(key: string, value: { long: boolean; collapsedMaxPx: number }) {
+    if (this.userFold.has(key)) this.userFold.delete(key)
+    this.userFold.set(key, value)
+    if (this.userFold.size > MAX_OPENED_ENTRIES) {
+      const oldest = this.userFold.keys().next().value
+      if (oldest !== undefined) this.userFold.delete(oldest)
+    }
+  },
   reset() {
     this.heights.clear()
     this.opened.clear()
+    this.userFold.clear()
   },
   setLevel(level: PressureLevel) {
     this.level = level

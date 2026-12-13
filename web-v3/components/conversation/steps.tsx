@@ -60,11 +60,16 @@ function useOpen(auto: boolean, memoryKey?: string) {
   const [open, setOpen] = useState<boolean | undefined>(() =>
     memoryKey ? threadMemory.opened.get(memoryKey) : undefined
   )
+  // Skip the 200ms height/opacity enter animation on initial mount (including LazyTurn/LazyBlock scroll
+  // remounts) so already-open steps never trigger multi-frame ResizeObserver jumps while scrolling.
+  const [toggledInMount, setToggledInMount] = useState(false)
   const initial = detail === "verbose" ? true : detail === "minimal" || detail === "compact" ? false : auto
   return {
     open: open ?? initial,
+    'data-instant': !toggledInMount ? '' : undefined,
     onOpenChange: (v: boolean) => {
       env.haptic?.("light")
+      setToggledInMount(true)
       if (memoryKey) threadMemory.setOpened(memoryKey, v)
       setOpen(v)
     },
@@ -281,7 +286,9 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
   const { t, locale } = useI18n()
   // Opened or folded by hand: remembered past the turn being let go off screen (virtual.tsx).
   const [open, setOpenState] = useState<boolean | undefined>(() => threadMemory.opened.get(steps[0].id))
+  const [toggledInMount, setToggledInMount] = useState(false)
   const setOpen = (v: boolean) => {
+    setToggledInMount(true)
     threadMemory.opened.set(steps[0].id, v)
     setOpenState(v)
   }
@@ -302,7 +309,7 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
   return (
     <>
       <TraceCollapsible
-        data-instant={open === undefined || undefined}
+        data-instant={!toggledInMount ? '' : undefined}
         open={shown}
         onOpenChange={(v) => {
           env.haptic?.('light')

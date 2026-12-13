@@ -59,13 +59,30 @@ function detectNativeEmbedPlatform(): ClientAuthorPlatform {
   return "ios"
 }
 
+interface NativeScrollWindow extends Window {
+  __aaExtraBottomInset?: number
+  __aaSuppressScrollIntentUntil?: number
+}
+
+function extraBottomInset(): number {
+  if (typeof window === "undefined") return 0
+  const raw = (window as NativeScrollWindow).__aaExtraBottomInset
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0
+}
+
+function isNativeScrollTransitionActive(): boolean {
+  if (typeof window === "undefined") return false
+  const until = (window as NativeScrollWindow).__aaSuppressScrollIntentUntil
+  return typeof until === "number" && performance.now() < until
+}
+
 function scroller(): HTMLElement {
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement
 }
 
 function distanceFromBottom(): number {
   const el = scroller()
-  return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+  return Math.max(0, el.scrollHeight + extraBottomInset() - el.scrollTop - el.clientHeight)
 }
 
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
@@ -428,6 +445,7 @@ function useDocumentChatScroller({
   const programmaticTargetRef = useRef<number | null>(null)
   const settlingRef = useRef(false)
   const touchStartYRef = useRef<number | null>(null)
+  const isTouchActiveRef = useRef(false)
   const anchorRef = useRef<ScrollAnchor | null>(null)
   const anchorRafRef = useRef<number | null>(null)
   const prependGuardRafRef = useRef<number | null>(null)
@@ -517,10 +535,8 @@ function useDocumentChatScroller({
     programmaticTargetRef.current = actual
   }, [])
 
-  // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(log N + log K) layout reads
-  // and record BOTH turn-level and block-level document-relative `contentTop = scrollTop + rect.top`
-  // so even if a large prepend temporarily pushes a `LazyTurn`'s inner blocks off-screen, we still
-  // anchor accurately onto its outer `[data-turn-id]` wrapper.
+  // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(1) when the existing anchor
+  // still spans the top edge, falling back to O(log N + log K) binary search across turns/blocks.
   const captureAnchor = useCallback(() => {
     if (stickRef.current) {
       anchorRef.current = null
@@ -532,13 +548,38 @@ function useDocumentChatScroller({
       return
     }
     const thresholdTop = latestPropsRef.current.insetTop
+    const scrollTop = scroller().scrollTop
+
+    // O(1) fast path during continuous scrolling: if the previously captured anchor node is still
+    // connected and remains the first visible element crossing `thresholdTop`, refresh its contentTop
+    // directly without allocating NodeLists or running full-thread `querySelectorAll`.
+    const existing = anchorRef.current
+    if (existing && existing.node.isConnected) {
+      const rect = existing.node.getBoundingClientRect()
+      if (rect.top <= thresholdTop + 2 && rect.bottom > thresholdTop + 1) {
+        if (existing.blockId) {
+          const turnEl = existing.node.closest<HTMLElement>("[data-turn-id]")
+          anchorRef.current = {
+            ...existing,
+            turnContentTop: turnEl ? scrollTop + turnEl.getBoundingClientRect().top : existing.turnContentTop,
+            blockContentTop: scrollTop + rect.top,
+          }
+        } else {
+          anchorRef.current = {
+            ...existing,
+            turnContentTop: scrollTop + rect.top,
+          }
+        }
+        return
+      }
+    }
+
     const turns = container.querySelectorAll<HTMLElement>("[data-turn-id]")
     const turnNode = findFirstVisibleByBinarySearch(turns, thresholdTop)
     if (!turnNode) {
       anchorRef.current = null
       return
     }
-    const scrollTop = scroller().scrollTop
     const turnContentTop = scrollTop + turnNode.getBoundingClientRect().top
     const blocks = turnNode.querySelectorAll<HTMLElement>("[data-virtual-anchor]")
     const block = findFirstVisibleByBinarySearch(blocks, thresholdTop)
@@ -598,8 +639,19 @@ function useDocumentChatScroller({
 
       const useSmooth = smooth && !latestPropsRef.current.reduceMotion
       const initialDist = distanceFromBottom()
+      const nativeBottomOverhang = extraBottomInset()
       if (!useSmooth || initialDist <= 2) {
-        writeScrollTop(el, el.scrollHeight)
+        if (nativeBottomOverhang <= 0) {
+          writeScrollTop(el, el.scrollHeight)
+        }
+        report()
+        return
+      }
+      // When native UIKit owns a dynamic keyboard/composer `scrollView.contentInset.bottom` overhang
+      // and we are within normal smooth-scroll range, native `setContentOffset` smoothly lands at
+      // the true bottom (`contentSize.height + contentInset.bottom - bounds.height`) so JS never
+      // fights or clamps against the UIKit overhang.
+      if (nativeBottomOverhang > 0 && !shouldLeapBeforeSmoothScrollToEnd(initialDist, el.clientHeight)) {
         report()
         return
       }
@@ -644,7 +696,7 @@ function useDocumentChatScroller({
         smoothCleanupRef.current = null
         if (!stickRef.current) return
         const currentEl = scroller()
-        if (distanceFromBottom() > 1) {
+        if (distanceFromBottom() > 1 && extraBottomInset() <= 0) {
           writeScrollTop(currentEl, currentEl.scrollHeight)
         }
         report()
@@ -657,7 +709,7 @@ function useDocumentChatScroller({
             postSnapRafRef.current = null
             if (!stickRef.current || smoothScrollingToEndRef.current) return
             const lateEl = scroller()
-            if (distanceFromBottom() > 1) {
+            if (distanceFromBottom() > 1 && extraBottomInset() <= 0) {
               writeScrollTop(lateEl, lateEl.scrollHeight)
             }
             report()
@@ -721,6 +773,7 @@ function useDocumentChatScroller({
       if (
         stickRef.current &&
         !smoothScrollingToEndRef.current &&
+        !isNativeScrollTransitionActive() &&
         dist > 2 &&
         el.scrollTop < lastScrollTopRef.current - 1
       ) {
@@ -737,10 +790,15 @@ function useDocumentChatScroller({
       prevFirstSeqRef.current = { sessionKey: props.sessionKey, seq: props.firstMessageSeq }
 
       if (stickRef.current) {
-        if (smoothScrollingToEndRef.current) {
+        if (smoothScrollingToEndRef.current || isNativeScrollTransitionActive()) {
           return
         }
-        if (dist > 1) {
+        // When UIKit owns an active keyboard/composer `contentInset.bottom` overhang, native
+        // `contentSize` KVO keeps `contentOffset.y` glued to the true bottom above the composer;
+        // calling `window.scrollTo(0, el.scrollHeight)` here would clamp and snap upward by `-overhang`.
+        if (extraBottomInset() > 0) {
+          lastScrollTopRef.current = el.scrollTop
+        } else if (dist > 1) {
           writeScrollTop(el, el.scrollHeight)
         } else {
           lastScrollTopRef.current = el.scrollTop
@@ -770,7 +828,8 @@ function useDocumentChatScroller({
             currentBlockViewportTop: blockNode ? blockNode.getBoundingClientRect().top : null,
           })
 
-          if (resolved && Math.abs(resolved.delta) >= 1) {
+          const minDelta = isTouchActiveRef.current && !didPrependOlder ? 2 : 1
+          if (resolved && Math.abs(resolved.delta) >= minDelta) {
             writeScrollTop(el, resolved.nextScrollTop)
 
             // On iOS WKWebView, an active top rubber-band bounce can override a synchronous scrollTo on
@@ -884,6 +943,7 @@ function useDocumentChatScroller({
 
   useEffect(() => {
     const onTouchStart = (e: TouchEvent) => {
+      isTouchActiveRef.current = true
       userTouchedSincePrependRef.current = true
       cancelPrependGuard()
       // Touching the WebView thread directly while a smooth scroll-to-bottom is in flight catches
@@ -894,6 +954,10 @@ function useDocumentChatScroller({
         captureAnchor()
       }
       touchStartYRef.current = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null
+    }
+    const onTouchEnd = () => {
+      isTouchActiveRef.current = false
+      touchStartYRef.current = null
     }
     const onTouchMove = (e: TouchEvent) => {
       const y = e.touches.length === 1 ? e.touches[0]?.clientY : undefined
@@ -920,7 +984,8 @@ function useDocumentChatScroller({
 
       lastScrollTopRef.current = curTop
 
-      if (!isProgrammatic && !smoothScrollingToEndRef.current) {
+      const suppressIntent = isNativeScrollTransitionActive()
+      if (!isProgrammatic && !smoothScrollingToEndRef.current && !suppressIntent) {
         const scrolledUp = curTop < prevTop - 0.5
         const scrolledDown = curTop > prevTop + 0.5
         if (scrolledUp && dist > 1) {
@@ -932,28 +997,35 @@ function useDocumentChatScroller({
         }
       }
 
-      bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
+      if (!suppressIntent) {
+        bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
+      }
 
       if (
         !isProgrammatic &&
         !smoothScrollingToEndRef.current &&
+        !suppressIntent &&
         !stickRef.current &&
         curTop < prevTop - 0.5 &&
         curTop <= LOAD_OLDER_TOP_PX
       ) {
         captureAnchor()
         controller.requestLoadOlder()
-      } else if (!stickRef.current && !smoothScrollingToEndRef.current) {
+      } else if (!stickRef.current && !smoothScrollingToEndRef.current && !suppressIntent) {
         scheduleAnchorCapture()
       }
     }
     window.addEventListener("touchstart", onTouchStart, { passive: true })
+    window.addEventListener("touchend", onTouchEnd, { passive: true })
+    window.addEventListener("touchcancel", onTouchEnd, { passive: true })
     window.addEventListener("touchmove", onTouchMove, { passive: true })
     window.addEventListener("wheel", onWheel, { passive: true })
     window.addEventListener("scroll", onScroll, { passive: true })
     window.addEventListener("resize", settle)
     return () => {
       window.removeEventListener("touchstart", onTouchStart)
+      window.removeEventListener("touchend", onTouchEnd)
+      window.removeEventListener("touchcancel", onTouchEnd)
       window.removeEventListener("touchmove", onTouchMove)
       window.removeEventListener("wheel", onWheel)
       window.removeEventListener("scroll", onScroll)

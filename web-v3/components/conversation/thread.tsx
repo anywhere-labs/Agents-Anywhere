@@ -107,7 +107,12 @@ export function Thread({
     () => (pendingControl?.length ? new Set(pendingControl.map((p) => p.message_id)) : EMPTY_STRING_SET),
     [pendingControl],
   )
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
+  // On mobile embed, measure the initial 16-turn window eagerly so LazyTurn's first IntersectionObserver pass
+  // caches exact 0.01px heights before off-screen turns dehydrate (eliminating mid-fling ±800px estimate jumps).
+  const initialNearTail = isMobileEmbed ? 16 : 5
   return (
     <InitialSnapshotIdsContext.Provider value={state.initialMessageIds}>
     <DetailProvider detail={detail}>
@@ -122,7 +127,7 @@ export function Thread({
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - 5}
+              initiallyNear={i >= turns.length - initialNearTail}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
               <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />
@@ -218,15 +223,20 @@ function UserTurn({
   // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
   const desktopHeuristicLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
   const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
-  const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>({
-    long: false,
-    collapsedMaxPx: 145,
+  // Short messages (<= 100 chars and <= 4 explicit newlines) cannot wrap past 6 lines on any phone/tablet;
+  // skipping DOM measurement & ResizeObserver eliminates forced synchronous layouts while scrolling.
+  const mayNeedMobileFold = isMobileEmbed && (text.length > 100 || text.split('\n').length > 4)
+  const foldCacheKey = message.id
+  const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>(() => {
+    if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
+    return threadMemory.userFold.get(foldCacheKey) ?? { long: false, collapsedMaxPx: 145 }
   })
   const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const [expanded, setExpanded] = useState(false)
 
   useLayoutEffect(() => {
     if (!text) return
+    if (isMobileEmbed && !mayNeedMobileFold) return
     const el = textMeasureRef.current
     if (!el) return
     const measure = () => {
@@ -237,10 +247,12 @@ function UserTurn({
         const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
         const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
         const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+        const next = { long: isLong, collapsedMaxPx }
+        threadMemory.setUserFold(foldCacheKey, next)
         setMobileFoldMetrics((prev) =>
           prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
             ? prev
-            : { long: isLong, collapsedMaxPx }
+            : next
         )
       } else {
         const isLong = el.scrollHeight > DESKTOP_USER_FOLD_TRIGGER_PX
@@ -252,7 +264,7 @@ function UserTurn({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [isMobileEmbed, text])
+  }, [foldCacheKey, isMobileEmbed, mayNeedMobileFold, text])
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const authorName =

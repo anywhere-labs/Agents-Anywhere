@@ -29,6 +29,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var pageEpoch = 0
     @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastObservedContentHeight: CGFloat = -1
+    @ObservationIgnored private(set) var dynamicBottomInset: CGFloat = 0
+    @ObservationIgnored private var restingBottomIndicatorInset: CGFloat = 0
+    @ObservationIgnored var isKeyboardTransitioning: Bool = false
 
     @ObservationIgnored private(set) var webView: WKWebView?
     private(set) var isReady = false
@@ -161,8 +164,27 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let h = sv.contentSize.height
-                    guard abs(h - self.lastObservedContentHeight) >= 1 else { return }
+                    let prevH = self.lastObservedContentHeight
+                    guard abs(h - prevH) >= 1 else { return }
                     self.lastObservedContentHeight = h
+                    // While UIKit owns an active dynamic bottom overhang (software keyboard or expanded
+                    // composer), JS cannot scroll past `scrollHeight - clientHeight` via `window.scrollTo`.
+                    // Follow growing streaming content natively so the latest line stays glued above the bar.
+                    if h > prevH,
+                       prevH > 0,
+                       self.dynamicBottomInset > 0,
+                       self.webReportedAtBottom,
+                       !self.isKeyboardTransitioning,
+                       !sv.isTracking,
+                       !sv.isDragging,
+                       !sv.isDecelerating {
+                        let minY = -sv.adjustedContentInset.top
+                        let oldMaxY = max(minY, prevH + self.dynamicBottomInset - sv.bounds.height)
+                        let newMaxY = max(minY, h + self.dynamicBottomInset - sv.bounds.height)
+                        if (oldMaxY - sv.contentOffset.y) <= 64, newMaxY > sv.contentOffset.y + 0.5 {
+                            sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: newMaxY)
+                        }
+                    }
                     self.updateEndButton()
                 }
             },
@@ -206,10 +228,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             }
             hasSentTheme = true
             lastTheme = theme
+            restingBottomIndicatorInset = CGFloat(theme.insets.bottom)
             webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
                 top: theme.insets.top,
                 left: 0,
-                bottom: theme.insets.bottom,
+                bottom: restingBottomIndicatorInset + dynamicBottomInset,
                 right: 0
             )
         case .chromeLocale(let locale):
@@ -251,6 +274,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 target: DisplayLinkProxy { [weak self] in self?.pump() },
                 selector: #selector(DisplayLinkProxy.tick)
             )
+            // Cap bridge pumping to 60Hz matching WebKit's DOM rAF cadence so 120Hz ProMotion
+            // displays never double-pump JS IPC or Markdown re-parses during fast token bursts.
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -325,7 +351,131 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
     }
 
-    // MARK: - Scroll-to-End Pill Hysteresis
+    // MARK: - Dynamic Keyboard / Bottom-Bar Scroll Synchronization & End Pill Hysteresis
+
+    private func syncDynamicBottomInsetToJS(_ inset: CGFloat, suppressIntentMs: Int) {
+        guard let webView, isReady else { return }
+        let px = Int(max(0, inset.rounded()))
+        let suppress = max(0, suppressIntentMs)
+        let js: String
+        if suppress > 0 {
+            js = "window.__aaExtraBottomInset=\(px);window.__aaSuppressScrollIntentUntil=performance.now()+\(suppress);"
+        } else {
+            js = "window.__aaExtraBottomInset=\(px);"
+        }
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// Synchronizes dynamic bottom overhang (software keyboard lift + expanded composer / dock height above
+    /// resting bar height) directly on `WKWebView.scrollView.contentInset.bottom` & `contentOffset.y` using the
+    /// exact UIKit keyboard spring curve so the conversation glides 1:1 with the rising/falling keyboard and
+    /// never suffers post-dismiss CSS padding snaps.
+    func applyDynamicBottomInset(
+        _ targetInset: CGFloat,
+        duration: TimeInterval,
+        curveOptions: UIView.AnimationOptions,
+        allowOffsetFollow: Bool
+    ) {
+        let clampedTarget = max(0, targetInset.rounded())
+        guard let scrollView = webView?.scrollView else {
+            dynamicBottomInset = clampedTarget
+            return
+        }
+        let previousInset = dynamicBottomInset
+        let delta = clampedTarget - previousInset
+        let insetChanged = abs(delta) >= 0.5 || abs(scrollView.contentInset.bottom - clampedTarget) >= 0.5
+        guard insetChanged else { return }
+
+        dynamicBottomInset = clampedTarget
+        let suppressMs = duration > 0 ? Int((duration * 1000).rounded()) + 90 : 80
+        syncDynamicBottomInsetToJS(clampedTarget, suppressIntentMs: suppressMs)
+
+        let minY = -scrollView.adjustedContentInset.top
+        let currentY = scrollView.contentOffset.y
+        let oldMaxY = max(minY, scrollView.contentSize.height + previousInset - scrollView.bounds.height)
+        let newMaxY = max(minY, scrollView.contentSize.height + clampedTarget - scrollView.bounds.height)
+        let wasNearBottom = (oldMaxY - currentY) <= 48
+
+        let targetOffsetY: CGFloat? = {
+            if scrollView.isTracking || scrollView.isDragging {
+                // During interactive swipe-to-dismiss, never fight the user's active finger pan;
+                // only clamp softly if shrinking inset left `contentOffset.y` beyond `newMaxY`.
+                return currentY > newMaxY ? newMaxY : nil
+            }
+            guard allowOffsetFollow else {
+                return currentY > newMaxY ? newMaxY : nil
+            }
+            let desired = wasNearBottom ? newMaxY : (currentY + delta)
+            let clamped = min(newMaxY, max(minY, desired))
+            return abs(clamped - currentY) >= 0.5 ? clamped : nil
+        }()
+
+        let applyChanges = {
+            var inset = scrollView.contentInset
+            inset.bottom = clampedTarget
+            scrollView.contentInset = inset
+            var indicators = scrollView.verticalScrollIndicatorInsets
+            indicators.bottom = self.restingBottomIndicatorInset + clampedTarget
+            scrollView.verticalScrollIndicatorInsets = indicators
+            if let targetOffsetY {
+                scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY)
+            }
+        }
+
+        if duration > 0 && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [curveOptions, .beginFromCurrentState, .allowUserInteraction],
+                animations: applyChanges
+            )
+        } else {
+            applyChanges()
+        }
+        updateEndButton()
+    }
+
+    func resetDynamicBottomInset() {
+        isKeyboardTransitioning = false
+        let hadInset = dynamicBottomInset > 0 || (webView?.scrollView.contentInset.bottom ?? 0) > 0
+        dynamicBottomInset = 0
+        if let scrollView = webView?.scrollView, hadInset {
+            var inset = scrollView.contentInset
+            inset.bottom = 0
+            scrollView.contentInset = inset
+            var indicators = scrollView.verticalScrollIndicatorInsets
+            indicators.bottom = restingBottomIndicatorInset
+            scrollView.verticalScrollIndicatorInsets = indicators
+        }
+        if hadInset {
+            syncDynamicBottomInsetToJS(0, suppressIntentMs: 0)
+        }
+    }
+
+    var isWithinDirectSmoothScrollRange: Bool {
+        guard let scrollView = webView?.scrollView else { return true }
+        let safeViewport = max(320, scrollView.bounds.height)
+        return distanceToEnd <= max(2400, safeViewport * 3.5)
+    }
+
+    func scrollToBottomIncludingDynamicInset(animated: Bool) {
+        guard let scrollView = webView?.scrollView else { return }
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(minY, scrollView.contentSize.height + dynamicBottomInset - scrollView.bounds.height)
+        scrollView.setContentOffset(
+            CGPoint(x: scrollView.contentOffset.x, y: maxY),
+            animated: animated && !UIAccessibility.isReduceMotionEnabled
+        )
+        webReportedAtBottom = true
+        if showsEndButton {
+            showsEndButton = false
+        }
+    }
+
+    func refreshEndButtonAfterKeyboardTransition() {
+        isKeyboardTransitioning = false
+        updateEndButton()
+    }
 
     private var distanceToEnd: CGFloat {
         guard let scrollView = webView?.scrollView else { return 0 }
@@ -334,6 +484,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func updateEndButton() {
+        if isKeyboardTransitioning {
+            return
+        }
         if webReportedAtBottom && !showsEndButton {
             return
         }
@@ -369,6 +522,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             if !isReady { isReady = true }
             inFlight = false
+            if dynamicBottomInset > 0 {
+                syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+            }
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
             }

@@ -340,4 +340,24 @@ describe("Chat rendering performance regressions", () => {
     expect(embedView).toContain("showQueued={false}")
     expect(embedView).not.toMatch(/<Thread[^>]*\sshowQueued(?:\s|>)/)
   })
+
+  it("prevents scroll-remount collapsible height animations, UserTurn fold flashes, and reconnect blanking", () => {
+    const collapsible = readFileSync(path.join(root, "components/ui/collapsible.tsx"), "utf8")
+    expect(collapsible).toContain("[[data-instant]_&]:transition-none")
+
+    const steps = readFileSync(path.join(root, "components/conversation/steps.tsx"), "utf8")
+    expect(steps).toContain("toggledInMount")
+
+    const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
+    expect(thread).toContain("threadMemory.userFold")
+    expect(thread).toContain("mayNeedMobileFold")
+
+    const markdown = readFileSync(path.join(root, "components/conversation/markdown.tsx"), "utf8")
+    expect(markdown).toContain("mountedStatic")
+    expect(markdown).toContain("mode={mountedStatic ? 'static' : 'streaming'}")
+
+    const controller = readFileSync(path.join(root, "lib/mobile-embed/aap-chat-controller.ts"), "utf8")
+    expect(controller).toContain("sameMessageContent")
+    expect(controller).toContain('snapshot.load.state === "loading"')
+  })
 })
