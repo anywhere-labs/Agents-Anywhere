@@ -27,6 +27,18 @@ struct ConversationBannerOverlay: View {
     let onRegionsChanged: ([CGRect]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @State private var debugSyncPhaseOverride: ConversationSyncPhase?
+    #endif
+
+    private var effectiveSyncPhase: ConversationSyncPhase {
+        #if DEBUG
+        if let override = debugSyncPhaseOverride {
+            return override
+        }
+        #endif
+        return conversation.syncPhase
+    }
 
     private var deviceOnline: Bool {
         guard let dev = appModel.devices.first(where: { $0.id == conversation.deviceID }) else {
@@ -63,20 +75,24 @@ struct ConversationBannerOverlay: View {
                 .padding(.top, 8)
                 .padding(.horizontal, 18)
                 .transition(.move(edge: .top).combined(with: .opacity))
-            } else if deviceOnline && conversation.isReconnecting {
+            } else if deviceOnline && effectiveSyncPhase.isVisibleBanner {
                 HStack(spacing: 8) {
                     WebSpinner(size: 14)
-                    Text("连接已断开，正在自动重连…")
+                    Text(effectiveSyncPhase.bannerText)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Button("重试") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        conversation.reconnectIfNeeded(force: true)
+                        .contentTransition(.opacity)
+                    if effectiveSyncPhase.showsRetryAction {
+                        Button("重试") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            conversation.reconnectIfNeeded(force: true)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
                     }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -109,8 +125,35 @@ struct ConversationBannerOverlay: View {
             onRegionsChanged(Array(map.values))
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.isReconnecting)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: effectiveSyncPhase)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
+        #if DEBUG
+        .task {
+            guard let mode = ProcessInfo.processInfo.environment["AA_DEBUG_PREVIEW_SYNC_PHASE"], !mode.isEmpty else {
+                return
+            }
+            switch mode {
+            case "reconnecting":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .reconnecting
+            case "syncing_reconnect":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: true)
+            case "syncing_refresh":
+                try? await Task.sleep(for: .milliseconds(600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: false)
+            case "cycle":
+                try? await Task.sleep(for: .milliseconds(800))
+                debugSyncPhaseOverride = .reconnecting
+                try? await Task.sleep(for: .milliseconds(1600))
+                debugSyncPhaseOverride = .syncing(afterReconnect: true)
+                try? await Task.sleep(for: .milliseconds(1600))
+                debugSyncPhaseOverride = .live
+            default:
+                break
+            }
+        }
+        #endif
     }
 }
 

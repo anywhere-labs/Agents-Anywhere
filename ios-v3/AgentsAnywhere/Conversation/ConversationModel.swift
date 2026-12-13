@@ -148,6 +148,10 @@ final class ConversationModel {
     private var watchedTodoSlotID: String?
     private var draftSaveTask: Task<Void, Never>?
     private var lastRawSnapshot: JSONValue?
+    private var lastSnapshotReceivedAt: Date?
+    private var lastForegroundResumeAt: Date?
+    private var syncStateMachine = ConversationSyncStateMachine()
+    private var syncClearTask: Task<Void, Never>?
 
     var session: AAPSession?
     var loadState: AAPLoadState = AAPLoadState(state: "loading")
@@ -166,9 +170,14 @@ final class ConversationModel {
     @ObservationIgnored private(set) var toolItemsByID: [String: JSONValue] = [:]
 
     var isStaleOffline = false
-    var isReconnecting = false
+    var syncPhase: ConversationSyncPhase = .live
+    var isReconnecting: Bool { syncPhase.isVisibleBanner }
     var isSending = false
     private var isStreamLive = false
+    private var isWatchRunning = false
+    private var isInRetryBackoff = false
+    private var watchGeneration: UInt64 = 0
+    var isWatchStreamLive: Bool { isStreamLive }
     var isUploadingAttachment = false
     var isReloading = false
     var isCompacting = false
@@ -349,30 +358,102 @@ final class ConversationModel {
     }
 
     func start() {
+        watchGeneration &+= 1
+        let generation = watchGeneration
         watchTask?.cancel()
+        syncClearTask?.cancel()
+        syncClearTask = nil
         isStreamLive = false
+        isWatchRunning = true
+        isInRetryBackoff = false
         watchTask = Task { [weak self] in
-            await self?.runWatchLoop()
+            await self?.runWatchLoop(generation: generation)
+        }
+    }
+
+    /// Surfaces reconnect/sync feedback immediately on foreground wake before the 4s tunnel health check finishes.
+    func prepareForForegroundResume(awayDuration: TimeInterval) {
+        lastForegroundResumeAt = Date()
+        guard lastRawSnapshot != nil else { return }
+        let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+        guard deviceOnline else { return }
+        if !isStreamLive || awayDuration >= 5.0 {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
+            syncPhase = syncStateMachine.phase
+        }
+    }
+
+    /// Coordinates recovery once `AppModel.recoverConnections` finishes probing live tunnels.
+    func handleConnectivityRecovery(deviceTunnelPruned: Bool, awayDuration: TimeInterval) {
+        let syncedSinceResume: Bool = {
+            guard isStreamLive, let snapAt = lastSnapshotReceivedAt, let resumeAt = lastForegroundResumeAt else {
+                return false
+            }
+            return snapAt >= resumeAt
+        }()
+
+        if deviceTunnelPruned {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginForegroundResume(hasExistingSnapshot: lastRawSnapshot != nil, streamAlive: false)
+            syncPhase = syncStateMachine.phase
+            start()
+        } else if !isStreamLive || (lastRawSnapshot != nil && awayDuration >= 5.0 && !syncedSinceResume) {
+            if lastRawSnapshot != nil {
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
+                syncPhase = syncStateMachine.phase
+            }
+            start()
         }
     }
 
     /// Immediately wakes and restarts the watch stream when connectivity recovers, app returns to foreground,
-    /// or the target device transitions back online.
+    /// user taps Retry, or the target device transitions back online.
     func reconnectIfNeeded(force: Bool = false) {
-        if force || !isStreamLive {
+        if force {
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.beginManualReconnect(hasExistingSnapshot: lastRawSnapshot != nil)
+            syncPhase = syncStateMachine.phase
+            start()
+        } else if !isWatchRunning || isInRetryBackoff {
             start()
         }
     }
 
     func stopWatching() {
         flushDraftPersist()
+        watchGeneration &+= 1
         watchTask?.cancel()
         watchTask = nil
+        syncClearTask?.cancel()
+        syncClearTask = nil
         commandsFetchTask?.cancel()
         commandsFetchTask = nil
         stopWatchingTodo()
         isStreamLive = false
-        isReconnecting = false
+        isWatchRunning = false
+        isInRetryBackoff = false
+        syncStateMachine.resetToLive()
+        syncPhase = .live
+    }
+
+    private func scheduleSyncPhaseClear() {
+        syncClearTask?.cancel()
+        // Wait briefly (~50ms) so WKWebView paints the freshly dispatched `aap.snapshot` right as the
+        // syncing pill lifts away, avoiding any gap between pill dismissal and updated messages appearing.
+        syncClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self, !Task.isCancelled else { return }
+            if self.syncStateMachine.phase == .live && self.syncPhase != .live {
+                self.syncPhase = .live
+            }
+            self.syncClearTask = nil
+        }
     }
 
     /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
@@ -505,13 +586,24 @@ final class ConversationModel {
         }
     }
 
-    private func runWatchLoop() async {
+    private func runWatchLoop(generation: UInt64) async {
+        defer {
+            if watchGeneration == generation {
+                isStreamLive = false
+                isWatchRunning = false
+                isInRetryBackoff = false
+            }
+        }
         // Align 1:1 with Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`):
         // - Never persist or hydrate conversation content from disk cache; every session opens fresh
         //   directly from live `watchRaw` (and keeps in-memory turns visible if the tunnel blinks).
         let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
         if knownOffline {
             if !isStaleOffline { isStaleOffline = true }
+            syncClearTask?.cancel()
+            syncClearTask = nil
+            syncStateMachine.resetToLive()
+            if syncPhase != .live { syncPhase = .live }
             if session == nil {
                 loadState = AAPLoadState(
                     state: "failed",
@@ -525,7 +617,7 @@ final class ConversationModel {
         var backoffSeconds: Double = 1.0
         var consecutiveFailures = 0
 
-        while !Task.isCancelled {
+        while !Task.isCancelled && watchGeneration == generation {
             do {
                 let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
                 let stream = try await sessions.watchRaw(
@@ -534,51 +626,74 @@ final class ConversationModel {
                     includeCommands: false,
                     slotKinds: ["timeline", "checklist"]
                 )
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = true
-                if isReconnecting { isReconnecting = false }
                 if errorBanner != nil { errorBanner = nil }
+                // Transition from `.reconnecting` -> `.syncing` (or enter `.syncing` on warm resync)
+                // and keep the status capsule visible until the fresh snapshot actually arrives & settles.
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleStreamOpened(hasExistingSnapshot: lastRawSnapshot != nil)
+                if syncPhase != syncStateMachine.phase {
+                    syncPhase = syncStateMachine.phase
+                }
 
                 for try await rawEvent in stream {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || watchGeneration != generation { break }
                     backoffSeconds = 1.0
                     consecutiveFailures = 0
                     if isStaleOffline { isStaleOffline = false }
-                    if isReconnecting { isReconnecting = false }
                     let envelope = AAPRawWatchEnvelope(raw: rawEvent)
                     let liveActivityRelevant = applyEnvelope(envelope)
 
                     if envelope.type == "snapshot", let snapshotJSON = rawEvent["snapshot"] {
                         lastRawSnapshot = snapshotJSON
+                        lastSnapshotReceivedAt = Date()
                         toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
                         fetchCommandsLazilyIfNeeded()
+                        if syncStateMachine.handleSnapshotReceived(loadState: envelope.snapshotMetadata?.load.state) {
+                            scheduleSyncPhaseClear()
+                        } else if syncPhase != syncStateMachine.phase {
+                            syncPhase = syncStateMachine.phase
+                        }
                     } else {
                         indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
+                        if let load = envelope.load, syncStateMachine.handleLoadStateEvent(load.state) {
+                            scheduleSyncPhaseClear()
+                        }
                     }
                     if liveActivityRelevant {
                         onLiveActivityRelevantChange?()
                     }
                 }
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = false
-                if Task.isCancelled { break }
                 // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
-                isReconnecting = true
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleTransportDropped(deviceOnline: true)
+                syncPhase = syncStateMachine.phase
                 await appModel.tunnels.invalidate(deviceID: deviceID)
             } catch {
+                if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = false
-                if Task.isCancelled { break }
                 consecutiveFailures += 1
                 if isRetryableTransportError(error) {
                     await appModel.tunnels.invalidate(deviceID: deviceID)
+                    if Task.isCancelled || watchGeneration != generation { break }
                 }
                 let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                syncClearTask?.cancel()
+                syncClearTask = nil
+                syncStateMachine.handleTransportDropped(deviceOnline: deviceOnline)
                 if lastRawSnapshot != nil {
                     if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
-                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
                     if errorBanner != nil { errorBanner = nil }
                 } else {
-                    if isReconnecting != deviceOnline { isReconnecting = deviceOnline }
+                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
                     if !deviceOnline || consecutiveFailures >= 2 {
                         errorBanner = error.localizedDescription
                         if session == nil {
@@ -591,16 +706,22 @@ final class ConversationModel {
                 }
                 // Stop rapid spinning on non-retryable auth/pairing errors (e.g. E2EE not paired).
                 if error is PairingError {
-                    isReconnecting = false
+                    syncStateMachine.resetToLive()
+                    syncPhase = .live
                     break
                 }
             }
 
+            if watchGeneration == generation {
+                isInRetryBackoff = true
+            }
             let jitter = Double.random(in: 0...0.35)
             try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
+            if watchGeneration == generation {
+                isInRetryBackoff = false
+            }
             backoffSeconds = min(15.0, backoffSeconds * 2.0)
         }
-        isStreamLive = false
     }
 
     private func indexToolItemIfPresent(in rawEvent: JSONValue) {

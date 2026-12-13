@@ -194,6 +194,7 @@ final class AppModel {
     private var deviceWatchTasks: [String: Task<Void, Never>] = [:]
     private var sessionCacheSaveTasks: [String: Task<Void, Never>] = [:]
     private var isAppInForeground = true
+    private var backgroundedAt: Date?
     private var lastSidebarProjectsRefreshAt: Date = .distantPast
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
@@ -631,22 +632,26 @@ final class AppModel {
 
     func handleDidEnterBackground() {
         isAppInForeground = false
+        backgroundedAt = Date()
         stopAllDeviceSessionWatchers()
     }
 
     func handleForegroundWake() async {
         isAppInForeground = true
+        let awayDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
         guard isSignedIn else { return }
-        await recoverConnections(forceWatcherRestart: true)
+        observedConversation?.prepareForForegroundResume(awayDuration: awayDuration)
+        await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
         await syncPushRegistration()
     }
 
     private func handleConnectivityRestored() async {
         guard isSignedIn, isAppInForeground else { return }
-        await recoverConnections(forceWatcherRestart: true)
+        await recoverConnections(forceWatcherRestart: true, awayDuration: 0)
     }
 
-    private func recoverConnections(forceWatcherRestart: Bool = false) async {
+    private func recoverConnections(forceWatcherRestart: Bool = false, awayDuration: TimeInterval = 0) async {
         async let controlAliveTask = control.checkConnection(timeout: .seconds(4))
         async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(4))
         let controlAlive = await controlAliveTask
@@ -660,6 +665,12 @@ final class AppModel {
         }
         syncDeviceSessionWatchers(forceRestart: forceWatcherRestart || !prunedDevices.isEmpty)
         refreshAllAccessibleDeviceProjects(force: forceWatcherRestart)
+        if let conv = observedConversation {
+            conv.handleConnectivityRecovery(
+                deviceTunnelPruned: prunedDevices.contains(conv.deviceID),
+                awayDuration: awayDuration
+            )
+        }
         connectivityEpoch &+= 1
     }
 
