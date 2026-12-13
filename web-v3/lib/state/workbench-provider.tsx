@@ -1520,6 +1520,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   }
                 }
               }
+              if ((ev.type === "snapshot" || ev.type === "update_updated") && ev.update) {
+                deviceInfoCache.patchRemoteUpdate(tunnelManager, dev.id, ev.update)
+              }
               if (ev.type === "snapshot") {
                 if (sawFirstSnapshot) {
                   deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)

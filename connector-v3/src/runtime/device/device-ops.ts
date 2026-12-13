@@ -4,7 +4,7 @@ import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { ReadableStream } from "node:stream/web";
 import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
@@ -1500,6 +1500,12 @@ export async function fetchDriveFile(
   }
 }
 
+export interface PushDriveFileProgress {
+  transferredBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number | null;
+}
+
 export interface PushDriveFileOptions {
   filePath: string;
   uploadUrl: string;
@@ -1508,6 +1514,12 @@ export interface PushDriveFileOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Optional caller-supplied SHA-256 digest (used as fallback only if a custom fetch ignores the request stream). */
+  expectedSha256?: string;
+  /** Throttled upload byte progress callback (defaults to every 1000ms). */
+  onProgress?: (progress: PushDriveFileProgress) => void;
+  /** Minimum interval in ms between progress callbacks (default 1000). */
+  progressIntervalMs?: number;
 }
 
 export interface PushedDriveFileResult {
@@ -1519,7 +1531,7 @@ export interface PushedDriveFileResult {
 
 /**
  * Read a local regular file and PUT it directly to a presigned cloud drive upload URL.
- * Keeps large transfers off the control-plane memory path while enforcing regular-file and size caps.
+ * Streams in a single pass while incrementally computing SHA-256 and emitting throttled byte progress.
  */
 export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedDriveFileResult> {
   let parsedUrl: URL;
@@ -1556,12 +1568,10 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     }
   }
 
-  let digest: string;
-  try {
-    digest = await hashFileSha256(target);
-  } catch (err) {
-    throw mapFsError(err, target);
-  }
+  const normalizedExpectedSha =
+    typeof opts.expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(opts.expectedSha256.trim())
+      ? opts.expectedSha256.trim().toLowerCase()
+      : null;
 
   const headers: Record<string, string> = {};
   if (opts.headers) {
@@ -1580,42 +1590,70 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     opts.signal,
     opts.timeoutMs ?? DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS,
   );
-  const useBufferBody = opts.fetchImpl !== undefined && stat.size <= 32 * 1024 * 1024;
-  let body: BodyInit;
-  let extraInit: Record<string, unknown> = {};
-  let fileReadStream: ReturnType<typeof createReadStream> | null = null;
-  if (useBufferBody) {
-    let data: Buffer;
+
+  const hash = createHash("sha256");
+  const totalBytes = stat.size;
+  const progressIntervalMs = Math.max(50, opts.progressIntervalMs ?? 1000);
+  let transferredBytes = 0;
+  let lastEmitAt = Date.now();
+  let lastEmitBytes = 0;
+
+  const emitProgress = () => {
+    if (!opts.onProgress) return;
+    const now = Date.now();
+    const elapsedSinceLast = now - lastEmitAt;
+    const deltaBytes = transferredBytes - lastEmitBytes;
+    const bytesPerSecond = elapsedSinceLast > 0 ? Math.round((deltaBytes * 1000) / elapsedSinceLast) : null;
+    lastEmitAt = now;
+    lastEmitBytes = transferredBytes;
     try {
-      data = await fs.readFile(target);
-    } catch (err) {
-      transferAbort.cleanup();
-      throw mapFsError(err, target);
+      opts.onProgress({
+        transferredBytes,
+        totalBytes,
+        bytesPerSecond,
+      });
+    } catch {
+      // Progress listener failures must never abort the underlying upload.
     }
-    body = new Uint8Array(data);
-  } else {
+  };
+
+  // Count chunks as fetch pulls them. A piped Node transform also counts buffered
+  // file reads, which can get ahead of a slow upload.
+  let fileReadStream: ReturnType<typeof createReadStream> | undefined;
+  async function* uploadChunks() {
     fileReadStream = createReadStream(target);
-    fileReadStream.on("error", () => undefined);
-    body = Readable.toWeb(fileReadStream) as unknown as BodyInit;
-    extraInit = { duplex: "half" };
+    for await (const chunk of fileReadStream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(buf);
+      transferredBytes += buf.byteLength;
+      yield buf;
+    }
   }
+
+  const progressTimer = opts.onProgress
+    ? setInterval(() => {
+        // Reserve 100% for a successful PUT, even if the OS buffered the entire body.
+        if (transferredBytes > lastEmitBytes && transferredBytes < totalBytes) emitProgress();
+      }, progressIntervalMs)
+    : null;
+  progressTimer?.unref();
 
   let res: Response;
   try {
     res = await fetchFn(parsedUrl.toString(), {
       method: "PUT",
       headers,
-      body,
+      body: ReadableStream.from(uploadChunks()) as unknown as BodyInit,
       signal: transferAbort.signal,
-      ...extraInit,
+      ...({ duplex: "half" } as Record<string, unknown>),
     });
   } catch (err) {
-    fileReadStream?.destroy();
-    transferAbort.cleanup();
     throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
       cause: err,
     });
   } finally {
+    if (progressTimer) clearInterval(progressTimer);
+    fileReadStream?.destroy();
     transferAbort.cleanup();
   }
 
@@ -1625,6 +1663,23 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
   }
   await res.body?.cancel().catch(() => undefined);
 
+  let digest: string;
+  if (transferredBytes === totalBytes) {
+    digest = hash.digest("hex");
+  } else if (transferredBytes > 0) {
+    throw new DeviceOpsError("drive_failed", "upload ended before the entire file was transferred");
+  } else if (normalizedExpectedSha) {
+    digest = normalizedExpectedSha;
+  } else {
+    try {
+      digest = await hashFileSha256(target);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+  }
+
+  transferredBytes = totalBytes;
+  emitProgress();
   const rawEtag = res.headers.get("etag");
   const etag = rawEtag ? rawEtag.trim().replace(/^"+|"+$/g, "") || null : null;
 

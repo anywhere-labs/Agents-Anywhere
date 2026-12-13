@@ -1,0 +1,443 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import type { RpcContext } from "meshcall";
+
+import { applyTerminalProxyEnv, type DetectedSystemProxy } from "../src/common/network-proxy.js";
+import { AGENT_CATALOG, findCatalogAgent, type AgentScanEntry } from "../src/runtime/agents/agent-catalog.js";
+import {
+  checkAgentUpdate,
+  compareAgentVersions,
+  detectInstallOrigin,
+  extractAgentSemver,
+  parseGitHubAtomLatestSemver,
+  resolveAgentUpdatePlan,
+  runAgentUpdatePlan,
+} from "../src/runtime/agents/agent-updater.js";
+import type { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
+import type { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { TerminalManager } from "../src/runtime/terminal/terminal-manager.js";
+import { AgentsService } from "../src/services/agents-service.js";
+import { DeviceService } from "../src/services/device-service.js";
+import { TerminalsService } from "../src/services/terminals-service.js";
+import { CacheDb } from "../src/storage/cache-db.js";
+import { StateDb } from "../src/storage/state-db.js";
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function fakeCtx(): RpcContext {
+  return {
+    signal: new AbortController().signal,
+    metadata: {},
+  } as unknown as RpcContext;
+}
+
+const OS_PROXY: DetectedSystemProxy = {
+  httpUrl: "http://127.0.0.1:7890",
+  httpsUrl: "http://127.0.0.1:7890",
+  socksUrl: "socks5://127.0.0.1:7891",
+  noProxy: "internal.corp",
+  source: "os",
+};
+
+const NO_PROXY: DetectedSystemProxy = {
+  httpUrl: null,
+  httpsUrl: null,
+  socksUrl: null,
+  noProxy: null,
+  source: "none",
+};
+
+test("applyTerminalProxyEnv respects system, custom, and direct (do-not-inject) semantics", () => {
+  const base = { PATH: "/usr/bin", HTTP_PROXY: "http://shell.local:3128", CUSTOM_VAR: "ok" };
+
+  // direct = keep shell default untouched (do not inject OS proxy and do not strip shell vars)
+  const direct = applyTerminalProxyEnv(base, { mode: "direct", url: null, noProxy: null }, OS_PROXY);
+  assert.equal(direct.HTTP_PROXY, "http://shell.local:3128");
+  assert.equal(direct.HTTPS_PROXY, undefined);
+  assert.equal(direct.CUSTOM_VAR, "ok");
+
+  // system with active OS proxy injects OS proxy across HTTP/HTTPS/ALL_PROXY
+  const systemOs = applyTerminalProxyEnv({ PATH: "/usr/bin" }, { mode: "system", url: null, noProxy: null }, OS_PROXY);
+  assert.equal(systemOs.HTTP_PROXY, "http://127.0.0.1:7890");
+  assert.equal(systemOs.HTTPS_PROXY, "http://127.0.0.1:7890");
+  assert.equal(systemOs.ALL_PROXY, "socks5://127.0.0.1:7891");
+  assert.match(systemOs.NO_PROXY ?? "", /internal\.corp/);
+  assert.match(systemOs.NO_PROXY ?? "", /127\.0\.0\.1/);
+
+  // system with no OS proxy preserves shell env
+  const systemNone = applyTerminalProxyEnv(base, { mode: "system", url: null, noProxy: null }, NO_PROXY);
+  assert.equal(systemNone.HTTP_PROXY, "http://shell.local:3128");
+
+  // custom injects custom URL and merged no_proxy without undefined entries
+  const custom = applyTerminalProxyEnv(
+    base,
+    { mode: "custom", url: "http://127.0.0.1:8080", noProxy: "*.local" },
+    NO_PROXY,
+  );
+  assert.equal(custom.HTTP_PROXY, "http://127.0.0.1:8080");
+  assert.equal(custom.HTTPS_PROXY, "http://127.0.0.1:8080");
+  assert.equal(custom.ALL_PROXY, "http://127.0.0.1:8080");
+  assert.match(custom.NO_PROXY ?? "", /\*\.local/);
+  for (const v of Object.values(custom)) {
+    assert.equal(typeof v, "string");
+  }
+});
+
+test("DeviceService updates terminal_proxy and TerminalsService applies it to exec_command", async () => {
+  const dir = makeTempDir("aa-term-proxy-");
+  const stateDb = new StateDb(dir);
+  const terminals = new TerminalManager({ loadPty: async () => undefined });
+  const device = new DeviceService({ stateDb, dataDir: dir });
+  const svc = new TerminalsService({
+    terminals,
+    stateDb,
+    detectSystemProxy: async () => OS_PROXY,
+  });
+
+  try {
+    const initial = await device.info(fakeCtx());
+    assert.deepEqual(initial.settings.terminal_proxy, { mode: "system", url: null, no_proxy: null });
+
+    // Default system mode injects OS proxy into exec_command
+    const cmd = `"${process.execPath}" -e "console.log(JSON.stringify({http:process.env.HTTP_PROXY||null,https:process.env.HTTPS_PROXY||null,all:process.env.ALL_PROXY||null}))"`;
+    const resSystem = await svc.exec_command(cmd, dir, 10_000, undefined, undefined, undefined, fakeCtx());
+    assert.equal(resSystem.exit_code, 0);
+    assert.deepEqual(JSON.parse(resSystem.stdout.trim()), {
+      http: "http://127.0.0.1:7890",
+      https: "http://127.0.0.1:7890",
+      all: "socks5://127.0.0.1:7891",
+    });
+
+    // Switch terminal_proxy to custom via DeviceService/update_settings
+    const updated = await device.update_settings(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { mode: "custom", url: "socks5://127.0.0.1:10808", no_proxy: "example.internal" },
+      fakeCtx(),
+    );
+    assert.deepEqual(updated.terminal_proxy, {
+      mode: "custom",
+      url: "socks5://127.0.0.1:10808",
+      no_proxy: "example.internal",
+    });
+
+    const resCustom = await svc.exec_command(cmd, dir, 10_000, undefined, undefined, undefined, fakeCtx());
+    assert.equal(resCustom.exit_code, 0);
+    assert.deepEqual(JSON.parse(resCustom.stdout.trim()), {
+      http: "socks5://127.0.0.1:10808",
+      https: "socks5://127.0.0.1:10808",
+      all: "socks5://127.0.0.1:10808",
+    });
+
+    // Switch terminal_proxy to direct (do not inject OS proxy)
+    await device.update_settings(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { mode: "direct" },
+      fakeCtx(),
+    );
+    const resDirect = await svc.exec_command(cmd, dir, 10_000, undefined, undefined, undefined, fakeCtx());
+    assert.equal(resDirect.exit_code, 0);
+    const parsedDirect = JSON.parse(resDirect.stdout.trim()) as { http: string | null };
+    assert.notEqual(parsedDirect.http, "http://127.0.0.1:7890");
+    assert.notEqual(parsedDirect.http, "socks5://127.0.0.1:10808");
+  } finally {
+    await terminals.disposeAll();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent-updater semver parsing, GitHub atom filtering, origin detection, and Antigravity staged swap", async () => {
+  assert.equal(extractAgentSemver("2.1.318 (Claude Code)"), "2.1.318");
+  assert.equal(extractAgentSemver("codex-cli 0.177.3"), "0.177.3");
+  assert.equal(extractAgentSemver("v1.5.30"), "1.5.30");
+  assert.equal(extractAgentSemver("0.0.1797163260-g3cc5a8"), "0.0.1797163260-g3cc5a8");
+
+  assert.equal(compareAgentVersions("0.177.3", "0.177.4"), -1);
+  assert.equal(compareAgentVersions("2.1.346", "2.1.346"), 0);
+  assert.equal(compareAgentVersions("2.2.0", "2.1.346"), 1);
+  assert.equal(compareAgentVersions("1.0.0-beta.1", "1.0.0"), -1);
+
+  const atomXml = `
+    <feed>
+      <entry><link href="https://github.com/aaif-goose/goose/releases/tag/oi-kit-v0.1.0-alpha.17"/></entry>
+      <entry><link href="https://github.com/aaif-goose/goose/releases/tag/v1.63.0"/></entry>
+      <entry><link href="https://github.com/aaif-goose/goose/releases/tag/v1.62.0"/></entry>
+    </feed>
+  `;
+  assert.equal(parseGitHubAtomLatestSemver(atomXml), "1.63.0");
+
+  // Origin detection + plan resolution
+  const codex = findCatalogAgent(AGENT_CATALOG, "codex")!;
+  assert.equal(
+    detectInstallOrigin("codex", "/opt/homebrew/bin/codex", "macos", () => "/opt/homebrew/Caskroom/codex/0.177.3/bin/codex"),
+    "brew_cask",
+  );
+  const codexBrewPlan = resolveAgentUpdatePlan({
+    agent: codex,
+    program: "/opt/homebrew/bin/codex",
+    platform: "macos",
+    availableMethods: [
+      { id: "script", command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", available: true },
+      { id: "npm", command: "npm install -g @openai/codex", available: true },
+      { id: "brew", command: "brew install --cask codex", available: true },
+    ],
+    realpathFn: () => "/opt/homebrew/Caskroom/codex/0.177.3/bin/codex",
+  });
+  assert.equal(codexBrewPlan?.method, "brew");
+  assert.equal(codexBrewPlan?.command, "brew upgrade --cask codex");
+
+  const codexNpmPlan = resolveAgentUpdatePlan({
+    agent: codex,
+    program: "/Users/me/.nvm/versions/node/v22/bin/codex",
+    platform: "macos",
+    availableMethods: [
+      { id: "npm", command: "npm install -g @openai/codex", available: true },
+    ],
+    realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@openai/codex/bin/codex.js",
+  });
+  assert.equal(codexNpmPlan?.method, "npm");
+  assert.equal(codexNpmPlan?.command, "npm install -g @openai/codex@latest");
+
+  const claude = findCatalogAgent(AGENT_CATALOG, "claude")!;
+  const claudeNativePlan = resolveAgentUpdatePlan({
+    agent: claude,
+    program: "/Users/me/.local/bin/claude",
+    platform: "macos",
+    availableMethods: [{ id: "script", command: "curl -fsSL https://claude.ai/install.sh | bash", available: true }],
+    realpathFn: () => "/Users/me/.local/share/claude/versions/2.1.318",
+  });
+  assert.equal(claudeNativePlan?.method, "native");
+  assert.equal(claudeNativePlan?.command, "'/Users/me/.local/bin/claude' update");
+
+  // Antigravity staged swap test
+  const agy = findCatalogAgent(AGENT_CATALOG, "antigravity")!;
+  const tmpBinDir = makeTempDir("aa-agy-swap-");
+  const targetAgy = path.join(tmpBinDir, "agy");
+  fs.writeFileSync(targetAgy, "old-binary-1.5.30");
+  try {
+    const agyPlan = resolveAgentUpdatePlan({
+      agent: agy,
+      program: targetAgy,
+      platform: "macos",
+      availableMethods: [{ id: "script", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", available: true }],
+      realpathFn: () => targetAgy,
+    });
+    assert.ok(agyPlan?.stagedBinary);
+    let capturedCmd = "";
+    const runRes = await runAgentUpdatePlan(agyPlan, {
+      platform: "macos",
+      timeoutMs: 10_000,
+      runner: async (cmd) => {
+        capturedCmd = cmd;
+        const m = /-d\s+'([^']+)'/u.exec(cmd);
+        assert.ok(m?.[1], `expected staging dir in command: ${cmd}`);
+        fs.writeFileSync(path.join(m[1], "agy"), "new-binary-1.6.0");
+        return { exitCode: 0, output: "installed 1.6.0" };
+      },
+    });
+    assert.equal(runRes.exitCode, 0);
+    assert.match(capturedCmd, /antigravity\.google\/cli\/install\.sh/);
+    assert.equal(fs.readFileSync(targetAgy, "utf8"), "new-binary-1.6.0");
+    // Staging dir must be cleaned up
+    assert.deepEqual(fs.readdirSync(tmpBinDir), ["agy"]);
+  } finally {
+    fs.rmSync(tmpBinDir, { recursive: true, force: true });
+  }
+});
+
+test("checkAgentUpdate fetches latest versions and handles unsupported agents honestly", async () => {
+  const codex = findCatalogAgent(AGENT_CATALOG, "codex")!;
+  const codexRes = await checkAgentUpdate({
+    agent: codex,
+    agentId: "codex",
+    installedVersion: "codex-cli 0.177.3",
+    program: "/opt/homebrew/bin/codex",
+    availableMethods: [{ id: "brew", command: "brew install --cask codex", available: true }],
+    platform: "macos",
+    realpathFn: () => "/opt/homebrew/Caskroom/codex/0.177.3/bin/codex",
+    fetchImpl: async () => new Response(JSON.stringify({ version: "0.177.4" }), { status: 200 }),
+  });
+  assert.equal(codexRes.supported, true);
+  assert.equal(codexRes.status, "update_available");
+  assert.equal(codexRes.current_version, "0.177.3");
+  assert.equal(codexRes.latest_version, "0.177.4");
+  assert.equal(codexRes.update_available, true);
+  assert.equal(codexRes.can_update, true);
+  assert.equal(codexRes.update_method, "brew");
+
+  const dsh = findCatalogAgent(AGENT_CATALOG, "dsh")!;
+  const dshRes = await checkAgentUpdate({
+    agent: dsh,
+    agentId: "dsh",
+    installedVersion: "1.1.0",
+    program: "/tmp/dsh",
+    availableMethods: [],
+    platform: "macos",
+  });
+  assert.equal(dshRes.supported, false);
+  assert.equal(dshRes.status, "unsupported");
+  assert.equal(dshRes.can_update, false);
+});
+
+test("AgentsService uses serviceProxy for install/update, caches check_updates for 6h, and restarts running agents on update", async () => {
+  const dir = makeTempDir("aa-agents-upd-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+
+  let currentCodexVersion = "codex-cli 0.177.3";
+  let scanEntries: AgentScanEntry[] = [
+    {
+      agent_id: "codex",
+      name: "Codex",
+      kind: "builtin",
+      protocol: "aap",
+      installed: true,
+      program: "/usr/local/lib/node_modules/@openai/codex/bin/codex.js",
+      missing: null,
+      version: currentCodexVersion,
+      website: "https://learn.chatgpt.com/docs/codex/cli",
+      login: ["login"],
+      install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+    },
+  ];
+  let restartedCount = 0;
+  let notifiedCount = 0;
+  const fakeHub = {
+    noteActivity() {},
+    isKnownAgent: (id: string) => id === "codex" || id === "claude",
+    lastScanEntries: () => scanEntries,
+    scan: async () => {
+      scanEntries = [{ ...scanEntries[0]!, version: currentCodexVersion }];
+      return scanEntries;
+    },
+    runtimeInfo: () => ({
+      agent_id: "codex",
+      name: "Codex",
+      kind: "builtin" as const,
+      protocol: "aap" as const,
+      enabled: true,
+      status: "running" as const,
+      sleeping: false,
+      restart_required: false,
+      last_error: null,
+      protocol_version: 1,
+      started_at: new Date().toISOString(),
+      session_count: 0,
+    }),
+    dropRuntime: async () => {},
+    restartAgent: async () => {
+      restartedCount += 1;
+      return fakeHub.runtimeInfo("codex");
+    },
+    notifyAgentChanged: () => {
+      notifiedCount += 1;
+    },
+  } as unknown as MultiAgentAapHub;
+
+  let runnerCalls: Array<{ cmd: string; env?: NodeJS.ProcessEnv }> = [];
+  let checkerCalls = 0;
+  let clock = 1_700_000_000_000;
+
+  stateDb.updateSettings({
+    serviceProxy: { mode: "custom", url: "http://127.0.0.1:9090", noProxy: "corp.local" },
+  });
+
+  const service = new AgentsService({
+    hub: fakeHub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+    platform: "macos",
+    now: () => clock,
+    installRunner: async (cmd, opts) => {
+      runnerCalls.push({ cmd, env: opts.env });
+      if (cmd.includes("@openai/codex@latest")) {
+        currentCodexVersion = "codex-cli 0.177.4";
+      }
+      return { exitCode: 0, output: "updated ok" };
+    },
+    updateChecker: async (opts) => {
+      checkerCalls += 1;
+      const cur = extractAgentSemver(opts.installedVersion);
+      const latest = "0.177.4";
+      const avail = cur !== null && compareAgentVersions(cur, latest) === -1;
+      return {
+        agent_id: opts.agentId,
+        supported: true,
+        status: avail ? "update_available" : "up_to_date",
+        current_version: cur,
+        latest_version: latest,
+        update_available: avail,
+        can_update: true,
+        update_method: "npm",
+        update_command: "npm install -g @openai/codex@latest",
+        checked_at: new Date(clock).toISOString(),
+        cached: false,
+        error: null,
+      };
+    },
+  });
+
+  try {
+    // 1. install() receives serviceProxy env
+    await service.install("claude", "npm", fakeCtx());
+    assert.equal(runnerCalls.length, 1);
+    assert.equal(runnerCalls[0]!.env?.HTTP_PROXY, "http://127.0.0.1:9090");
+    assert.equal(runnerCalls[0]!.env?.HTTPS_PROXY, "http://127.0.0.1:9090");
+
+    // 2. check_updates populates 6h cache
+    const first = await service.check_updates(undefined, false, fakeCtx());
+    assert.equal(checkerCalls, 1);
+    assert.equal(first.updates.length, 1);
+    assert.equal(first.updates[0]!.cached, false);
+    assert.equal(first.updates[0]!.update_available, true);
+
+    // 3. Second check within 6h hits cache without network call
+    clock += 60 * 60 * 1000;
+    const second = await service.check_updates(undefined, false, fakeCtx());
+    assert.equal(checkerCalls, 1);
+    assert.equal(second.updates[0]!.cached, true);
+
+    // 4. force=true bypasses 6h cache
+    const forced = await service.check_updates("codex", true, fakeCtx());
+    assert.equal(checkerCalls, 2);
+    assert.equal(forced.updates[0]!.cached, false);
+
+    // 5. One-click update runs with serviceProxy env, updates version, restarts agent, and invalidates cache
+    const upd = await service.update("codex", fakeCtx());
+    assert.equal(upd.state, "succeeded");
+    assert.equal(upd.method, "npm");
+    assert.equal(upd.previous_version, "codex-cli 0.177.3");
+    assert.equal(upd.version, "codex-cli 0.177.4");
+    assert.equal(upd.restarted, true);
+    assert.equal(restartedCount, 1);
+    assert.equal(notifiedCount, 1);
+    assert.equal(runnerCalls[1]!.cmd, "npm install -g @openai/codex@latest");
+    assert.equal(runnerCalls[1]!.env?.HTTP_PROXY, "http://127.0.0.1:9090");
+
+    // 6. Next check reflects up_to_date because update invalidated the cache
+    const afterUpd = await service.check_updates("codex", false, fakeCtx());
+    assert.equal(checkerCalls, 3);
+    assert.equal(afterUpd.updates[0]!.status, "up_to_date");
+    assert.equal(afterUpd.updates[0]!.update_available, false);
+  } finally {
+    cacheDb.close();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

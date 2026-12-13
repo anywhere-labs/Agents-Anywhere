@@ -133,6 +133,12 @@ import {
   resolveDesktopExecutablePath,
 } from "./machine-state.js";
 import { MacKeychainNoticeGate } from "./keychain-notice.js";
+import {
+  applyDesktopServiceProxy,
+  buildElectronProxyPlan,
+  matchesDesktopProxyAuth,
+  type DesktopProxyAuth,
+} from "./network-proxy.js";
 import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
@@ -141,6 +147,7 @@ import { SIDE_BROWSER_PARTITION } from "./side-browser-utils.js";
 import {
   createElectronAutoUpdaterAdapter,
   DesktopUpdateService,
+  toDeviceRemoteUpdateState,
   type DesktopUpdateConfig,
 } from "./update-service.js";
 
@@ -190,6 +197,22 @@ let updates: DesktopUpdateService | null = null;
 let lastMenuUpdateSignature = "";
 let factoryResetRunning = false;
 let quitFlow: QuitFlowController;
+let activeProxyAuth: DesktopProxyAuth | null = null;
+
+function serviceProxySessions() {
+  return [
+    session.defaultSession,
+    session.fromPartition("electron-updater"),
+    session.fromPartition(SIDE_BROWSER_PARTITION, { cache: true }),
+  ];
+}
+
+async function applyCurrentServiceProxy(
+  nextSettings: Pick<DesktopSettings, "serviceProxyMode" | "serviceProxyUrl" | "serviceProxyNoProxy"> = settings.get(),
+): Promise<void> {
+  const plan = await applyDesktopServiceProxy(nextSettings, serviceProxySessions());
+  activeProxyAuth = plan.proxyAuth;
+}
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -1216,10 +1239,45 @@ function installIpc(): void {
     settings.update({ controlUrl: String(url ?? "") });
     return effectiveSettingsForRenderer();
   });
-  handleIpc(IPC.settingsUpdate, (patch) => {
+  handleIpc(IPC.settingsUpdate, async (patch) => {
     const prev = settings.get();
     const typedPatch = (patch ?? {}) as Partial<DesktopSettings>;
-    const updated = settings.update(typedPatch);
+    const touchesServiceProxy =
+      typedPatch.serviceProxyMode !== undefined ||
+      typedPatch.serviceProxyUrl !== undefined ||
+      typedPatch.serviceProxyNoProxy !== undefined;
+    let validatedProxyPlan: ReturnType<typeof buildElectronProxyPlan> | null = null;
+    if (touchesServiceProxy) {
+      const candidate: Pick<DesktopSettings, "serviceProxyMode" | "serviceProxyUrl" | "serviceProxyNoProxy"> = {
+        serviceProxyMode:
+          typedPatch.serviceProxyMode !== undefined ? typedPatch.serviceProxyMode : prev.serviceProxyMode,
+        serviceProxyUrl:
+          typedPatch.serviceProxyUrl !== undefined ? typedPatch.serviceProxyUrl : prev.serviceProxyUrl,
+        serviceProxyNoProxy:
+          typedPatch.serviceProxyNoProxy !== undefined ? typedPatch.serviceProxyNoProxy : prev.serviceProxyNoProxy,
+      };
+      validatedProxyPlan = buildElectronProxyPlan(candidate, { strict: true });
+    }
+    const updated = settings.update(
+      validatedProxyPlan
+        ? {
+            ...typedPatch,
+            serviceProxyMode: validatedProxyPlan.mode,
+            serviceProxyUrl: validatedProxyPlan.url,
+            serviceProxyNoProxy: validatedProxyPlan.noProxy,
+          }
+        : typedPatch,
+    );
+    if (validatedProxyPlan) {
+      await applyCurrentServiceProxy(updated);
+      await supervisor
+        ?.setServiceProxy({
+          mode: validatedProxyPlan.mode,
+          url: validatedProxyPlan.url,
+          no_proxy: validatedProxyPlan.noProxy,
+        })
+        .catch(() => undefined);
+    }
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
     } else if (
@@ -1287,6 +1345,7 @@ function installIpc(): void {
     updates?.syncSession(typeof serverUrl === "string" ? serverUrl : null) ?? null,
   );
   handleIpc(IPC.updatesDownload, () => updates?.download({ silent: false }) ?? null);
+  handleIpc(IPC.updatesCancel, () => updates?.cancel() ?? null);
   handleIpc(IPC.updatesInstall, () => updates?.install() ?? null);
   handleIpc(IPC.updatesIgnore, () => updates?.ignore() ?? null);
   handleIpc(IPC.updatesOpenDialog, () => updates?.openDialog() ?? null);
@@ -1656,6 +1715,16 @@ if (!app.requestSingleInstanceLock()) {
       sidebarTranslucency: true,
       sidebarTranslucencyLevel: 20,
       sidebarTranslucencyMaterial: "mica",
+      serviceProxyMode: "system",
+      serviceProxyUrl: null,
+      serviceProxyNoProxy: null,
+    });
+    await applyCurrentServiceProxy(settings.get()).catch(() => undefined);
+    app.on("login", (event, _webContents, _details, authInfo, callback) => {
+      const matched = matchesDesktopProxyAuth(activeProxyAuth, authInfo);
+      if (!matched) return;
+      event.preventDefault();
+      callback(matched.username, matched.password);
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
@@ -1755,6 +1824,24 @@ if (!app.requestSingleInstanceLock()) {
           : shellEnv,
       openExternal: (url) => safeOpenExternal(url),
       getDefaultServerUrl: () => effectiveControlUrl(),
+      getServiceProxy: () => {
+        const cur = settings.get();
+        const plan = buildElectronProxyPlan(cur, { strict: false });
+        return { mode: plan.mode, url: plan.url, no_proxy: plan.noProxy };
+      },
+      getHostUpdateState: () => (updates ? toDeviceRemoteUpdateState(updates.getState()) : null),
+      onHostUpdateCommand: (cmd) => {
+        if (!updates) return;
+        if (cmd.action === "check") {
+          void updates.check({ manual: true, silent: true });
+        } else if (cmd.action === "start") {
+          void updates.startRemoteUpdate();
+        } else if (cmd.action === "cancel") {
+          updates.cancel();
+        } else if (cmd.action === "install") {
+          void updates.install({ silent: true });
+        }
+      },
       onConflict: (conflict) => void handleConflictPrompt(conflict),
       onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
       onPairingLockout: (ev) => handlePairingLockout(ev),
@@ -1823,6 +1910,7 @@ if (!app.requestSingleInstanceLock()) {
       autoUpdater: autoUpdaterAdapter,
       onState: (state: DesktopUpdateState) => {
         broadcast(IPC.updatesStateEvent, state);
+        supervisor?.reportHostUpdateState(toDeviceRemoteUpdateState(state));
         refreshTray();
         const quantizedPct =
           state.status === "downloading" && state.progressPercent !== null

@@ -13,7 +13,15 @@ import type { DeviceInfo } from "@/lib/generated/device"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, DeviceMode, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
+import type {
+  AgentEntry,
+  DeviceMode,
+  DeviceRecord,
+  DeviceRemoteUpdateState,
+  DeviceSettings,
+  DeviceStatus,
+  DriveQuotaView,
+} from "@/lib/types/v3"
 import { isInstalled } from "@/lib/workbench/agents"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
@@ -24,11 +32,12 @@ export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> &
 export interface DeviceInfoState {
   status: DeviceStatus | null
   settings: DeviceSettings | null
+  remoteUpdate: DeviceRemoteUpdateState | null
   loading: boolean
   error: { code: string; message: string } | null
 }
 
-const EMPTY: DeviceInfoState = { status: null, settings: null, loading: false, error: null }
+const EMPTY: DeviceInfoState = { status: null, settings: null, remoteUpdate: null, loading: false, error: null }
 
 /** How long a failed status read is trusted before the next page that asks reads it again. */
 const RETRY_AFTER_MS = 5_000
@@ -116,6 +125,14 @@ class DeviceInfoCache {
     this.set(manager, deviceId, { settings, status: nextStatus })
   }
 
+  patchRemoteUpdate(
+    manager: DeviceTunnelManager,
+    deviceId: string,
+    remoteUpdate: DeviceRemoteUpdateState | null
+  ) {
+    this.set(manager, deviceId, { remoteUpdate })
+  }
+
   /** Apply a live `Device/watch` `DeviceInfo` payload without wiping `status.runtimes` or `agent_scratch_dirs`. */
   patchFromDeviceInfo(
     manager: DeviceTunnelManager,
@@ -144,6 +161,9 @@ class DeviceInfoCache {
       idle_sleep_seconds: info.settings.idle_sleep_seconds,
       sort_mode: info.settings.sort_mode,
       default_cwd: info.settings.default_cwd,
+      terminal_proxy:
+        info.settings.terminal_proxy ??
+        current.settings?.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
     }
     const nextStatus: DeviceStatus | null = current.status
       ? {

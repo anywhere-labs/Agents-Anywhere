@@ -1,10 +1,19 @@
 from __future__ import annotations
 
-from typing import Annotated
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 
-from aa_control.api.deps import current_drive_caller, get_drive_service, require_admin_user
+from aa_control.api.deps import (
+    current_drive_caller,
+    current_user,
+    get_drive_service,
+    require_admin_user,
+)
 from aa_control.core.models import (
     AdminDrivePolicyResponse,
     CompleteDriveUploadRequest,
@@ -20,9 +29,12 @@ from aa_control.core.models import (
     DrivePurpose,
     DriveQuotaView,
     DriveResolveResponse,
+    DriveTransferTaskView,
     ListDriveFilesResponse,
+    ListDriveTransfersResponse,
     MoveDriveEntryRequest,
     OkResponse,
+    ReportDriveTransferProgressRequest,
     UpdateDrivePolicyRequest,
     UserView,
 )
@@ -49,6 +61,84 @@ async def create_drive_upload(
     drive: Annotated[DriveService, Depends(get_drive_service)],
 ) -> CreateDriveUploadResponse:
     return await drive.create_upload(caller=caller, req=payload)
+
+
+@router.post("/drive/uploads/{file_id}/progress", response_model=DriveTransferTaskView)
+async def report_drive_upload_progress(
+    file_id: str,
+    payload: ReportDriveTransferProgressRequest,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> DriveTransferTaskView:
+    return await drive.report_upload_progress(caller=caller, file_id=file_id, req=payload)
+
+
+@router.get("/drive/transfers", response_model=ListDriveTransfersResponse)
+async def list_drive_transfers(
+    response: Response,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> ListDriveTransfersResponse:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return await drive.list_transfers(caller=caller)
+
+
+@router.get("/drive/transfers/events")
+async def stream_drive_transfer_events(
+    request: Request,
+    user: Annotated[UserView, Depends(current_user)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> StreamingResponse:
+    heartbeat = drive.sse_heartbeat_seconds
+    poll_timeout = min(1.0, max(0.05, heartbeat))
+
+    async def event_stream() -> AsyncIterator[str]:
+        async with drive.open_transfer_events(user.id) as sub:
+            yield ": connected\n\n"
+            last_activity = time.monotonic()
+            while not sub.closed:
+                if await request.is_disconnected():
+                    break
+                ev = await sub.next_event(timeout=poll_timeout)
+                if sub.closed:
+                    break
+                if ev is not None:
+                    data = json.dumps(ev.payload, ensure_ascii=False, separators=(",", ":"))
+                    yield f"event: {ev.event}\ndata: {data}\n\n"
+                    last_activity = time.monotonic()
+                elif time.monotonic() - last_activity >= heartbeat:
+                    yield ": heartbeat\n\n"
+                    last_activity = time.monotonic()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.delete("/drive/transfers/{file_id}", response_model=OkResponse)
+async def dismiss_drive_transfer(
+    file_id: str,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> OkResponse:
+    removed = await drive.dismiss_transfer(caller=caller, file_id=file_id)
+    return OkResponse(ok=removed)
+
+
+@router.delete("/drive/transfers", response_model=OkResponse)
+async def clear_finished_drive_transfers(
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> OkResponse:
+    await drive.clear_finished_transfers(caller=caller)
+    return OkResponse(ok=True)
 
 
 @router.post("/drive/files/{file_id}/complete", response_model=DriveFileView)
@@ -116,8 +206,10 @@ async def delete_drive_file(
     file_id: str,
     caller: Annotated[DriveCaller, Depends(current_drive_caller)],
     drive: Annotated[DriveService, Depends(get_drive_service)],
+    reason: Annotated[Literal["cancelled", "failed"] | None, Query()] = None,
+    error: Annotated[str | None, Query(max_length=500)] = None,
 ) -> OkResponse:
-    deleted = await drive.delete_file(caller=caller, file_id=file_id)
+    deleted = await drive.delete_file(caller=caller, file_id=file_id, reason=reason, error=error)
     return OkResponse(ok=deleted)
 
 

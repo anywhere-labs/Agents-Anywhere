@@ -26,6 +26,15 @@ import type { RunningServer } from "meshcall";
 
 import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
 import {
+  clearSystemProxyCache,
+  createProxyFetch,
+  detectSystemProxy,
+  installGlobalServiceProxyAgents,
+  redactProxyUrl,
+  resolveFrpcProxyUrl,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
+import {
   bareOriginControlFallback,
   canonicalizeServerUrl,
   computeProfileId,
@@ -75,6 +84,12 @@ import {
   type RevokeCollaboratorClientsResult,
 } from "../services/device-admin-service.js";
 import { DeviceService } from "../services/device-service.js";
+import {
+  createUnsupportedRemoteUpdateState,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+  type LocalAdminHostUpdateCommand,
+} from "../common/remote-update-schemas.js";
 import {
   LocalAdminService,
   type LocalAdminAccessLevel,
@@ -166,6 +181,8 @@ export interface ConnectorHostOptions {
   remoteLinkMonitorIntervalMs?: number;
   /** Per-session push notification cooldown in ms (default 4000; 0 disables). */
   notifyPushCooldownMs?: number;
+  /** Force-install global HTTP/HTTPS proxy routing agents even when test hooks are injected. */
+  enableGlobalProxyAgents?: boolean;
 }
 
 export interface ConnectorReadyPayload {
@@ -311,8 +328,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #deviceService!: DeviceService;
   #businessServices: object[] = [];
   #unsubscribeHubRuntime: (() => void) | null = null;
+  #releaseGlobalProxyAgents: (() => void) | null = null;
+  #serviceFetch: typeof fetch | undefined;
   #appearanceSyncPromise: Promise<void> | null = null;
   #appearanceSyncRequested = false;
+  #driveProgressInFlight = new Set<string>();
 
   /** `aa.v3.LocalAdmin` lives on its own Mesh for the whole host lifetime (never re-mounted). */
   #localAdminMesh: Mesh | null = null;
@@ -341,6 +361,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #pendingLogin: PendingLogin | null = null;
   #loginWatchAborts = new Set<AbortController>();
   #statusListeners = new Set<(s: LocalAdminStatus) => void>();
+  #hostUpdateWatchers = new Set<(cmd: LocalAdminHostUpdateCommand) => void>();
+  #hostUpdateState: DeviceRemoteUpdateState | null = null;
+  #hostUpdateStateWaiters = new Set<() => void>();
+  #pendingUpdateInstallTimer: NodeJS.Timeout | null = null;
   #adminToken = "";
   #readyPayload: ConnectorReadyPayload | null = null;
   #mutex: Promise<unknown> = Promise.resolve();
@@ -445,7 +469,18 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           stderrEcho: this.hostMode === "cli",
           asyncWrite: true,
         });
-        this.#cloud = this.options.cloudClient ?? new CloudClient({ ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}) });
+        this.#serviceFetch =
+          this.options.fetchImpl ??
+          createProxyFetch(() => this.#stateDb.getSettings().serviceProxy);
+        const shouldInstallGlobalProxy =
+          this.options.enableGlobalProxyAgents === true ||
+          (!this.options.fetchImpl && !this.options.buildRemoteMesh);
+        if (shouldInstallGlobalProxy) {
+          this.#releaseGlobalProxyAgents = installGlobalServiceProxyAgents(
+            () => this.#stateDb.getSettings().serviceProxy,
+          );
+        }
+        this.#cloud = this.options.cloudClient ?? new CloudClient({ fetchImpl: this.#serviceFetch });
         this.#ccSwitch = new CcSwitchStore(this.options.ccSwitchDir);
         this.#sas = new SasPairingManager({ stateDb: this.#stateDb, ...(this.options.sasOptions ?? {}) });
         this.#gate = new DeviceGate({ stateDb: this.#stateDb });
@@ -454,6 +489,20 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           controlApi: this.#cloud.createPreviewControlApi(() => this.#cloudCredentials()),
           logStore: this.#logStore,
           dataDir: this.dataDir,
+          getProxyUrl: async (frpHost, frpPort) => {
+            const cfg = this.#stateDb.getSettings().serviceProxy;
+            const sys =
+              cfg.mode === "system"
+                ? await detectSystemProxy().catch(() => ({
+                    httpUrl: null,
+                    httpsUrl: null,
+                    socksUrl: null,
+                    noProxy: null,
+                    source: "none" as const,
+                  }))
+                : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
+            return resolveFrpcProxyUrl(cfg, frpHost, frpPort, sys);
+          },
           ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
         });
         this.#hub = new MultiAgentAapHub({
@@ -601,6 +650,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteRetryTimer = null;
     if (this.#remoteLinkMonitor) clearInterval(this.#remoteLinkMonitor);
     this.#remoteLinkMonitor = null;
+    if (this.#pendingUpdateInstallTimer) clearTimeout(this.#pendingUpdateInstallTimer);
+    this.#pendingUpdateInstallTimer = null;
+    this.#hostUpdateWatchers.clear();
+    this.#hostUpdateState = null;
+    for (const wake of [...this.#hostUpdateStateWaiters]) wake();
+    this.#hostUpdateStateWaiters.clear();
     this.#remoteGeneration += 1;
     this.#localGeneration += 1;
     await quiet(() => this.#disconnectRemoteInternal());
@@ -611,6 +666,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#localMcp?.stop());
     this.#unsubscribeHubRuntime?.();
     this.#unsubscribeHubRuntime = null;
+    this.#releaseGlobalProxyAgents?.();
+    this.#releaseGlobalProxyAgents = null;
     await quiet(() => this.#previews?.disposeAll());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
@@ -683,7 +740,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onProjectsChanged: () => {
         this.#presence?.reportNow();
       },
-      ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
+      getRemoteUpdateState: () => this.getHostUpdateState(),
+      onRemoteUpdateCommand: (action) => this.#dispatchHostUpdateCommand(action),
+      onDriveUploadProgress: (ev) => {
+        this.#reportDriveUploadProgress(ev);
+      },
+      ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
     const logs = new LogsService({ logStore: this.#logStore, resolveCaller });
@@ -718,6 +780,35 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
       optionDeviceName: this.options.deviceName,
     });
+  }
+
+  #reportDriveUploadProgress(event: {
+    fileId: string;
+    transferredBytes: number;
+    totalBytes: number;
+    bytesPerSecond: number | null;
+  }): void {
+    const profile = this.#activeProfile();
+    const binding = profile?.binding;
+    if (!profile || !binding?.deviceSecret) return;
+    if (this.#driveProgressInFlight.has(event.fileId)) return;
+    this.#driveProgressInFlight.add(event.fileId);
+    void this.#cloud
+      .reportDriveUploadProgress(profile.serverUrl, {
+        deviceId: binding.deviceId,
+        deviceSecret: binding.deviceSecret,
+        fileId: event.fileId,
+        phase: "uploading",
+        transferredBytes: event.transferredBytes,
+        totalBytes: event.totalBytes,
+        bytesPerSecond: event.bytesPerSecond,
+      })
+      .catch((err) => {
+        this.#logStore?.log("debug", "drive", `progress report skipped for ${event.fileId}: ${String(err)}`);
+      })
+      .finally(() => {
+        this.#driveProgressInFlight.delete(event.fileId);
+      });
   }
 
   #effectiveAllowLocalMcp(): boolean {
@@ -1841,6 +1932,39 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
   }
 
+  getServiceProxy(): ProxyConfig {
+    return this.#stateDb.getSettings().serviceProxy;
+  }
+
+  async setServiceProxy(input: ProxyConfig): Promise<ProxyConfig> {
+    return this.#exclusive(async () => {
+      const prev = this.#stateDb.getSettings().serviceProxy;
+      const changed =
+        prev.mode !== input.mode || prev.url !== input.url || prev.noProxy !== input.noProxy;
+      const saved = this.#stateDb.updateSettings({ serviceProxy: input }, { markCloudSync: false }).serviceProxy;
+      clearSystemProxyCache();
+      if (changed) {
+        this.#log("info", "service proxy updated", {
+          mode: saved.mode,
+          url: redactProxyUrl(saved.url),
+          no_proxy: saved.noProxy,
+        });
+      }
+      const profile = this.#activeProfile();
+      const shouldReconnect =
+        changed &&
+        Boolean(profile?.binding?.enrollOnline) &&
+        (this.#remoteMesh !== null || this.#connection === "connecting" || this.#connection === "error");
+      if (shouldReconnect) {
+        await this.#disconnectRemoteInternal();
+        this.#remoteRetryDelay = REMOTE_RETRY_INITIAL_MS;
+        void this.#connectRemoteInternal(false);
+      }
+      this.#emitStatus();
+      return saved;
+    });
+  }
+
   // ── RemoteMesh ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   async #maybeAutoConnectRemote(options?: { allowFullLogoutOnRevoked?: boolean }): Promise<void> {
@@ -2267,6 +2391,111 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   async clearCache(): Promise<void> {
     this.#cacheDb.clearAll();
     this.#log("info", "cache cleared");
+  }
+
+  // ── Host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
+
+  getHostUpdateState(): DeviceRemoteUpdateState {
+    if (this.#hostUpdateWatchers.size === 0 || !this.#hostUpdateState) {
+      return createUnsupportedRemoteUpdateState(this.connectorVersion);
+    }
+    return { ...this.#hostUpdateState };
+  }
+
+  reportHostUpdateState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState {
+    const normalized: DeviceRemoteUpdateState = { ...state };
+    this.#hostUpdateState = normalized;
+    this.#deviceService?.notifyUpdateChanged();
+    for (const wake of [...this.#hostUpdateStateWaiters]) {
+      wake();
+    }
+    this.#hostUpdateStateWaiters.clear();
+    return { ...normalized };
+  }
+
+  watchHostUpdateCommands(listener: (command: LocalAdminHostUpdateCommand) => void): () => void {
+    this.#hostUpdateWatchers.add(listener);
+    return () => {
+      this.#hostUpdateWatchers.delete(listener);
+      if (this.#hostUpdateWatchers.size === 0) {
+        this.#hostUpdateState = null;
+        this.#deviceService?.notifyUpdateChanged();
+      }
+    };
+  }
+
+  async #dispatchHostUpdateCommand(action: LocalAdminHostUpdateAction): Promise<DeviceRemoteUpdateState> {
+    const current = this.getHostUpdateState();
+    if (this.#hostUpdateWatchers.size === 0 || !current.supported) {
+      throw new MeshCallError(
+        "failed_precondition",
+        "Remote updates require Agents Anywhere Desktop on this device",
+        { retryable: false, details: { reason: "remote_update_unsupported" } },
+      );
+    }
+
+    const emitCommand = (cmd: LocalAdminHostUpdateCommand) => {
+      for (const listener of [...this.#hostUpdateWatchers]) {
+        try {
+          listener(cmd);
+        } catch {
+          // isolate listeners
+        }
+      }
+    };
+
+    if (action === "install") {
+      if (!current.can_auto_install) {
+        throw new MeshCallError(
+          "failed_precondition",
+          "Automatic restart-to-update is not supported by this Desktop build",
+          { retryable: false, details: { reason: "auto_install_unsupported" } },
+        );
+      }
+      if (current.status !== "ready") {
+        throw new MeshCallError(
+          "failed_precondition",
+          "Update is not downloaded and ready to install yet",
+          { retryable: false, details: { reason: "update_not_ready" } },
+        );
+      }
+      const nextState: DeviceRemoteUpdateState = {
+        ...current,
+        status: "installing",
+        error: null,
+        error_detail: null,
+      };
+      this.#hostUpdateState = nextState;
+      this.#deviceService?.notifyUpdateChanged();
+      const command: LocalAdminHostUpdateCommand = { command_id: randomUUID(), action: "install" };
+      if (this.#pendingUpdateInstallTimer) clearTimeout(this.#pendingUpdateInstallTimer);
+      // Defer emitting the install command briefly so the RPC reply flushes to the remote client
+      // before Desktop's beforeQuitAndInstall() tears down the managed Connector tunnel.
+      this.#pendingUpdateInstallTimer = setTimeout(() => {
+        this.#pendingUpdateInstallTimer = null;
+        emitCommand(command);
+      }, 150);
+      this.#pendingUpdateInstallTimer.unref();
+      return { ...nextState };
+    }
+
+    const waiter = new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.#hostUpdateStateWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 400);
+      timer.unref();
+      this.#hostUpdateStateWaiters.add(finish);
+    });
+
+    emitCommand({ command_id: randomUUID(), action });
+    await waiter;
+    return this.getHostUpdateState();
   }
 
   // ── DeviceAdminController ──────────────────────────────────────────────────────────────────────────────────────

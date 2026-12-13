@@ -75,4 +75,11 @@ describe("mobile model picker morph CSS & wiring contracts", () => {
     expect(src).toContain("aa-picker-view-back")
     expect(src).toContain("aaMorphAnchor")
   })
+
+  it("ignores portaled dropdown/submenu React click bubbling in composer and InputGroupAddon", () => {
+    const composerSrc = fs.readFileSync(path.join(ROOT, "components/conversation/composer.tsx"), "utf8")
+    const inputGroupSrc = fs.readFileSync(path.join(ROOT, "components/ui/input-group.tsx"), "utf8")
+    expect(composerSrc).toContain("!e.currentTarget.contains(e.target as Node)")
+    expect(inputGroupSrc).toContain("!e.currentTarget.contains(e.target as Node)")
+  })
 })

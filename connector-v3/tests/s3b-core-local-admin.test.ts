@@ -262,6 +262,20 @@ class FakeController implements LocalAdminController {
     this.localMcpToken = "aamcp_local_fake_token_2";
     return this.getLocalMcpConfig();
   }
+  serviceProxy: { mode: "system" | "direct" | "custom"; url: string | null; noProxy: string | null } = {
+    mode: "system",
+    url: null,
+    noProxy: null,
+  };
+  getServiceProxy() {
+    this.calls.push("getServiceProxy");
+    return { ...this.serviceProxy };
+  }
+  setServiceProxy(input: { mode: "system" | "direct" | "custom"; url: string | null; noProxy: string | null }) {
+    this.calls.push(`setServiceProxy:${input.mode}:${input.url ?? ""}`);
+    this.serviceProxy = { ...input };
+    return { ...this.serviceProxy };
+  }
 
   async openLocalTunnel(input: { scopes: string[]; ttlSeconds?: number; principal?: string }) {
     const tunnel = await this.host.openLocalTunnel({
@@ -328,6 +342,12 @@ class FakeController implements LocalAdminController {
   }
   clearCache() {
     this.cacheCleared++;
+  }
+  reportHostUpdateState(state: import("../src/services/local-admin-service.js").DeviceRemoteUpdateState) {
+    return state;
+  }
+  watchHostUpdateCommands() {
+    return () => undefined;
   }
 }
 

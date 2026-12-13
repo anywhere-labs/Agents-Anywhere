@@ -52,6 +52,7 @@ interface DesktopUpdatesContextValue {
   busy: boolean
   check: () => Promise<void>
   download: () => Promise<void>
+  cancel: () => Promise<void>
   install: () => Promise<void>
   ignore: () => Promise<void>
   openDialog: () => Promise<void>
@@ -64,6 +65,7 @@ const DesktopUpdatesContext = createContext<DesktopUpdatesContextValue>({
   busy: false,
   check: async () => undefined,
   download: async () => undefined,
+  cancel: async () => undefined,
   install: async () => undefined,
   ignore: async () => undefined,
   openDialog: async () => undefined,
@@ -159,6 +161,10 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
 
   const check = useCallback(() => runAction((u) => u.check()), [runAction])
   const download = useCallback(() => runAction((u) => u.download()), [runAction])
+  const cancel = useCallback(
+    () => runAction((u) => (u.cancel ? u.cancel() : u.getState())),
+    [runAction]
+  )
   const install = useCallback(() => runAction((u) => u.install()), [runAction])
   const ignore = useCallback(() => runAction((u) => u.ignore()), [runAction])
   const openDialog = useCallback(() => runAction((u) => u.openDialog()), [runAction])
@@ -197,13 +203,14 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
       busy,
       check,
       download,
+      cancel,
       install,
       ignore,
       openDialog,
       closeDialog,
       setPreferences,
     }),
-    [busy, check, closeDialog, download, ignore, install, openDialog, setPreferences, state]
+    [busy, cancel, check, closeDialog, download, ignore, install, openDialog, setPreferences, state]
   )
 
   const showDialog = Boolean(
@@ -333,6 +340,15 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
               <Button size="sm" disabled={busy} onClick={() => void install()}>
                 <RotateCcwIcon className="size-3.5" />
                 {state.mode === "auto" ? t("updates.restartToUpdate") : t("updates.openInstaller")}
+              </Button>
+            ) : state?.status === "downloading" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                onClick={() => void cancel()}
+              >
+                {t("updates.cancelDownload")}
               </Button>
             ) : (
               <Button

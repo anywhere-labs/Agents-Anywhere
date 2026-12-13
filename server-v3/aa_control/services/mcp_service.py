@@ -1373,6 +1373,10 @@ class McpService:
                 folder=drive_folder,
                 on_conflict=on_conflict,  # type: ignore[arg-type]
                 encryption_mode="none",
+                source_kind="mcp",
+                source_device_id=dev.id,
+                source_device_name=dev.name,
+                source_path=resolved_path,
             )
             created_upload = await self._drive.create_upload(caller=drive_caller, req=upload_req)
             file_id = created_upload.file.id
@@ -1385,6 +1389,8 @@ class McpService:
                         "file_path": resolved_path,
                         "upload_url": created_upload.upload.url,
                         "headers": dict(created_upload.upload.headers),
+                        "file_id": file_id,
+                        "expected_sha256": file_sha256,
                     },
                     on_behalf_of=f"user:{grant.user_id}",
                     via="mcp",
@@ -1398,9 +1404,17 @@ class McpService:
                     file_id=file_id,
                     req=CompleteDriveUploadRequest(etag=etag, on_conflict=on_conflict),  # type: ignore[arg-type]
                 )
-            except BaseException:
+            except BaseException as exc:
                 try:
-                    await asyncio.shield(self._drive.delete_file(caller=drive_caller, file_id=file_id))
+                    err_msg = str(exc).strip()[:400] or "upload failed"
+                    await asyncio.shield(
+                        self._drive.delete_file(
+                            caller=drive_caller,
+                            file_id=file_id,
+                            reason="failed",
+                            error=err_msg,
+                        )
+                    )
                 except Exception:  # noqa: BLE001
                     pass
                 raise
