@@ -86,6 +86,7 @@ export type DesktopThemeMode = "dark" | "light" | "system"
 export type DesktopLocale = "zh-CN" | "en"
 export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
 export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30
+export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic"
 
 export interface DesktopWindowBounds {
   x?: number
@@ -109,6 +110,7 @@ export interface DesktopSettings {
   allowDevTools?: boolean
   sidebarTranslucency?: boolean
   sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial
   sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean

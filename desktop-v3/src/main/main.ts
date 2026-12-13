@@ -340,11 +340,13 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
 }
 
 function resolvedWindowBackdrop() {
+  const stored = settings?.get();
   return resolveWindowBackdrop({
     platform: process.platform,
     osRelease: os.release(),
     isDark: nativeTheme.shouldUseDarkColors,
-    sidebarTranslucency: settings?.get().sidebarTranslucency !== false,
+    sidebarTranslucency: stored?.sidebarTranslucency !== false,
+    sidebarTranslucencyMaterial: stored?.sidebarTranslucencyMaterial ?? "mica",
   });
 }
 
@@ -581,6 +583,7 @@ function effectiveSettingsForRenderer(): DesktopSettings {
     ...stored,
     sidebarTranslucency: stored.sidebarTranslucency !== false,
     sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
+    sidebarTranslucencyMaterial: stored.sidebarTranslucencyMaterial ?? "mica",
     sidebarTranslucencySupported: supportsNativeSidebarTranslucency(process.platform, os.release()),
     openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
     silentLaunch: stored.silentLaunch !== false,
@@ -1170,7 +1173,10 @@ function installIpc(): void {
     const updated = settings.update(typedPatch);
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
-    } else if (Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false)) {
+    } else if (
+      Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false) ||
+      (updated.sidebarTranslucencyMaterial ?? "mica") !== (prev.sidebarTranslucencyMaterial ?? "mica")
+    ) {
       syncWindowChromeTheme();
     }
     if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
@@ -1600,6 +1606,7 @@ if (!app.requestSingleInstanceLock()) {
       silentLaunch: true,
       sidebarTranslucency: true,
       sidebarTranslucencyLevel: 20,
+      sidebarTranslucencyMaterial: "mica",
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
