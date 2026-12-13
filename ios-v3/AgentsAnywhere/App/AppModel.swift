@@ -172,6 +172,16 @@ struct SidebarProjectGroup: Identifiable, Hashable {
     let pinned: Bool
 }
 
+private nonisolated final class WeakAppModelBox: @unchecked Sendable {
+    @MainActor weak var value: AppModel?
+    @MainActor init(_ value: AppModel) { self.value = value }
+}
+
+struct RevokedRepairPrompt: Identifiable, Hashable {
+    let id: String
+    let deviceName: String
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -257,6 +267,22 @@ final class AppModel {
     var showingAddDevice = false
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
     var deviceSettingsTarget: DeviceSettingsRequest?
+    /// Incremented whenever the local E2EE `TrustStore` changes so all `@Observable` SwiftUI views
+    /// reading `isDevicePaired` / `isDeviceDowngraded` / `normalModeDowngradeDevices` refresh immediately.
+    var trustRevision: UInt64 = 0
+    /// Populated when a remote encrypted device revokes this client's pairing so the user gets
+    /// clear feedback and a direct re-pair CTA.
+    var revokedRepairPrompt: RevokedRepairPrompt?
+    /// Explicit user-requested normal-mode downgrade confirmation target (from an in-place recovery button).
+    var normalModeFallbackPromptDeviceID: String?
+    /// Devices the user chose "保持拦截" for during the current session (suppresses repeat auto-modals
+    /// while keeping in-place recovery buttons visible everywhere).
+    var dismissedNormalFallbackDeviceIDs: Set<String> = []
+    var isConfirmingNormalFallback = false
+    #if DEBUG
+    var debugDowngradedDeviceID: String?
+    #endif
+    @ObservationIgnored private var revokingDeviceIDs: Set<String> = []
     var pushState = PushSyncState()
     var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true {
         didSet { broadcastChromePrefs() }
@@ -406,6 +432,14 @@ final class AppModel {
         self.pairing = pairing
         self.push = push
         self.liveActivity = liveActivity
+        let weakBox = WeakAppModelBox(self)
+        Task { [tunnels] in
+            await tunnels.setClientRevokedHandler { deviceID in
+                Task { @MainActor in
+                    await weakBox.value?.handleRemoteClientRevoked(deviceID: deviceID)
+                }
+            }
+        }
         startNetworkMonitor()
     }
 
@@ -572,7 +606,10 @@ final class AppModel {
         try? trust.clearAll()
         _ = try? identity.regenerateKeyPair()
         await tunnels.closeAll()
-        merger.localE2EEDevices = trust.pinnedDeviceIDs()
+        normalModeFallbackPromptDeviceID = nil
+        dismissedNormalFallbackDeviceIDs = []
+        revokedRepairPrompt = nil
+        notifyTrustStateChanged()
         mergedSessions = merger.mergedSessions(sortMode: sortMode)
         syncDeviceSessionWatchers()
     }
@@ -627,6 +664,10 @@ final class AppModel {
         self.devicePairedClientsRevision = [:]
         self.deviceUsageSupportedAgents = [:]
         self.deviceAgents = [:]
+        self.revokedRepairPrompt = nil
+        self.normalModeFallbackPromptDeviceID = nil
+        self.dismissedNormalFallbackDeviceIDs = []
+        self.trustRevision &+= 1
         self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
         self.destination = .newSession()
@@ -744,16 +785,60 @@ final class AppModel {
         )
     }
 
+    func notifyTrustStateChanged() {
+        merger.localE2EEDevices = trust.pinnedDeviceIDs()
+        trustRevision &+= 1
+    }
+
     func lockBadge(for device: ListDevicesResponseDeviceRecord) -> LockBadge {
-        trust.lockBadge(for: device.id, modeHint: device.modeHint)
+        _ = trustRevision
+        return trust.lockBadge(for: device.id, modeHint: device.modeHint)
     }
 
     func isDevicePaired(_ deviceID: String) -> Bool {
-        trust.record(for: deviceID)?.requireE2EE == true
+        _ = trustRevision
+        return trust.record(for: deviceID)?.requireE2EE == true
     }
 
     func isDeviceDowngraded(_ device: ListDevicesResponseDeviceRecord) -> Bool {
-        device.modeHint == "normal" && isDevicePaired(device.id)
+        #if DEBUG
+        if debugDowngradedDeviceID == device.id { return true }
+        #endif
+        return device.modeHint == "normal" && isDevicePaired(device.id)
+    }
+
+    /// All devices currently advertising `normal` mode while this app still holds a pinned E2EE key.
+    var normalModeDowngradeDevices: [ListDevicesResponseDeviceRecord] {
+        _ = trustRevision
+        return devices.filter {
+            #if DEBUG
+            if debugDowngradedDeviceID == $0.id { return true }
+            #endif
+            return $0.modeHint == "normal" && trust.record(for: $0.id)?.requireE2EE == true
+        }
+    }
+
+    /// Active target for the conservative anti-downgrade confirmation alert:
+    /// prefers an explicit manual click, otherwise auto-prompts the first non-dismissed downgraded device.
+    var activeNormalModeFallbackDevice: ListDevicesResponseDeviceRecord? {
+        let candidates = normalModeDowngradeDevices
+        if let manualID = normalModeFallbackPromptDeviceID,
+           let matched = candidates.first(where: { $0.id == manualID }) {
+            return matched
+        }
+        return candidates.first(where: { !dismissedNormalFallbackDeviceIDs.contains($0.id) })
+    }
+
+    func requestNormalModeFallbackPrompt(deviceID: String) {
+        dismissedNormalFallbackDeviceIDs.remove(deviceID)
+        normalModeFallbackPromptDeviceID = deviceID
+    }
+
+    func dismissNormalModeFallbackPrompt(deviceID: String) {
+        if normalModeFallbackPromptDeviceID == deviceID {
+            normalModeFallbackPromptDeviceID = nil
+        }
+        dismissedNormalFallbackDeviceIDs.insert(deviceID)
     }
 
     func isDeviceAccessible(_ device: ListDevicesResponseDeviceRecord) -> Bool {
@@ -822,15 +907,68 @@ final class AppModel {
         }
     }
 
-    func removeDevicePairing(_ deviceID: String) async {
+    /// Unified teardown for unpairing, remote revocation, and confirmed standard-mode fallback.
+    /// Mirrors `removeLocalDeviceTrust` in `web-v3/lib/state/workbench-provider.tsx`:
+    /// closes the tunnel & all background streams, clears local E2EE pin, purges cached sessions/projects,
+    /// and notifies all SwiftUI observers immediately.
+    func removeLocalDeviceTrust(_ deviceID: String) async {
         stopDeviceSessionWatcher(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
-        merger.localE2EEDevices = trust.pinnedDeviceIDs()
-        if let dev = devices.first(where: { $0.id == deviceID }), dev.modeHint == "encrypted" {
-            clearCachedDeviceState(deviceID: deviceID)
-            await cache?.deleteSessionSlice(deviceID: deviceID)
+        clearCachedDeviceState(deviceID: deviceID)
+        await cache?.deleteSessionSlice(deviceID: deviceID)
+        if normalModeFallbackPromptDeviceID == deviceID {
+            normalModeFallbackPromptDeviceID = nil
         }
+        dismissedNormalFallbackDeviceIDs.remove(deviceID)
+        notifyTrustStateChanged()
+        syncLiveActivity()
+    }
+
+    func removeDevicePairing(_ deviceID: String) async {
+        await removeLocalDeviceTrust(deviceID)
+    }
+
+    /// Invoked by `DeviceTunnelPool` when a remote encrypted device explicitly revokes this client's pairing
+    /// (`client_revoked`, `client_not_paired`, or matching-pubkey Noise_IK refusal).
+    /// Strictly refuses to clear pins for devices currently advertising `normal` mode (anti-downgrade guard).
+    func handleRemoteClientRevoked(deviceID: String) async {
+        guard !revokingDeviceIDs.contains(deviceID) else { return }
+        guard isDevicePaired(deviceID) else { return }
+        let dev = devices.first(where: { $0.id == deviceID })
+        if let dev, dev.modeHint == "normal" {
+            return
+        }
+        revokingDeviceIDs.insert(deviceID)
+        defer { revokingDeviceIDs.remove(deviceID) }
+
+        let displayName = dev?.name ?? resolveDeviceDisplayName(deviceID: deviceID)
+        await removeLocalDeviceTrust(deviceID)
+        revokedRepairPrompt = RevokedRepairPrompt(id: deviceID, deviceName: displayName)
+        showToast("「\(displayName)」已移除本端访问权限，请重新配对后再连接。", tone: "warning")
+    }
+
+    /// User explicitly confirmed "以标准保护重新连接" after an encrypted device switched back to standard protection.
+    /// Clears the old E2EE pin & encrypted caches, then immediately reconnects in standard mode and refreshes data.
+    func confirmNormalModeFallback(deviceID: String) async {
+        guard !isConfirmingNormalFallback else { return }
+        isConfirmingNormalFallback = true
+        defer { isConfirmingNormalFallback = false }
+
+        let displayName = resolveDeviceDisplayName(deviceID: deviceID)
+        await removeLocalDeviceTrust(deviceID)
+        await tunnels.updateModeHint(deviceID: deviceID, modeHint: "normal", e2ePublicKeyHint: nil)
+
+        syncDeviceSessionWatchers(forceRestart: true)
+        refreshSessionLists()
+        if let dev = devices.first(where: { $0.id == deviceID }), dev.presence == "online" {
+            Task {
+                await self.refreshDeviceSessionsDirect(deviceID: deviceID)
+                await self.refreshDeviceMetadata(deviceID: deviceID)
+            }
+        }
+        connectivityEpoch &+= 1
+        showToast("已更新「\(displayName)」的信任状态，并以标准保护重新连接。", tone: "success")
     }
 
     func loadSubscriptionUsage(deviceID: String, agentID: String, force: Bool = false) {
@@ -1552,8 +1690,19 @@ final class AppModel {
                 }
                 trust.updateDeviceNameHint(deviceID: updated.id, name: updated.name)
                 let modeChanged = previous?.modeHint != updated.modeHint
-                if modeChanged {
-                    await tunnels.updateModeHint(deviceID: updated.id, modeHint: updated.modeHint)
+                let pubHintChanged = previous?.e2ePublicKeyHint != updated.e2ePublicKeyHint
+                if modeChanged || pubHintChanged {
+                    await tunnels.updateModeHint(
+                        deviceID: updated.id,
+                        modeHint: updated.modeHint,
+                        e2ePublicKeyHint: updated.e2ePublicKeyHint
+                    )
+                }
+                if updated.modeHint == "encrypted" {
+                    dismissedNormalFallbackDeviceIDs.remove(updated.id)
+                    if normalModeFallbackPromptDeviceID == updated.id {
+                        normalModeFallbackPromptDeviceID = nil
+                    }
                 }
                 if deviceRecordChanged {
                     await cache?.saveDevices(devices)
@@ -1628,7 +1777,13 @@ final class AppModel {
         if transition.switchedToNormal {
             stopDeviceSessionWatcher(deviceID: next.id)
             await tunnels.invalidate(deviceID: next.id)
-            // Keep `trust` record intact so existing anti-downgrade badge & unlock confirmation stay enforced.
+            if hasTrust {
+                // Keep `trust` record intact so anti-downgrade protection & user confirmation modal trigger immediately,
+                // while clearing any stale encrypted sessions/projects from memory and disk.
+                clearCachedDeviceState(deviceID: next.id)
+                await cache?.deleteSessionSlice(deviceID: next.id)
+                syncLiveActivity()
+            }
         }
 
         if transition.shouldAutoReconnectEncrypted {
@@ -1772,10 +1927,10 @@ final class AppModel {
                 }
 
                 let streamStartedAt = Date()
-                var activeTunnelID: UUID?
+                var activeTunnel: DeviceTunnelPool.PooledTunnel?
                 do {
                     let pooled = try await self.tunnels.tunnel(for: deviceID)
-                    activeTunnelID = pooled.id
+                    activeTunnel = pooled
                     let deviceClient = DeviceClient(pooled.mesh, instance: deviceID)
                     let stream = try await deviceClient.watch()
                     for try await event in stream {
@@ -1787,14 +1942,21 @@ final class AppModel {
                     }
                 } catch {
                     if Task.isCancelled { return }
-                    if Self.isTerminalSessionWatchError(error) {
-                        // Older Connector without `aa.v3.Device/watch` (`method_not_found`) or revoked/unpaired E2EE:
-                        // stop cleanly and keep existing polling/metadata refresh fallback.
+                    let classified = await self.tunnels.classifyStreamError(
+                        deviceID: deviceID,
+                        error: error,
+                        tunnelID: activeTunnel?.id,
+                        wasEncrypted: activeTunnel?.info.encrypted,
+                        pinnedPub: activeTunnel?.pinnedPub
+                    )
+                    if Self.isTerminalSessionWatchError(classified) {
+                        // Older Connector without `aa.v3.Device/watch` (`method_not_found`) or revoked/unpaired/downgraded E2EE:
+                        // stop cleanly without retry storms.
                         self.deviceWatchTasks.removeValue(forKey: deviceID)
                         return
                     }
-                    if let failedTunnelID = activeTunnelID,
-                       let mc = error as? MeshCallError,
+                    if let failedTunnelID = activeTunnel?.id,
+                       let mc = classified as? MeshCallError,
                        mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
                     {
                         await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
@@ -1828,7 +1990,30 @@ final class AppModel {
         case "settings_updated":
             if let info = event.info {
                 let prevSortMode = deviceSortModes[deviceID]
+                let prevMode = devices.first(where: { $0.id == deviceID })?.modeHint
                 applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
+                if let reportedMode = info.mode,
+                   (reportedMode == "normal" || reportedMode == "encrypted"),
+                   let idx = devices.firstIndex(where: { $0.id == deviceID }),
+                   prevMode != reportedMode {
+                    let previous = devices[idx]
+                    var updated = previous
+                    updated.modeHint = reportedMode
+                    devices[idx] = updated
+                    Task {
+                        await self.tunnels.updateModeHint(
+                            deviceID: deviceID,
+                            modeHint: reportedMode,
+                            e2ePublicKeyHint: updated.e2ePublicKeyHint
+                        )
+                        await self.applyDeviceTransitionEffects(
+                            previous: previous,
+                            next: updated,
+                            skipNormalRefresh: false
+                        )
+                        self.syncDeviceSessionWatchers()
+                    }
+                }
                 if prevSortMode != .manual && deviceSortModes[deviceID] == .manual {
                     Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
                 }
@@ -1854,10 +2039,10 @@ final class AppModel {
                 }
 
                 let streamStartedAt = Date()
-                var activeTunnelID: UUID?
+                var activeTunnel: DeviceTunnelPool.PooledTunnel?
                 do {
                     let pooled = try await self.tunnels.tunnel(for: deviceID)
-                    activeTunnelID = pooled.id
+                    activeTunnel = pooled
                     let sessionsClient = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
                     let stream = try await sessionsClient.watchSessions(summaryOnly: true)
                     for try await event in stream {
@@ -1869,12 +2054,19 @@ final class AppModel {
                     }
                 } catch {
                     if Task.isCancelled { return }
-                    if Self.isTerminalSessionWatchError(error) {
+                    let classified = await self.tunnels.classifyStreamError(
+                        deviceID: deviceID,
+                        error: error,
+                        tunnelID: activeTunnel?.id,
+                        wasEncrypted: activeTunnel?.info.encrypted,
+                        pinnedPub: activeTunnel?.pinnedPub
+                    )
+                    if Self.isTerminalSessionWatchError(classified) {
                         self.deviceSessionWatchTasks.removeValue(forKey: deviceID)
                         return
                     }
-                    if let failedTunnelID = activeTunnelID,
-                       let mc = error as? MeshCallError,
+                    if let failedTunnelID = activeTunnel?.id,
+                       let mc = classified as? MeshCallError,
                        mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
                     {
                         await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
@@ -1897,12 +2089,7 @@ final class AppModel {
             return true
         }
         if let pairing = error as? PairingError {
-            switch pairing.code {
-            case .e2eNotPaired, .e2eRequiredLocally, .devicePubMismatch, .pairingInvalidated:
-                return true
-            default:
-                return false
-            }
+            return pairing.code.isTerminalWatchError
         }
         return false
     }

@@ -87,6 +87,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var chromeHosting: UIHostingController<ConversationChromeOverlay>?
     private let bannerLayer = ChromeLayerView()
     private var bannerHosting: UIHostingController<ConversationBannerOverlay>?
+    private var deviceRecoveryBannerHosting: UIHostingController<DeviceRecoveryBannerOverlay>?
+    private var deviceRecoveryBannerDeviceID: String?
     private var bottomBarFrame: CGRect?
     private var restingCollapsedBarHeight: CGFloat?
     private var currentKeyboardOverlap: CGFloat = 0
@@ -384,6 +386,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private var lastSyncedDeviceRouteRecord: ListDevicesResponseDeviceRecord?
     private var lastSyncedDeviceRoutePaired: Bool?
+    private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
+    private var lastConversationTrustRevision: UInt64 = 0
 
     private func encodedDevicesJSON() -> JSONValue? {
         guard let data = try? JSONEncoder().encode(model.devices),
@@ -397,10 +401,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = model.devices
             _ = model.devicesLoaded
             _ = model.chatFontSize
+            _ = model.trustRevision
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.syncActiveDeviceRouteIfNeeded()
+                self.syncActiveConversationTrustChangeIfNeeded()
+                self.updateDeviceRecoveryBanner()
                 self.updateNavigationBar()
                 self.pushThemeAndInsets()
                 self.observeAppModelDevices()
@@ -408,14 +415,33 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
     }
 
+    private func syncActiveConversationTrustChangeIfNeeded() {
+        guard model.trustRevision != lastConversationTrustRevision else { return }
+        lastConversationTrustRevision = model.trustRevision
+        guard case .conversation(let deviceID, _) = currentDestination,
+              let conv = conversationModel,
+              let dev = model.devices.first(where: { $0.id == deviceID }),
+              model.isDeviceAccessible(dev)
+        else { return }
+        // User just confirmed standard-mode fallback or completed re-pairing while viewing a conversation:
+        // immediately clear stale error and reconnect the conversation watch stream.
+        conv.errorBanner = nil
+        conv.reconnectIfNeeded(force: true)
+    }
+
     private func syncActiveDeviceRouteIfNeeded() {
         guard case .device(let deviceID) = currentDestination else { return }
         let device = model.devices.first(where: { $0.id == deviceID })
         let isEncrypted = device?.modeHint == "encrypted"
         let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
-        guard device != lastSyncedDeviceRouteRecord || paired != lastSyncedDeviceRoutePaired else { return }
+        let trustRev = model.trustRevision
+        guard device != lastSyncedDeviceRouteRecord
+            || paired != lastSyncedDeviceRoutePaired
+            || trustRev != lastSyncedDeviceRouteTrustRevision
+        else { return }
         lastSyncedDeviceRouteRecord = device
         lastSyncedDeviceRoutePaired = paired
+        lastSyncedDeviceRouteTrustRevision = trustRev
         webHost.send(.chromeRoute(BridgeRoute(
             kind: "device",
             deviceID: deviceID,
@@ -592,6 +618,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
             lastSyncedDeviceRouteRecord = device
             lastSyncedDeviceRoutePaired = paired
+            lastSyncedDeviceRouteTrustRevision = model.trustRevision
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
@@ -608,6 +635,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             webHost.send(.chromeRoute(BridgeRoute(kind: "drive", path: path)))
         }
 
+        updateDeviceRecoveryBanner()
         updateDeviceTerminalExtraKeys()
         updateNavigationBar()
         updateTopScrollEdgeMode()
@@ -782,6 +810,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         chromeLayer.isHidden = false
         view.bringSubviewToFront(chromeLayer)
 
+        teardownDeviceRecoveryBanner()
         let bannerOverlay = ConversationBannerOverlay(
             conversation: conv,
             appModel: model,
@@ -851,6 +880,62 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 self.observeConversationChanges(conv)
             }
         }
+    }
+
+    private func teardownDeviceRecoveryBanner() {
+        if let host = deviceRecoveryBannerHosting {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            deviceRecoveryBannerHosting = nil
+        }
+        deviceRecoveryBannerDeviceID = nil
+        if bannerHosting == nil {
+            bannerLayer.regions = []
+            bannerLayer.isHidden = true
+        }
+    }
+
+    private func updateDeviceRecoveryBanner() {
+        guard case .device(let deviceID) = currentDestination,
+              let dev = model.devices.first(where: { $0.id == deviceID }),
+              (model.isDeviceDowngraded(dev) || (dev.modeHint == "encrypted" && !model.isDevicePaired(dev.id)))
+        else {
+            teardownDeviceRecoveryBanner()
+            return
+        }
+        if deviceRecoveryBannerHosting != nil && deviceRecoveryBannerDeviceID == deviceID {
+            return
+        }
+        teardownDeviceRecoveryBanner()
+        let overlay = DeviceRecoveryBannerOverlay(
+            appModel: model,
+            deviceID: deviceID,
+            onRegionsChanged: { [weak self] regions in
+                guard let self else { return }
+                if self.bannerLayer.regions != regions {
+                    self.bannerLayer.regions = regions
+                }
+            }
+        )
+        let host = UIHostingController(rootView: overlay)
+        host.safeAreaRegions = []
+        host.sizingOptions = [.intrinsicContentSize]
+        host.view.backgroundColor = .clear
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        addChild(host)
+        bannerLayer.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: bannerLayer.topAnchor),
+            host.view.leadingAnchor.constraint(equalTo: bannerLayer.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: bannerLayer.trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: bannerLayer.bottomAnchor),
+        ])
+        host.didMove(toParent: self)
+        deviceRecoveryBannerHosting = host
+        deviceRecoveryBannerDeviceID = deviceID
+        bannerLayer.isHidden = false
+        view.bringSubviewToFront(bannerLayer)
     }
 
     private func teardownConversationChrome() {
@@ -2122,10 +2207,87 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
                 webHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
             } catch {
-                let mapped = BridgeErrorMapper.wireError(for: error)
+                let classified = await model.tunnels.classifyStreamError(deviceID: deviceID, error: error)
+                let mapped = BridgeErrorMapper.wireError(for: classified)
                 webHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
             }
             activeStreams.removeValue(forKey: streamID)
+        }
+    }
+}
+
+private struct DeviceRecoveryBannerOverlay: View {
+    @Bindable var appModel: AppModel
+    let deviceID: String
+    let onRegionsChanged: ([CGRect]) -> Void
+
+    private var device: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first(where: { $0.id == deviceID })
+    }
+
+    private var isDowngraded: Bool {
+        device.map { appModel.isDeviceDowngraded($0) } ?? false
+    }
+
+    private var isUnpairedEncrypted: Bool {
+        guard let dev = device else { return false }
+        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
+    }
+
+    var body: some View {
+        ZStack {
+            if isDowngraded {
+                HStack(spacing: 8) {
+                    AppSymbol("exclamationmark.shield", size: 15)
+                        .foregroundStyle(.orange)
+                    Text("已切回标准保护并拦截")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("以标准保护重新连接") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.requestNormalModeFallbackPrompt(deviceID: deviceID)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("device_recovery_banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+            } else if isUnpairedEncrypted, let dev = device {
+                HStack(spacing: 8) {
+                    AppSymbol("lock", size: 14)
+                        .foregroundStyle(.secondary)
+                    Text("端到端加密设备未配对")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if dev.presence == "online" {
+                        Button("核对安全码并连接") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.pairingDeviceTarget = dev
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("device_recovery_banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .coordinateSpace(.named(ChromeRegion.space))
+        .onPreferenceChange(ChromeRegion.Key.self) { map in
+            onRegionsChanged(Array(map.values))
         }
     }
 }

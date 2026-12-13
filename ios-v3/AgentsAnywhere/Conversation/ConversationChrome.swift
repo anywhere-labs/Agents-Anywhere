@@ -40,11 +40,24 @@ struct ConversationBannerOverlay: View {
         return conversation.syncPhase
     }
 
+    private var deviceRecord: ListDevicesResponseDeviceRecord? {
+        appModel.devices.first(where: { $0.id == conversation.deviceID })
+    }
+
     private var deviceOnline: Bool {
-        guard let dev = appModel.devices.first(where: { $0.id == conversation.deviceID }) else {
+        guard let dev = deviceRecord else {
             return !appModel.devicesLoaded
         }
         return dev.presence == "online"
+    }
+
+    private var isDeviceDowngraded: Bool {
+        deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
+    }
+
+    private var isDeviceUnpairedEncrypted: Bool {
+        guard let dev = deviceRecord else { return false }
+        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
     }
 
     private var showsOfflineCachedNotice: Bool {
@@ -53,7 +66,55 @@ struct ConversationBannerOverlay: View {
 
     var body: some View {
         ZStack {
-            if let banner = conversation.errorBanner {
+            if isDeviceDowngraded {
+                HStack(spacing: 8) {
+                    AppSymbol("exclamationmark.shield", size: 15)
+                        .foregroundStyle(.orange)
+                    Text("已切回标准保护并拦截")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Button("以标准保护重新连接") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.requestNormalModeFallbackPrompt(deviceID: conversation.deviceID)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if isDeviceUnpairedEncrypted, let dev = deviceRecord {
+                HStack(spacing: 8) {
+                    AppSymbol("lock", size: 14)
+                        .foregroundStyle(.secondary)
+                    Text("设备未配对")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if dev.presence == "online" {
+                        Button("重新配对") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.pairingDeviceTarget = dev
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 18)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let banner = conversation.errorBanner {
                 HStack(spacing: 8) {
                     AppSymbol("exclamationmark.triangle", size: 15)
                         .foregroundStyle(.orange)
@@ -127,6 +188,8 @@ struct ConversationBannerOverlay: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: conversation.errorBanner)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: effectiveSyncPhase)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsOfflineCachedNotice)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isDeviceDowngraded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isDeviceUnpairedEncrypted)
         #if DEBUG
         .task {
             guard let mode = ProcessInfo.processInfo.environment["AA_DEBUG_PREVIEW_SYNC_PHASE"], !mode.isEmpty else {
@@ -718,8 +781,17 @@ struct ConversationChromeOverlay: View {
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
-        let canSend = deviceOnline && !conversation.isStaleOffline && !conversation.isSessionReadOnly
-        let canInteract = deviceOnline && conversation.canInteract
+        let isDowngraded = deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
+        let isUnpairedEncrypted = deviceRecord.map { $0.modeHint == "encrypted" && !appModel.isDevicePaired($0.id) } ?? false
+        let canSend = deviceOnline && deviceAccessible && !conversation.isStaleOffline && !conversation.isSessionReadOnly
+        let canInteract = deviceOnline && deviceAccessible && conversation.canInteract
+        let composerPlaceholder: String = {
+            if canSend { return "\(agentLabel)…" }
+            if isDowngraded { return "请确认更新信任后再连接" }
+            if isUnpairedEncrypted { return "配对加密设备后即可发送" }
+            if conversation.isSessionReadOnly { return "当前对话只读" }
+            return "设备离线"
+        }()
         let blockingInteraction = effectiveBlockingInteraction
         let nonBlockingInteraction = blockingInteraction == nil ? effectiveNonBlockingInteraction : nil
         let dockEnabled: Bool = {
@@ -785,7 +857,7 @@ struct ConversationChromeOverlay: View {
                         canSteer: conversation.canSteer,
                         sendWhileRunning: appModel.sendWhileRunning,
                         agentLabel: agentLabel,
-                        placeholder: canSend ? "\(agentLabel)…" : (conversation.isSessionReadOnly ? "当前对话只读" : "设备离线"),
+                        placeholder: composerPlaceholder,
                         maximumEditorHeight: maximumEditorHeight,
                         controls: controls,
                         topPadding: hasUpperDock ? 0 : 8,

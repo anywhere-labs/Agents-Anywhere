@@ -9,12 +9,24 @@ public enum PairingErrorCode: String, Codable, Sendable, Hashable {
     case e2eNotPaired = "e2e_not_paired"
     case e2eRequiredLocally = "e2e_required_locally"
     case e2eHandshakeFailed = "e2e_handshake_failed"
+    case tunnelRevoked = "tunnel_revoked"
     case devicePubMismatch = "device_pub_mismatch"
     case invalidPairingCode = "invalid_pairing_code"
     case pairingRejected = "pairing_rejected"
     case pairingExpired = "pairing_expired"
     case pairingInvalidated = "pairing_invalidated"
     case pairingRateLimited = "pairing_rate_limited"
+
+    /// True when retrying a background watch stream over the same trust state can never succeed
+    /// and the watch loop must terminate immediately without backoff.
+    public var isTerminalWatchError: Bool {
+        switch self {
+        case .e2eNotPaired, .e2eRequiredLocally, .tunnelRevoked, .devicePubMismatch, .pairingInvalidated:
+            return true
+        case .e2eHandshakeFailed, .invalidPairingCode, .pairingRejected, .pairingExpired, .pairingRateLimited:
+            return false
+        }
+    }
 }
 
 public struct PairingError: Error, LocalizedError, Sendable, Hashable {

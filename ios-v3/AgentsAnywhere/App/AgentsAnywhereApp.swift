@@ -78,6 +78,69 @@ private struct RootContainerView: View {
                         DeviceSettingsSheet(model: model, request: req)
                             .tint(.primary)
                     }
+                    .alert(
+                        "保护级别已切换为标准保护",
+                        isPresented: Binding(
+                            get: { model.activeNormalModeFallbackDevice != nil },
+                            set: { presented in
+                                if !presented, let dev = model.activeNormalModeFallbackDevice {
+                                    model.dismissNormalModeFallbackPrompt(deviceID: dev.id)
+                                }
+                            }
+                        ),
+                        presenting: model.activeNormalModeFallbackDevice
+                    ) { device in
+                        Button("保持拦截", role: .cancel) {
+                            model.dismissNormalModeFallbackPrompt(deviceID: device.id)
+                        }
+                        Button("以标准保护重新连接", role: .destructive) {
+                            Task { await model.confirmNormalModeFallback(deviceID: device.id) }
+                        }
+                        .disabled(model.isConfirmingNormalFallback)
+                    } message: { device in
+                        Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在那台电脑上的操作，更新信任后即可重新连接；如果不是，请取消以继续拦截。")
+                    }
+                    .alert(
+                        "访问权限已移除",
+                        isPresented: Binding(
+                            get: { model.revokedRepairPrompt != nil },
+                            set: { if !$0 { model.revokedRepairPrompt = nil } }
+                        ),
+                        presenting: model.revokedRepairPrompt
+                    ) { prompt in
+                        Button("知道了", role: .cancel) {
+                            model.revokedRepairPrompt = nil
+                        }
+                        if let dev = model.devices.first(where: { $0.id == prompt.id }),
+                           dev.presence == "online",
+                           dev.modeHint == "encrypted" {
+                            Button("重新配对") {
+                                model.revokedRepairPrompt = nil
+                                model.pairingDeviceTarget = dev
+                            }
+                        }
+                    } message: { prompt in
+                        Text("「\(prompt.deviceName)」已移除本端访问权限，请重新配对后再连接。")
+                    }
+                    #if DEBUG
+                    .task {
+                        guard let preview = ProcessInfo.processInfo.environment["AA_DEBUG_PREVIEW_E2EE"],
+                              !preview.isEmpty
+                        else { return }
+                        try? await Task.sleep(for: .milliseconds(1600))
+                        if preview == "revoked" {
+                            let target = model.devices.first(where: { $0.modeHint == "encrypted" }) ?? model.devices.first
+                            model.revokedRepairPrompt = RevokedRepairPrompt(
+                                id: target?.id ?? "demo-enc",
+                                deviceName: target?.name ?? "HUAWEI-MateBook-Pro"
+                            )
+                        } else if preview == "downgrade" {
+                            if let dev = model.devices.first(where: { $0.modeHint == "normal" }) ?? model.devices.first {
+                                model.debugDowngradedDeviceID = dev.id
+                            }
+                        }
+                    }
+                    #endif
             } else {
                 SignInView(model: model)
             }

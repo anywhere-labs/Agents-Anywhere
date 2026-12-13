@@ -44,12 +44,20 @@ public actor DeviceTunnelPool {
         public let mesh: Mesh
         public let info: DeviceTunnelInfo
         public let expiresAt: Date?
+        public let pinnedPub: String?
 
-        public init(id: UUID = UUID(), mesh: Mesh, info: DeviceTunnelInfo, expiresAt: Date?) {
+        public init(
+            id: UUID = UUID(),
+            mesh: Mesh,
+            info: DeviceTunnelInfo,
+            expiresAt: Date?,
+            pinnedPub: String? = nil
+        ) {
             self.id = id
             self.mesh = mesh
             self.info = info
             self.expiresAt = expiresAt
+            self.pinnedPub = pinnedPub
         }
 
         public func isExpiringSoon(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
@@ -76,6 +84,8 @@ public actor DeviceTunnelPool {
     private var opening: [String: (id: UUID, task: Task<PooledTunnel, Error>)] = [:]
     private var generation: [String: UInt64] = [:]
     private var modeHints: [String: String] = [:]
+    private var e2ePublicKeyHints: [String: String] = [:]
+    private var clientRevokedHandler: (@Sendable (String) -> Void)?
 
     public init(issuer: any TunnelIssuer, trust: TrustStore, identity: ClientIdentityStore) {
         self.issuer = issuer
@@ -83,15 +93,34 @@ public actor DeviceTunnelPool {
         self.identity = identity
     }
 
-    /// Record server-advertised mode hints (can only tighten enforcement, never loosen a locally pinned E2EE device).
+    public func setClientRevokedHandler(_ handler: (@Sendable (String) -> Void)?) {
+        self.clientRevokedHandler = handler
+    }
+
+    private func emitClientRevoked(deviceID: String) {
+        clientRevokedHandler?(deviceID)
+    }
+
+    /// Record server-advertised mode & E2E public key hints (can only tighten enforcement,
+    /// never loosen a locally pinned E2EE device).
     public func updateModeHints(_ devices: [ListDevicesResponseDeviceRecord]) {
         for device in devices {
             modeHints[device.id] = device.modeHint
+            if let pubHint = device.e2ePublicKeyHint, !pubHint.isEmpty {
+                e2ePublicKeyHints[device.id] = pubHint
+            } else {
+                e2ePublicKeyHints.removeValue(forKey: device.id)
+            }
         }
     }
 
-    public func updateModeHint(deviceID: String, modeHint: String) {
+    public func updateModeHint(deviceID: String, modeHint: String, e2ePublicKeyHint: String? = nil) {
         modeHints[deviceID] = modeHint
+        if let e2ePublicKeyHint, !e2ePublicKeyHint.isEmpty {
+            e2ePublicKeyHints[deviceID] = e2ePublicKeyHint
+        } else if modeHint == "normal" {
+            e2ePublicKeyHints.removeValue(forKey: deviceID)
+        }
     }
 
     public func requiresE2EE(_ deviceID: String) -> Bool {
@@ -162,8 +191,47 @@ public actor DeviceTunnelPool {
         }
     }
 
+    /// True ONLY when the MeshCall Router itself refused the tunnel/router credential
+    /// (`code == .unauthenticated` with `details.source == "router"`), never for application-level
+    /// `client_revoked` or `client_not_paired`.
+    public static func isRouterRefusal(_ error: Error) -> Bool {
+        guard let mc = error as? MeshCallError else { return false }
+        return mc.code == .unauthenticated && mc.source == "router"
+    }
+
+    /// 1:1 port of `isClientRevokedRpcError` in `web-v3/lib/mesh/device-tunnel.ts`:
+    /// - Explicit Connector revocation signal (`details.reason == "client_revoked"` or `"client_not_paired"`);
+    /// - Or server-side Noise_IK handshake refusal (`source == "server"`, `reason == "e2e_handshake_failed"`)
+    ///   when the device still advertises the exact same public key (`devicePubHint == pinnedPub`).
+    /// - Never fires on Router refusals or when `modeHint == "normal"` (downgrade must go through user confirmation).
+    public static func isClientRevokedError(
+        _ error: Error,
+        devicePubHint: String?,
+        pinnedPub: String?,
+        modeHint: String? = nil
+    ) -> Bool {
+        if modeHint == "normal" { return false }
+        if isRouterRefusal(error) { return false }
+        guard let mc = error as? MeshCallError else { return false }
+        if mc.reason == "client_revoked" || mc.reason == "client_not_paired" {
+            return true
+        }
+        if mc.source == "server",
+           mc.reason == "e2e_handshake_failed",
+           let devicePubHint, !devicePubHint.isEmpty,
+           let pinnedPub, !pinnedPub.isEmpty,
+           devicePubHint == pinnedPub {
+            return true
+        }
+        return false
+    }
+
     private static func isRefreshableTunnelError(_ error: Error, pooled: PooledTunnel) -> Bool {
         guard let mc = error as? MeshCallError else { return false }
+        // Never refresh/retry an explicit client revocation; let revocation handling clear local trust cleanly.
+        if mc.reason == "client_revoked" || mc.reason == "client_not_paired" {
+            return false
+        }
         switch mc.code {
         case .unauthenticated, .unavailable:
             return true
@@ -177,11 +245,54 @@ public actor DeviceTunnelPool {
     /// Errors guaranteed to happen before the server ever received the RPC (safe to retry even for non-idempotent writes).
     public static func isPreDispatchTunnelError(_ error: Error) -> Bool {
         guard let mc = error as? MeshCallError else { return false }
+        if mc.reason == "client_revoked" || mc.reason == "client_not_paired" {
+            return false
+        }
         if mc.code == .unauthenticated { return true }
         if mc.code == .unavailable && mc.message.localizedCaseInsensitiveContains("client is closed") {
             return true
         }
         return false
+    }
+
+    /// Inspects an RPC/stream error on `deviceID`. If it indicates that an encrypted device revoked
+    /// this client's pairing, immediately evicts the tunnel, invokes the revocation callback, and
+    /// returns `PairingError(.tunnelRevoked, ...)`. Otherwise returns the original error unchanged.
+    public func classifyStreamError(
+        deviceID: String,
+        error: Error,
+        tunnelID: UUID? = nil,
+        wasEncrypted: Bool? = nil,
+        pinnedPub: String? = nil
+    ) async -> Error {
+        if let pairing = error as? PairingError {
+            return pairing
+        }
+        let pooled = pool[deviceID]
+        let isEncrypted = wasEncrypted ?? pooled?.info.encrypted ?? (trust.record(for: deviceID)?.requireE2EE == true)
+        guard isEncrypted else { return error }
+
+        let resolvedPinned = pinnedPub ?? pooled?.pinnedPub ?? trust.record(for: deviceID)?.devicePub
+        let pubHint = e2ePublicKeyHints[deviceID]
+        let modeHint = modeHints[deviceID]
+
+        guard Self.isClientRevokedError(
+            error,
+            devicePubHint: pubHint,
+            pinnedPub: resolvedPinned,
+            modeHint: modeHint
+        ) else {
+            return error
+        }
+
+        if let tunnelID {
+            _ = await invalidate(deviceID: deviceID, ifMatching: tunnelID)
+        } else {
+            _ = await invalidate(deviceID: deviceID)
+        }
+        emitClientRevoked(deviceID: deviceID)
+        let message = (error as? MeshCallError)?.message ?? "此客户端的配对已被设备移除，请重新配对。"
+        return PairingError(.tunnelRevoked, message.isEmpty ? "此客户端的配对已被设备移除，请重新配对。" : message)
     }
 
     /// Verify a freshly pinned SAS pairing by opening a `Noise_IK` tunnel and issuing `aa.v3.Device/info`.
@@ -198,6 +309,12 @@ public actor DeviceTunnelPool {
 
     private func openTunnel(deviceID: String) async throws -> PooledTunnel {
         let pinned = trust.record(for: deviceID)
+        if pinned?.requireE2EE == true && modeHints[deviceID] == "normal" {
+            throw PairingError(
+                .e2eRequiredLocally,
+                "该设备当前报告为标准保护，但此应用仍要求端到端加密连接。请确认以标准保护重新连接后再试。"
+            )
+        }
         let requireE2EE = pinned?.requireE2EE == true || modeHints[deviceID] == "encrypted"
 
         if requireE2EE && pinned == nil {
@@ -231,9 +348,20 @@ public actor DeviceTunnelPool {
                 return PooledTunnel(
                     mesh: mesh,
                     info: DeviceTunnelInfo(deviceID: deviceID, encrypted: true, tunnelID: response.tunnelID),
-                    expiresAt: expiresAt
+                    expiresAt: expiresAt,
+                    pinnedPub: pinned.devicePub
                 )
             } catch {
+                if Self.isClientRevokedError(
+                    error,
+                    devicePubHint: e2ePublicKeyHints[deviceID],
+                    pinnedPub: pinned.devicePub,
+                    modeHint: modeHints[deviceID]
+                ) {
+                    emitClientRevoked(deviceID: deviceID)
+                    let msg = (error as? MeshCallError)?.message ?? "此客户端的配对已被设备移除，请重新配对。"
+                    throw PairingError(.tunnelRevoked, msg.isEmpty ? "此客户端的配对已被设备移除，请重新配对。" : msg)
+                }
                 throw PairingError(.e2eHandshakeFailed, "端到端加密隧道建立失败：\(error.localizedDescription)")
             }
         }
@@ -249,7 +377,8 @@ public actor DeviceTunnelPool {
         return PooledTunnel(
             mesh: mesh,
             info: DeviceTunnelInfo(deviceID: deviceID, encrypted: false, tunnelID: response.tunnelID),
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            pinnedPub: nil
         )
     }
 
@@ -300,13 +429,33 @@ public actor DeviceTunnelPool {
         do {
             return try await operation(first)
         } catch {
+            let classifiedFirst = await classifyStreamError(
+                deviceID: deviceID,
+                error: error,
+                tunnelID: first.id,
+                wasEncrypted: first.info.encrypted,
+                pinnedPub: first.pinnedPub
+            )
+            if classifiedFirst is PairingError {
+                throw classifiedFirst
+            }
             let shouldRetry = preDispatchOnly
-                ? Self.isPreDispatchTunnelError(error)
-                : Self.isRefreshableTunnelError(error, pooled: first)
-            guard shouldRetry else { throw error }
+                ? Self.isPreDispatchTunnelError(classifiedFirst)
+                : Self.isRefreshableTunnelError(classifiedFirst, pooled: first)
+            guard shouldRetry else { throw classifiedFirst }
             await invalidate(deviceID: deviceID, ifMatching: first.id)
             let fresh = try await tunnel(for: deviceID)
-            return try await operation(fresh)
+            do {
+                return try await operation(fresh)
+            } catch {
+                throw await classifyStreamError(
+                    deviceID: deviceID,
+                    error: error,
+                    tunnelID: fresh.id,
+                    wasEncrypted: fresh.info.encrypted,
+                    pinnedPub: fresh.pinnedPub
+                )
+            }
         }
     }
 

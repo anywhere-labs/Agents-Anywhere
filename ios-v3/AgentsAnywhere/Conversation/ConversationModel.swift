@@ -662,8 +662,11 @@ final class ConversationModel {
         var consecutiveFailures = 0
 
         while !Task.isCancelled && watchGeneration == generation {
+            var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
-                let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+                let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+                activeTunnel = pooled
+                let sessions = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
                 let stream = try await sessions.watchRaw(
                     sessionID: sessionID,
                     maxTurns: 16,
@@ -724,7 +727,29 @@ final class ConversationModel {
                 if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = false
                 consecutiveFailures += 1
-                if isRetryableTransportError(error) {
+                let classified = await appModel.tunnels.classifyStreamError(
+                    deviceID: deviceID,
+                    error: error,
+                    tunnelID: activeTunnel?.id,
+                    wasEncrypted: activeTunnel?.info.encrypted,
+                    pinnedPub: activeTunnel?.pinnedPub
+                )
+                if let pairing = classified as? PairingError {
+                    syncClearTask?.cancel()
+                    syncClearTask = nil
+                    syncStateMachine.resetToLive()
+                    syncPhase = .live
+                    if pairing.code != .e2eRequiredLocally && pairing.code != .e2eNotPaired && pairing.code != .tunnelRevoked {
+                        errorBanner = pairing.localizedDescription
+                    } else if lastRawSnapshot == nil {
+                        loadState = AAPLoadState(
+                            state: "failed",
+                            error: AAPDomainError(code: pairing.code.rawValue, message: pairing.message, retryable: false)
+                        )
+                    }
+                    break
+                }
+                if isRetryableTransportError(classified) {
                     await appModel.tunnels.invalidate(deviceID: deviceID)
                     if Task.isCancelled || watchGeneration != generation { break }
                 }
@@ -739,20 +764,14 @@ final class ConversationModel {
                 } else {
                     if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
                     if !deviceOnline || consecutiveFailures >= 2 {
-                        errorBanner = error.localizedDescription
+                        errorBanner = classified.localizedDescription
                         if session == nil {
                             loadState = AAPLoadState(
                                 state: "failed",
-                                error: AAPDomainError(code: "watch_failed", message: error.localizedDescription, retryable: true)
+                                error: AAPDomainError(code: "watch_failed", message: classified.localizedDescription, retryable: true)
                             )
                         }
                     }
-                }
-                // Stop rapid spinning on non-retryable auth/pairing errors (e.g. E2EE not paired).
-                if error is PairingError {
-                    syncStateMachine.resetToLive()
-                    syncPhase = .live
-                    break
                 }
             }
 

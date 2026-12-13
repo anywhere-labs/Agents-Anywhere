@@ -301,6 +301,7 @@ struct SASPairingView: View {
                     try await Task.sleep(for: .seconds(1))
                 }
                 _ = try await model.tunnels.verifyPairedConnection(deviceID: device.id)
+                model.notifyTrustStateChanged()
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 phase = .paired
             } catch {

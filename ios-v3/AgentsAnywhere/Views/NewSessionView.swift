@@ -334,8 +334,10 @@ final class NewSessionController {
 
         var byID: [String: AgentsListResponseAgentInfo] = [:]
         var orderedIDs: [String] = []
+        var activeTunnel: DeviceTunnelPool.PooledTunnel?
         do {
             let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+            activeTunnel = pooled
             let client = AgentsClient(pooled.mesh, instance: deviceID)
             let stream = try await client.watch()
             for try await event in stream {
@@ -359,6 +361,15 @@ final class NewSessionController {
                 await applyLiveAgentInfos(deviceID: deviceID, agents: allAgents)
             }
         } catch {
+            if !Task.isCancelled {
+                _ = await appModel.tunnels.classifyStreamError(
+                    deviceID: deviceID,
+                    error: error,
+                    tunnelID: activeTunnel?.id,
+                    wasEncrypted: activeTunnel?.info.encrypted,
+                    pinnedPub: activeTunnel?.pinnedPub
+                )
+            }
             // Older Connector without `aa.v3.Agents/watch` (`method_not_found`) or transient drop:
             // preserve the inventory fetched via `aap.v1.Agents/get_agents`.
         }
@@ -1297,6 +1308,9 @@ struct NewSessionView: View {
         guard let device = controller.selectedDevice else {
             return "Agent…"
         }
+        if controller.appModel.isDeviceDowngraded(device) {
+            return "请确认更新信任后再连接…"
+        }
         if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
             return "配对加密设备后即可开始…"
         }
@@ -1330,7 +1344,29 @@ struct NewSessionView: View {
             }
             .padding(.horizontal, 12)
         } else if let device = controller.selectedDevice {
-            if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+            if controller.appModel.isDeviceDowngraded(device) {
+                VStack(spacing: 10) {
+                    Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。请确认是否以标准保护重新连接。")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        controller.appModel.requestNormalModeFallbackPrompt(deviceID: device.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            AppSymbol("exclamationmark.shield", size: 14)
+                            Text("以标准保护重新连接")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
                 VStack(spacing: 10) {
                     Text("这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。")
                         .font(.footnote)

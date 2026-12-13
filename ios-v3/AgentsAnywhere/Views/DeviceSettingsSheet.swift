@@ -58,6 +58,7 @@ struct DeviceSettingsSheet: View {
 
     @State private var path: [DeviceSettingsSection] = []
     @State private var didSeedInitialSection = false
+    @State private var confirmsUnpair = false
     @State private var webHost: PrewarmedSettingsWebHost
 
     init(model: AppModel, request: DeviceSettingsRequest) {
@@ -124,6 +125,41 @@ struct DeviceSettingsSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             WebAlignedList {
+                if let device, model.isDeviceDowngraded(device) {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                AppSymbol("exclamationmark.shield", size: 17)
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("保护级别已切换为标准保护")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在电脑上的操作，更新信任后即可重新连接。")
+                                        .font(.footnote)
+                                        .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                }
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                    model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                }
+                            } label: {
+                                Text("以标准保护重新连接")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 Section {
                     ForEach(visibleSections) { section in
                         NavigationLink(value: section) {
@@ -162,6 +198,27 @@ struct DeviceSettingsSheet: View {
                             .lineLimit(1)
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
+                }
+
+                if isEncrypted && model.isDevicePaired(request.deviceID) {
+                    Section {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            confirmsUnpair = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AppSymbol("lock", size: 17)
+                                    .foregroundStyle(.red)
+                                    .frame(width: 22, alignment: .center)
+                                Text("取消配对")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } footer: {
+                        Text("取消配对将断开与该设备的加密连接并清除本地信任与缓存；如需彻底撤销远端记录，也可在「远程与加密」中移除本端。")
+                    }
                 }
             }
             .contentMargins(.top, 4, for: .scrollContent)
@@ -221,6 +278,17 @@ struct DeviceSettingsSheet: View {
             }
         }
         .appSheetPresentation(.expanded)
+        .alert("取消配对「\(deviceName)」？", isPresented: $confirmsUnpair) {
+            Button("取消", role: .cancel) {}
+            Button("取消配对", role: .destructive) {
+                Task {
+                    await model.removeLocalDeviceTrust(request.deviceID)
+                    dismiss()
+                }
+            }
+        } message: {
+            Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
+        }
         .onDisappear {
             webHost.teardown()
             Task { [model, deviceID = request.deviceID] in
@@ -279,6 +347,23 @@ private struct DeviceHiddenItemsView: View {
                         Text("设备当前离线，上线后即可恢复隐藏的项目或对话。")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                    }
+                    .padding(.vertical, 4)
+                }
+            } else if let device, model.isDeviceDowngraded(device) {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            AppSymbol("exclamationmark.shield", size: 15)
+                                .foregroundStyle(.orange)
+                            Text("设备已切回标准保护并被拦截，请先确认更新信任后再恢复隐藏的项目或对话。")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                        }
+                        Button("以标准保护重新连接") {
+                            model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                        }
+                        .font(.footnote.weight(.semibold))
                     }
                     .padding(.vertical, 4)
                 }

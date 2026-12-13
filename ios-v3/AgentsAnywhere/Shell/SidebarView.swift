@@ -68,6 +68,7 @@ struct SidebarView: View {
     @State private var renamingProject: ResolvedSidebarProject?
     @State private var projectRenameText = ""
     @State private var dropTargetProjectID: String?
+    @State private var unpairingDeviceTarget: ListDevicesResponseDeviceRecord?
 
     private var expandAnimation: Animation? {
         reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)
@@ -91,10 +92,11 @@ struct SidebarView: View {
         filterDeviceID != "all" || filterAgentID != "all"
     }
 
-    /// Remote encrypted devices (`modeHint == "encrypted"`) live in their own slide-in Pane 2,
-    /// matching `web-v3` `workbench-sidebar.tsx`.
+    /// Remote encrypted devices (`modeHint == "encrypted"`) — as well as pinned E2EE devices
+    /// that switched back to `normal` pending user confirmation — stay isolated in Pane 2 so
+    /// the UI never treats a downgraded device as a normal plaintext device until confirmed.
     private var remoteEncryptedDeviceIDs: Set<String> {
-        Set(model.devices.filter { $0.modeHint == "encrypted" }.map(\.id))
+        Set(model.devices.filter { $0.modeHint == "encrypted" || model.isDeviceDowngraded($0) }.map(\.id))
     }
 
     private var homeNonEncryptedDevices: [ListDevicesResponseDeviceRecord] {
@@ -192,6 +194,23 @@ struct SidebarView: View {
                     }
                 }
             }
+        }
+        .alert(
+            "取消配对「\(unpairingDeviceTarget?.name ?? "该设备")」？",
+            isPresented: Binding(
+                get: { unpairingDeviceTarget != nil },
+                set: { if !$0 { unpairingDeviceTarget = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { unpairingDeviceTarget = nil }
+            Button("取消配对", role: .destructive) {
+                if let target = unpairingDeviceTarget {
+                    unpairingDeviceTarget = nil
+                    Task { await model.removeLocalDeviceTrust(target.id) }
+                }
+            }
+        } message: {
+            Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .tint(.primary)
@@ -306,6 +325,12 @@ struct SidebarView: View {
                                     },
                                     onPair: {
                                         model.pairingDeviceTarget = device
+                                    },
+                                    onConfirmNormalFallback: {
+                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                    },
+                                    onUnpair: {
+                                        unpairingDeviceTarget = device
                                     }
                                 )
                             }
@@ -478,6 +503,7 @@ struct SidebarView: View {
 
                 if let device {
                     let isPaired = model.isDevicePaired(device.id)
+                    let isDowngraded = model.isDeviceDowngraded(device)
                     let isOnline = (device.presence == "online")
                     let isDevicePageActive: Bool = {
                         if case .device(let id) = model.destination { return id == device.id }
@@ -493,20 +519,28 @@ struct SidebarView: View {
                             DeviceStatusIconView(
                                 device: device,
                                 isPaired: isPaired,
-                                isDowngradeProblem: model.isDeviceDowngraded(device)
+                                isDowngradeProblem: isDowngraded
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.name)
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                Text(encryptedDeviceSubtitle(device: device, isPaired: isPaired))
+                                Text(encryptedDeviceSubtitle(device: device, isPaired: isPaired, isDowngraded: isDowngraded))
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isDowngraded ? Color.orange : .secondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             Menu {
+                                if isDowngraded {
+                                    Button {
+                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                    } label: {
+                                        Label("以标准保护重新连接", systemImage: "exclamationmark.shield")
+                                    }
+                                    Divider()
+                                }
                                 Button {
                                     onSelectDestination(.device(deviceID: device.id))
                                 } label: {
@@ -522,6 +556,14 @@ struct SidebarView: View {
                                     UIPasteboard.general.string = device.id
                                 } label: {
                                     Label("复制设备 ID", systemImage: "doc.on.doc")
+                                }
+                                if isPaired && !isDowngraded {
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        unpairingDeviceTarget = device
+                                    } label: {
+                                        Label("取消配对", systemImage: "lock.slash")
+                                    }
                                 }
                             } label: {
                                 AppSymbol("ellipsis", size: 15)
@@ -541,7 +583,39 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !isPaired {
+                    if isDowngraded {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                AppSymbol("exclamationmark.shield", size: 16)
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 1)
+                                Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在电脑上的操作，更新信任后即可重新连接。")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    AppSymbol("exclamationmark.shield", size: 15)
+                                    Text("以标准保护重新连接")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                                .overlay(
+                                    Capsule().stroke(Color.orange.opacity(0.65), lineWidth: 1)
+                                )
+                                .foregroundStyle(.primary)
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    } else if !isPaired {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。")
                                 .font(.footnote)
@@ -1232,7 +1306,8 @@ struct SidebarView: View {
         }
     }
 
-    private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool) -> String {
+    private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool, isDowngraded: Bool = false) -> String {
+        if isDowngraded { return "已切回标准保护 · 已拦截" }
         if device.presence != "online" { return "端到端加密 · 离线" }
         return isPaired ? "端到端加密 · 已连接" : "端到端加密 · 未配对"
     }
@@ -1470,6 +1545,8 @@ private struct SidebarDeviceCapsuleRow: View {
     let onNewConversation: () -> Void
     let onOpenSettings: () -> Void
     let onPair: () -> Void
+    let onConfirmNormalFallback: () -> Void
+    let onUnpair: () -> Void
 
     private var isOnline: Bool { device.presence == "online" }
     private var needsPairing: Bool { device.modeHint == "encrypted" && !isPaired }
@@ -1509,6 +1586,11 @@ private struct SidebarDeviceCapsuleRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if isDowngradeProblem {
+                Button(action: onConfirmNormalFallback) {
+                    Label("以标准保护重新连接", systemImage: "exclamationmark.shield")
+                }
+            }
             if needsPairing && isOnline {
                 Button(action: onPair) {
                     Label("核对安全码并连接", systemImage: "checkmark.shield")
@@ -1530,6 +1612,12 @@ private struct SidebarDeviceCapsuleRow: View {
                 UIPasteboard.general.string = device.id
             } label: {
                 Label("复制设备 ID", systemImage: "doc.on.doc")
+            }
+            if isPaired && !isDowngradeProblem {
+                Divider()
+                Button(role: .destructive, action: onUnpair) {
+                    Label("取消配对", systemImage: "lock.slash")
+                }
             }
         }
     }

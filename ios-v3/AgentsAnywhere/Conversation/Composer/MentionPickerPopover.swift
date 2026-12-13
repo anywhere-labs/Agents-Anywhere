@@ -178,6 +178,10 @@ struct MentionPickerPopover: View {
 
             resultList
         }
+        .background(
+            AppTheme.cardFill(colorScheme).opacity(colorScheme == .dark ? 0.55 : 0.78),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("引用资源选择器")
