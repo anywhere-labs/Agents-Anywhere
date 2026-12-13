@@ -5,6 +5,7 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 | 产物 | 构建内容 | 交付目标 |
 | --- | --- | --- |
 | **Desktop v3（CI）** | Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`）；**macOS Universal 签名公证包改为本地编译上传** | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
+| **Android v3（CI）** | 原生 Jetpack Compose + Liquid Glass 客户端（内嵌 `web-v3/out-mobile` 静态包与 `MiSans VF`），签名产出 `.apk` 与 `.aab` | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
 | **iOS / iPadOS v3（本地）** | 原生 Swift 6 客户端 + 通知服务扩展 + 灵动岛扩展（内嵌 `web-v3/out-mobile` 静态包与 `PrivacyInfo.xcprivacy`） | TestFlight / App Store Connect（本地 Xcode Archive 上传） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
 | **Connector & Orches CLI** | `@agents-anywhere/connector`（提供 `aa-connector` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
@@ -40,7 +41,7 @@ git push origin v3.0.0-beta.2
 
 在 GitHub → **Actions** → **Release v3** → **Run workflow** 中可随时单跑任意分支：
 
-- `components`：`all` / `desktop` / `docker` / `npm`
+- `components`：`all` / `desktop` / `android` / `docker` / `npm`
 - `publish_docker` / `publish_npm` / `create_release`：默认均为 `false`（仅编译验证并上传 Actions Artifact，不对外发布），勾选后才推送。
 
 ---

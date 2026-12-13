@@ -262,6 +262,7 @@ fun resolveAgentIconName(agent: String): String {
         compact == "qwen" || compact == "qwencode" -> "AgentQwen"
         compact == "vibe" || compact == "mistralvibe" -> "AgentVibe"
         compact == "vtcode" -> "AgentVtcode"
+        compact == "workbuddy" || compact == "wb" || id.startsWith("workbuddy") -> "AgentWorkbuddy"
         else -> "Bot"
     }
 }
@@ -293,6 +294,7 @@ fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
         "dirac" -> "Dirac"
         "vibe" -> "Mistral Vibe"
         "vtcode" -> "VT Code"
+        "workbuddy", "wb" -> "WorkBuddy"
         else -> agent.ifBlank { "Agent" }
     }
 }

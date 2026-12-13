@@ -118,6 +118,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   minimax: ["~/.minimax"],
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
+  workbuddy: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
 }
 
 export interface TemporarySessionContext {

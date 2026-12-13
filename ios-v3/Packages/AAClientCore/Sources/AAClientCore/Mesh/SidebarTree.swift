@@ -141,6 +141,7 @@ public enum SidebarTree {
         "minimax": ["~/.minimax"],
         "goose": ["~/.config/goose"],
         "kilo": ["~/.kilocode"],
+        "workbuddy": ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
     ]
 
     private static let posixHomeRegex = try! NSRegularExpression(pattern: #"^(/Users|/home)/[^/]+$"#)
