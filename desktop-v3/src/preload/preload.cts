@@ -78,6 +78,7 @@ const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authSetMcpPolicy: "aa:auth:set-mcp-policy",
   authGetLocalMcp: "aa:auth:get-local-mcp",
   authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
@@ -197,6 +198,8 @@ const bridge: DesktopBridge = {
     goOffline: () => invoke<LocalAdminStatus>(IPC.authGoOffline),
     switchMode: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authSwitchMode, mode),
     setMcp: (allow: boolean) => invoke<LocalAdminMcpResponse>(IPC.authSetMcp, allow),
+    setMcpPolicy: (policy: { allowLocalMcp?: boolean; allowCloudMcp?: boolean }) =>
+      invoke<LocalAdminMcpResponse>(IPC.authSetMcpPolicy, policy ?? {}),
     getLocalMcp: () => invoke<LocalAdminLocalMcpConfig>(IPC.authGetLocalMcp),
     rotateLocalMcpToken: () => invoke<LocalAdminLocalMcpConfig>(IPC.authRotateLocalMcpToken),
   }),

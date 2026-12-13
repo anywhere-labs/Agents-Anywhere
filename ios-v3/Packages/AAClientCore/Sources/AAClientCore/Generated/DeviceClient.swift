@@ -52,10 +52,12 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     public var connectorVersion: String
     public var mode: String?
     public var allowMcp: Bool
+    public var allowLocalMcp: Bool
+    public var allowCloudMcp: Bool
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool, allowCloudMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -69,6 +71,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         self.connectorVersion = connectorVersion
         self.mode = mode
         self.allowMcp = allowMcp
+        self.allowLocalMcp = allowLocalMcp
+        self.allowCloudMcp = allowCloudMcp
         self.scratchRoot = scratchRoot
         self.settings = settings
     }
@@ -87,6 +91,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         case connectorVersion = "connector_version"
         case mode
         case allowMcp = "allow_mcp"
+        case allowLocalMcp = "allow_local_mcp"
+        case allowCloudMcp = "allow_cloud_mcp"
         case scratchRoot = "scratch_root"
         case settings
     }
@@ -106,6 +112,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         try container.encode(connectorVersion, forKey: .connectorVersion)
         try container.encode(mode, forKey: .mode)
         try container.encode(allowMcp, forKey: .allowMcp)
+        try container.encode(allowLocalMcp, forKey: .allowLocalMcp)
+        try container.encode(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
     }
@@ -1268,10 +1276,12 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
     public var connectorVersion: String
     public var mode: String?
     public var allowMcp: Bool
+    public var allowLocalMcp: Bool
+    public var allowCloudMcp: Bool
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool, allowCloudMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -1285,6 +1295,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         self.connectorVersion = connectorVersion
         self.mode = mode
         self.allowMcp = allowMcp
+        self.allowLocalMcp = allowLocalMcp
+        self.allowCloudMcp = allowCloudMcp
         self.scratchRoot = scratchRoot
         self.settings = settings
     }
@@ -1303,6 +1315,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         case connectorVersion = "connector_version"
         case mode
         case allowMcp = "allow_mcp"
+        case allowLocalMcp = "allow_local_mcp"
+        case allowCloudMcp = "allow_cloud_mcp"
         case scratchRoot = "scratch_root"
         case settings
     }
@@ -1322,6 +1336,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         try container.encode(connectorVersion, forKey: .connectorVersion)
         try container.encode(mode, forKey: .mode)
         try container.encode(allowMcp, forKey: .allowMcp)
+        try container.encode(allowLocalMcp, forKey: .allowLocalMcp)
+        try container.encode(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
     }

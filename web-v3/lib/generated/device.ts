@@ -27,6 +27,8 @@ export interface DeviceInfo {
   connector_version: string;
   mode: "encrypted" | "normal" | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   scratch_root: string;
   settings: DeviceInfoDeviceSettings;
 }
@@ -94,6 +96,12 @@ export const DeviceInfoSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
+      "type": "boolean"
+    },
     "scratch_root": {
       "type": "string"
     },
@@ -115,6 +123,8 @@ export const DeviceInfoSchema: JsonSchema = {
     "connector_version",
     "mode",
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "scratch_root",
     "settings"
   ],
@@ -1419,6 +1429,8 @@ export interface DeviceWatchEventDeviceInfo {
   connector_version: string;
   mode: "encrypted" | "normal" | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   scratch_root: string;
   settings: DeviceInfoDeviceSettings;
 }
@@ -1525,6 +1537,12 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "allow_mcp": {
           "type": "boolean"
         },
+        "allow_local_mcp": {
+          "type": "boolean"
+        },
+        "allow_cloud_mcp": {
+          "type": "boolean"
+        },
         "scratch_root": {
           "type": "string"
         },
@@ -1546,6 +1564,8 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "connector_version",
         "mode",
         "allow_mcp",
+        "allow_local_mcp",
+        "allow_cloud_mcp",
         "scratch_root",
         "settings"
       ]

@@ -354,7 +354,7 @@ function usageText(): string {
     "  online [--mode encrypted|normal]",
     "  offline",
     "  mode [encrypted|normal]",
-    "  mcp [on|off|true|false|config [--rotate]|serve]",
+    "  mcp [on|off|local <on|off>|cloud <on|off>|config [--rotate]|serve]",
     "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
     "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
     "  pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]",
@@ -1224,7 +1224,13 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         if (modeRaw === undefined) {
           if (live) {
             const st = await live.localAdmin.status();
-            emitResult({ mode: st.mode, allow_mcp: st.allow_mcp, device_id: st.device_id });
+            emitResult({
+              mode: st.mode,
+              allow_mcp: st.allow_mcp,
+              allow_local_mcp: st.allow_local_mcp,
+              allow_cloud_mcp: st.allow_cloud_mcp,
+              device_id: st.device_id,
+            });
           } else {
             emitResult(await offlineMode(offlineCtx));
           }
@@ -1233,7 +1239,13 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         const nextMode = parseModeArg(modeRaw);
         if (live) {
           const st = await live.localAdmin.switch_mode(nextMode);
-          emitResult({ mode: st.mode, allow_mcp: st.allow_mcp, device_id: st.device_id });
+          emitResult({
+            mode: st.mode,
+            allow_mcp: st.allow_mcp,
+            allow_local_mcp: st.allow_local_mcp,
+            allow_cloud_mcp: st.allow_cloud_mcp,
+            device_id: st.device_id,
+          });
         } else {
           emitResult(await offlineMode(offlineCtx, nextMode));
         }
@@ -1245,7 +1257,13 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         if (arg === undefined) {
           if (live) {
             const st = await live.localAdmin.status();
-            emitResult({ allow_mcp: st.allow_mcp, mode: st.mode, mcp_url: st.mcp_url });
+            emitResult({
+              allow_mcp: st.allow_mcp,
+              allow_local_mcp: st.allow_local_mcp,
+              allow_cloud_mcp: st.allow_cloud_mcp,
+              mode: st.mode,
+              mcp_url: st.mcp_url,
+            });
           } else {
             emitResult(await offlineMcp(offlineCtx));
           }
@@ -1257,6 +1275,35 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
             ? await live.localAdmin.rotate_local_mcp_token()
             : await live.localAdmin.get_local_mcp();
           emitResult(cfg);
+          return EXIT_OK;
+        }
+        if (arg === "local" || arg === "cloud") {
+          const valArg = rest[1];
+          if (valArg === undefined) {
+            if (live) {
+              const st = await live.localAdmin.status();
+              emitResult({
+                allow_mcp: st.allow_mcp,
+                allow_local_mcp: st.allow_local_mcp,
+                allow_cloud_mcp: st.allow_cloud_mcp,
+                mode: st.mode,
+                mcp_url: st.mcp_url,
+              });
+            } else {
+              emitResult(await offlineMcp(offlineCtx));
+            }
+            return EXIT_OK;
+          }
+          const allow = parseBoolArg(valArg);
+          if (live) {
+            const res =
+              arg === "local"
+                ? await live.localAdmin.set_mcp_policy(allow, undefined)
+                : await live.localAdmin.set_mcp_policy(undefined, allow);
+            emitResult(res);
+          } else {
+            emitResult(await offlineMcp(offlineCtx, allow, arg));
+          }
           return EXIT_OK;
         }
         const allow = parseBoolArg(arg);

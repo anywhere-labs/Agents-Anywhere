@@ -2,7 +2,7 @@
 
 Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接口，支持在 **云端跨设备（OAuth 2.1）** 与 **本机离线/局域网（Loopback HTTP / stdio）** 两种模式下调用统一的 **22 个工具**，涵盖跨设备 Agent 编排、设备文件读写、设备文件直传云盘、一次性 Shell 命令与持久交互式 PTY 终端。
 
-> **隐私红线**：启用端到端加密（`encrypted` 模式）的设备**永远不会暴露给云端 `/mcp`**，也不会出现在云端 MCP 的设备列表或工具结果中。如高信任用户希望在本机使用 `orches` CLI 或本地 MCP 客户端，可在本机的 **设备设置 › 外部控制** 中单独开启仅限 `127.0.0.1` 回环的本机 MCP，该开关不会向云端开放任何访问权限。
+> **隐私红线**：启用端到端加密（`encrypted` 模式）的设备**永远不会暴露给云端 `/mcp`**，也不会出现在云端 MCP 的设备列表或工具结果中。如高信任用户希望在本机使用 `orches` CLI 或本地 MCP 客户端，可在本机的 **设备设置 › 外部控制** 中独立开启「允许本机外部工具」（仅监听 `127.0.0.1` 回环），此时「允许云端外部工具」保持锁定关闭，不会向云端开放任何访问权限。
 
 ---
 
@@ -13,7 +13,7 @@ Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接
 - **Streamable HTTP 端点**：`https://<你的域名>/mcp`（例如 `https://v3.agents-anywhere.com/mcp`）
 - **自动发现**：支持 RFC 9728（`/.well-known/oauth-protected-resource`）、RFC 8414（`/.well-known/oauth-authorization-server`）与动态客户端注册（`POST /oauth/register`）
 - **内置挂载**：在 Web / Desktop 的 **设置 › Orches** 中可一键挂载云端 `/mcp` 并选择授权设备与权限范围。
-- **权限范围（Scopes）**（保持极简，仅需开启设备本地「允许 MCP 访问」即可使用）：
+- **权限范围（Scopes）**（保持极简，仅需在设备本地开启「允许云端外部工具」或运行 `aa-connector mcp cloud on` 即可使用）：
   - `devices:read`：查看设备、可用 Agent、项目目录、设备文件读取/搜索、云盘列表、终端列表与终端输出读取
   - `sessions:read`：检索会话列表、读取历史记录、等待会话响应
   - `sessions:write`：新建会话、发送消息、停止回合、写入设备文件、转存文件到云盘、运行 Shell 与管理持久终端
@@ -21,7 +21,7 @@ Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接
 
 ### 方式二：本机 Connector MCP（单机，支持完全离线）
 
-在 Desktop（**设备设置 › 外部控制**）或命令行（`aa-connector mcp on`）开启外部工具控制后，Connector 自动启动仅监听 `127.0.0.1` 的本机 MCP 服务并写入 `0600` 权限的 `local-mcp.json`（离线、标准保护及端到端加密模式下均可在本地单独开启，其中端到端加密模式仅允许本机回环访问，不开放给云端 `/mcp`）：
+在 Desktop（**设备设置 › 外部控制 › 允许本机外部工具**）或命令行（`aa-connector mcp local on`，云端开关为 `aa-connector mcp cloud on|off`）开启本机外部工具后，Connector 自动启动仅监听 `127.0.0.1` 的本机 MCP 服务并写入 `0600` 权限的 `local-mcp.json`（离线、标准保护及端到端加密模式下均可在本地独立开关，其中端到端加密模式仅允许本机回环访问，云端 `/mcp` 始终拒绝开启）：
 
 - **Stdio 桥接**（推荐用于 Claude Desktop / Cursor / Codex CLI）：
   ```json

@@ -155,6 +155,7 @@ export function DeviceSettingsDialog({
   const [confirmMode, setConfirmMode] = useState<"encrypted" | "normal" | null>(null)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
+  const [cloudMcpBusy, setCloudMcpBusy] = useState(false)
   const [preferMode, setPreferMode] = useState<DeviceMode>("normal")
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
@@ -473,7 +474,47 @@ export function DeviceSettingsDialog({
   })()
 
   const fingerprintValue = fingerprint ?? trust?.device_pub ?? ""
-  const effectiveLocalAllowMcp = localStatus ? Boolean(localStatus.allow_mcp) : Boolean(settings?.allow_mcp)
+  const effectiveLocalAllowLocalMcp = localStatus
+    ? typeof localStatus.allow_local_mcp === "boolean"
+      ? localStatus.allow_local_mcp
+      : Boolean(localStatus.allow_mcp)
+    : Boolean(settings?.allow_local_mcp ?? settings?.allow_mcp)
+  const effectiveLocalAllowCloudMcp = encrypted || !localEnrolled
+    ? false
+    : localStatus
+      ? typeof localStatus.allow_cloud_mcp === "boolean"
+        ? localStatus.allow_cloud_mcp
+        : Boolean(localStatus.allow_mcp)
+      : Boolean(settings?.allow_cloud_mcp ?? settings?.allow_mcp)
+
+  const handleCloudMcpToggle = async (checked: boolean) => {
+    if (!bridge || !localStatus || encrypted || !localEnrolled) return
+    setCloudMcpBusy(true)
+    try {
+      const res = bridge.auth.setMcpPolicy
+        ? await bridge.auth.setMcpPolicy({ allowCloudMcp: checked })
+        : await bridge.auth.setMcp(checked)
+      const actual =
+        typeof res?.allow_cloud_mcp === "boolean"
+          ? res.allow_cloud_mcp
+          : Boolean(res?.allow_mcp)
+      await refreshDesktopState()
+      if (tunnelManager && device && online) {
+        void tunnelManager
+          .getDeviceSettings(device)
+          .then(onSettings)
+          .catch(() => undefined)
+      }
+      if (actual !== checked) {
+        throw new Error(t("devices.mcpToggleFailed"))
+      }
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCloudMcpBusy(false)
+    }
+  }
 
   return (
     <>
@@ -946,34 +987,88 @@ export function DeviceSettingsDialog({
           )}
 
           {shown === "permissions" && (
-            <Group description={encrypted && isLocal ? t("device.localMcpEncryptedOnlyNote") : undefined}>
-              <Card>
-                {isLocal && bridge ? (
-                  <LocalMcpRows
-                    bridge={bridge}
-                    allowMcp={effectiveLocalAllowMcp}
-                    disabled={!localStatus}
-                    defaultDetailsOpen
-                    onToggle={async (checked) => {
-                      await bridge.auth.setMcp(checked)
-                      await refreshDesktopState()
-                      if (tunnelManager && device && online) {
-                        onSettings(await tunnelManager.getDeviceSettings(device))
+            isLocal && bridge ? (
+              <div className="space-y-6" data-slot="device-external-control-panel">
+                <Group>
+                  <Card>
+                    <LocalMcpRows
+                      bridge={bridge}
+                      allowMcp={effectiveLocalAllowLocalMcp}
+                      disabled={!localStatus}
+                      label={t("devices.allowLocalMcp")}
+                      hint={t("devices.allowLocalMcpDesc")}
+                      onToggle={async (checked) => {
+                        const res = bridge.auth.setMcpPolicy
+                          ? await bridge.auth.setMcpPolicy({ allowLocalMcp: checked })
+                          : await bridge.auth.setMcp(checked)
+                        const actual =
+                          typeof res?.allow_local_mcp === "boolean"
+                            ? res.allow_local_mcp
+                            : Boolean(res?.allow_mcp)
+                        await refreshDesktopState()
+                        if (tunnelManager && device && online) {
+                          void tunnelManager
+                            .getDeviceSettings(device)
+                            .then(onSettings)
+                            .catch(() => undefined)
+                        }
+                        if (actual !== checked) {
+                          throw new Error(t("devices.mcpToggleFailed"))
+                        }
+                        toast.success(t("common.saved"))
+                      }}
+                    />
+                  </Card>
+                </Group>
+
+                <Group>
+                  <Card>
+                    <Row
+                      label={t("devices.allowCloudMcp")}
+                      hint={
+                        encrypted
+                          ? t("devices.allowCloudMcpEncryptedHint")
+                          : !localEnrolled
+                            ? t("devices.allowCloudMcpOfflineHint")
+                            : t("devices.allowCloudMcpDesc")
                       }
-                      toast.success(t("common.saved"))
-                    }}
-                  />
-                ) : !settings ? (
-                  <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
-                ) : (
-                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
-                    <span className="text-sm text-muted-foreground">
-                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
-                    </span>
-                  </Row>
-                )}
-              </Card>
-            </Group>
+                    >
+                      <Switch
+                        checked={effectiveLocalAllowCloudMcp}
+                        disabled={!localStatus || encrypted || !localEnrolled || cloudMcpBusy}
+                        aria-label={t("devices.allowCloudMcp")}
+                        onCheckedChange={(checked) => void handleCloudMcpToggle(Boolean(checked))}
+                      />
+                    </Row>
+                  </Card>
+                </Group>
+              </div>
+            ) : (
+              <Group description={t("device.allowMcpRemoteHint")}>
+                <Card>
+                  {!settings ? (
+                    <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
+                  ) : (
+                    <>
+                      <Row label={t("devices.allowLocalMcp")} hint={t("devices.allowLocalMcpDesc")}>
+                        <span className="text-sm text-muted-foreground">
+                          {(settings.allow_local_mcp ?? settings.allow_mcp)
+                            ? t("device.allowMcpEnabled")
+                            : t("device.allowMcpDisabled")}
+                        </span>
+                      </Row>
+                      <Row label={t("devices.allowCloudMcp")} hint={t("devices.allowCloudMcpDesc")}>
+                        <span className="text-sm text-muted-foreground">
+                          {(settings.allow_cloud_mcp ?? (encrypted ? false : settings.allow_mcp))
+                            ? t("device.allowMcpEnabled")
+                            : t("device.allowMcpDisabled")}
+                        </span>
+                      </Row>
+                    </>
+                  )}
+                </Card>
+              </Group>
+            )
           )}
 
           {shown === "hidden" && (

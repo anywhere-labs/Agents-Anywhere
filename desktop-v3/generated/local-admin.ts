@@ -31,6 +31,8 @@ export interface LocalAdminStatus {
   device_name: string | null;
   device_color: string | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
@@ -139,6 +141,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
+      "type": "boolean"
+    },
     "mcp_url": {
       "type": [
         "string",
@@ -191,6 +199,8 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "device_name",
     "device_color",
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url",
     "e2e_public_key",
     "connection",
@@ -765,6 +775,8 @@ export interface LocalAdminServiceSetMcpRequest {
 
 export interface LocalAdminMcpResponse {
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
 }
 
@@ -772,6 +784,12 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   "type": "object",
   "properties": {
     "allow_mcp": {
+      "type": "boolean"
+    },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
       "type": "boolean"
     },
     "mcp_url": {
@@ -783,9 +801,16 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   },
   "required": [
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url"
   ]
 };
+
+export interface LocalAdminServiceSetMcpPolicyRequest {
+  allow_local_mcp?: boolean;
+  allow_cloud_mcp?: boolean;
+}
 
 export interface LocalAdminServiceGetLocalMcpRequest {
 }
@@ -1800,6 +1825,25 @@ export class LocalAdminClient {
       "set_mcp",
       {
         allow: allow,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
+    );
+  }
+
+  /**
+   * Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.
+   */
+  public set_mcp_policy(
+    allow_local_mcp?: boolean,
+    allow_cloud_mcp?: boolean,
+    options?: CallOptions,
+  ): Promise<LocalAdminMcpResponse> {
+    return this.rpc.unary<LocalAdminServiceSetMcpPolicyRequest, LocalAdminMcpResponse>(
+      "aa.v3.LocalAdmin",
+      "set_mcp_policy",
+      {
+        allow_local_mcp: allow_local_mcp,
+        allow_cloud_mcp: allow_cloud_mcp,
       },
       { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
     );

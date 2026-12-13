@@ -22,15 +22,21 @@ export function LocalMcpRows({
   allowMcp,
   disabled = false,
   defaultDetailsOpen = false,
+  label,
+  hint,
   onToggle,
 }: {
   bridge: DesktopBridge
   allowMcp: boolean
   disabled?: boolean
   defaultDetailsOpen?: boolean
+  label?: string
+  hint?: string
   onToggle: (allow: boolean) => Promise<void>
 }) {
   const { t } = useI18n()
+  const rowLabel = label ?? t("devices.allowLocalMcp")
+  const rowHint = hint ?? t("devices.allowLocalMcpDesc")
   const [toggling, setToggling] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(defaultDetailsOpen)
   const [config, setConfig] = useState<LocalAdminLocalMcpConfig | null>(null)
@@ -40,38 +46,52 @@ export function LocalMcpRows({
   const [showToken, setShowToken] = useState(false)
   const [snippetKind, setSnippetKind] = useState<"stdio" | "http">("stdio")
 
-  const loadConfig = useCallback(async () => {
-    if (!bridge.auth.getLocalMcp || !allowMcp) {
-      setConfig(null)
+  const loadConfig = useCallback(
+    async (force = false) => {
+      if (!bridge.auth.getLocalMcp || (!force && !allowMcp)) {
+        return
+      }
+      setLoading(true)
       setLoadError(null)
-      return
-    }
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const next = await bridge.auth.getLocalMcp()
-      setConfig(next)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [allowMcp, bridge])
+      try {
+        const next = await bridge.auth.getLocalMcp()
+        setConfig(next)
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [allowMcp, bridge]
+  )
 
   useEffect(() => {
-    if (!allowMcp) {
-      setConfig(null)
-      setLoadError(null)
-      setShowToken(false)
-      return
+    if (!allowMcp || !detailsOpen || !bridge.auth.getLocalMcp) return
+    let cancelled = false
+    void bridge.auth
+      .getLocalMcp()
+      .then((next) => {
+        if (!cancelled) {
+          setConfig(next)
+          setLoadError(null)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : String(err))
+        }
+      })
+    return () => {
+      cancelled = true
     }
-    if (!detailsOpen) return
-    void loadConfig()
-  }, [allowMcp, detailsOpen, loadConfig])
+  }, [allowMcp, bridge, detailsOpen])
+
+  const visibleConfig = allowMcp ? config : null
+  const visibleLoadError = allowMcp ? loadError : null
 
   const snippets = useMemo(
-    () => (config && config.allow_mcp ? buildExternalMcpJsonSnippets(config) : null),
-    [config]
+    () => (visibleConfig && visibleConfig.allow_mcp ? buildExternalMcpJsonSnippets(visibleConfig) : null),
+    [visibleConfig]
   )
 
   const handleToggle = async (next: boolean) => {
@@ -79,8 +99,12 @@ export function LocalMcpRows({
     try {
       await onToggle(next)
       resetMcpSessions()
-      if (next && detailsOpen) {
-        await loadConfig()
+      if (!next) {
+        setConfig(null)
+        setLoadError(null)
+        setShowToken(false)
+      } else if (detailsOpen) {
+        await loadConfig(true)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -108,11 +132,11 @@ export function LocalMcpRows({
 
   return (
     <>
-      <Row label={t("devices.allowMcp")} hint={t("devices.allowMcpDesc")}>
+      <Row label={rowLabel} hint={rowHint}>
         <Switch
           checked={allowMcp}
           disabled={disabled || toggling}
-          aria-label={t("devices.allowMcp")}
+          aria-label={rowLabel}
           onCheckedChange={(checked) => void handleToggle(Boolean(checked))}
         />
       </Row>
@@ -136,28 +160,28 @@ export function LocalMcpRows({
 
           {detailsOpen && (
             <div className="mt-3 space-y-3">
-              {loading && !config ? (
+              {(loading || (!visibleConfig && !visibleLoadError)) ? (
                 <p className="text-xs text-muted-foreground">{t("common.loading")}</p>
-              ) : loadError ? (
+              ) : visibleLoadError ? (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                  <span className="min-w-0 break-words">{loadError}</span>
-                  <Button type="button" variant="outline" size="xs" onClick={() => void loadConfig()}>
+                  <span className="min-w-0 break-words">{visibleLoadError}</span>
+                  <Button type="button" variant="outline" size="xs" onClick={() => void loadConfig(true)}>
                     {t("common.refresh")}
                   </Button>
                 </div>
-              ) : config?.url ? (
+              ) : visibleConfig?.url ? (
                 <>
                   {/* Streamable HTTP endpoint */}
                   <div className="rounded-xl bg-background px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs text-muted-foreground">{t("devices.localMcpEndpoint")}</span>
-                      <CopyButton value={config.url} size="icon-xs" copyFailedLabel={t("common.copyFailed")} />
+                      <CopyButton value={visibleConfig.url} size="icon-xs" copyFailedLabel={t("common.copyFailed")} />
                     </div>
-                    <code className="mt-0.5 block break-all font-mono text-xs text-foreground">{config.url}</code>
+                    <code className="mt-0.5 block break-all font-mono text-xs text-foreground">{visibleConfig.url}</code>
                   </div>
 
                   {/* Bearer token */}
-                  {config.token && (
+                  {visibleConfig.token && (
                     <div className="rounded-xl bg-background px-3 py-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-muted-foreground">{t("devices.localMcpToken")}</span>
@@ -171,7 +195,7 @@ export function LocalMcpRows({
                           >
                             {showToken ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                           </Button>
-                          <CopyButton value={config.token} size="icon-xs" copyFailedLabel={t("common.copyFailed")} />
+                          <CopyButton value={visibleConfig.token} size="icon-xs" copyFailedLabel={t("common.copyFailed")} />
                           {bridge.auth.rotateLocalMcpToken && (
                             <Button
                               type="button"
@@ -188,7 +212,7 @@ export function LocalMcpRows({
                         </div>
                       </div>
                       <code className="mt-0.5 block break-all font-mono text-xs text-foreground">
-                        {showToken ? config.token : "••••••••••••••••••••••••••••"}
+                        {showToken ? visibleConfig.token : "••••••••••••••••••••••••••••"}
                       </code>
                     </div>
                   )}

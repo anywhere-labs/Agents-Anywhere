@@ -1710,6 +1710,13 @@ export class DeviceTunnelManager {
         uptime_seconds: info.uptime_seconds ?? 0,
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
+        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
+        allow_cloud_mcp:
+          (info.mode ?? device.mode_hint) === "encrypted"
+            ? false
+            : typeof info.allow_cloud_mcp === "boolean"
+              ? info.allow_cloud_mcp
+              : info.allow_mcp,
         scratch_root: info.scratch_root,
         ...(Object.keys(agentScratchDirs).length > 0 ? { agent_scratch_dirs: agentScratchDirs } : {}),
         runtimes,
@@ -1722,9 +1729,17 @@ export class DeviceTunnelManager {
   ): Promise<DeviceSettings> {
     return this.withRefresh(device, async (mesh) => {
       const info = await new DeviceClient(mesh, device.id).info()
+      const effectiveMode = info.mode ?? device.mode_hint
       return {
-        mode: info.mode ?? device.mode_hint,
+        mode: effectiveMode,
         allow_mcp: info.allow_mcp,
+        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
+        allow_cloud_mcp:
+          effectiveMode === "encrypted"
+            ? false
+            : typeof info.allow_cloud_mcp === "boolean"
+              ? info.allow_cloud_mcp
+              : info.allow_mcp,
         require_pairing_confirm: true,
         max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
         device_name: info.device_name,
