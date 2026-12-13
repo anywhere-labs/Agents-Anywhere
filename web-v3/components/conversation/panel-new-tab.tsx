@@ -37,7 +37,7 @@ import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-co
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
+import type { Control, DeviceRecord, Message } from "@/lib/types/v3"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
@@ -933,7 +933,9 @@ function SessionOverview({
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]
-      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
+      if (m.role === "assistant" && m.parts[0]?.type === "plan") {
+        return m.parts[0].entries.length ? m.parts[0] : null
+      }
     }
     return null
   }, [messages])
@@ -1215,7 +1217,9 @@ function SlotCard({
     return (
       <div className="space-y-1.5">
         <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
-          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
+          {slot.title} · {snap.entries.length
+            ? t("panel.planProgress", { done: doneCount, total: snap.entries.length })
+            : t("panel.slotEmpty")}
         </p>
         <ChecklistEntriesList entries={snap.entries} />
       </div>

@@ -37,9 +37,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
+import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
@@ -54,6 +56,7 @@ import {
   type DeviceRecord,
   type DeviceSettings,
   type PairedClientEntry,
+  type ProxyMode,
 } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -172,6 +175,87 @@ export function DeviceSettingsDialog({
   const [draftName, setDraftName] = useState(name)
   const [lastSyncedName, setLastSyncedName] = useState(name)
   const [renaming, setRenaming] = useState(false)
+  const savedTermProxyMode: ProxyMode = settings?.terminal_proxy?.mode ?? "system"
+  const savedTermProxyUrl = settings?.terminal_proxy?.url ?? ""
+  const savedTermProxyNoProxy = settings?.terminal_proxy?.no_proxy ?? ""
+  const [termProxyMode, setTermProxyMode] = useState<ProxyMode>(savedTermProxyMode)
+  const [termProxyUrl, setTermProxyUrl] = useState(savedTermProxyUrl)
+  const [termProxyNoProxy, setTermProxyNoProxy] = useState(savedTermProxyNoProxy)
+  const [termProxyError, setTermProxyError] = useState<string | null>(null)
+  const [savingTermProxy, setSavingTermProxy] = useState(false)
+  const [lastTermProxySync, setLastTermProxySync] = useState(
+    `${savedTermProxyMode}|${savedTermProxyUrl}|${savedTermProxyNoProxy}`
+  )
+  const termProxySyncKey = `${savedTermProxyMode}|${savedTermProxyUrl}|${savedTermProxyNoProxy}`
+  if (termProxySyncKey !== lastTermProxySync && !savingTermProxy) {
+    setLastTermProxySync(termProxySyncKey)
+    setTermProxyMode(savedTermProxyMode)
+    setTermProxyUrl(savedTermProxyUrl)
+    setTermProxyNoProxy(savedTermProxyNoProxy)
+    setTermProxyError(null)
+  }
+  const termProxyCustomDirty =
+    termProxyMode === "custom" &&
+    (savedTermProxyMode !== "custom" ||
+      termProxyUrl.trim() !== savedTermProxyUrl.trim() ||
+      termProxyNoProxy.trim() !== savedTermProxyNoProxy.trim())
+
+  const saveTerminalProxy = async (next: { mode: ProxyMode; url: string; noProxy: string }) => {
+    if (!tunnelManager || !device) return
+    setSavingTermProxy(true)
+    setTermProxyError(null)
+    try {
+      const updated = await tunnelManager.updateDeviceSettings(device, {
+        terminal_proxy: {
+          mode: next.mode,
+          url: next.url.trim() ? next.url.trim() : null,
+          no_proxy: next.noProxy.trim() ? next.noProxy.trim() : null,
+        },
+      })
+      onSettings(updated)
+      const persisted = updated.terminal_proxy
+      const finalMode: ProxyMode = persisted?.mode ?? next.mode
+      const finalUrl = persisted?.url ?? next.url.trim()
+      const finalNoProxy = persisted?.no_proxy ?? next.noProxy.trim()
+      setTermProxyMode(finalMode)
+      setTermProxyUrl(finalUrl)
+      setTermProxyNoProxy(finalNoProxy)
+      setLastTermProxySync(`${finalMode}|${finalUrl}|${finalNoProxy}`)
+      toast.success(t("proxy.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+      setTermProxyMode(savedTermProxyMode)
+      setTermProxyUrl(savedTermProxyUrl)
+      setTermProxyNoProxy(savedTermProxyNoProxy)
+    } finally {
+      setSavingTermProxy(false)
+    }
+  }
+
+  const handleTermProxyModeChange = (nextMode: ProxyMode) => {
+    setTermProxyError(null)
+    setTermProxyMode(nextMode)
+    if (nextMode === "custom") return
+    if (nextMode === savedTermProxyMode) return
+    void saveTerminalProxy({ mode: nextMode, url: savedTermProxyUrl, noProxy: savedTermProxyNoProxy })
+  }
+
+  const handleSaveTermCustomProxy = () => {
+    const invalid = validateProxyUrlClient(termProxyUrl)
+    if (invalid === "required") {
+      setTermProxyError(t("proxy.urlRequired"))
+      return
+    }
+    if (invalid === "invalid") {
+      setTermProxyError(t("proxy.urlInvalid"))
+      return
+    }
+    void saveTerminalProxy({
+      mode: "custom",
+      url: termProxyUrl.trim(),
+      noProxy: termProxyNoProxy.trim(),
+    })
+  }
   const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
   const [unpinning, setUnpinning] = useState(false)
@@ -715,6 +799,44 @@ export function DeviceSettingsDialog({
                   ))}
                 </Card>
               </Group>
+              {!isShared && settings && (
+                <Group title={t("proxy.terminalTitle")} description={t("proxy.terminalDesc")}>
+                  <ProxyConfigCard
+                    idPrefix={`device-${device?.id ?? "current"}-terminal`}
+                    mode={termProxyMode}
+                    url={termProxyUrl}
+                    noProxy={termProxyNoProxy}
+                    disabled={!online || !tunnelManager || !device}
+                    saving={savingTermProxy}
+                    dirty={termProxyCustomDirty}
+                    error={termProxyError}
+                    directLabel={t("proxy.terminalModeDirect")}
+                    modeHint={
+                      termProxyMode === "system"
+                        ? t("proxy.terminalHintSystem")
+                        : termProxyMode === "direct"
+                          ? t("proxy.terminalHintDirect")
+                          : t("proxy.terminalHintCustom")
+                    }
+                    onModeChange={handleTermProxyModeChange}
+                    onUrlChange={(nextUrl) => {
+                      setTermProxyUrl(nextUrl)
+                      if (termProxyError) setTermProxyError(null)
+                    }}
+                    onNoProxyChange={setTermProxyNoProxy}
+                    onSaveCustom={handleSaveTermCustomProxy}
+                  />
+                </Group>
+              )}
+              {!isShared && device && (
+                <DeviceRemoteUpdateCard
+                  open={open && shown === "general"}
+                  deviceName={name}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  online={online}
+                />
+              )}
               <Group title={t("device.info")}>
                 <div className="rounded-2xl bg-card px-4 py-3">
                   <DetailList items={details} />

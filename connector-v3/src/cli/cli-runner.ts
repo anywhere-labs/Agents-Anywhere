@@ -145,6 +145,7 @@ const VALUE_FLAGS = new Set([
   "arg",
   "env",
   "unset-env",
+  "auto-title",
   "provider",
   "name",
   "lines",
@@ -356,6 +357,7 @@ function usageText(): string {
     "  mode [encrypted|normal]",
     "  mcp [on|off|local <on|off>|cloud <on|off>|config [--rotate]|serve]",
     "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
+    "  agents settings codex --auto-title on|off",
     "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
     "  pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]",
     "  clients [list | add <pub_key> --label <label> [--platform P] | revoke <pub_key>]",
@@ -431,6 +433,8 @@ function buildAgentSettingsPatch(parsed: ParsedArgs): {
   restartIfRunning: boolean;
 } {
   const patch: OfflineAgentSettingsPatch = {};
+  const autoTitle = lastVal(parsed, "auto-title");
+  if (autoTitle !== undefined) patch.auto_title = parseBoolArg(autoTitle);
   const name = lastVal(parsed, "name");
   if (name !== undefined) patch.name = name;
 
@@ -1371,6 +1375,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
                   restartIfRunning || undefined,
                   patch.scratch_dirs,
                   patch.agy_app_data_dir,
+                  patch.auto_title,
                 );
               }
               emitResult(result);

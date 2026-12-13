@@ -7,12 +7,18 @@ import * as path from "node:path";
 
 import type {
   DesktopLocale,
+  DesktopProxyMode,
   DesktopSettings,
   DesktopSidebarTranslucencyLevel,
   DesktopSidebarTranslucencyMaterial,
   DesktopThemeMode,
   DesktopWindowBounds,
 } from "../shared/bridge.js";
+import {
+  normalizeDesktopNoProxy,
+  normalizeDesktopProxyMode,
+  normalizeDesktopProxyUrlSoft,
+} from "./network-proxy.js";
 
 export function normalizeControlUrl(raw: string): string {
   const value = raw.trim().replace(/\/+$/u, "");
@@ -133,6 +139,18 @@ export class SettingsStore {
       stored.sidebarTranslucencyMaterial,
       this.#defaults.sidebarTranslucencyMaterial,
     );
+    const serviceProxyMode =
+      stored.serviceProxyMode !== undefined
+        ? normalizeDesktopProxyMode(stored.serviceProxyMode, this.#defaults.serviceProxyMode ?? "system")
+        : this.#defaults.serviceProxyMode;
+    const serviceProxyUrl =
+      stored.serviceProxyUrl !== undefined
+        ? normalizeDesktopProxyUrlSoft(stored.serviceProxyUrl)
+        : this.#defaults.serviceProxyUrl;
+    const serviceProxyNoProxy =
+      stored.serviceProxyNoProxy !== undefined
+        ? normalizeDesktopNoProxy(stored.serviceProxyNoProxy)
+        : this.#defaults.serviceProxyNoProxy;
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -149,6 +167,9 @@ export class SettingsStore {
       ...(sidebarTranslucency !== undefined ? { sidebarTranslucency } : {}),
       ...(sidebarTranslucencyLevel !== undefined ? { sidebarTranslucencyLevel } : {}),
       ...(sidebarTranslucencyMaterial !== undefined ? { sidebarTranslucencyMaterial } : {}),
+      ...(serviceProxyMode !== undefined ? { serviceProxyMode } : {}),
+      ...(serviceProxyUrl !== undefined ? { serviceProxyUrl } : {}),
+      ...(serviceProxyNoProxy !== undefined ? { serviceProxyNoProxy } : {}),
     };
     return this.#cache;
   }
@@ -202,6 +223,17 @@ export class SettingsStore {
     if (patch.sidebarTranslucencyMaterial !== undefined) {
       const material = normalizeSidebarTranslucencyMaterial(patch.sidebarTranslucencyMaterial);
       if (material !== undefined) next.sidebarTranslucencyMaterial = material;
+    }
+    if (patch.serviceProxyMode !== undefined) {
+      next.serviceProxyMode = normalizeDesktopProxyMode(patch.serviceProxyMode, next.serviceProxyMode ?? "system");
+    }
+    if (patch.serviceProxyUrl !== undefined) {
+      next.serviceProxyUrl =
+        patch.serviceProxyUrl === null ? null : normalizeDesktopProxyUrlSoft(patch.serviceProxyUrl);
+    }
+    if (patch.serviceProxyNoProxy !== undefined) {
+      next.serviceProxyNoProxy =
+        patch.serviceProxyNoProxy === null ? null : normalizeDesktopNoProxy(patch.serviceProxyNoProxy);
     }
     delete next.sidebarTranslucencySupported;
     delete next.loginItemSupported;

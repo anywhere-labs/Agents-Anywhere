@@ -3498,6 +3498,486 @@
           "duplex_reason": null
         },
         {
+          "name": "get_service_proxy",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceGetServiceProxyRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "ProxySettings",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode",
+                "url",
+                "no_proxy"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_service_proxy",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceSetServiceProxyRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            }
+          },
+          "parameters": [
+            "mode",
+            "url",
+            "no_proxy"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "ProxySettings",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "direct",
+                    "custom"
+                  ]
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "mode",
+                "url",
+                "no_proxy"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "report_host_update_state",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceReportHostUpdateStateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "$ref": "#/$defs/DeviceRemoteUpdateState"
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "$defs": {
+                "DeviceRemoteUpdateState": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "can_auto_install": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "unsupported",
+                        "idle",
+                        "checking",
+                        "up_to_date",
+                        "available",
+                        "downloading",
+                        "ready",
+                        "installing",
+                        "error"
+                      ]
+                    },
+                    "current_version": {
+                      "type": "string"
+                    },
+                    "latest_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_date": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "progress_percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "bytes_per_second": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "last_checked_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error_detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "can_auto_install",
+                    "status",
+                    "current_version",
+                    "latest_version",
+                    "release_notes",
+                    "release_date",
+                    "progress_percent",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "bytes_per_second",
+                    "last_checked_at",
+                    "error",
+                    "error_detail"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "state"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceRemoteUpdateState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "can_auto_install": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "unsupported",
+                    "idle",
+                    "checking",
+                    "up_to_date",
+                    "available",
+                    "downloading",
+                    "ready",
+                    "installing",
+                    "error"
+                  ]
+                },
+                "current_version": {
+                  "type": "string"
+                },
+                "latest_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_percent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "downloaded_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total_bytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes_per_second": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "supported",
+                "can_auto_install",
+                "status",
+                "current_version",
+                "latest_version",
+                "release_notes",
+                "release_date",
+                "progress_percent",
+                "downloaded_bytes",
+                "total_bytes",
+                "bytes_per_second",
+                "last_checked_at",
+                "error",
+                "error_detail"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "watch_host_update_commands",
+          "stream": "server_stream",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceWatchHostUpdateCommandsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "typescript",
+            "qualname": "LocalAdminHostUpdateCommand",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "command_id": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "check",
+                    "start",
+                    "cancel",
+                    "install"
+                  ]
+                }
+              },
+              "required": [
+                "command_id",
+                "action"
+              ]
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "clear_cache",
           "stream": "unary",
           "request": {
@@ -4505,6 +4985,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -4785,6 +5268,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5051,6 +5537,9 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
                     "usage_supported": {
                       "type": "boolean"
                     },
@@ -5312,6 +5801,12 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
+                "proxy": {
+                  "$ref": "#/$defs/ProxySettings"
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -5334,7 +5829,39 @@
                 "default_scratch_dirs",
                 "agy_app_data_dir",
                 "updated_at"
-              ]
+              ],
+              "$defs": {
+                "ProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -5343,7 +5870,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -5438,11 +5965,57 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "proxy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProxySettingsInput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
                 "agent_id"
-              ]
+              ],
+              "$defs": {
+                "ProxySettingsInput": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                }
+              }
             }
           },
           "parameters": [
@@ -5454,7 +6027,9 @@
             "env_remove",
             "restart_if_running",
             "scratch_dirs",
-            "agy_app_data_dir"
+            "agy_app_data_dir",
+            "auto_title",
+            "proxy"
           ],
           "response": {
             "module": "typescript",
@@ -5564,6 +6139,12 @@
                         }
                       ]
                     },
+                    "auto_title": {
+                      "type": "boolean"
+                    },
+                    "proxy": {
+                      "$ref": "#/$defs/ProxySettings"
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -5587,6 +6168,36 @@
                     "agy_app_data_dir",
                     "updated_at"
                   ]
+                },
+                "ProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
+                  ]
                 }
               }
             }
@@ -5597,7 +6208,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -5653,6 +6264,16 @@
                 },
                 "enabled": {
                   "type": "boolean"
+                },
+                "proxy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProxySettingsInput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -5660,7 +6281,37 @@
                 "name",
                 "protocol",
                 "command"
-              ]
+              ],
+              "$defs": {
+                "ProxySettingsInput": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
+                }
+              }
             }
           },
           "parameters": [
@@ -5670,7 +6321,8 @@
             "command",
             "args",
             "env",
-            "enabled"
+            "enabled",
+            "proxy"
           ],
           "response": {
             "module": "typescript",
@@ -5825,6 +6477,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"
@@ -6146,6 +6801,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -6409,6 +7067,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "auto_title": {
+                  "type": "boolean"
                 },
                 "usage_supported": {
                   "type": "boolean"
@@ -6674,6 +7335,9 @@
                     }
                   ]
                 },
+                "auto_title": {
+                  "type": "boolean"
+                },
                 "usage_supported": {
                   "type": "boolean"
                 },
@@ -6854,7 +7518,259 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.",
+          "description": "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "check_updates",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceCheckUpdatesRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "force": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "parameters": [
+            "agent_id",
+            "force"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "CheckAgentUpdatesResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "updates": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AgentUpdateInfo"
+                  }
+                }
+              },
+              "required": [
+                "updates"
+              ],
+              "$defs": {
+                "AgentUpdateInfo": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": {
+                      "type": "string"
+                    },
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "unsupported",
+                        "up_to_date",
+                        "update_available",
+                        "error"
+                      ]
+                    },
+                    "current_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "latest_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "update_available": {
+                      "type": "boolean"
+                    },
+                    "can_update": {
+                      "type": "boolean"
+                    },
+                    "update_method": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "native",
+                            "script",
+                            "npm",
+                            "brew",
+                            "winget"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "update_command": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "checked_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "cached": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "agent_id",
+                    "supported",
+                    "status",
+                    "current_version",
+                    "latest_version",
+                    "update_available",
+                    "can_update",
+                    "update_method",
+                    "update_command",
+                    "checked_at",
+                    "cached",
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "UpdateAgentResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "method": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "succeeded",
+                    "failed"
+                  ]
+                },
+                "exit_code": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "output": {
+                  "type": "string"
+                },
+                "previous_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "restarted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "method",
+                "state",
+                "exit_code",
+                "error",
+                "output",
+                "previous_version",
+                "version",
+                "restarted"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -10092,6 +11008,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "terminal_proxy": {
+                      "$ref": "#/$defs/TerminalProxySettings"
                     }
                   },
                   "required": [
@@ -10100,6 +11019,36 @@
                     "default_cwd",
                     "device_name",
                     "device_color"
+                  ]
+                },
+                "TerminalProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
                   ]
                 }
               }
@@ -10175,6 +11124,46 @@
                       "type": "null"
                     }
                   ]
+                },
+                "terminal_proxy": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TerminalProxySettingsInput"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "$defs": {
+                "TerminalProxySettingsInput": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode"
+                  ]
                 }
               }
             }
@@ -10184,7 +11173,8 @@
             "sort_mode",
             "default_cwd",
             "device_name",
-            "device_color"
+            "device_color",
+            "terminal_proxy"
           ],
           "response": {
             "module": "typescript",
@@ -10227,6 +11217,9 @@
                     "string",
                     "null"
                   ]
+                },
+                "terminal_proxy": {
+                  "$ref": "#/$defs/TerminalProxySettings"
                 }
               },
               "required": [
@@ -10235,7 +11228,39 @@
                 "default_cwd",
                 "device_name",
                 "device_color"
-              ]
+              ],
+              "$defs": {
+                "TerminalProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
+                  ]
+                }
+              }
             }
           },
           "input_item": null,
@@ -10244,7 +11269,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -13922,6 +14947,15 @@
                   "additionalProperties": {
                     "type": "string"
                   }
+                },
+                "file_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "expected_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
                 }
               },
               "required": [
@@ -13933,7 +14967,9 @@
           "parameters": [
             "file_path",
             "upload_url",
-            "headers"
+            "headers",
+            "file_id",
+            "expected_sha256"
           ],
           "response": {
             "module": "typescript",
@@ -14150,6 +15186,769 @@
           "duplex_reason": null
         },
         {
+          "name": "get_update_state",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceGetUpdateStateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceRemoteUpdateState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "can_auto_install": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "unsupported",
+                    "idle",
+                    "checking",
+                    "up_to_date",
+                    "available",
+                    "downloading",
+                    "ready",
+                    "installing",
+                    "error"
+                  ]
+                },
+                "current_version": {
+                  "type": "string"
+                },
+                "latest_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_percent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "downloaded_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total_bytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes_per_second": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "supported",
+                "can_auto_install",
+                "status",
+                "current_version",
+                "latest_version",
+                "release_notes",
+                "release_date",
+                "progress_percent",
+                "downloaded_bytes",
+                "total_bytes",
+                "bytes_per_second",
+                "last_checked_at",
+                "error",
+                "error_detail"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read the attached Desktop host's current update state and download progress (owner-only; returns supported=false on standalone CLI devices).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "check_update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceCheckUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceRemoteUpdateState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "can_auto_install": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "unsupported",
+                    "idle",
+                    "checking",
+                    "up_to_date",
+                    "available",
+                    "downloading",
+                    "ready",
+                    "installing",
+                    "error"
+                  ]
+                },
+                "current_version": {
+                  "type": "string"
+                },
+                "latest_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_percent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "downloaded_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total_bytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes_per_second": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "supported",
+                "can_auto_install",
+                "status",
+                "current_version",
+                "latest_version",
+                "release_notes",
+                "release_date",
+                "progress_percent",
+                "downloaded_bytes",
+                "total_bytes",
+                "bytes_per_second",
+                "last_checked_at",
+                "error",
+                "error_detail"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Ask the attached Desktop host to check for application updates (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "start_update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceStartUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceRemoteUpdateState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "can_auto_install": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "unsupported",
+                    "idle",
+                    "checking",
+                    "up_to_date",
+                    "available",
+                    "downloading",
+                    "ready",
+                    "installing",
+                    "error"
+                  ]
+                },
+                "current_version": {
+                  "type": "string"
+                },
+                "latest_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_percent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "downloaded_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total_bytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes_per_second": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "supported",
+                "can_auto_install",
+                "status",
+                "current_version",
+                "latest_version",
+                "release_notes",
+                "release_date",
+                "progress_percent",
+                "downloaded_bytes",
+                "total_bytes",
+                "bytes_per_second",
+                "last_checked_at",
+                "error",
+                "error_detail"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Trigger a remote update on the attached Desktop host: checks if needed and starts downloading the installer (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "cancel_update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceCancelUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceRemoteUpdateState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "type": "boolean"
+                },
+                "can_auto_install": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "unsupported",
+                    "idle",
+                    "checking",
+                    "up_to_date",
+                    "available",
+                    "downloading",
+                    "ready",
+                    "installing",
+                    "error"
+                  ]
+                },
+                "current_version": {
+                  "type": "string"
+                },
+                "latest_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_notes": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "release_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "progress_percent": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "downloaded_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "total_bytes": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bytes_per_second": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "supported",
+                "can_auto_install",
+                "status",
+                "current_version",
+                "latest_version",
+                "release_notes",
+                "release_date",
+                "progress_percent",
+                "downloaded_bytes",
+                "total_bytes",
+                "bytes_per_second",
+                "last_checked_at",
+                "error",
+                "error_detail"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel an in-progress update download on the attached Desktop host (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceInstallUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceInstallUpdateResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "accepted": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "state": {
+                  "$ref": "#/$defs/DeviceRemoteUpdateState"
+                }
+              },
+              "required": [
+                "accepted",
+                "state"
+              ],
+              "$defs": {
+                "DeviceRemoteUpdateState": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "can_auto_install": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "unsupported",
+                        "idle",
+                        "checking",
+                        "up_to_date",
+                        "available",
+                        "downloading",
+                        "ready",
+                        "installing",
+                        "error"
+                      ]
+                    },
+                    "current_version": {
+                      "type": "string"
+                    },
+                    "latest_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_date": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "progress_percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "bytes_per_second": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "last_checked_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error_detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "can_auto_install",
+                    "status",
+                    "current_version",
+                    "latest_version",
+                    "release_notes",
+                    "release_date",
+                    "progress_percent",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "bytes_per_second",
+                    "last_checked_at",
+                    "error",
+                    "error_detail"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Restart the attached Desktop host into the already-downloaded latest version (owner-only; responds before the host quits).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "watch",
           "stream": "server_stream",
           "request": {
@@ -14175,7 +15974,8 @@
                     "snapshot",
                     "settings_updated",
                     "projects_updated",
-                    "paired_clients_updated"
+                    "paired_clients_updated",
+                    "update_updated"
                   ]
                 },
                 "info": {
@@ -14192,6 +15992,9 @@
                   "items": {
                     "$ref": "#/$defs/PairedClientInfo"
                   }
+                },
+                "update": {
+                  "$ref": "#/$defs/DeviceRemoteUpdateState"
                 }
               },
               "required": [
@@ -14330,6 +16133,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "terminal_proxy": {
+                      "$ref": "#/$defs/TerminalProxySettings"
                     }
                   },
                   "required": [
@@ -14338,6 +16144,36 @@
                     "default_cwd",
                     "device_name",
                     "device_color"
+                  ]
+                },
+                "TerminalProxySettings": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "system",
+                        "direct",
+                        "custom"
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "no_proxy": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "url",
+                    "no_proxy"
                   ]
                 },
                 "ProjectRecord": {
@@ -14440,6 +16276,124 @@
                     "paired_at",
                     "last_seen_at"
                   ]
+                },
+                "DeviceRemoteUpdateState": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "can_auto_install": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "unsupported",
+                        "idle",
+                        "checking",
+                        "up_to_date",
+                        "available",
+                        "downloading",
+                        "ready",
+                        "installing",
+                        "error"
+                      ]
+                    },
+                    "current_version": {
+                      "type": "string"
+                    },
+                    "latest_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_notes": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "release_date": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "progress_percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "bytes_per_second": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "last_checked_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error_detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "can_auto_install",
+                    "status",
+                    "current_version",
+                    "latest_version",
+                    "release_notes",
+                    "release_date",
+                    "progress_percent",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "bytes_per_second",
+                    "last_checked_at",
+                    "error",
+                    "error_detail"
+                  ]
                 }
               }
             }
@@ -14448,7 +16402,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.",
+          "description": "Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.",
           "annotations": {
             "idempotent": true,
             "read_only": true,

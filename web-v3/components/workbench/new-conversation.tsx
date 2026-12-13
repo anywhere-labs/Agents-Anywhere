@@ -322,7 +322,6 @@ function NewConversationInner() {
       const config: Record<string, SelectionValue> = prepared
         ? changedPicks(baselineConfig ?? prepared.config, withPicks(prepared.config, ownPicks), ownPicks)
         : { ...ownPicks }
-      const title = titleFromMessage(fallbackText)
       const needsUpload = drafts.items.some((d) => !d.ref)
       const readyFileRefs = drafts.items
         .map((d) => d.ref)
@@ -330,9 +329,9 @@ function NewConversationInner() {
         .map((r) => ({ path: r.path, label: r.name }))
       const canSingleRpc = !needsUpload && (Boolean(text) || Boolean(command) || readyFileRefs.length > 0)
 
+      // Leave naming to the agent. A first-message preview must never become an explicit title.
       const session = await tunnelManager.createSession(tunnelDevice, {
         agent,
-        ...(title ? { title } : {}),
         ...(cwd ? { cwd } : {}),
         ...(Object.keys(config).length ? { config } : {}),
         ...(canSingleRpc
@@ -351,7 +350,7 @@ function NewConversationInner() {
       const nowIso = new Date().toISOString()
       prependLocalSession({
         id: session.id,
-        title: session.title || title || fallbackText,
+        title: session.title,
         agent: session.agent || agent,
         device_id: deviceId,
         cwd: session.cwd || cwd || "",
@@ -359,7 +358,7 @@ function NewConversationInner() {
         unread: false,
         pinned: false,
         updated_at: session.updated_at && session.updated_at > nowIso ? session.updated_at : nowIso,
-      })
+      }, titleFromMessage(fallbackText))
       setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
 
       if (!canSingleRpc) {

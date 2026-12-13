@@ -7,10 +7,14 @@
 import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
+  ArrowUpCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   ExternalLinkIcon,
   FolderIcon,
   LayersIcon,
   LoaderCircleIcon,
+  RefreshCwIcon,
   RotateCwIcon,
   SlidersHorizontalIcon,
   SquareTerminalIcon,
@@ -31,6 +35,7 @@ import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
+import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
@@ -39,7 +44,8 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus } from "@/lib/types/v3"
+import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
+import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
@@ -171,11 +177,19 @@ function AgentSettingsBody({
   const [env, setEnv] = useState(NO_ENV_CHANGES)
   const [newScratchDir, setNewScratchDir] = useState("")
   const [savingScratch, setSavingScratch] = useState(false)
+  const [pendingAutoTitle, setPendingAutoTitle] = useState<boolean | null>(null)
   const [browseScratchOpen, setBrowseScratchOpen] = useState(false)
   const [savingAgyStorageDir, setSavingAgyStorageDir] = useState(false)
   const [pendingAgyStorageDir, setPendingAgyStorageDir] = useState<AgyAppDataDir | null>(null)
+  const [proxyMode, setProxyMode] = useState<ProxyMode>("system")
+  const [proxyUrl, setProxyUrl] = useState("")
+  const [proxyNoProxy, setProxyNoProxy] = useState("")
+  const [proxyError, setProxyError] = useState<string | null>(null)
+  const [savingProxy, setSavingProxy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const [lastUpdateResult, setLastUpdateResult] = useState<UpdateAgentPackageResult | null>(null)
+  const [showUpdateLog, setShowUpdateLog] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -194,6 +208,11 @@ function AgentSettingsBody({
         setSettingsError(null)
         setLoadedSettings(res)
         setForm(buildLaunchForm(entry, res))
+        const loadedProxy = res.proxy
+        setProxyMode(loadedProxy?.mode ?? "system")
+        setProxyUrl(loadedProxy?.url ?? "")
+        setProxyNoProxy(loadedProxy?.no_proxy ?? "")
+        setProxyError(null)
       })
       .catch((err) => {
         if (!alive) return
@@ -231,6 +250,52 @@ function AgentSettingsBody({
     }
   }, [agent.id, device, targetAuthKey, tunnelManager])
 
+  const updatesSnap = useDeviceAgentUpdates(device?.id)
+  const agentUpdateInfo = updatesSnap.updates[agent.id] ?? null
+  const checkingAgentUpdate = Boolean(updatesSnap.checkingAgentIds[agent.id] || updatesSnap.checkingAll)
+  const updatingAgentPkg = Boolean(updatesSnap.updatingAgentIds[agent.id])
+
+  // Populate single-agent update check from device cache if not yet checked when dialog opens.
+  useEffect(() => {
+    if (!open || !managed || !online || !tunnelManager || !device || !entry || entry.custom) return
+    if (agentUpdateInfo || checkingAgentUpdate) return
+    void agentUpdatesStore.checkOne(tunnelManager, device, agent.id)
+  }, [agent.id, agentUpdateInfo, checkingAgentUpdate, device, entry, managed, online, open, tunnelManager])
+
+  const handleCheckAgentUpdate = () => {
+    if (!tunnelManager || !device) return
+    void agentUpdatesStore.checkOne(tunnelManager, device, agent.id, { force: true })
+  }
+
+  const handleOneClickUpdate = async () => {
+    if (!tunnelManager || !device) return
+    setLastUpdateResult(null)
+    try {
+      const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, agent.id)
+      setLastUpdateResult(result)
+      if (updated) onEntry(updated)
+      if (result.state === "succeeded") {
+        setShowUpdateLog(false)
+        const nextVer = result.version ?? agentUpdateInfo?.latest_version ?? ""
+        toast.success(
+          result.restarted
+            ? t("agent.updateSuccessRestarted", { agent: name, version: nextVer })
+            : t("agent.updateSuccess", { agent: name, version: nextVer })
+        )
+        onStopped()
+      } else {
+        setShowUpdateLog(true)
+        toast.error(
+          result.error
+            ? t("agent.updateFailedBecause", { error: result.error })
+            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
+        )
+      }
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    }
+  }
+
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
   const supportsArgs = loadedSettings ? loadedSettings.supports_args : (entry?.custom === true || agent.id !== "claude")
   const baseArgs = loadedSettings?.base_args ?? []
@@ -243,6 +308,7 @@ function AgentSettingsBody({
   const savedArgs = loadedSettings !== null ? (loadedSettings.args ?? []) : (entry?.args ?? [])
   const effectiveScratchDirs = loadedSettings?.scratch_dirs ?? entry?.scratch_dirs ?? []
   const defaultScratchDirs = loadedSettings?.default_scratch_dirs ?? entry?.default_scratch_dirs ?? []
+  const autoTitle = pendingAutoTitle ?? entry?.auto_title ?? loadedSettings?.auto_title
   const effectiveAgyStorageDir: AgyAppDataDir =
     pendingAgyStorageDir ??
     loadedSettings?.agy_app_data_dir ??
@@ -297,7 +363,9 @@ function AgentSettingsBody({
                   ? t("agent.scratchDirsTooBroad")
                   : info.reason === "args_unsupported"
                     ? t("agent.argsUnsupported")
-                    : info.message
+                    : info.reason === "invalid_proxy"
+                      ? t("proxy.urlInvalid")
+                      : info.message
       )
       return null
     }
@@ -315,6 +383,12 @@ function AgentSettingsBody({
     toast.success(t("common.saved"))
   }
 
+  const saveAutoTitle = async (enabled: boolean) => {
+    setPendingAutoTitle(enabled)
+    await update({ auto_title: enabled })
+    setPendingAutoTitle(null)
+  }
+
   const addScratchDir = async (rawPath: string) => {
     const trimmed = rawPath.trim()
     if (!trimmed) return
@@ -325,6 +399,57 @@ function AgentSettingsBody({
     const next = [...effectiveScratchDirs, trimmed]
     setNewScratchDir("")
     await saveScratchDirs(next)
+  }
+
+  const savedProxyMode: ProxyMode = loadedSettings?.proxy?.mode ?? "system"
+  const savedProxyUrl = loadedSettings?.proxy?.url ?? ""
+  const savedProxyNoProxy = loadedSettings?.proxy?.no_proxy ?? ""
+  const proxyCustomDirty =
+    proxyMode === "custom" &&
+    (savedProxyMode !== "custom" ||
+      proxyUrl.trim() !== savedProxyUrl.trim() ||
+      proxyNoProxy.trim() !== savedProxyNoProxy.trim())
+
+  const saveAgentProxy = async (next: { mode: ProxyMode; url: string; noProxy: string }) => {
+    if (!tunnelManager || !device) return
+    setSavingProxy(true)
+    setProxyError(null)
+    const res = await update({
+      proxy: {
+        mode: next.mode,
+        url: next.url.trim() ? next.url.trim() : null,
+        no_proxy: next.noProxy.trim() ? next.noProxy.trim() : null,
+      },
+    })
+    setSavingProxy(false)
+    if (!res) return
+    const persisted = res.settings?.proxy
+    setProxyMode(persisted?.mode ?? next.mode)
+    setProxyUrl(persisted?.url ?? next.url.trim())
+    setProxyNoProxy(persisted?.no_proxy ?? next.noProxy.trim())
+    subscriptionUsageCache.invalidate(tunnelManager, device.id, agent.id)
+    toast.success(res.entry.restart_required ? t("agent.savedRestart") : t("proxy.saved"))
+  }
+
+  const handleAgentProxyModeChange = (nextMode: ProxyMode) => {
+    setProxyError(null)
+    setProxyMode(nextMode)
+    if (nextMode === "custom") return
+    if (nextMode === savedProxyMode) return
+    void saveAgentProxy({ mode: nextMode, url: savedProxyUrl, noProxy: savedProxyNoProxy })
+  }
+
+  const handleSaveAgentCustomProxy = () => {
+    const invalid = validateProxyUrlClient(proxyUrl)
+    if (invalid === "required") {
+      setProxyError(t("proxy.urlRequired"))
+      return
+    }
+    if (invalid === "invalid") {
+      setProxyError(t("proxy.urlInvalid"))
+      return
+    }
+    void saveAgentProxy({ mode: "custom", url: proxyUrl.trim(), noProxy: proxyNoProxy.trim() })
   }
 
   const saveAgyStorageDir = async (nextDir: AgyAppDataDir) => {
@@ -553,6 +678,16 @@ function AgentSettingsBody({
                         aria-label={t("agent.enabled")}
                       />
                     </Row>
+                    {typeof autoTitle === "boolean" && (
+                      <Row label={t("agent.autoTitle")} hint={t("agent.autoTitleHint")}>
+                        <Switch
+                          checked={autoTitle}
+                          disabled={!online || pendingAutoTitle !== null}
+                          onCheckedChange={(enabled) => void saveAutoTitle(enabled)}
+                          aria-label={t("agent.autoTitle")}
+                        />
+                      </Row>
+                    )}
                   </Card>
                 </Group>
               )}
@@ -572,13 +707,122 @@ function AgentSettingsBody({
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={!entry || !entry.enabled || restarting || !online}
+                          disabled={!entry || !entry.enabled || restarting || updatingAgentPkg || !online}
                           onClick={() => void restart()}
                         >
                           {restarting ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
                           {t("agent.restartNow")}
                         </Button>
                       </div>
+                    </div>
+                  )}
+                  {managed && entry && !entry.custom && (
+                    <div className="py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm text-foreground">{t("agent.versionRow")}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {checkingAgentUpdate
+                              ? t("agent.updateChecking")
+                              : agentUpdateInfo?.status === "update_available" && agentUpdateInfo.latest_version
+                                ? agentUpdateInfo.current_version
+                                  ? t("agent.updateAvailable", {
+                                      current: agentUpdateInfo.current_version,
+                                      latest: agentUpdateInfo.latest_version,
+                                    })
+                                  : t("agent.updateAvailableSimple", { latest: agentUpdateInfo.latest_version })
+                                : agentUpdateInfo?.status === "up_to_date" && (agentUpdateInfo.current_version || entry.version)
+                                  ? t("agent.updateUpToDate", {
+                                      current: agentUpdateInfo.current_version ?? entry.version ?? "",
+                                    })
+                                  : agentUpdateInfo?.status === "error"
+                                    ? t("agent.updateCheckFailed", {
+                                        current: agentUpdateInfo.current_version ?? entry.version ?? "?",
+                                      })
+                                    : entry.version
+                                      ? `v${entry.version}`
+                                      : t("agent.versionUnknown")}
+                          </p>
+                        </div>
+                        {agentUpdateInfo?.supported !== false && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {agentUpdateInfo?.update_available && agentUpdateInfo.can_update ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  disabled={!online || checkingAgentUpdate || updatingAgentPkg}
+                                  onClick={handleCheckAgentUpdate}
+                                  aria-label={t("agent.updateCheckAction")}
+                                  title={t("agent.updateCheckAction")}
+                                  className="text-muted-foreground hover:text-foreground"
+                                >
+                                  <RefreshCwIcon className={checkingAgentUpdate ? "size-3.5 animate-spin" : "size-3.5"} />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={!online || updatingAgentPkg || restarting}
+                                  onClick={() => void handleOneClickUpdate()}
+                                >
+                                  {updatingAgentPkg ? (
+                                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                  ) : (
+                                    <ArrowUpCircleIcon className="size-3.5" />
+                                  )}
+                                  {updatingAgentPkg ? t("agent.updating") : t("agent.updateNow")}
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!online || checkingAgentUpdate || updatingAgentPkg}
+                                onClick={handleCheckAgentUpdate}
+                              >
+                                {checkingAgentUpdate ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCwIcon className="size-3.5" />
+                                )}
+                                {t("agent.updateCheckAction")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {lastUpdateResult && lastUpdateResult.state === "failed" && (
+                        <div className="mt-2.5 space-y-2 border-t border-border pt-2.5">
+                          <p className="text-xs text-destructive">
+                            {lastUpdateResult.error
+                              ? t("agent.updateFailedBecause", { error: lastUpdateResult.error })
+                              : t("agent.updateFailed", { code: lastUpdateResult.exit_code ?? "?" })}
+                          </p>
+                          {lastUpdateResult.output && (
+                            <div className="space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowUpdateLog((v) => !v)}
+                                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                              >
+                                {showUpdateLog ? (
+                                  <ChevronDownIcon className="size-3.5" />
+                                ) : (
+                                  <ChevronRightIcon className="size-3.5" />
+                                )}
+                                {showUpdateLog ? t("agent.updateHideLog") : t("agent.updateShowLog")}
+                              </button>
+                              {showUpdateLog && (
+                                <pre className="max-h-40 overflow-auto rounded-lg bg-background p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+                                  {lastUpdateResult.output}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                   <Row label={t("agentSignIn.row")} hint={authHint}>
@@ -634,6 +878,44 @@ function AgentSettingsBody({
                   )}
                 </Card>
               </Group>
+              {managed && entry && (
+                <Group title={t("agent.proxyTitle")} description={t("agent.proxyDesc")}>
+                  {loadingSettings && !loadedSettings ? (
+                    <Card>
+                      <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                        <span className="sr-only">{t("common.loading")}</span>
+                        <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
+                        <Skeleton className="h-7 w-44 rounded-full bg-foreground/10" />
+                      </div>
+                    </Card>
+                  ) : (
+                    <ProxyConfigCard
+                      idPrefix={`agent-${agent.id}`}
+                      mode={proxyMode}
+                      url={proxyUrl}
+                      noProxy={proxyNoProxy}
+                      disabled={!online}
+                      saving={savingProxy}
+                      dirty={proxyCustomDirty}
+                      error={proxyError}
+                      modeHint={
+                        proxyMode === "system"
+                          ? t("proxy.agentHintSystem")
+                          : proxyMode === "direct"
+                            ? t("proxy.agentHintDirect")
+                            : t("proxy.agentHintCustom")
+                      }
+                      onModeChange={handleAgentProxyModeChange}
+                      onUrlChange={(nextUrl) => {
+                        setProxyUrl(nextUrl)
+                        if (proxyError) setProxyError(null)
+                      }}
+                      onNoProxyChange={setProxyNoProxy}
+                      onSaveCustom={handleSaveAgentCustomProxy}
+                    />
+                  )}
+                </Group>
+              )}
               {managed && entry && agent.id === "antigravity" && (
                 <Group
                   title={t("agent.agyStorageDir")}

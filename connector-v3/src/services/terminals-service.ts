@@ -9,6 +9,13 @@ import {
 } from "meshcall";
 
 import { defaultResolveCaller, mcpForbiddenError, notControllerError, type CallerIdentity } from "../common/caller.js";
+import { inheritedEnv } from "../common/child-env.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyTerminalProxyEnv,
+  detectSystemProxy,
+  type DetectedSystemProxy,
+} from "../common/network-proxy.js";
 import { execCommand } from "../runtime/terminal/exec-command.js";
 import {
   TerminalError,
@@ -200,6 +207,7 @@ export interface TerminalsServiceOptions {
   terminals: TerminalManager;
   stateDb?: StateDb;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
+  detectSystemProxy?: () => Promise<DetectedSystemProxy>;
 }
 
 function toTerminalRpcError(err: unknown): MeshCallError {
@@ -252,16 +260,44 @@ export class TerminalsService {
   private readonly terminals: TerminalManager;
   private readonly stateDb?: StateDb;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
+  private readonly detectSystemProxyFn: () => Promise<DetectedSystemProxy>;
 
   constructor(options: TerminalsServiceOptions | TerminalManager) {
     if (options instanceof TerminalManager) {
       this.terminals = options;
       this.resolveCaller = defaultResolveCaller;
+      this.detectSystemProxyFn = () => detectSystemProxy();
     } else {
       this.terminals = options.terminals;
       this.stateDb = options.stateDb;
       this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
+      this.detectSystemProxyFn = options.detectSystemProxy ?? (() => detectSystemProxy());
     }
+  }
+
+  private async resolveTerminalBaseEnv(): Promise<Record<string, string>> {
+    const base = inheritedEnv();
+    const proxyConfig = this.stateDb?.getSettings().terminalProxy ?? DEFAULT_PROXY_CONFIG;
+    if (proxyConfig.mode === "direct") {
+      return applyTerminalProxyEnv(base, proxyConfig, {
+        httpUrl: null,
+        httpsUrl: null,
+        socksUrl: null,
+        noProxy: null,
+        source: "none",
+      });
+    }
+    const systemProxy: DetectedSystemProxy =
+      proxyConfig.mode === "system"
+        ? await this.detectSystemProxyFn().catch(() => ({
+            httpUrl: null,
+            httpsUrl: null,
+            socksUrl: null,
+            noProxy: null,
+            source: "none" as const,
+          }))
+        : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" };
+    return applyTerminalProxyEnv(base, proxyConfig, systemProxy);
   }
 
   private assertAllowed(ctx: RpcContext): CallerIdentity {
@@ -339,12 +375,14 @@ export class TerminalsService {
   ) {
     this.assertClientOrMcpAllowed(ctx);
     try {
+      const baseEnv = await this.resolveTerminalBaseEnv();
       return await this.terminals.create({
         ...(args !== undefined ? { args } : {}),
         ...(cwd !== undefined ? { cwd } : {}),
         ...(cols !== undefined ? { cols } : {}),
         ...(rows !== undefined ? { rows } : {}),
         ...(shell !== undefined ? { shell } : {}),
+        baseEnv,
         ...(env !== undefined ? { env } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(owner !== undefined ? { owner } : {}),
@@ -378,12 +416,14 @@ export class TerminalsService {
   ) {
     this.assertClientOrMcpAllowed(ctx);
     try {
+      const baseEnv = await this.resolveTerminalBaseEnv();
       return await execCommand({
         command,
         ...(cwd !== undefined ? { cwd } : {}),
         ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
         ...(max_output_chars !== undefined ? { maxOutputChars: max_output_chars } : {}),
         ...(shell !== undefined ? { shell } : {}),
+        baseEnv,
         ...(env !== undefined ? { env } : {}),
         signal: ctx.signal,
       });

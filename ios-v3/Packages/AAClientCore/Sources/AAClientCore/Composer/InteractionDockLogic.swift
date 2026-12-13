@@ -421,14 +421,15 @@ public struct InteractionFormState: Sendable, Equatable {
 
 public struct AAPChecklistProgress: Sendable, Equatable {
     public let done: Int
-    public let total: Int
+    /// A missing count is distinct from a confirmed empty checklist.
+    public let total: Int?
     public let hasInProgress: Bool
     public let hasFailed: Bool
     public let activeText: String?
 
     public init(
         done: Int,
-        total: Int,
+        total: Int?,
         hasInProgress: Bool,
         hasFailed: Bool,
         activeText: String? = nil
@@ -441,8 +442,28 @@ public struct AAPChecklistProgress: Sendable, Equatable {
     }
 
     public var fraction: Double {
-        guard total > 0 else { return 0 }
+        guard let total, total > 0 else { return 0 }
         return min(1.0, max(0.0, Double(done) / Double(total)))
+    }
+}
+
+/// A collapsed checklist keeps its last details only until the session reports a newer list.
+public struct AAPChecklistSnapshot: Sendable {
+    private let slotID: String
+    private let updatedAt: String
+    private let items: [AAPChecklistEntry]
+
+    public init?(_ raw: JSONValue, for slot: AAPSlotSummary) {
+        let summary = (raw["snapshot"] ?? raw)["slot"]
+        guard let parsed = AAPChecklistLogic.parseEntries(fromSlotSnapshot: raw) else { return nil }
+        slotID = summary?["id"]?.stringValue ?? slot.id
+        updatedAt = summary?["updated_at"]?.stringValue ?? slot.updatedAt
+        items = parsed
+    }
+
+    public func entries(for slot: AAPSlotSummary?) -> [AAPChecklistEntry]? {
+        guard let slot, slot.id == slotID, updatedAt >= slot.updatedAt else { return nil }
+        return items
     }
 }
 
@@ -496,20 +517,15 @@ public enum AAPChecklistLogic {
         }
 
         let ext = slot.ext ?? [:]
-        let extDone: Int? = {
-            if case .int(let i) = ext["aap/checklist_done"] { return Int(i) }
-            if case .double(let d) = ext["aap/checklist_done"] { return Int(d) }
-            return nil
-        }()
-        let extTotal: Int? = {
-            if case .int(let i) = ext["aap/checklist_total"] { return Int(i) }
-            if case .double(let d) = ext["aap/checklist_total"] { return Int(d) }
-            return nil
-        }()
+        let extDone = ext["aap/checklist_done"]?.intValue.map(Int.init)
+        let extTotal = ext["aap/checklist_total"]?.intValue.map(Int.init)
         let extActive = ext["aap/checklist_active"]?.stringValue
         let extFailed = (ext["aap/checklist_failed"]?.boolValue == true) || (slot.status == "failed")
 
-        if let done = extDone, let total = extTotal {
+        if extTotal == 0 {
+            return AAPChecklistProgress(done: 0, total: 0, hasInProgress: false, hasFailed: extFailed)
+        }
+        if let done = extDone, let total = extTotal, done >= 0, done <= total {
             return AAPChecklistProgress(
                 done: done,
                 total: total,
@@ -520,8 +536,9 @@ public enum AAPChecklistLogic {
         }
 
         if let summary = slot.summary?.trimmingCharacters(in: .whitespacesAndNewlines) {
-            let parts = summary.split(separator: "/", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]) {
+            let parts = summary.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, let done = Int(parts[0]), let total = Int(parts[1]), done >= 0, done <= total {
                 return AAPChecklistProgress(
                     done: done,
                     total: total,
@@ -533,7 +550,7 @@ public enum AAPChecklistLogic {
 
         return AAPChecklistProgress(
             done: 0,
-            total: 0,
+            total: nil,
             hasInProgress: slot.status == "running",
             hasFailed: extFailed
         )
@@ -543,15 +560,15 @@ public enum AAPChecklistLogic {
         progress: AAPChecklistProgress,
         entries: [AAPChecklistEntry]? = nil
     ) -> Bool {
-        guard !progress.hasFailed, !progress.hasInProgress, progress.total > 0 else { return false }
-        if progress.done >= progress.total { return true }
+        guard !progress.hasFailed, !progress.hasInProgress, let total = progress.total, total > 0 else { return false }
+        if progress.done >= total { return true }
         if let entries, !entries.isEmpty {
             return entries.allSatisfy { $0.status == "completed" || $0.status == "skipped" }
         }
         return false
     }
 
-    /// Hides the Todo pill when the session is not actively running or when all items are completed.
+    /// Keep a running checklist with missing counts expandable, but hide known empty lists.
     public static func shouldDisplayPill(
         sessionRunning: Bool,
         slot: AAPSlotSummary?,
@@ -560,6 +577,7 @@ public enum AAPChecklistLogic {
     ) -> Bool {
         guard sessionRunning, let slot, let progress else { return false }
         if isAllCompleted(progress: progress, entries: entries) { return false }
-        return progress.total > 0 || slot.status == "running"
+        guard let total = progress.total else { return slot.status == "running" }
+        return total > 0
     }
 }

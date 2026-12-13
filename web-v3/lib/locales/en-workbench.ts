@@ -431,6 +431,8 @@ export const enWorkbench = {
   "agent.customized": "Modified",
   "agent.unmanaged": "This device does not support managing agent settings yet.",
   "agent.enabled": "Enabled",
+  "agent.autoTitle": "Generate conversation titles automatically",
+  "agent.autoTitleHint": "After the first reply, each new conversation uses one extra request to the current model for its title. Names you set are kept.",
   "agent.enabledHint": "Disabled agents cannot start or continue conversations.",
   "agent.approvals": "Approvals",
   "agent.approvalsHint": "Control file and command permissions in conversations.",

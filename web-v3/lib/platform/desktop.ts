@@ -89,6 +89,7 @@ export type DesktopLocale = "zh-CN" | "en"
 export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
 export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30
 export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic"
+export type DesktopProxyMode = "system" | "direct" | "custom"
 
 export interface DesktopWindowBounds {
   x?: number
@@ -113,6 +114,9 @@ export interface DesktopSettings {
   sidebarTranslucency?: boolean
   sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel
   sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial
+  serviceProxyMode?: DesktopProxyMode
+  serviceProxyUrl?: string | null
+  serviceProxyNoProxy?: string | null
   sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
@@ -469,6 +473,7 @@ export interface DesktopBridge {
     check(): Promise<DesktopUpdateState>
     syncSession(serverUrl: string | null): Promise<DesktopUpdateState>
     download(): Promise<DesktopUpdateState>
+    cancel?(): Promise<DesktopUpdateState>
     install(): Promise<DesktopUpdateState>
     ignore(): Promise<DesktopUpdateState>
     openDialog(): Promise<DesktopUpdateState>

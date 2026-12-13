@@ -106,6 +106,13 @@ export class CacheDb {
         data_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS agent_updates (
+        agent_id TEXT PRIMARY KEY,
+        updated_at TEXT NOT NULL,
+        source_fingerprint TEXT,
+        data_json TEXT NOT NULL
+      );
+
       PRAGMA user_version = ${CACHE_SCHEMA_VERSION};
     `);
     return db;
@@ -134,6 +141,12 @@ export class CacheDb {
       db.exec(`
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
+        CREATE TABLE IF NOT EXISTS agent_updates (
+          agent_id TEXT PRIMARY KEY,
+          updated_at TEXT NOT NULL,
+          source_fingerprint TEXT,
+          data_json TEXT NOT NULL
+        );
       `);
       return db;
     } catch (err) {
@@ -406,6 +419,50 @@ export class CacheDb {
       this.db.prepare("DELETE FROM subscription_usage WHERE agent_id = ?").run(agentId);
     } else {
       this.db.prepare("DELETE FROM subscription_usage").run();
+    }
+  }
+
+  // --- agent_updates ---
+
+  getAgentUpdate<T = unknown>(agentId: string): CacheEnvelope<T> | null {
+    const row = this.db
+      .prepare("SELECT * FROM agent_updates WHERE agent_id = ?")
+      .get(agentId) as SqlRow | undefined;
+    if (!row) return null;
+    try {
+      return {
+        schemaVersion: CACHE_SCHEMA_VERSION,
+        updatedAt: String(row.updated_at),
+        sourceFingerprint: row.source_fingerprint === null ? null : String(row.source_fingerprint),
+        data: JSON.parse(String(row.data_json)) as T,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  setAgentUpdate<T>(
+    agentId: string,
+    data: T,
+    sourceFingerprint?: string | null,
+    updatedAt?: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_updates (agent_id, updated_at, source_fingerprint, data_json) VALUES (?, ?, ?, ?)
+         ON CONFLICT(agent_id) DO UPDATE SET
+           updated_at = excluded.updated_at,
+           source_fingerprint = excluded.source_fingerprint,
+           data_json = excluded.data_json`,
+      )
+      .run(agentId, updatedAt ?? nowIso(), sourceFingerprint ?? null, JSON.stringify(data));
+  }
+
+  invalidateAgentUpdates(agentId?: string): void {
+    if (agentId) {
+      this.db.prepare("DELETE FROM agent_updates WHERE agent_id = ?").run(agentId);
+    } else {
+      this.db.prepare("DELETE FROM agent_updates").run();
     }
   }
 }

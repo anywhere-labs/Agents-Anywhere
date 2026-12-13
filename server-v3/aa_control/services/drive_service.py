@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import secrets
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -55,8 +56,12 @@ from aa_control.core.models import (
     DrivePurpose,
     DriveQuotaView,
     DriveResolveResponse,
+    DriveTransferSourceKind,
+    DriveTransferTaskView,
     ListDriveFilesResponse,
+    ListDriveTransfersResponse,
     MoveDriveEntryRequest,
+    ReportDriveTransferProgressRequest,
     UpdateDrivePolicyRequest,
 )
 from aa_control.core.utc import unix_ms_to_iso
@@ -67,7 +72,11 @@ from aa_control.infra.db.repositories import (
     DrivePolicyRow,
 )
 from aa_control.infra.object_store import ObjectStorePort
-from aa_control.infra.redis_store import RedisControlStore
+from aa_control.infra.redis_store import (
+    DRIVE_TRANSFERS_ACTIVE_STATUSES,
+    DriveTransferEventSubscription,
+    RedisControlStore,
+)
 
 
 @dataclass(frozen=True)
@@ -179,6 +188,148 @@ class DriveService:
     @property
     def enabled(self) -> bool:
         return self._objects is not None
+
+    @property
+    def sse_heartbeat_seconds(self) -> float:
+        return float(getattr(self._settings, "assistant_sse_heartbeat_seconds", 15.0))
+
+    def _now_ms(self) -> int:
+        return int(self._now() * 1000)
+
+    async def _best_effort_device_name(self, device_id: str | None) -> str | None:
+        if not device_id:
+            return None
+        try:
+            dev = await self._repo.get_device(device_id)
+            return dev.name if dev is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _seed_transfer_record(
+        self,
+        *,
+        caller: DriveCaller,
+        req: CreateDriveUploadRequest,
+        row: DriveFileRow,
+    ) -> None:
+        if row.purpose == "assistant_vfs":
+            return
+        now_ms = self._now_ms()
+        is_encrypted = row.encryption_mode != "none"
+        source_device_id = (req.source_device_id or caller.device_id or "").strip() or None
+        source_kind: DriveTransferSourceKind = (
+            req.source_kind
+            if req.source_kind is not None
+            else ("device" if source_device_id else "browser")
+        )
+        source_device_name = (req.source_device_name or "").strip() or None
+        if source_device_name is None and source_device_id is not None:
+            source_device_name = await self._best_effort_device_name(source_device_id)
+
+        record = DriveTransferTaskView(
+            id=row.id,
+            file_id=row.id,
+            name=None if is_encrypted else (row.filename or drive_basename(row.path)),
+            encrypted=is_encrypted,
+            folder=row.parent_path or DRIVE_ROOT,
+            drive_path=None if is_encrypted else row.path,
+            size_bytes=row.size_bytes,
+            transferred_bytes=0,
+            bytes_per_second=None,
+            status="uploading",
+            source_kind=source_kind,
+            source_device_id=source_device_id,
+            source_device_name=source_device_name,
+            source_path=None if is_encrypted else ((req.source_path or "").strip() or None),
+            error=None,
+            created_at_ms=now_ms,
+            updated_at_ms=now_ms,
+            completed_at_ms=None,
+        )
+        try:
+            await self._redis.upsert_drive_transfer(caller.user_id, record.model_dump())
+        except Exception:  # noqa: BLE001
+            logger.debug("drive transfer ledger seed failed for {}", row.id)
+
+    async def report_upload_progress(
+        self,
+        *,
+        caller: DriveCaller,
+        file_id: str,
+        req: ReportDriveTransferProgressRequest,
+    ) -> DriveTransferTaskView:
+        existing = await self._redis.get_drive_transfer(caller.user_id, file_id)
+        if existing is None:
+            row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
+            if row.purpose == "assistant_vfs":
+                raise ValidationError("assistant_vfs uploads are not tracked in drive transfers")
+            is_encrypted = row.encryption_mode != "none"
+            now_ms = self._now_ms()
+            existing = DriveTransferTaskView(
+                id=row.id,
+                file_id=row.id,
+                name=None if is_encrypted else (row.filename or drive_basename(row.path)),
+                encrypted=is_encrypted,
+                folder=row.parent_path or DRIVE_ROOT,
+                drive_path=None if is_encrypted else row.path,
+                size_bytes=row.size_bytes,
+                transferred_bytes=0,
+                bytes_per_second=None,
+                status="done" if row.status == "ready" else "uploading",
+                source_kind="device" if (row.source_device_id or caller.device_id) else "browser",
+                source_device_id=row.source_device_id or caller.device_id,
+                source_device_name=await self._best_effort_device_name(row.source_device_id or caller.device_id),
+                source_path=None,
+                error=None,
+                created_at_ms=now_ms,
+                updated_at_ms=now_ms,
+                completed_at_ms=now_ms if row.status == "ready" else None,
+            ).model_dump()
+
+        if existing.get("status") not in DRIVE_TRANSFERS_ACTIVE_STATUSES:
+            return DriveTransferTaskView.model_validate(existing)
+
+        total = int(existing.get("size_bytes") or 0)
+        if req.total_bytes is not None and req.total_bytes > 0:
+            total = req.total_bytes
+        transferred = max(0, int(req.transferred_bytes))
+        if total > 0:
+            transferred = min(total, transferred)
+
+        now_ms = self._now_ms()
+        updated = {
+            **existing,
+            "status": req.phase,
+            "size_bytes": total,
+            "transferred_bytes": transferred,
+            "bytes_per_second": req.bytes_per_second,
+            "updated_at_ms": now_ms,
+        }
+        view = DriveTransferTaskView.model_validate(updated)
+        await self._redis.upsert_drive_transfer(caller.user_id, view.model_dump())
+        return view
+
+    async def list_transfers(self, *, caller: DriveCaller) -> ListDriveTransfersResponse:
+        rows = await self._redis.list_drive_transfers(caller.user_id, now_ms=self._now_ms())
+        items: list[DriveTransferTaskView] = []
+        for raw in rows:
+            try:
+                items.append(DriveTransferTaskView.model_validate(raw))
+            except Exception:  # noqa: BLE001
+                continue
+        return ListDriveTransfersResponse(transfers=items)
+
+    async def dismiss_transfer(self, *, caller: DriveCaller, file_id: str) -> bool:
+        return await self._redis.delete_drive_transfer(caller.user_id, file_id)
+
+    async def clear_finished_transfers(self, *, caller: DriveCaller) -> int:
+        removed = await self._redis.clear_finished_drive_transfers(caller.user_id)
+        return len(removed)
+
+    @asynccontextmanager
+    async def open_transfer_events(self, user_id: str) -> AsyncIterator[DriveTransferEventSubscription]:
+        async with self._redis.open_drive_transfer_events(user_id) as sub:
+            yield sub
 
     def _require_store(self) -> ObjectStorePort:
         if self._objects is None:
@@ -349,6 +500,7 @@ class DriveService:
             upload_expires_at=now + upload_ttl,
             expires_at=now + ttl_seconds,
         )
+        await self._seed_transfer_record(caller=caller, req=req, row=row)
         return CreateDriveUploadResponse(file=_file_view(row), upload=upload_target)
 
     async def complete_upload(
@@ -421,6 +573,43 @@ class DriveService:
                 "encryption_mode": updated.encryption_mode,
             },
         )
+        if updated.purpose != "assistant_vfs":
+            try:
+                now_ms = self._now_ms()
+                existing = await self._redis.get_drive_transfer(caller.user_id, updated.id)
+                is_encrypted = updated.encryption_mode != "none"
+                done_device_id = (
+                    (existing.get("source_device_id") if existing else None)
+                    or updated.source_device_id
+                    or caller.device_id
+                )
+                done_device_name = (
+                    existing.get("source_device_name") if existing else None
+                ) or await self._best_effort_device_name(done_device_id)
+                done_record = DriveTransferTaskView(
+                    id=updated.id,
+                    file_id=updated.id,
+                    name=None if is_encrypted else (updated.filename or drive_basename(updated.path)),
+                    encrypted=is_encrypted,
+                    folder=updated.parent_path or (existing.get("folder") if existing else DRIVE_ROOT) or DRIVE_ROOT,
+                    drive_path=None if is_encrypted else updated.path,
+                    size_bytes=updated.size_bytes,
+                    transferred_bytes=updated.size_bytes,
+                    bytes_per_second=None,
+                    status="done",
+                    source_kind=(existing.get("source_kind") if existing else None)
+                    or ("device" if done_device_id else "browser"),
+                    source_device_id=done_device_id,
+                    source_device_name=done_device_name,
+                    source_path=None if is_encrypted else (existing.get("source_path") if existing else None),
+                    error=None,
+                    created_at_ms=int(existing.get("created_at_ms") or now_ms) if existing else now_ms,
+                    updated_at_ms=now_ms,
+                    completed_at_ms=now_ms,
+                )
+                await self._redis.upsert_drive_transfer(caller.user_id, done_record.model_dump())
+            except Exception:  # noqa: BLE001
+                logger.debug("drive transfer ledger complete failed for {}", updated.id)
         return _file_view(updated)
 
     async def list_files(
@@ -474,10 +663,18 @@ class DriveService:
         )
         return DriveDownloadUrlResponse(file=_file_view(row), download=target)
 
-    async def delete_file(self, *, caller: DriveCaller, file_id: str) -> bool:
+    async def delete_file(
+        self,
+        *,
+        caller: DriveCaller,
+        file_id: str,
+        reason: Literal["cancelled", "failed"] | None = None,
+        error: str | None = None,
+    ) -> bool:
         """Delete one file (or abandon a pending upload). It disappears at once; its object is removed right away
         when storage answers, otherwise by the cleanup worker."""
         row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
+        was_pending = row.status == "pending"
         deleted = await self._repo.mark_drive_files_deleted([row.id]) > 0
         if deleted:
             await self._purge_objects([row])
@@ -488,6 +685,27 @@ class DriveService:
                 device_id=caller.device_id,
                 metadata={"file_id": row.id, "purpose": row.purpose, "size_bytes": row.size_bytes},
             )
+            if was_pending and row.purpose != "assistant_vfs":
+                try:
+                    existing = await self._redis.get_drive_transfer(caller.user_id, row.id)
+                    if existing is not None and existing.get("status") in DRIVE_TRANSFERS_ACTIVE_STATUSES:
+                        now_ms = self._now_ms()
+                        terminal_status = "failed" if reason == "failed" else "cancelled"
+                        clean_error = (error or "").strip()[:500] or None
+                        updated = {
+                            **existing,
+                            "status": terminal_status,
+                            "bytes_per_second": None,
+                            "error": clean_error if terminal_status == "failed" else None,
+                            "updated_at_ms": now_ms,
+                            "completed_at_ms": now_ms,
+                        }
+                        await self._redis.upsert_drive_transfer(
+                            caller.user_id,
+                            DriveTransferTaskView.model_validate(updated).model_dump(),
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.debug("drive transfer ledger abort update failed for {}", row.id)
         return deleted
 
     async def cleanup_expired(self, *, limit: int = 100, max_batches: int = 10) -> int:

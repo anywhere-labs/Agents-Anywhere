@@ -31,10 +31,11 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -60,6 +61,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
     }
@@ -90,6 +92,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
     }
@@ -121,6 +124,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
     }
@@ -217,6 +221,31 @@ public struct AgentsServiceGetSettingsRequest: Codable, Sendable, Hashable {
     }
 }
 
+public struct ProxySettings: Codable, Sendable, Hashable {
+    public var mode: String
+    public var url: String?
+    public var noProxy: String?
+
+    public init(mode: String, url: String? = nil, noProxy: String? = nil) {
+        self.mode = mode
+        self.url = url
+        self.noProxy = noProxy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case url
+        case noProxy = "no_proxy"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(url, forKey: .url)
+        try container.encode(noProxy, forKey: .noProxy)
+    }
+}
+
 public struct AgentSettings: Codable, Sendable, Hashable {
     public var agentID: String
     public var kind: String
@@ -231,9 +260,11 @@ public struct AgentSettings: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var autoTitle: Bool?
+    public var proxy: ProxySettings?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -247,6 +278,8 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.autoTitle = autoTitle
+        self.proxy = proxy
         self.updatedAt = updatedAt
     }
 
@@ -264,6 +297,8 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case autoTitle = "auto_title"
+        case proxy
         case updatedAt = "updated_at"
     }
 
@@ -282,7 +317,27 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
+        try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+public struct ProxySettingsInput: Codable, Sendable, Hashable {
+    public var mode: String
+    public var url: String?
+    public var noProxy: String?
+
+    public init(mode: String, url: String? = nil, noProxy: String? = nil) {
+        self.mode = mode
+        self.url = url
+        self.noProxy = noProxy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case url
+        case noProxy = "no_proxy"
     }
 }
 
@@ -296,8 +351,10 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var restartIfRunning: Bool?
     public var scratchDirs: [String]?
     public var agyAppDataDir: String?
+    public var autoTitle: Bool?
+    public var proxy: ProxySettingsInput?
 
-    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil) {
+    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil) {
         self.agentID = agentID
         self.name = name
         self.command = command
@@ -307,6 +364,8 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         self.restartIfRunning = restartIfRunning
         self.scratchDirs = scratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.autoTitle = autoTitle
+        self.proxy = proxy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -319,6 +378,8 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case restartIfRunning = "restart_if_running"
         case scratchDirs = "scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case autoTitle = "auto_title"
+        case proxy
     }
 }
 
@@ -336,9 +397,11 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var autoTitle: Bool?
+    public var proxy: ProxySettings?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -352,6 +415,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.autoTitle = autoTitle
+        self.proxy = proxy
         self.updatedAt = updatedAt
     }
 
@@ -369,6 +434,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case autoTitle = "auto_title"
+        case proxy
         case updatedAt = "updated_at"
     }
 
@@ -387,6 +454,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
+        try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
@@ -417,8 +486,9 @@ public struct AgentsServiceAddCustomRequest: Codable, Sendable, Hashable {
     public var args: [String]?
     public var env: [String: String]?
     public var enabled: Bool?
+    public var proxy: ProxySettingsInput?
 
-    public init(agentID: String, name: String, `protocol`: String, command: String, args: [String]? = nil, env: [String: String]? = nil, enabled: Bool? = nil) {
+    public init(agentID: String, name: String, `protocol`: String, command: String, args: [String]? = nil, env: [String: String]? = nil, enabled: Bool? = nil, proxy: ProxySettingsInput? = nil) {
         self.agentID = agentID
         self.name = name
         self.protocol = `protocol`
@@ -426,6 +496,7 @@ public struct AgentsServiceAddCustomRequest: Codable, Sendable, Hashable {
         self.args = args
         self.env = env
         self.enabled = enabled
+        self.proxy = proxy
     }
 
     enum CodingKeys: String, CodingKey {
@@ -436,6 +507,7 @@ public struct AgentsServiceAddCustomRequest: Codable, Sendable, Hashable {
         case args
         case env
         case enabled
+        case proxy
     }
 }
 
@@ -465,10 +537,11 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -494,6 +567,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
     }
@@ -524,6 +598,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
     }
@@ -555,6 +630,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
     }
@@ -676,6 +752,151 @@ public struct InstallAgentResponse: Codable, Sendable, Hashable {
         try container.encode(error, forKey: .error)
         try container.encode(output, forKey: .output)
         try container.encode(installed, forKey: .installed)
+    }
+}
+
+public struct AgentsServiceCheckUpdatesRequest: Codable, Sendable, Hashable {
+    public var agentID: String?
+    public var force: Bool?
+
+    public init(agentID: String? = nil, force: Bool? = nil) {
+        self.agentID = agentID
+        self.force = force
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case force
+    }
+}
+
+public struct AgentUpdateInfo: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var supported: Bool
+    public var status: String
+    public var currentVersion: String?
+    public var latestVersion: String?
+    public var updateAvailable: Bool
+    public var canUpdate: Bool
+    public var updateMethod: String?
+    public var updateCommand: String?
+    public var checkedAt: String?
+    public var cached: Bool
+    public var error: String?
+
+    public init(agentID: String, supported: Bool, status: String, currentVersion: String? = nil, latestVersion: String? = nil, updateAvailable: Bool, canUpdate: Bool, updateMethod: String? = nil, updateCommand: String? = nil, checkedAt: String? = nil, cached: Bool, error: String? = nil) {
+        self.agentID = agentID
+        self.supported = supported
+        self.status = status
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.updateAvailable = updateAvailable
+        self.canUpdate = canUpdate
+        self.updateMethod = updateMethod
+        self.updateCommand = updateCommand
+        self.checkedAt = checkedAt
+        self.cached = cached
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case supported
+        case status
+        case currentVersion = "current_version"
+        case latestVersion = "latest_version"
+        case updateAvailable = "update_available"
+        case canUpdate = "can_update"
+        case updateMethod = "update_method"
+        case updateCommand = "update_command"
+        case checkedAt = "checked_at"
+        case cached
+        case error
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(supported, forKey: .supported)
+        try container.encode(status, forKey: .status)
+        try container.encode(currentVersion, forKey: .currentVersion)
+        try container.encode(latestVersion, forKey: .latestVersion)
+        try container.encode(updateAvailable, forKey: .updateAvailable)
+        try container.encode(canUpdate, forKey: .canUpdate)
+        try container.encode(updateMethod, forKey: .updateMethod)
+        try container.encode(updateCommand, forKey: .updateCommand)
+        try container.encode(checkedAt, forKey: .checkedAt)
+        try container.encode(cached, forKey: .cached)
+        try container.encode(error, forKey: .error)
+    }
+}
+
+public struct CheckAgentUpdatesResponse: Codable, Sendable, Hashable {
+    public var updates: [AgentUpdateInfo]
+
+    public init(updates: [AgentUpdateInfo]) {
+        self.updates = updates
+    }
+}
+
+public struct AgentsServiceUpdateRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+
+    public init(agentID: String) {
+        self.agentID = agentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+    }
+}
+
+public struct UpdateAgentResponse: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var method: String
+    public var state: String
+    public var exitCode: Int?
+    public var error: String?
+    public var output: String
+    public var previousVersion: String?
+    public var version: String?
+    public var restarted: Bool
+
+    public init(agentID: String, method: String, state: String, exitCode: Int? = nil, error: String? = nil, output: String, previousVersion: String? = nil, version: String? = nil, restarted: Bool) {
+        self.agentID = agentID
+        self.method = method
+        self.state = state
+        self.exitCode = exitCode
+        self.error = error
+        self.output = output
+        self.previousVersion = previousVersion
+        self.version = version
+        self.restarted = restarted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case method
+        case state
+        case exitCode = "exit_code"
+        case error
+        case output
+        case previousVersion = "previous_version"
+        case version
+        case restarted
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(method, forKey: .method)
+        try container.encode(state, forKey: .state)
+        try container.encode(exitCode, forKey: .exitCode)
+        try container.encode(error, forKey: .error)
+        try container.encode(output, forKey: .output)
+        try container.encode(previousVersion, forKey: .previousVersion)
+        try container.encode(version, forKey: .version)
+        try container.encode(restarted, forKey: .restarted)
     }
 }
 
@@ -1526,25 +1747,25 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "refresh_sessions", AgentsServiceRefreshSessionsRequest(agentID: agentID), as: RefreshSessionsResponse.self, options: options)
     }
 
-    /// Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.
+    /// Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
     public func getSettings(agentID: String, options: CallOptions = CallOptions()) async throws -> AgentSettings {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "get_settings", AgentsServiceGetSettingsRequest(agentID: agentID), as: AgentSettings.self, options: options)
     }
 
-    /// Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
-    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
+    /// Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir), as: AgentSettingsResult.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy), as: AgentSettingsResult.self, options: options)
     }
 
     /// Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true.
-    public func addCustom(agentID: String, name: String, `protocol`: String, command: String, args: [String]? = nil, env: [String: String]? = nil, enabled: Bool? = nil, options: CallOptions = CallOptions()) async throws -> AgentInfo {
+    public func addCustom(agentID: String, name: String, `protocol`: String, command: String, args: [String]? = nil, env: [String: String]? = nil, enabled: Bool? = nil, proxy: ProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> AgentInfo {
         var options = options
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "add_custom", AgentsServiceAddCustomRequest(agentID: agentID, name: name, protocol: `protocol`, command: command, args: args, env: env, enabled: enabled), as: AgentInfo.self, options: options)
+        return try await rpc.unary(Self.serviceName, "add_custom", AgentsServiceAddCustomRequest(agentID: agentID, name: name, protocol: `protocol`, command: command, args: args, env: env, enabled: enabled, proxy: proxy), as: AgentInfo.self, options: options)
     }
 
     /// Remove a custom agent for good: stop its process, delete its settings and forget its sessions on this device. Built-in agents cannot be removed.
@@ -1575,11 +1796,25 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "restart", AgentsServiceRestartRequest(agentID: agentID), as: AgentInfo.self, options: options)
     }
 
-    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.
+    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
     public func install(agentID: String, method: String? = nil, options: CallOptions = CallOptions()) async throws -> InstallAgentResponse {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "install", AgentsServiceInstallRequest(agentID: agentID, method: method), as: InstallAgentResponse.self, options: options)
+    }
+
+    /// Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.
+    public func checkUpdates(agentID: String? = nil, force: Bool? = nil, options: CallOptions = CallOptions()) async throws -> CheckAgentUpdatesResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "check_updates", AgentsServiceCheckUpdatesRequest(agentID: agentID, force: force), as: CheckAgentUpdatesResponse.self, options: options)
+    }
+
+    /// One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.
+    public func update(agentID: String, options: CallOptions = CallOptions()) async throws -> UpdateAgentResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "update", AgentsServiceUpdateRequest(agentID: agentID), as: UpdateAgentResponse.self, options: options)
     }
 
     /// Sign in to an agent. With a method id of the agent (from aap.v1.Agents/get_agents) it authenticates through the agent; with 'aa:program' (or when the agent offers none and the catalog knows its login command) it returns the terminal command to run on the device.

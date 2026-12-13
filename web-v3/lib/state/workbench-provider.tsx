@@ -1520,6 +1520,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   }
                 }
               }
+              if ((ev.type === "snapshot" || ev.type === "update_updated") && ev.update) {
+                deviceInfoCache.patchRemoteUpdate(tunnelManager, dev.id, ev.update)
+              }
               if (ev.type === "snapshot") {
                 if (sawFirstSnapshot) {
                   deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
@@ -1660,8 +1663,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     )
   }, [refreshSessionsInternal])
 
-  const prependLocalSession = useCallback((session: SessionSummary) => {
-    setMergeState((prev) => prependDeviceSession(prev, session))
+  const prependLocalSession = useCallback((session: SessionSummary, previewTitle?: string) => {
+    setMergeState((prev) => prependDeviceSession(prev, session, previewTitle))
   }, [])
 
   // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.

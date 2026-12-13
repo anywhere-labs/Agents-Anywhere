@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import * as path from "node:path";
 
+import type { DeviceRemoteUpdateState } from "../../generated/local-admin.js";
 import type {
   DesktopUpdateErrorCode,
   DesktopUpdatePreferences,
@@ -53,8 +54,8 @@ export type AutoUpdaterFeedConfig =
 export interface AutoUpdaterAdapter {
   configure(options: AutoUpdaterFeedConfig): void;
   checkForUpdates(): Promise<AutoUpdaterUpdateInfo | null>;
-  downloadUpdate(): Promise<void>;
-  quitAndInstall(): void;
+  downloadUpdate(signal?: AbortSignal): Promise<void>;
+  quitAndInstall(options?: { silent?: boolean }): void;
   onDownloadProgress(listener: (info: AutoUpdaterProgressInfo) => void): () => void;
   onUpdateDownloaded(listener: (info: AutoUpdaterUpdateInfo) => void): () => void;
   onError(listener: (err: Error) => void): () => void;
@@ -279,7 +280,14 @@ function isSignatureOrUnsupportedAutoUpdateError(err: unknown): boolean {
  */
 export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAdapter> {
   const mod = await import("electron-updater");
-  const updater = mod.autoUpdater ?? (mod as unknown as { default?: { autoUpdater?: typeof mod.autoUpdater } }).default?.autoUpdater;
+  const fallbackDefault = (mod as unknown as {
+    default?: {
+      autoUpdater?: typeof mod.autoUpdater;
+      CancellationToken?: typeof mod.CancellationToken;
+    };
+  }).default;
+  const updater = mod.autoUpdater ?? fallbackDefault?.autoUpdater;
+  const CancellationTokenCtor = mod.CancellationToken ?? fallbackDefault?.CancellationToken;
   if (!updater) {
     throw new Error("electron-updater did not export autoUpdater");
   }
@@ -321,11 +329,26 @@ export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAda
         ...(Array.isArray(info.files) ? { files: info.files } : {}),
       };
     },
-    async downloadUpdate() {
-      await updater.downloadUpdate();
+    async downloadUpdate(signal) {
+      if (!signal || !CancellationTokenCtor) {
+        await updater.downloadUpdate();
+        return;
+      }
+      const token = new CancellationTokenCtor();
+      const onAbort = () => token.cancel();
+      if (signal.aborted) {
+        token.cancel();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        await updater.downloadUpdate(token);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
     },
-    quitAndInstall() {
-      updater.quitAndInstall(false, true);
+    quitAndInstall(options) {
+      updater.quitAndInstall(Boolean(options?.silent), true);
     },
     onDownloadProgress(listener) {
       const handler = (info: AutoUpdaterProgressInfo) => listener(info);
@@ -544,8 +567,9 @@ export class DesktopUpdateService {
     return this.check({ manual: false });
   }
 
-  check(opts?: { manual?: boolean }): Promise<DesktopUpdateState> {
+  check(opts?: { manual?: boolean; silent?: boolean }): Promise<DesktopUpdateState> {
     const manual = Boolean(opts?.manual);
+    const silent = Boolean(opts?.silent);
     if (this.downloadPromise || this.state.status === "installing") {
       return Promise.resolve(this.getState());
     }
@@ -553,7 +577,7 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
     if (this.checkPromise) {
-      if (manual) this.checkManualRequested = true;
+      if (manual && !silent) this.checkManualRequested = true;
       return this.checkPromise;
     }
 
@@ -561,7 +585,7 @@ export class DesktopUpdateService {
     const generation = ++this.generation;
     const controller = new AbortController();
     this.checkAbort = controller;
-    this.checkManualRequested = manual;
+    this.checkManualRequested = manual && !silent;
     const prevReadyState = this.state.status === "ready" ? { ...this.state } : null;
 
     this.publish({
@@ -661,7 +685,7 @@ export class DesktopUpdateService {
           return this.getState();
         }
 
-        const effectiveManual = manual || this.checkManualRequested;
+        const effectiveManual = (manual && !silent) || this.checkManualRequested;
         const checkedAt = new Date().toISOString();
         if (found) {
           // If the exact same version is already downloaded and ready, preserve `ready` state
@@ -696,7 +720,7 @@ export class DesktopUpdateService {
             this.installerPath = null;
             this.installerVersion = null;
           }
-          const ignored = !effectiveManual && this.isVersionIgnored(found.version);
+          const ignored = !manual && this.isVersionIgnored(found.version);
           const canAutoInstall = found.mode === "auto" && this.canUseAutoUpdater();
           const mode: "auto" | "installer" = canAutoInstall ? "auto" : "installer";
           this.publish({
@@ -709,7 +733,7 @@ export class DesktopUpdateService {
             canAutoInstall,
             ignored,
             // Seamless UX: auto-download silently without interrupting active work; when auto-download
-            // is disabled or manual check triggered, open dialog on manual check only.
+            // is disabled or manual check triggered, open dialog on manual check only (never on silent remote check).
             dialogOpen: effectiveManual && !ignored ? true : false,
             progressPercent: null,
             downloadedBytes: 0,
@@ -801,7 +825,7 @@ export class DesktopUpdateService {
 
       const promise = (async () => {
         try {
-          await this.options.autoUpdater!.downloadUpdate();
+          await this.options.autoUpdater!.downloadUpdate(controller.signal);
           if (generation !== this.generation || controller.signal.aborted) {
             return this.getState();
           }
@@ -979,16 +1003,62 @@ export class DesktopUpdateService {
     return promise;
   }
 
-  async install(): Promise<DesktopUpdateState> {
+  /**
+   * Cancels an in-flight download (both `electron-updater` Track 1 via `CancellationToken`
+   * and direct installer Track 2 via `AbortSignal`), returning to `available` (or `idle`).
+   */
+  cancel(): DesktopUpdateState {
+    if (this.state.status !== "downloading" && !this.downloadPromise) {
+      return this.getState();
+    }
+    ++this.generation;
+    this.downloadAbort?.abort();
+    this.downloadAbort = null;
+    this.downloadPromise = null;
+    this.publish({
+      status: this.state.latestVersion ? "available" : "idle",
+      progressPercent: null,
+      downloadedBytes: 0,
+      totalBytes: null,
+      bytesPerSecond: null,
+      error: null,
+      errorDetail: null,
+    });
+    return this.getState();
+  }
+
+  /**
+   * Remote-triggered update entry point: checks silently if not already `available`,
+   * then begins downloading silently without popping up a modal on the remote desktop.
+   */
+  async startRemoteUpdate(): Promise<DesktopUpdateState> {
+    if (
+      this.state.status === "downloading" ||
+      this.state.status === "ready" ||
+      this.state.status === "installing"
+    ) {
+      return this.getState();
+    }
+    if (this.state.status !== "available" || !this.state.latestVersion) {
+      await this.check({ manual: true, silent: true });
+    }
+    if (this.state.status === "available" && this.state.latestVersion) {
+      return await this.download({ silent: true });
+    }
+    return this.getState();
+  }
+
+  async install(opts?: { silent?: boolean }): Promise<DesktopUpdateState> {
     if (this.state.status !== "ready") {
       return this.getState();
     }
 
+    const silent = Boolean(opts?.silent);
     if (this.state.mode === "auto" && this.options.autoUpdater && this.canUseAutoUpdater()) {
       this.publish({ status: "installing", error: null, errorDetail: null });
       try {
         await this.options.beforeQuitAndInstall?.();
-        this.options.autoUpdater.quitAndInstall();
+        this.options.autoUpdater.quitAndInstall({ silent });
         return this.getState();
       } catch (err) {
         try {
@@ -1003,6 +1073,16 @@ export class DesktopUpdateService {
         });
         return this.getState();
       }
+    }
+
+    if (silent) {
+      this.publish({
+        status: "error",
+        error: "installFailed",
+        errorDetail:
+          "Automatic restart-to-update is not supported on this Desktop build; install manually on the device.",
+      });
+      return this.getState();
     }
 
     if (!this.installerPath || !fs.existsSync(this.installerPath)) {
@@ -1628,6 +1708,27 @@ export class DesktopUpdateService {
     };
     this.options.onState(this.getState());
   }
+}
+
+export function toDeviceRemoteUpdateState(state: DesktopUpdateState): DeviceRemoteUpdateState {
+  const mappedStatus =
+    state.status === "upToDate" ? ("up_to_date" as const) : state.status;
+  return {
+    supported: true,
+    can_auto_install: state.canAutoInstall,
+    status: mappedStatus,
+    current_version: state.currentVersion,
+    latest_version: state.latestVersion,
+    release_notes: state.releaseNotes,
+    release_date: state.releaseDate,
+    progress_percent: state.progressPercent,
+    downloaded_bytes: state.downloadedBytes,
+    total_bytes: state.totalBytes,
+    bytes_per_second: state.bytesPerSecond,
+    last_checked_at: state.lastCheckedAt,
+    error: state.error,
+    error_detail: state.errorDetail,
+  };
 }
 
 async function readBoundedText(

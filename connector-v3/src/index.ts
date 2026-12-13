@@ -5,6 +5,7 @@ installSqliteWarningFilter();
 export * from "./common/caller.js";
 export * from "./common/crockford.js";
 export * from "./common/fractional-index.js";
+export * from "./common/network-proxy.js";
 export * from "./common/paths.js";
 export * from "./common/warnings.js";
 export * from "./contracts/timeline-types.js";

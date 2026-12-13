@@ -32,7 +32,12 @@ import type {
   DrivePurpose,
   DriveQuotaView,
   DriveResolveResponse,
+  DriveTransferProgressPhase,
+  DriveTransferSourceKind,
+  DriveTransferSseEvent,
+  DriveTransferTaskView,
   ListAssistantConversationsResponse,
+  ListDriveTransfersResponse,
   ListUserProvidersResponse,
   McpAuthorizeApproveResponse,
   McpConsentPreview,
@@ -1042,6 +1047,10 @@ export function createDriveUpload(
     encryption_nonce?: string | null
     encryption_key_version?: number | null
     encrypted_meta?: string | null
+    source_kind?: DriveTransferSourceKind | null
+    source_device_id?: string | null
+    source_device_name?: string | null
+    source_path?: string | null
   }
 ): Promise<{ file: DriveFileView; upload: PresignedHttpTarget }> {
   return requestJson<{ file: DriveFileView; upload: PresignedHttpTarget }>(
@@ -1053,6 +1062,143 @@ export function createDriveUpload(
       body: JSON.stringify(payload),
     }
   )
+}
+
+export function reportDriveUploadProgress(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  payload: {
+    phase?: DriveTransferProgressPhase
+    transferred_bytes: number
+    total_bytes?: number
+    bytes_per_second?: number | null
+  },
+  signal?: AbortSignal
+): Promise<DriveTransferTaskView> {
+  return requestJson<DriveTransferTaskView>(
+    serverUrl,
+    `/drive/uploads/${encodeURIComponent(fileId)}/progress`,
+    {
+      method: "POST",
+      token,
+      signal,
+      body: JSON.stringify({
+        phase: payload.phase ?? "uploading",
+        transferred_bytes: Math.max(0, Math.floor(payload.transferred_bytes)),
+        ...(payload.total_bytes !== undefined ? { total_bytes: Math.max(0, Math.floor(payload.total_bytes)) } : {}),
+        ...(payload.bytes_per_second !== undefined && payload.bytes_per_second !== null
+          ? { bytes_per_second: Math.max(0, Math.floor(payload.bytes_per_second)) }
+          : {}),
+      }),
+    }
+  )
+}
+
+export function listDriveTransfers(
+  serverUrl: string,
+  token: string
+): Promise<ListDriveTransfersResponse> {
+  return requestJson<ListDriveTransfersResponse>(serverUrl, "/drive/transfers", { token })
+}
+
+export function dismissDriveTransfer(
+  serverUrl: string,
+  token: string,
+  fileId: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(serverUrl, `/drive/transfers/${encodeURIComponent(fileId)}`, {
+    method: "DELETE",
+    token,
+  })
+}
+
+export function clearFinishedDriveTransfers(
+  serverUrl: string,
+  token: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(serverUrl, "/drive/transfers", {
+    method: "DELETE",
+    token,
+  })
+}
+
+/**
+ * Subscribe to `GET /drive/transfers/events` SSE over fetch (carries Authorization Bearer header).
+ */
+export async function streamDriveTransferEvents(
+  serverUrl: string,
+  token: string,
+  onEvent: (ev: DriveTransferSseEvent) => void,
+  signal: AbortSignal
+): Promise<void> {
+  const targetUrl = `${normalizeServerUrl(serverUrl)}/drive/transfers/events`
+  await ensureDesktopAllowedOrigin(targetUrl)
+  const res = await fetch(controlFetchUrl(targetUrl), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "text/event-stream",
+    },
+    signal,
+  })
+  if (!res.ok || !res.body) {
+    throw new ControlApiError(res.status, "sse_failed", `Drive transfer SSE stream failed (${res.status})`)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let currentEvent = "message"
+  let dataLines: string[] = []
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+
+  const flush = () => {
+    if (!dataLines.length) {
+      currentEvent = "message"
+      return
+    }
+    const raw = dataLines.join("\n")
+    const ev = currentEvent
+    currentEvent = "message"
+    dataLines = []
+    try {
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== "object") return
+      if (ev === "upsert" || ev === "remove" || ev === "cleared") {
+        onEvent({ event: ev, data: parsed } as DriveTransferSseEvent)
+      }
+    } catch {
+      // ignore malformed frames
+    }
+  }
+
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (line === "") {
+          flush()
+        } else if (line.startsWith(":")) {
+          // comment / heartbeat
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim()
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    await reader.cancel().catch(() => undefined)
+  }
 }
 
 export function completeDriveUpload(
@@ -1085,9 +1231,14 @@ export function fetchDriveDownloadUrl(
 export function deleteDriveFile(
   serverUrl: string,
   token: string,
-  fileId: string
+  fileId: string,
+  opts?: { reason?: "cancelled" | "failed"; error?: string }
 ): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>(serverUrl, `/drive/files/${encodeURIComponent(fileId)}`, {
+  const qs = new URLSearchParams()
+  if (opts?.reason) qs.set("reason", opts.reason)
+  if (opts?.error) qs.set("error", opts.error.slice(0, 500))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ""
+  return requestJson<{ ok: boolean }>(serverUrl, `/drive/files/${encodeURIComponent(fileId)}${suffix}`, {
     method: "DELETE",
     token,
   })

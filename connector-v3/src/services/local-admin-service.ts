@@ -10,6 +10,13 @@ import {
 } from "meshcall";
 
 import { assertX25519PublicKey, getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type ProxyConfig,
+  type ProxyMode,
+  type ProxySettingsWire,
+} from "../common/network-proxy.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
 import type {
@@ -40,6 +47,24 @@ export const LocalAdminUserSchema = z
 
 export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
 export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
+import { ProxyModeSchema, ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import {
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+  type LocalAdminHostUpdateCommand,
+} from "../common/remote-update-schemas.js";
+export {
+  ProxyModeSchema,
+  ProxySettingsInputSchema,
+  ProxySettingsSchema,
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+};
+export type { DeviceRemoteUpdateState, LocalAdminHostUpdateAction, LocalAdminHostUpdateCommand };
 
 export const LocalAdminStatusSchema = z
   .object({
@@ -356,6 +381,14 @@ export interface LocalAdminController {
   getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
   /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
   rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
+  /** Outbound network proxy for Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
+  getServiceProxy(): ProxyConfig | Promise<ProxyConfig>;
+  /** Persist and immediately apply the service proxy configuration (reconnects cloud tunnel if online). */
+  setServiceProxy(input: ProxyConfig): ProxyConfig | Promise<ProxyConfig>;
+  /** Report the attached Desktop host's current update state so remote owners can observe progress. */
+  reportHostUpdateState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
+  /** Subscribe to remote-triggered Desktop host update commands (`check` | `start` | `cancel` | `install`). */
+  watchHostUpdateCommands(listener: (command: LocalAdminHostUpdateCommand) => void): () => void;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -1032,6 +1065,82 @@ export class LocalAdminService {
   async revoke_client(client_pub_key: string, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     return { client_pub_key, revoked: this.controller.revokeClient(client_pub_key) };
+  }
+
+  // ── service network proxy ──────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.",
+    output: ProxySettingsSchema,
+  })
+  async get_service_proxy(ctx: RpcContext): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    const config = await this.controller.getServiceProxy();
+    return proxyConfigToWire(config);
+  }
+
+  @mutates({
+    description:
+      "Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.",
+    idempotent: true,
+    input: {
+      mode: ProxyModeSchema,
+      url: z.string().nullable().optional(),
+      no_proxy: z.string().nullable().optional(),
+    },
+    output: ProxySettingsSchema,
+  })
+  async set_service_proxy(
+    mode: ProxyMode,
+    url: string | null | undefined,
+    no_proxy: string | null | undefined,
+    ctx: RpcContext,
+  ): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    let validated: ProxyConfig;
+    try {
+      validated = validateProxyConfigInput({ mode, url, no_proxy });
+    } catch (err) {
+      throw new InvalidArgumentError(err instanceof Error ? err.message : "Invalid proxy settings", {
+        details: { field: "url", reason: "invalid_proxy" },
+      });
+    }
+    const saved = await this.controller.setServiceProxy(validated);
+    return proxyConfigToWire(saved);
+  }
+
+  // ── host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.",
+    idempotent: true,
+    input: {
+      state: DeviceRemoteUpdateStateSchema,
+    },
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async report_host_update_state(state: DeviceRemoteUpdateState, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.reportHostUpdateState(state);
+  }
+
+  @stream({
+    description:
+      "Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.",
+    output: LocalAdminHostUpdateCommandSchema,
+  })
+  async *watch_host_update_commands(ctx: RpcContext): AsyncIterable<LocalAdminHostUpdateCommand> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    const queue = new EventQueue<LocalAdminHostUpdateCommand>();
+    const unsubscribe = this.controller.watchHostUpdateCommands((command) => queue.push(command));
+    try {
+      yield* queue.drain(ctx.signal);
+    } finally {
+      unsubscribe();
+    }
   }
 
   // ── cache ──────────────────────────────────────────────────────────────────────────────────────────────────────

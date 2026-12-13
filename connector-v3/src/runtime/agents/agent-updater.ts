@@ -1,0 +1,713 @@
+/**
+ * Built-in agent update detection and one-click update planning/execution.
+ *
+ * Only agents with an official, reliable public version source and safe non-interactive
+ * upgrade command are marked `supported: true`. All network requests and upgrade commands
+ * honor the Connector's `serviceProxy` configuration.
+ */
+
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import path from "node:path";
+
+import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
+import { installMethods } from "./agent-catalog.js";
+
+export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error";
+export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget";
+
+export interface AgentUpdateInfo {
+  agent_id: string;
+  supported: boolean;
+  status: AgentUpdateStatus;
+  current_version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  can_update: boolean;
+  update_method: AgentUpdateMethodKind | null;
+  update_command: string | null;
+  checked_at: string | null;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface AgentUpdatePlan {
+  method: AgentUpdateMethodKind;
+  command: string;
+  /** Special staging mode for Antigravity CLI whose official bootstrapper exits 0 if target already exists. */
+  stagedBinary?: {
+    targetPath: string;
+    binaryName: string;
+    buildCommand: (stagingDir: string) => string;
+  };
+}
+
+export interface AgentUpdateRunnerResult {
+  exitCode: number | null;
+  output: string;
+  error?: string;
+}
+
+export type AgentUpdateRunner = (
+  command: string,
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+) => Promise<AgentUpdateRunnerResult>;
+
+type LatestVersionSource =
+  | { kind: "claude_gcs_then_npm"; gcsUrl: string; npmPackage: string }
+  | { kind: "npm"; npmPackage: string }
+  | { kind: "antigravity_manifest"; baseUrl: string }
+  | { kind: "github_atom"; owner: string; repo: string };
+
+const CLAUDE_GCS_LATEST_URL =
+  "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest";
+const ANTIGRAVITY_UPDATER_BASE_URL =
+  "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
+
+const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
+  claude: {
+    kind: "claude_gcs_then_npm",
+    gcsUrl: CLAUDE_GCS_LATEST_URL,
+    npmPackage: "@anthropic-ai/claude-code",
+  },
+  codex: { kind: "npm", npmPackage: "@openai/codex" },
+  antigravity: { kind: "antigravity_manifest", baseUrl: ANTIGRAVITY_UPDATER_BASE_URL },
+  pi: { kind: "npm", npmPackage: "@earendil-works/pi-coding-agent" },
+  amp: { kind: "npm", npmPackage: "@sourcegraph/amp" },
+  auggie: { kind: "npm", npmPackage: "@augmentcode/auggie" },
+  copilot: { kind: "npm", npmPackage: "@github/copilot" },
+  opencode: { kind: "npm", npmPackage: "@opencode/cli" },
+  qwen: { kind: "npm", npmPackage: "@qwen-code/qwen-code" },
+  kimi: { kind: "npm", npmPackage: "@moonshot-ai/kimi-code" },
+  minimax: { kind: "npm", npmPackage: "@minimax-ai/code" },
+  goose: { kind: "github_atom", owner: "aaif-goose", repo: "goose" },
+  kilo: { kind: "npm", npmPackage: "@kilocode/cli" },
+};
+
+export const AGENT_UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const CHECK_FETCH_TIMEOUT_MS = 10_000;
+
+export function supportsAgentUpdateCheck(agentId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(AGENT_UPDATE_SOURCES, agentId);
+}
+
+// ── Semver parsing & comparison ────────────────────────────────────────────────────────────────────────────────
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+const SEMVER_EXTRACT_RE = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/u;
+const SEMVER_EXACT_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+export function extractAgentSemver(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = SEMVER_EXTRACT_RE.exec(trimmed);
+  return match?.[1] ?? null;
+}
+
+function parseSemver(version: string): ParsedSemver | null {
+  const match = SEMVER_EXACT_RE.exec(version.trim());
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".").filter(Boolean) : [],
+  };
+}
+
+/**
+ * Compares two semver strings: returns `-1` if `a < b`, `0` if equal, `1` if `a > b`,
+ * or `null` if either string is not a valid semver.
+ */
+export function compareAgentVersions(a: string, b: string): number | null {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
+  if (pa.prerelease.length === 0) return 1;
+  if (pb.prerelease.length === 0) return -1;
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const ia = pa.prerelease[i];
+    const ib = pb.prerelease[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const na = /^\d+$/u.test(ia) ? Number(ia) : null;
+    const nb = /^\d+$/u.test(ib) ? Number(ib) : null;
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na < nb ? -1 : 1;
+    } else if (na !== null) {
+      return -1;
+    } else if (nb !== null) {
+      return 1;
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+// ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
+
+type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "npm" | "native";
+
+function safeRealpath(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+export function detectInstallOrigin(
+  agentId: string,
+  program: string | null | undefined,
+  platform: AgentPlatform,
+  realpathFn: (p: string) => string = safeRealpath,
+): DetectedOrigin {
+  if (!program) return "native";
+  const resolved = realpathFn(program);
+  const candidates = resolved !== program ? [program, resolved] : [program];
+  const joined = candidates.join("\n").replace(/\\/gu, "/");
+
+  if (/\/Caskroom\//iu.test(joined)) return "brew_cask";
+  if (/\/Cellar\//iu.test(joined) || /\/(?:opt\/homebrew|home\/linuxbrew)\//iu.test(joined)) {
+    return "brew_formula";
+  }
+  if (platform === "windows" && /\/(?:Microsoft\/WinGet|WindowsApps)\//iu.test(joined)) {
+    return "winget";
+  }
+  if (agentId === "claude" && /\/\.local\/share\/claude\//iu.test(joined)) {
+    return "native";
+  }
+  if (agentId === "pi" && /\/\.pi\/agent\/install\//iu.test(joined)) {
+    return "native";
+  }
+  if (
+    /(?:^|\/)node_modules\//iu.test(joined) ||
+    /(?:^|\/)(?:npm|nvm|fnm|volta|asdf|mise|nodenv|corepack)\//iu.test(joined) ||
+    (platform === "windows" && /\/npm\/[^/]+\.(?:cmd|ps1)$/iu.test(joined))
+  ) {
+    return "npm";
+  }
+  return "native";
+}
+
+function shellQuote(value: string, platform: AgentPlatform): string {
+  if (platform === "windows") {
+    return `'${value.replace(/'/gu, "''")}'`;
+  }
+  return `'${value.replace(/'/gu, "'\\''")}'`;
+}
+
+function toNpmUpgradeCommand(installCommand: string): string {
+  const parts = installCommand.trim().split(/\s+/u);
+  if (parts.length === 0) return installCommand;
+  const last = parts[parts.length - 1]!;
+  // Append `@latest` unless the package already carries a dist-tag/version suffix (ignoring leading `@scope/`).
+  const slashIdx = last.indexOf("/");
+  const tagIdx = last.indexOf("@", slashIdx >= 0 ? slashIdx + 1 : 1);
+  if (tagIdx === -1) {
+    parts[parts.length - 1] = `${last}@latest`;
+  }
+  return parts.join(" ");
+}
+
+function toBrewUpgradeCommand(installCommand: string, preferCask: boolean): string {
+  const trimmed = installCommand.trim();
+  const replaced = trimmed.replace(/^brew\s+install\b/u, "brew upgrade");
+  if (preferCask && !/\s--cask\b/u.test(replaced)) {
+    return replaced.replace(/^brew\s+upgrade\s+/u, "brew upgrade --cask ");
+  }
+  return replaced;
+}
+
+function toWingetUpgradeCommand(installCommand: string): string {
+  const match = /^winget\s+install\s+(.+)$/iu.exec(installCommand.trim());
+  const pkg = match?.[1]?.trim();
+  if (!pkg) return installCommand;
+  return `winget upgrade --id ${pkg} --accept-source-agreements --accept-package-agreements`;
+}
+
+export interface ResolveAgentUpdatePlanOptions {
+  agent: CatalogAgent;
+  program: string | null;
+  platform: AgentPlatform;
+  /** Availability of catalog install methods (e.g. from `AgentScanEntry.install_methods`). */
+  availableMethods: ReadonlyArray<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>;
+  realpathFn?: (p: string) => string;
+}
+
+export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): AgentUpdatePlan | null {
+  const { agent, program, platform, availableMethods, realpathFn } = options;
+  if (!supportsAgentUpdateCheck(agent.id)) return null;
+
+  const findMethod = (id: AgentInstallMethod["id"]) =>
+    availableMethods.find((m) => m.id === id && m.available) ?? null;
+
+  // Fallback to catalog methods if scan did not include availability metadata.
+  const catalogForPlatform = installMethods(agent, platform);
+  const effectiveMethod = (id: AgentInstallMethod["id"]) => {
+    const scanned = availableMethods.find((m) => m.id === id);
+    if (scanned) return scanned.available ? scanned : null;
+    const cat = catalogForPlatform.find((m) => m.id === id);
+    return cat ? { id: cat.id, command: cat.command, available: true } : null;
+  };
+
+  // Special case: Antigravity CLI bootstrapper refuses to overwrite an existing `agy` binary.
+  // Stage into a sibling directory on the same filesystem via `-d <stagingDir>` and atomically swap.
+  if (agent.id === "antigravity") {
+    const scriptMethod = effectiveMethod("script");
+    if (!program || !scriptMethod) return null;
+    const targetPath = (realpathFn ?? safeRealpath)(program);
+    const binaryName = platform === "windows" ? "agy.exe" : "agy";
+    const displayCmd =
+      platform === "windows"
+        ? "& ([scriptblock]::Create((irm https://antigravity.google/cli/install.ps1))) -d <staging>"
+        : "curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d <staging>";
+    return {
+      method: "script",
+      command: displayCmd,
+      stagedBinary: {
+        targetPath,
+        binaryName,
+        buildCommand: (stagingDir: string) =>
+          platform === "windows"
+            ? `& ([scriptblock]::Create((irm https://antigravity.google/cli/install.ps1))) -d ${shellQuote(stagingDir, "windows")}`
+            : `curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- -d ${shellQuote(stagingDir, platform)}`,
+      },
+    };
+  }
+
+  const origin = detectInstallOrigin(agent.id, program, platform, realpathFn);
+
+  if (origin === "brew_cask" || origin === "brew_formula") {
+    const brewMethod = effectiveMethod("brew");
+    if (brewMethod) {
+      return {
+        method: "brew",
+        command: toBrewUpgradeCommand(brewMethod.command, origin === "brew_cask"),
+      };
+    }
+  }
+
+  if (origin === "winget") {
+    const wingetMethod = effectiveMethod("winget");
+    if (wingetMethod) {
+      return {
+        method: "winget",
+        command: toWingetUpgradeCommand(wingetMethod.command),
+      };
+    }
+  }
+
+  if (origin === "npm") {
+    const npmMethod = effectiveMethod("npm");
+    if (npmMethod) {
+      return {
+        method: "npm",
+        command: toNpmUpgradeCommand(npmMethod.command),
+      };
+    }
+  }
+
+  // Native self-updaters for non-package-manager installs.
+  if ((agent.id === "claude" || agent.id === "codex") && program) {
+    const invoke =
+      platform === "windows"
+        ? `& ${shellQuote(program, "windows")} update`
+        : `${shellQuote(program, platform)} update`;
+    return {
+      method: "native",
+      command: invoke,
+    };
+  }
+
+  // Script re-install (safe idempotent upgrade for pi, amp, copilot, opencode, qwen, kimi, minimax, goose).
+  const scriptMethod = findMethod("script") ?? effectiveMethod("script");
+  if (scriptMethod) {
+    return {
+      method: "script",
+      command: scriptMethod.command,
+    };
+  }
+
+  const npmMethod = findMethod("npm") ?? effectiveMethod("npm");
+  if (npmMethod) {
+    return {
+      method: "npm",
+      command: toNpmUpgradeCommand(npmMethod.command),
+    };
+  }
+
+  const brewMethod = findMethod("brew") ?? effectiveMethod("brew");
+  if (brewMethod) {
+    return {
+      method: "brew",
+      command: toBrewUpgradeCommand(brewMethod.command, false),
+    };
+  }
+
+  const wingetMethod = findMethod("winget") ?? effectiveMethod("winget");
+  if (wingetMethod) {
+    return {
+      method: "winget",
+      command: toWingetUpgradeCommand(wingetMethod.command),
+    };
+  }
+
+  return null;
+}
+
+// ── Latest version fetching ────────────────────────────────────────────────────────────────────────────────────
+
+function antigravityManifestPlatform(platform: AgentPlatform, arch: string): string | null {
+  const mappedArch =
+    arch === "x64" || arch === "amd64"
+      ? "amd64"
+      : arch === "arm64" || arch === "aarch64"
+        ? "arm64"
+        : null;
+  if (!mappedArch) return null;
+  if (platform === "macos") return `darwin_${mappedArch}`;
+  if (platform === "windows") return `windows_${mappedArch}`;
+  if (platform === "linux") {
+    const isMusl =
+      existsSync("/lib/libc.musl-x86_64.so.1") || existsSync("/lib/libc.musl-aarch64.so.1");
+    return isMusl ? `linux_${mappedArch}_musl` : `linux_${mappedArch}`;
+  }
+  return null;
+}
+
+async function fetchText(
+  url: string,
+  fetchImpl: typeof fetch,
+  accept: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), CHECK_FETCH_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(url, {
+      headers: { accept },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+async function fetchNpmLatestVersion(
+  pkg: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<string> {
+  const raw = await fetchText(
+    `https://registry.npmjs.org/${pkg}/latest`,
+    fetchImpl,
+    "application/json",
+    signal,
+  );
+  const parsed = JSON.parse(raw) as { version?: unknown };
+  const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
+  if (!ver) throw new Error(`Invalid npm registry version for ${pkg}`);
+  return ver;
+}
+
+export function parseGitHubAtomLatestSemver(xml: string): string | null {
+  const re = /\/releases\/tag\/([^"'<>\\/\s]+)/giu;
+  let match: RegExpExecArray | null;
+  const versions: string[] = [];
+  while ((match = re.exec(xml)) !== null) {
+    const rawTag = match[1]?.trim();
+    if (!rawTag) continue;
+    let decoded = rawTag;
+    try {
+      decoded = decodeURIComponent(rawTag);
+    } catch {
+      // keep raw tag
+    }
+    // Only match top-level release tags like `v1.63.0` or `1.63.0` (ignore prefixed sub-crate tags like `oi-kit-v0.1.0`).
+    const exact = /^v?(\d+\.\d+\.\d+)$/u.exec(decoded);
+    if (exact?.[1]) {
+      versions.push(exact[1]);
+    }
+  }
+  if (versions.length === 0) return null;
+  versions.sort((a, b) => compareAgentVersions(b, a) ?? 0);
+  return versions[0] ?? null;
+}
+
+async function fetchLatestVersionForAgent(
+  agentId: string,
+  options: {
+    fetchImpl: typeof fetch;
+    platform: AgentPlatform;
+    arch: string;
+    signal?: AbortSignal;
+  },
+): Promise<string> {
+  const source = AGENT_UPDATE_SOURCES[agentId];
+  if (!source) {
+    throw new Error(`Update check is not supported for ${agentId}`);
+  }
+  const { fetchImpl, platform, arch, signal } = options;
+  switch (source.kind) {
+    case "claude_gcs_then_npm": {
+      try {
+        const text = await fetchText(source.gcsUrl, fetchImpl, "text/plain, */*", signal);
+        const ver = extractAgentSemver(text);
+        if (ver) return ver;
+      } catch {
+        // Fall through to npm mirror below.
+      }
+      return fetchNpmLatestVersion(source.npmPackage, fetchImpl, signal);
+    }
+    case "npm":
+      return fetchNpmLatestVersion(source.npmPackage, fetchImpl, signal);
+    case "antigravity_manifest": {
+      const platformTag = antigravityManifestPlatform(platform, arch);
+      if (!platformTag) {
+        throw new Error(`Unsupported Antigravity platform: ${platform}/${arch}`);
+      }
+      const raw = await fetchText(
+        `${source.baseUrl}/manifests/${platformTag}.json`,
+        fetchImpl,
+        "application/json",
+        signal,
+      );
+      const parsed = JSON.parse(raw) as { version?: unknown };
+      const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
+      if (!ver) throw new Error("Invalid Antigravity release manifest");
+      return ver;
+    }
+    case "github_atom": {
+      const xml = await fetchText(
+        `https://github.com/${source.owner}/${source.repo}/releases.atom`,
+        fetchImpl,
+        "application/atom+xml, application/xml, text/xml, */*",
+        signal,
+      );
+      const latest = parseGitHubAtomLatestSemver(xml);
+      if (!latest) throw new Error(`No semver release found for ${source.owner}/${source.repo}`);
+      return latest;
+    }
+  }
+}
+
+export interface CheckAgentUpdateOptions {
+  agent: CatalogAgent | null;
+  agentId: string;
+  installedVersion: string | null;
+  program: string | null;
+  availableMethods: ReadonlyArray<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>;
+  platform: AgentPlatform;
+  arch?: string;
+  fetchImpl?: typeof fetch;
+  realpathFn?: (p: string) => string;
+  signal?: AbortSignal;
+  now?: () => number;
+}
+
+export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promise<AgentUpdateInfo> {
+  const { agent, agentId, installedVersion, program, availableMethods, platform } = options;
+  const now = options.now ?? Date.now;
+  const currentVersion = extractAgentSemver(installedVersion);
+
+  if (!agent || !supportsAgentUpdateCheck(agentId)) {
+    return {
+      agent_id: agentId,
+      supported: false,
+      status: "unsupported",
+      current_version: currentVersion,
+      latest_version: null,
+      update_available: false,
+      can_update: false,
+      update_method: null,
+      update_command: null,
+      checked_at: null,
+      cached: false,
+      error: null,
+    };
+  }
+
+  const plan = resolveAgentUpdatePlan({
+    agent,
+    program,
+    platform,
+    availableMethods,
+    ...(options.realpathFn ? { realpathFn: options.realpathFn } : {}),
+  });
+  const checkedAt = new Date(now()).toISOString();
+
+  try {
+    const latestVersion = await fetchLatestVersionForAgent(agentId, {
+      fetchImpl: options.fetchImpl ?? fetch,
+      platform,
+      arch: options.arch ?? process.arch,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    if (!currentVersion) {
+      return {
+        agent_id: agentId,
+        supported: true,
+        status: "error",
+        current_version: null,
+        latest_version: latestVersion,
+        update_available: false,
+        can_update: Boolean(plan),
+        update_method: plan?.method ?? null,
+        update_command: plan?.command ?? null,
+        checked_at: checkedAt,
+        cached: false,
+        error: "Unable to determine installed version",
+      };
+    }
+
+    const cmp = compareAgentVersions(currentVersion, latestVersion);
+    const updateAvailable = cmp === -1;
+    return {
+      agent_id: agentId,
+      supported: true,
+      status: updateAvailable ? "update_available" : "up_to_date",
+      current_version: currentVersion,
+      latest_version: latestVersion,
+      update_available: updateAvailable,
+      can_update: Boolean(plan),
+      update_method: plan?.method ?? null,
+      update_command: plan?.command ?? null,
+      checked_at: checkedAt,
+      cached: false,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      agent_id: agentId,
+      supported: true,
+      status: "error",
+      current_version: currentVersion,
+      latest_version: null,
+      update_available: false,
+      can_update: Boolean(plan),
+      update_method: plan?.method ?? null,
+      update_command: plan?.command ?? null,
+      checked_at: checkedAt,
+      cached: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// ── Update execution ───────────────────────────────────────────────────────────────────────────────────────────
+
+export async function runAgentUpdatePlan(
+  plan: AgentUpdatePlan,
+  options: {
+    runner: AgentUpdateRunner;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
+    platform: AgentPlatform;
+  },
+): Promise<AgentUpdateRunnerResult> {
+  if (!plan.stagedBinary) {
+    return options.runner(plan.command, {
+      timeoutMs: options.timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.env ? { env: options.env } : {}),
+    });
+  }
+
+  const { targetPath, binaryName, buildCommand } = plan.stagedBinary;
+  const parentDir = path.dirname(targetPath);
+  const stagingDir = path.join(parentDir, `.aa-update-${randomBytes(6).toString("hex")}`);
+  mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+
+  try {
+    const cmd = buildCommand(stagingDir);
+    const runRes = await options.runner(cmd, {
+      timeoutMs: options.timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.env ? { env: options.env } : {}),
+    });
+    if (runRes.exitCode !== 0 || runRes.error) {
+      return runRes;
+    }
+
+    const stagedBinaryPath = path.join(stagingDir, binaryName);
+    if (!existsSync(stagedBinaryPath) || statSync(stagedBinaryPath).size === 0) {
+      return {
+        exitCode: 1,
+        output: runRes.output,
+        error: `Staged binary ${binaryName} was not produced by installer`,
+      };
+    }
+
+    if (options.platform !== "windows") {
+      try {
+        chmodSync(stagedBinaryPath, 0o755);
+      } catch {
+        // ignore chmod error if filesystem does not support POSIX modes
+      }
+      renameSync(stagedBinaryPath, targetPath);
+      return runRes;
+    }
+
+    // Windows rename cannot directly replace an existing target in all cases: backup -> rename -> remove backup.
+    const backupPath = `${targetPath}.bak-${randomBytes(4).toString("hex")}`;
+    let movedOld = false;
+    try {
+      if (existsSync(targetPath)) {
+        renameSync(targetPath, backupPath);
+        movedOld = true;
+      }
+      renameSync(stagedBinaryPath, targetPath);
+      if (movedOld) {
+        try {
+          rmSync(backupPath, { force: true });
+        } catch {
+          // best-effort backup cleanup
+        }
+      }
+      return runRes;
+    } catch (swapErr) {
+      if (movedOld && !existsSync(targetPath) && existsSync(backupPath)) {
+        try {
+          renameSync(backupPath, targetPath);
+        } catch {
+          // rollback failed
+        }
+      }
+      return {
+        exitCode: 1,
+        output: runRes.output,
+        error: swapErr instanceof Error ? swapErr.message : String(swapErr),
+      };
+    }
+  } finally {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // best-effort staging cleanup
+    }
+  }
+}

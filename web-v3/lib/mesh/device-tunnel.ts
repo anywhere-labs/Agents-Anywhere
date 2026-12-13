@@ -301,6 +301,7 @@ export function mapGeneratedAgentToEntry(
     scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
     default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
     agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
+    auto_title: settings?.auto_title ?? info.auto_title,
   }
 }
 
@@ -1205,7 +1206,6 @@ export class DeviceTunnelManager {
     payload: {
       agent: string
       cwd?: string
-      title?: string
       config?: Record<string, SelectionValue>
       prepared_id?: string
       initial_send?: {
@@ -1239,7 +1239,6 @@ export class DeviceTunnelManager {
         client_request_id: `req_${randomUuid()}`,
         agent: payload.agent,
         ...(payload.cwd ? { cwd: payload.cwd } : {}),
-        ...(payload.title ? { title: payload.title } : {}),
         ...(payload.config && Object.keys(payload.config).length > 0
           ? { selections: payload.config }
           : {}),
@@ -1757,6 +1756,7 @@ export class DeviceTunnelManager {
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
         default_cwd: info.settings.default_cwd,
+        terminal_proxy: info.settings.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
       }
     })
   }
@@ -1772,10 +1772,41 @@ export class DeviceTunnelManager {
         patch.sort_mode,
         patch.default_cwd,
         patch.device_name,
-        patch.device_color
+        patch.device_color,
+        patch.terminal_proxy
       )
       return this.getDeviceSettings(device)
     })
+  }
+
+  getDeviceUpdateState(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_update_state())
+  }
+
+  checkDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).check_update())
+  }
+
+  startDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).start_update())
+  }
+
+  cancelDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).cancel_update())
+  }
+
+  installDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<{ accepted: true; state: import("@/lib/types/v3").DeviceRemoteUpdateState }> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
   }
 
   listProjects(
@@ -2052,6 +2083,36 @@ export class DeviceTunnelManager {
     })
   }
 
+  async checkAgentUpdates(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    options?: { agentId?: string; force?: boolean }
+  ): Promise<import("@/lib/types/v3").AgentUpdateInfo[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const res = await client.check_updates(options?.agentId, options?.force, { timeoutMs: 30_000 })
+      return res.updates
+    })
+  }
+
+  async updateAgentPackage(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string
+  ): Promise<{
+    result: import("@/lib/types/v3").UpdateAgentPackageResult
+    entry: AgentEntry | null
+  }> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
+      const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
+      const found = list?.agents.find((a) => a.agent_id === agentId)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
+    })
+  }
+
   async addAgent(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     agent: NewAgent
@@ -2064,7 +2125,8 @@ export class DeviceTunnelManager {
         agent.command,
         agent.args,
         agent.env,
-        agent.enabled ?? false
+        agent.enabled ?? false,
+        agent.proxy
       )
       return mapGeneratedAgentToEntry(info)
     })
@@ -2122,6 +2184,8 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.auto_title !== undefined ||
+          update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -2135,7 +2199,9 @@ export class DeviceTunnelManager {
             envRemove.length > 0 ? envRemove : undefined,
             update.restart_if_running ?? false,
             update.scratch_dirs,
-            update.agy_app_data_dir
+            update.agy_app_data_dir,
+            update.auto_title,
+            update.proxy
           )
           latestSettings = res.settings
         }
@@ -2604,6 +2670,8 @@ export class DeviceTunnelManager {
       filePath: string
       uploadUrl: string
       headers?: Record<string, string>
+      fileId?: string
+      expectedSha256?: string
     },
     options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{ path: string; size_bytes: number; sha256: string; etag: string | null }> {
@@ -2612,6 +2680,8 @@ export class DeviceTunnelManager {
         payload.filePath,
         payload.uploadUrl,
         payload.headers,
+        payload.fileId,
+        payload.expectedSha256,
         options
       )
       return {

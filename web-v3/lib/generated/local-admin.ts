@@ -1811,6 +1811,239 @@ export const RevokePairedClientResponseSchema: JsonSchema = {
   ]
 };
 
+export interface LocalAdminServiceGetServiceProxyRequest {
+}
+
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
+export const ProxySettingsSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "direct",
+        "custom"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "no_proxy": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "url",
+    "no_proxy"
+  ]
+};
+
+export interface LocalAdminServiceSetServiceProxyRequest {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
+
+export interface LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export interface LocalAdminServiceReportHostUpdateStateRequest {
+  state: LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState;
+}
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export const DeviceRemoteUpdateStateSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "supported": {
+      "type": "boolean"
+    },
+    "can_auto_install": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unsupported",
+        "idle",
+        "checking",
+        "up_to_date",
+        "available",
+        "downloading",
+        "ready",
+        "installing",
+        "error"
+      ]
+    },
+    "current_version": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "progress_percent": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "downloaded_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_bytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bytes_per_second": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_checked_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error_detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "supported",
+    "can_auto_install",
+    "status",
+    "current_version",
+    "latest_version",
+    "release_notes",
+    "release_date",
+    "progress_percent",
+    "downloaded_bytes",
+    "total_bytes",
+    "bytes_per_second",
+    "last_checked_at",
+    "error",
+    "error_detail"
+  ]
+};
+
+export interface LocalAdminServiceWatchHostUpdateCommandsRequest {
+}
+
+export interface LocalAdminHostUpdateCommand {
+  command_id: string;
+  action: "check" | "start" | "cancel" | "install";
+}
+
+export const LocalAdminHostUpdateCommandSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "command_id": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "check",
+        "start",
+        "cancel",
+        "install"
+      ]
+    }
+  },
+  "required": [
+    "command_id",
+    "action"
+  ]
+};
+
 export interface LocalAdminServiceClearCacheRequest {
 }
 
@@ -2271,6 +2504,72 @@ export class LocalAdminClient {
         client_pub_key: client_pub_key,
       },
       { idempotent: true, ...options, responseSchema: RevokePairedClientResponseSchema },
+    );
+  }
+
+  /**
+   * Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.
+   */
+  public get_service_proxy(
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceGetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "get_service_proxy",
+      {},
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
+    );
+  }
+
+  /**
+   * Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.
+   */
+  public set_service_proxy(
+    mode: "system" | "direct" | "custom",
+    url?: string | null,
+    no_proxy?: string | null,
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceSetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "set_service_proxy",
+      {
+        mode: mode,
+        url: url,
+        no_proxy: no_proxy,
+      },
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
+    );
+  }
+
+  /**
+   * Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.
+   */
+  public report_host_update_state(
+    state: LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState,
+    options?: CallOptions,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<LocalAdminServiceReportHostUpdateStateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.LocalAdmin",
+      "report_host_update_state",
+      {
+        state: state,
+      },
+      { idempotent: true, ...options, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.
+   */
+  public watch_host_update_commands(
+    options?: CallOptions,
+  ): RpcStream<LocalAdminHostUpdateCommand> {
+    return this.rpc.serverStream<LocalAdminServiceWatchHostUpdateCommandsRequest, LocalAdminHostUpdateCommand>(
+      "aa.v3.LocalAdmin",
+      "watch_host_update_commands",
+      {},
+      { idempotent: true, ...options, itemSchema: LocalAdminHostUpdateCommandSchema },
     );
   }
 

@@ -767,6 +767,7 @@ export const Composer = memo(function Composer({
             align="block-end"
             className="relative min-w-0 gap-1 px-2 pt-0 pb-2"
             onClick={(e) => {
+              if (!e.currentTarget.contains(e.target as Node)) return
               if ((e.target as HTMLElement).closest("button")) return
               editorRef.current?.focus()
             }}
