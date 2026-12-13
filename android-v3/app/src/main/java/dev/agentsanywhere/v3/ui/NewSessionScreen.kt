@@ -186,13 +186,14 @@ fun NewSessionScreen(
     val selectedDevice = sortedDevices.firstOrNull { it.id == selectedDeviceId }
     val selectedDeviceName = selectedDevice?.let { state.resolveDeviceName(it.id) }
     val isDeviceOnline = selectedDevice?.presence == "online"
+    val isDeviceNormalDowngraded = selectedDevice != null && state.isDeviceNormalDowngraded(selectedDevice)
     val isDevicePaired = selectedDevice?.let { it.modeHint != "encrypted" || state.isDevicePaired(it.id) } ?: false
-    val isDeviceAccessible = selectedDevice != null && isDeviceOnline && isDevicePaired
+    val isDeviceAccessible = selectedDevice != null && state.isDeviceAccessible(selectedDevice)
 
     fun loadInventoryFor(devId: String, force: Boolean = false) {
         if (devId.isEmpty() || (!force && devId in loadingDevices)) return
         val dev = state.devices.firstOrNull { it.id == devId } ?: return
-        if (dev.presence != "online" || (dev.modeHint == "encrypted" && !state.isDevicePaired(dev.id))) return
+        if (!state.isDeviceAccessible(dev)) return
         scope.launch {
             loadingDevices = loadingDevices + devId
             inventoryErrors = inventoryErrors - devId
@@ -342,6 +343,7 @@ fun NewSessionScreen(
     val composerDisabledPlaceholder = when {
         noDevices -> "请先连接工作设备"
         selectedDevice != null && !isDeviceOnline -> "设备离线"
+        selectedDevice != null && isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
         selectedDevice != null && !isDevicePaired -> "请先完成设备配对"
         isLoadingAgents -> "正在加载 Agent…"
         selectedAgentId.isEmpty() -> "请选择可用的 Agent"
@@ -559,6 +561,32 @@ fun NewSessionScreen(
                                         color = c.label,
                                         modifier = Modifier.pressable(Press.Dim) { onOpenDrawer() },
                                     )
+                                }
+                            }
+                            selectedDevice != null && isDeviceNormalDowngraded -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                AAText(
+                                    "「${selectedDeviceName ?: selectedDevice.id}」目前使用标准保护，但本机仍要求端到端加密连接。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .border(1.dp, c.orange.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                        .pressable(Press.Scale) {
+                                            state.requestNormalFallbackConfirm(selectedDevice.id)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
+                                    AAText("以标准保护重新连接", font = AAFonts.footnote, weight = 600, color = c.orange)
                                 }
                             }
                             selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id) -> Column(

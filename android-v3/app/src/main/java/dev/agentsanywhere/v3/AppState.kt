@@ -228,7 +228,11 @@ data class ToastBanner(
 )
 
 sealed interface SasPairingUiState {
-    data class Ready(val deviceId: String, val deviceName: String) : SasPairingUiState
+    data class Ready(
+        val deviceId: String,
+        val deviceName: String,
+        val notice: String? = null,
+    ) : SasPairingUiState
     data class WaitingAllow(val deviceId: String, val deviceName: String, val pairingId: String) : SasPairingUiState
     data class ConfirmCode(
         val deviceId: String,
@@ -307,6 +311,11 @@ class AppState(
     var subscriptionUsageRevision by mutableIntStateOf(0); private set
     var trustStoreRevision by mutableIntStateOf(0); private set
     var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var dismissedNormalFallbackIds by mutableStateOf<Set<String>>(emptySet()); private set
+    var manualNormalFallbackDeviceId by mutableStateOf<String?>(null); private set
+    var confirmingNormalFallback by mutableStateOf(false); private set
+    var unpairConfirmDeviceId by mutableStateOf<String?>(null); private set
+    var unpairingDevice by mutableStateOf(false); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
@@ -391,6 +400,8 @@ class AppState(
     private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
     private val slicePersistJobs = ConcurrentHashMap<String, Job>()
     private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
+    private val revokingDeviceIds = ConcurrentHashMap.newKeySet<String>()
+    private var tunnelRevokedUnsub: (() -> Unit)? = null
     private val syncStateMachine = ConversationSyncStateMachine()
     private var conversationWatchGeneration: Long = 0L
     private var watchedConversationKey: String? = null
@@ -412,6 +423,24 @@ class AppState(
         SidebarTree.filterVisibleSessions(mergedSessions, projectsByDevice)
     }
 
+    /** Remote devices currently reporting `"normal"` mode while a local E2EE pin is still stored. */
+    val normalModeDowngradeDevices: List<ListDevicesResponseDeviceRecord> by derivedStateOf {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = trustStoreRevision
+        DeviceSync.normalModeDowngradeDevices(devices, trustStore.localE2eeDeviceIds())
+    }
+
+    /** Active device awaiting user confirmation for `encrypted -> normal` downgrade protection. */
+    val activeNormalFallbackDevice: ListDevicesResponseDeviceRecord? by derivedStateOf {
+        val list = normalModeDowngradeDevices
+        val manual = manualNormalFallbackDeviceId
+        if (manual != null) {
+            list.firstOrNull { it.id == manual }
+        } else {
+            list.firstOrNull { it.id !in dismissedNormalFallbackIds }
+        }
+    }
+
     val deviceLabel: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
 
@@ -431,6 +460,7 @@ class AppState(
 
     init {
         observeSubscriptionUsageStore()
+        wireTunnelPoolRevocation()
         wireDeviceFileReader()
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
@@ -488,7 +518,11 @@ class AppState(
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
+                dismissedNormalFallbackIds = emptySet()
+                manualNormalFallbackDeviceId = null
+                unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
+                revokingDeviceIds.clear()
                 deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
@@ -519,6 +553,7 @@ class AppState(
                 trustStore = TrustStore(secureStore, accountScope)
                 cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
                 tunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
+                wireTunnelPoolRevocation()
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
                 subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
@@ -529,7 +564,11 @@ class AppState(
                 projectsByDevice = emptyMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
+                dismissedNormalFallbackIds = emptySet()
+                manualNormalFallbackDeviceId = null
+                unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
+                revokingDeviceIds.clear()
                 activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
                 deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
@@ -915,14 +954,33 @@ class AppState(
 
     // ── Control Plane + Per-Device Live `watch_sessions` (`e868433ff`) ──
 
-    fun isDevicePaired(deviceId: String): Boolean = trustStore.record(deviceId) != null
+    fun isDevicePaired(deviceId: String): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = trustStoreRevision
+        return trustStore.record(deviceId) != null
+    }
+
+    /** True when the remote device is treated as E2EE-protected in UI (either `mode_hint == "encrypted"` OR locally pinned). */
+    fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean =
+        DeviceSync.isRemoteEncryptedDevice(device, hasTrust = isDevicePaired(device.id))
+
+    /** True when a locally pinned E2EE device now reports `mode_hint == "normal"` (Scenario 2 anti-downgrade block). */
+    fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = trustStoreRevision
+        val rec = trustStore.record(device.id) ?: return false
+        return rec.requireE2ee && device.modeHint == "normal"
+    }
 
     fun isDeviceAccessible(device: ListDevicesResponseDeviceRecord): Boolean {
         if (device.presence != "online") return false
+        if (isDeviceDowngraded(device)) return false
         return if (device.modeHint == "encrypted") isDevicePaired(device.id) else true
     }
 
     fun isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = trustStoreRevision
         val rec = trustStore.record(device.id) ?: return false
         if (rec.requireE2ee && device.modeHint != "encrypted") return true
         val hint = device.e2ePublicKeyHint
@@ -1061,12 +1119,19 @@ class AppState(
                 applyDeviceTransition(prevById[dev.id], dev, skipNormalRefresh = true)
             }
         }
+        // Record blocked downgrade state on cold snapshot so inline error banners stay aligned with modal dialog.
+        var nextErrMap = encryptedConnectionErrorByDevice.filterKeys { it in nextIds }
+        for (dev in nextList) {
+            if (isDeviceNormalDowngraded(dev)) {
+                nextErrMap = nextErrMap + (dev.id to NORMAL_DOWNGRADE_BLOCKED_MSG)
+            }
+        }
 
         mergeState = SessionMerge.retainDevices(mergeState, nextIds)
         projectsByDevice = projectsByDevice.filterKeys { it in nextIds }
         deviceInfoById = deviceInfoById.filterKeys { it in nextIds }
         sortModeByDevice = sortModeByDevice.filterKeys { it in nextIds }
-        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice.filterKeys { it in nextIds }
+        encryptedConnectionErrorByDevice = nextErrMap
 
         syncDeviceWatchers(forceRebuild = false)
         refreshAllDeviceProjects()
@@ -1205,15 +1270,36 @@ class AppState(
                 stopConversationWatch(clearState = true)
                 sasPairingSheet = SasPairingUiState.Ready(id, resolveDeviceName(id))
             }
+            val openDev = destination as? PrimaryDestination.Device
+            if (openDev?.deviceId == id) {
+                replayCurrentRouteToMain()
+            }
         }
 
         if (transition.switchedToNormal) {
             deviceSessionWatchers.remove(id)?.cancel()
             deviceWatchers.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
-            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
-            deviceInfoById[id]?.let { existing ->
-                deviceInfoById = deviceInfoById + (id to existing.clearError())
+            if (hasTrust) {
+                // Anti-downgrade invariant: NEVER silently downgrade a pinned E2EE device to plaintext!
+                dismissedNormalFallbackIds = dismissedNormalFallbackIds - id
+                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to NORMAL_DOWNGRADE_BLOCKED_MSG)
+                val existingInfo = deviceInfoById[id] ?: CachedDeviceInfoState()
+                deviceInfoById = deviceInfoById + (id to existingInfo.withError(PairingErrorCode.E2E_REQUIRED_LOCALLY.wire, NORMAL_DOWNGRADE_BLOCKED_MSG))
+                val conv = destination as? PrimaryDestination.Conversation
+                if (conv?.deviceId == id) {
+                    stopConversationWatch(clearState = false)
+                    activeConversationErrorBanner = NORMAL_DOWNGRADE_BLOCKED_MSG
+                }
+                val openDev = destination as? PrimaryDestination.Device
+                if (openDev?.deviceId == id) {
+                    replayCurrentRouteToMain()
+                }
+            } else {
+                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
+                deviceInfoById[id]?.let { existing ->
+                    deviceInfoById = deviceInfoById + (id to existing.clearError())
+                }
             }
         }
 
@@ -1224,15 +1310,27 @@ class AppState(
                 deviceInfoById = deviceInfoById + (id to existing.clearError())
             }
             scope.launch {
-                runCatching { tunnelPool.tunnel(id, forceRefresh = true) }
-                    .onFailure { err ->
-                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to (err.message ?: "重连加密设备失败"))
+                val ok = try {
+                    tunnelPool.tunnel(id, forceRefresh = true)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: PairingException) {
+                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
+                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to err.message)
                     }
-                refreshDeviceProjects(id)
-                restartWatchersForDevice(id)
-                val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == id) {
-                    reconnectActiveConversation(force = false)
+                    false
+                } catch (err: Throwable) {
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to (err.message ?: "重连加密设备失败"))
+                    false
+                }
+                if (ok) {
+                    refreshDeviceProjects(id)
+                    restartWatchersForDevice(id)
+                    val conv = destination as? PrimaryDestination.Conversation
+                    if (conv?.deviceId == id) {
+                        reconnectActiveConversation(force = false)
+                    }
                 }
             }
         }
@@ -1337,7 +1435,9 @@ class AppState(
                     return
                 }
                 if (err is PairingException) {
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
+                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    }
                     return
                 }
                 if (err is PermissionDeniedException) {
@@ -1409,9 +1509,11 @@ class AppState(
                     return
                 }
                 if (err is PairingException) {
-                    val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-                    deviceInfoById = deviceInfoById + (deviceId to current.withError(err.code.wire, err.message))
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
+                        val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+                        deviceInfoById = deviceInfoById + (deviceId to current.withError(err.code.wire, err.message))
+                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                    }
                     return
                 }
                 if (err is PermissionDeniedException) {
@@ -1462,6 +1564,13 @@ class AppState(
         if (appearanceChanged) {
             pushDevicesToActiveWebViews()
             refreshLiveUpdatesForDeviceChange()
+        }
+        // If `Device/watch` reports a protection mode flip before `Control/watch_devices` upsert arrives,
+        // apply the exact same lifecycle transition immediately so E2EE downgrade/upgrade never lags.
+        val reportedMode = info.mode?.trim()?.takeIf { it == "normal" || it == "encrypted" }
+        val latestDev = devices.firstOrNull { it.id == deviceId }
+        if (reportedMode != null && latestDev != null && latestDev.modeHint != reportedMode) {
+            applyDeviceUpsert(latestDev.copy(modeHint = reportedMode))
         }
     }
 
@@ -1602,8 +1711,9 @@ class AppState(
         try {
             val results = control.listSessionsOnce()
             for (r in results) {
-                // Never overwrite a device already fed by a live direct `watch_sessions` stream (`e868433ff`).
-                if (mergeState.hasLiveTunnelSlice(r.deviceId)) continue
+                // Never overwrite a device already fed by a live direct `watch_sessions` stream (`e868433ff`),
+                // EXCEPT when a locally pinned E2EE device reports plaintext `ok` (Rule 4 anti-downgrade).
+                if (mergeState.hasLiveTunnelSlice(r.deviceId) && !(r.deviceId in localE2ee && r.status == "ok")) continue
                 val payload = r.value?.let { v ->
                     DeviceSessionSlicePayload(
                         projects = v.projects.orEmpty(),
@@ -2429,10 +2539,19 @@ class AppState(
                         syncClearJob = null
                         syncStateMachine.resetToLive()
                         activeConversationSyncPhase = ConversationSyncPhase.Live
-                        if (err.code == PairingErrorCode.E2E_NOT_PAIRED) {
-                            sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
-                        } else {
-                            activeConversationErrorBanner = err.message
+                        when (err.code) {
+                            PairingErrorCode.E2E_NOT_PAIRED -> {
+                                sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
+                            }
+                            PairingErrorCode.TUNNEL_REVOKED -> {
+                                // `onClientRevokedFromTunnel` already purged local pin/cache, toasted, and opened re-pairing.
+                            }
+                            PairingErrorCode.E2E_REQUIRED_LOCALLY -> {
+                                activeConversationErrorBanner = NORMAL_DOWNGRADE_BLOCKED_MSG
+                            }
+                            else -> {
+                                activeConversationErrorBanner = err.message
+                            }
                         }
                         return@launch
                     } catch (err: Throwable) {
@@ -3156,24 +3275,208 @@ class AppState(
         sasPairingSheet = null
     }
 
-    fun removeDeviceTrust(deviceId: String) {
-        trustStore.remove(deviceId)
-        trustStoreRevision += 1
-        activatedEncryptedDevices.remove(deviceId)
-        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+    private fun wireTunnelPoolRevocation() {
+        tunnelRevokedUnsub?.invoke()
+        tunnelRevokedUnsub = tunnelPool.addClientRevokedListener { revokedDeviceId ->
+            scope.launch { onClientRevokedFromTunnel(revokedDeviceId) }
+        }
+    }
+
+    /**
+     * Scenario 1 Path 1 — Remote revocation (`client_revoked`, `client_not_paired`, or server
+     * `e2e_handshake_failed` with unchanged `device_pub`).
+     * Strictly guarded against `mode_hint == "normal"` (Scenario 2 downgrade protection).
+     */
+    internal suspend fun onClientRevokedFromTunnel(deviceId: String) {
+        if (!revokingDeviceIds.add(deviceId)) return
+        try {
+            if (!isDevicePaired(deviceId)) return
+            val dev = devices.firstOrNull { it.id == deviceId }
+            if (dev != null && dev.modeHint == "normal") return
+            val deviceName = resolveDeviceName(deviceId)
+            removeLocalDeviceTrust(deviceId)
+            val notice = "「$deviceName」已移除本端访问权限，请重新配对后再连接。"
+            showToast(notice, "warning")
+            if (dev == null || dev.presence == "online") {
+                val currentPairing = sasPairingSheet
+                val alreadyShowingForDevice = when (currentPairing) {
+                    is SasPairingUiState.Ready -> currentPairing.deviceId == deviceId
+                    is SasPairingUiState.WaitingAllow -> currentPairing.deviceId == deviceId
+                    is SasPairingUiState.ConfirmCode -> currentPairing.deviceId == deviceId
+                    else -> false
+                }
+                if (!alreadyShowingForDevice) {
+                    sasPairingSheet = SasPairingUiState.Ready(
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        notice = notice,
+                    )
+                }
+            }
+        } finally {
+            revokingDeviceIds.remove(deviceId)
+        }
+    }
+
+    /**
+     * Unified local trust cleanup mirroring Web v3 `removeLocalDeviceTrust(deviceId)`:
+     * closes the device tunnel & background watchers, clears E2EE pin, purges local session/device/project
+     * caches, resets UI error state, and refreshes active WebViews.
+     */
+    suspend fun removeLocalDeviceTrust(deviceId: String) {
         deviceSessionWatchers.remove(deviceId)?.cancel()
         deviceWatchers.remove(deviceId)?.cancel()
         deviceWatchUnsupported.remove(deviceId)
         slicePersistJobs.remove(deviceId)?.cancel()
-        scope.launch { tunnelPool.invalidate(deviceId) }
-        val dev = devices.firstOrNull { it.id == deviceId }
-        if (dev?.modeHint == "encrypted") {
-            deviceInfoById = deviceInfoById - deviceId
-            projectsByDevice = projectsByDevice - deviceId
-            mergeState = SessionMerge.removeDevice(mergeState, deviceId)
-            cache.removeSessionSlice(deviceId)
+        tunnelPool.invalidate(deviceId)
+        trustStore.remove(deviceId)
+        trustStoreRevision += 1
+        activatedEncryptedDevices.remove(deviceId)
+        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+        deviceInfoById = deviceInfoById - deviceId
+        deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
+        deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
+        projectsByDevice = projectsByDevice - deviceId
+        sortModeByDevice = sortModeByDevice - deviceId
+        subscriptionUsageStore.invalidateDevice(deviceId)
+        mergeState = SessionMerge.removeDevice(mergeState, deviceId)
+        cache.removeSessionSlice(deviceId)
+        val conv = destination as? PrimaryDestination.Conversation
+        if (conv?.deviceId == deviceId) {
+            stopConversationWatch(clearState = true)
+            activeConversationErrorBanner = null
         }
-        showToast("已移除该设备的加密配对记录")
+        pushDevicesToActiveWebViews()
+        refreshLiveUpdatesForDeviceChange()
+        if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+            replayCurrentRouteToMain()
+        }
+    }
+
+    /** Opens the native two-step confirmation dialog before unpairing [deviceId]. */
+    fun requestUnpairDeviceConfirm(deviceId: String) {
+        if (!isDevicePaired(deviceId)) return
+        unpairConfirmDeviceId = deviceId
+    }
+
+    fun dismissUnpairDeviceConfirm() {
+        if (!unpairingDevice) {
+            unpairConfirmDeviceId = null
+        }
+    }
+
+    /**
+     * Confirms local unpair for [deviceId] after secondary user confirmation.
+     * Optionally attempts best-effort remote `aa.v3.Device/revoke_paired_client` when [revokeRemote] is true.
+     */
+    fun confirmUnpairDevice(deviceId: String, revokeRemote: Boolean = false) {
+        if (unpairingDevice) return
+        unpairingDevice = true
+        scope.launch {
+            try {
+                val deviceName = resolveDeviceName(deviceId)
+                if (revokeRemote) {
+                    val dev = devices.firstOrNull { it.id == deviceId }
+                    if (dev != null && isDeviceAccessible(dev)) {
+                        runCatching {
+                            val myPub = identityStore.publicKey()
+                            tunnelPool.withDeviceClient(deviceId) { it.revokePairedClient(clientPubKey = myPub) }
+                        }
+                    }
+                }
+                removeLocalDeviceTrust(deviceId)
+                unpairConfirmDeviceId = null
+                showToast("已取消与「$deviceName」的配对")
+            } finally {
+                unpairingDevice = false
+            }
+        }
+    }
+
+    fun removeDeviceTrust(deviceId: String) {
+        scope.launch {
+            val deviceName = resolveDeviceName(deviceId)
+            removeLocalDeviceTrust(deviceId)
+            showToast("已移除「$deviceName」的加密配对记录")
+        }
+    }
+
+    /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */
+    fun requestNormalFallbackConfirm(deviceId: String) {
+        if (normalModeDowngradeDevices.any { it.id == deviceId }) {
+            manualNormalFallbackDeviceId = deviceId
+        }
+    }
+
+    fun dismissNormalFallbackConfirm(deviceId: String) {
+        if (confirmingNormalFallback) return
+        if (manualNormalFallbackDeviceId == deviceId) {
+            manualNormalFallbackDeviceId = null
+        }
+        dismissedNormalFallbackIds = dismissedNormalFallbackIds + deviceId
+    }
+
+    /**
+     * Scenario 2 (`confirmNormalModeFallback`): ONLY called after explicit destructive user confirmation.
+     * Clears the old E2EE pin & encrypted caches, then reconnects in Standard Protection and refreshes
+     * sessions, projects, watchers, and active conversation/device view.
+     */
+    fun confirmNormalModeFallback(deviceId: String) {
+        if (confirmingNormalFallback) return
+        confirmingNormalFallback = true
+        scope.launch {
+            try {
+                val deviceName = resolveDeviceName(deviceId)
+                removeLocalDeviceTrust(deviceId)
+                dismissedNormalFallbackIds = dismissedNormalFallbackIds - deviceId
+                if (manualNormalFallbackDeviceId == deviceId) {
+                    manualNormalFallbackDeviceId = null
+                }
+                syncDeviceWatchers(forceRebuild = true)
+                refreshAllSessions()
+                refreshDeviceProjects(deviceId)
+                val conv = destination as? PrimaryDestination.Conversation
+                if (conv?.deviceId == deviceId) {
+                    activeConversationErrorBanner = null
+                    reconnectActiveConversation(force = true)
+                } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+                    replayCurrentRouteToMain()
+                }
+                showToast("已更新「$deviceName」的信任状态，并以标准保护重新连接。", "success")
+            } finally {
+                confirmingNormalFallback = false
+            }
+        }
+    }
+
+    /** Retries establishing an E2EE tunnel for a paired encrypted device after a transient handshake/network error. */
+    fun retryEncryptedDevice(deviceId: String) {
+        val dev = devices.firstOrNull { it.id == deviceId } ?: return
+        if (dev.presence != "online" || !isDevicePaired(deviceId)) return
+        if (isDeviceNormalDowngraded(dev)) {
+            requestNormalFallbackConfirm(deviceId)
+            return
+        }
+        scope.launch {
+            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
+            deviceInfoById[deviceId]?.let { existing ->
+                deviceInfoById = deviceInfoById + (deviceId to existing.clearError())
+            }
+            try {
+                tunnelPool.tunnel(deviceId, forceRefresh = true)
+                activatedEncryptedDevices.add(deviceId)
+                refreshDeviceProjects(deviceId)
+                restartWatchersForDevice(deviceId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: PairingException) {
+                if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
+                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
+                }
+            } catch (err: Throwable) {
+                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to (err.message ?: "重连加密设备失败"))
+            }
+        }
     }
 
     // ── Bridge Message Handling (aa.native/3) ──
@@ -3784,6 +4087,47 @@ class AppState(
             "settings" -> settingsOpen = true
             "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
+            "e2ee_downgrade" -> {
+                val demoTrust = TrustStore(dev.agentsanywhere.v3.core.security.InMemorySecureStore(), "demo")
+                val pub = dev.agentsanywhere.v3.core.security.Base64Url.encode(ByteArray(32) { (it + 7).toByte() })
+                demoTrust.save(
+                    dev.agentsanywhere.v3.core.security.DeviceTrustRecord(
+                        deviceId = "dev-studio",
+                        devicePub = pub,
+                        requireE2ee = true,
+                        deviceNameHint = "Mac Studio · 加密",
+                    ),
+                )
+                trustStore = demoTrust
+                devices = devices.map { if (it.id == "dev-studio") it.copy(modeHint = "normal") else it }
+                dismissedNormalFallbackIds = emptySet()
+                manualNormalFallbackDeviceId = null
+                destination = PrimaryDestination.Conversation("dev-studio", "claude:s1")
+                trustStoreRevision += 1
+            }
+            "e2ee_unpair" -> {
+                val demoTrust = TrustStore(dev.agentsanywhere.v3.core.security.InMemorySecureStore(), "demo")
+                val pub = dev.agentsanywhere.v3.core.security.Base64Url.encode(ByteArray(32) { (it + 7).toByte() })
+                demoTrust.save(
+                    dev.agentsanywhere.v3.core.security.DeviceTrustRecord(
+                        deviceId = "dev-studio",
+                        devicePub = pub,
+                        requireE2ee = true,
+                        deviceNameHint = "Mac Studio · 加密",
+                    ),
+                )
+                trustStore = demoTrust
+                trustStoreRevision += 1
+                deviceSettingsRequest = DeviceSettingsRequest("dev-studio", null)
+                unpairConfirmDeviceId = "dev-studio"
+            }
+            "e2ee_revoked" -> {
+                sasPairingSheet = SasPairingUiState.Ready(
+                    deviceId = "dev-studio",
+                    deviceName = "Mac Studio · 加密",
+                    notice = "「Mac Studio · 加密」已移除本端访问权限，请重新配对后再连接。",
+                )
+            }
             "sas" -> sasPairingSheet = SasPairingUiState.ConfirmCode(
                 deviceId = "dev-studio",
                 deviceName = "Mac Studio · 加密",
@@ -3886,6 +4230,7 @@ class AppState(
 
     companion object {
         private const val TAG = "AAv3State"
+        const val NORMAL_DOWNGRADE_BLOCKED_MSG = "此设备已切换为标准保护，但本机仍要求端到端加密连接。"
         private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
         private const val HEALTHY_WATCH_RESET_MS = 10_000L
         private const val FOREGROUND_RESYNC_THRESHOLD_MS = 5_000L

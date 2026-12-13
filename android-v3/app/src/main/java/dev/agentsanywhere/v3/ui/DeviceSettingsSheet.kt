@@ -79,6 +79,7 @@ fun DeviceSettingsSheet(
         val deviceName = state.resolveDeviceName(current.deviceId)
         val isEncrypted = device?.modeHint == "encrypted"
         val isPaired = state.isDevicePaired(current.deviceId)
+        val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
         val deviceOnline = device?.presence == "online"
         val deviceAccessible = device != null && state.isDeviceAccessible(device)
         val pairedClientsRev = state.pairedClientsRevision(current.deviceId)
@@ -146,12 +147,53 @@ fun DeviceSettingsSheet(
                                     .background(if (deviceOnline) semanticDeviceColor(current.deviceId, device.color) else c.tertiaryLabel),
                             )
                             AAText(deviceName, font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, maxLines = 1)
-                            if (isEncrypted) {
+                            if (isNormalDowngraded) {
+                                AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
+                            } else if (isEncrypted) {
                                 AASymbol(
                                     if (isPaired) "Lock" else "ShieldAlert",
                                     size = 13.dp,
                                     tint = if (isPaired) c.green else c.orange,
                                 )
+                            }
+                        }
+
+                        if (isNormalDowngraded) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .background(c.orange.copy(alpha = 0.12f))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASymbol("ShieldAlert", size = 17.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        AAText("保护级别已切换为标准保护", font = AAFonts.subheadline, weight = 600, color = c.label)
+                                        AAText(
+                                            "此设备已关闭端到端加密，但本机仍要求加密连接。如确认是你本人的操作，可更新信任后重新连接。",
+                                            font = AAFonts.footnote,
+                                            color = c.secondaryLabel,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(c.orange.copy(alpha = 0.18f))
+                                        .pressable(Press.Dim) { state.requestNormalFallbackConfirm(current.deviceId) },
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                    AAText("以标准保护重新连接", font = AAFonts.subheadline, weight = 600, color = c.orange)
+                                }
                             }
                         }
 
@@ -182,6 +224,28 @@ fun DeviceSettingsSheet(
                                         AAText("$hiddenCount", font = AAFonts.subheadline, color = c.secondaryLabel)
                                     }
                                     AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                }
+                            }
+                        }
+
+                        if (isPaired) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .background(c.sheetCard),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp)
+                                        .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(current.deviceId) }
+                                        .padding(horizontal = 18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    AASymbol("Unlink", size = 18.dp, tint = c.red)
+                                    AAText("取消本机配对", font = AAFonts.body, color = c.red, modifier = Modifier.weight(1f))
                                 }
                             }
                         }

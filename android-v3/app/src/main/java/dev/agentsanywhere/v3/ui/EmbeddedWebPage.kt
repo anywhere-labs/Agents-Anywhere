@@ -68,6 +68,7 @@ fun EmbeddedWebPage(
     isSplitLayout: Boolean,
     onOpenDrawer: () -> Unit,
     trailingToolbar: (@Composable () -> Unit)? = null,
+    topBanner: (@Composable () -> Unit)? = null,
 ) {
     val c = AA.colors
     val dark = LocalDark.current
@@ -80,14 +81,16 @@ fun EmbeddedWebPage(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
+    val hasTopBanner = topBanner != null
+    val contentTopInset = headerHeight + if (hasTopBanner) 46.dp else 0.dp
 
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    LaunchedEffect(dark, headerHeight, navBottom, config.fontScale, reduceMotion, bridge.isReady) {
+    LaunchedEffect(dark, contentTopInset, navBottom, config.fontScale, reduceMotion, bridge.isReady) {
         bridge.setTheme(
             dark = dark,
-            topDp = headerHeight.value,
+            topDp = contentTopInset.value,
             bottomDp = navBottom.value,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
             reduceMotion = reduceMotion,
@@ -119,73 +122,84 @@ fun EmbeddedWebPage(
             if (!bridge.chromeModalOpen) {
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                     TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
-                    OnGlass(topBarBackdrop) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
-                                .claimTouches(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
-                        ) {
-                            if (bridge.canGoBack) {
-                                GlassCircleButton(
-                                    symbol = "ChevronLeft",
-                                    label = "返回",
-                                    onClick = { bridge.triggerAction("nav.back") },
-                                )
-                            } else {
-                                GlassCircleButton(
-                                    symbol = "TextAlignStart",
-                                    label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
-                                    onClick = onOpenDrawer,
-                                )
-                            }
+                    Column(Modifier.fillMaxWidth()) {
+                        OnGlass(topBarBackdrop) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                    .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                                    .claimTouches(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                            ) {
+                                if (bridge.canGoBack) {
+                                    GlassCircleButton(
+                                        symbol = "ChevronLeft",
+                                        label = "返回",
+                                        onClick = { bridge.triggerAction("nav.back") },
+                                    )
+                                } else {
+                                    GlassCircleButton(
+                                        symbol = "TextAlignStart",
+                                        label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                                        onClick = onOpenDrawer,
+                                    )
+                                }
 
-                            if (showTitle) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (deviceDotColor != null) {
-                                            Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
+                                if (showTitle) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (deviceDotColor != null) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
+                                            }
+                                            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                            if (showGreenLock) {
+                                                AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                            }
                                         }
-                                        AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                                        if (showGreenLock) {
-                                            AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                        if (!subtitle.isNullOrBlank()) {
+                                            AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                         }
                                     }
-                                    if (!subtitle.isNullOrBlank()) {
-                                        AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+
+                                if (trailingToolbar != null) {
+                                    trailingToolbar()
+                                } else if (actions.size == 1) {
+                                    val act = actions[0]
+                                    GlassCircleButton(
+                                        symbol = act.symbol,
+                                        label = act.label,
+                                        onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                                    )
+                                } else if (actions.size > 1) {
+                                    GlassToolbarGroup { interaction ->
+                                        for (act in actions.take(3)) {
+                                            GlassToolbarAction(
+                                                symbol = act.symbol,
+                                                label = act.label,
+                                                interaction = interaction,
+                                                enabled = act.disabled != true,
+                                                onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                                            )
+                                        }
                                     }
                                 }
-                            } else {
-                                Spacer(Modifier.weight(1f))
                             }
-
-                            if (trailingToolbar != null) {
-                                trailingToolbar()
-                            } else if (actions.size == 1) {
-                                val act = actions[0]
-                                GlassCircleButton(
-                                    symbol = act.symbol,
-                                    label = act.label,
-                                    onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                                )
-                            } else if (actions.size > 1) {
-                                GlassToolbarGroup { interaction ->
-                                    for (act in actions.take(3)) {
-                                        GlassToolbarAction(
-                                            symbol = act.symbol,
-                                            label = act.label,
-                                            interaction = interaction,
-                                            enabled = act.disabled != true,
-                                            onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                                        )
-                                    }
-                                }
+                        }
+                        if (topBanner != null) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(top = 6.dp, start = 18.dp, end = 18.dp),
+                            ) {
+                                topBanner()
                             }
                         }
                     }

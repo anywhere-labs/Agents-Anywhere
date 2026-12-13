@@ -48,6 +48,7 @@ import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheetPortalHost
 import dev.agentsanywhere.v3.design.AASheetPortalState
+import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.AAWordmark
@@ -63,6 +64,11 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.OverlayCount
+import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.glass
+import dev.agentsanywhere.v3.design.pressable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,6 +158,8 @@ fun Root(
                         !state.exportContextOpen &&
                         !state.newConversationOpen &&
                         state.sasPairingSheet == null &&
+                        state.activeNormalFallbackDevice == null &&
+                        state.unpairConfirmDeviceId == null &&
                         state.activeMenu == null &&
                         state.activeOverlay == null &&
                         !app.webPool.main.chromeModalOpen &&
@@ -205,6 +213,7 @@ fun Root(
 
                             is PrimaryDestination.Device -> {
                                 val dev = state.devices.firstOrNull { it.id == dest.deviceId }
+                                val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
                                 val canCreateSession = dev == null || (dev.presence == "online" && state.isDeviceAccessible(dev))
                                 EmbeddedWebPage(
                                     state = state,
@@ -212,6 +221,45 @@ fun Root(
                                     showTitle = false,
                                     isSplitLayout = isSplitLayout,
                                     onOpenDrawer = toggleSidebar,
+                                    topBanner = if (isNormalDowngraded) {
+                                        {
+                                            val c = AA.colors
+                                            Row(
+                                                Modifier
+                                                    .claimTouches()
+                                                    .glass(RoundedCornerShape(50))
+                                                    .background(
+                                                        c.glassTint.copy(alpha = if (dark) 0.58f else 0.72f),
+                                                        RoundedCornerShape(50),
+                                                    )
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                                AAText(
+                                                    "已切回标准保护，已拦截连接",
+                                                    font = AAFonts.footnote,
+                                                    weight = 500,
+                                                    color = c.label,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                AAText(
+                                                    "以标准保护重新连接",
+                                                    font = AAFonts.footnote,
+                                                    weight = 600,
+                                                    color = c.orange,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.pressable(Press.Dim) {
+                                                        state.requestNormalFallbackConfirm(dest.deviceId)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     trailingToolbar = {
                                         // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
                                         GlassToolbarGroup { interaction ->

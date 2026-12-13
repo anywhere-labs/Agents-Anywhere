@@ -16,11 +16,11 @@ import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.PermissionDeniedException
 import io.github.t4wefan.meshcall.ResourceExhaustedException
 import io.github.t4wefan.meshcall.UnauthenticatedException
-import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -38,8 +38,8 @@ interface BridgeTerminalDuplex {
 
 private class MeshCallTerminalDuplex(
     private val call: DuplexCall<JsonElement, JsonElement>,
+    override val output: Flow<JsonElement> = call.output,
 ) : BridgeTerminalDuplex {
-    override val output: Flow<JsonElement> get() = call.output
     override suspend fun send(frame: JsonElement) = call.send(frame)
     override suspend fun closeSend() = call.closeSend()
     override fun cancel() = call.cancel()
@@ -109,35 +109,32 @@ class BridgeTransportDispatcher(
             authSession.proxyAuthenticatedHttp(method, path, headers, body)
         },
         attachTerminal = { params ->
-            val call = try {
-                tunnelPool.withTerminalsClient(params.deviceId) { client ->
-                    client.attach(
-                        terminalId = params.terminalId,
-                        mode = params.mode,
-                        cols = params.cols,
-                        rows = params.rows,
-                        resumeSeq = params.resumeSeq,
-                        label = params.label,
+            val (pooled, call) = tunnelPool.withTunnel(params.deviceId) { p ->
+                val client = dev.agentsanywhere.v3.core.generated.TerminalsClient(p.mesh, params.deviceId)
+                    .withOptions(
+                        io.github.t4wefan.meshcall.CallOptions.DEFAULT.withMetadata(
+                            mapOf(DeviceTunnelPool.CLIENT_PLATFORM_METADATA_KEY to DeviceTunnelPool.CLIENT_PLATFORM_METADATA_VALUE),
+                        ),
                     )
-                }
-            } catch (err: Throwable) {
-                if (err is UnauthenticatedException || err is UnavailableException) {
-                    tunnelPool.tunnel(params.deviceId, forceRefresh = true)
-                    tunnelPool.withTerminalsClient(params.deviceId) { client ->
-                        client.attach(
-                            terminalId = params.terminalId,
-                            mode = params.mode,
-                            cols = params.cols,
-                            rows = params.rows,
-                            resumeSeq = params.resumeSeq,
-                            label = params.label,
-                        )
-                    }
-                } else {
-                    throw err
-                }
+                p to client.attach(
+                    terminalId = params.terminalId,
+                    mode = params.mode,
+                    cols = params.cols,
+                    rows = params.rows,
+                    resumeSeq = params.resumeSeq,
+                    label = params.label,
+                )
             }
-            MeshCallTerminalDuplex(call)
+            val guardedOutput = call.output.catch { err ->
+                throw tunnelPool.handleActiveStreamError(
+                    deviceId = params.deviceId,
+                    pooledId = pooled.id,
+                    err = err,
+                    encrypted = pooled.info.encrypted,
+                    pinnedPub = pooled.info.pinnedPub,
+                )
+            }
+            MeshCallTerminalDuplex(call, guardedOutput)
         },
         registerHttpBlob = registerHttpBlob,
         defaultDeviceId = defaultDeviceId,

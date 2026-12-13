@@ -356,8 +356,10 @@ fun ConversationScreen(
                     // Floats directly 8dp beneath the TopBar; Reconnecting and Syncing share ONE persistent glass
                     // capsule node so width animates smoothly, spinner rotation never resets, text crossfades,
                     // and Retry button fades cleanly in/out.
+                    val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
                     val bannerError = state.activeConversationErrorBanner
                     val activeBannerKind = when {
+                        isNormalDowngraded -> 4
                         bannerError != null -> 1
                         isDeviceOnline && effectiveSyncPhase.isVisibleBanner -> 2
                         showsOfflineCachedNotice -> 3
@@ -398,6 +400,32 @@ fun ConversationScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             when (renderedBannerKind) {
+                                4 -> Row(
+                                    modifier = capsuleAnim,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                    AAText(
+                                        "已切回标准保护，已拦截连接",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        maxLines = 2,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    AAText(
+                                        "以标准保护重新连接",
+                                        font = AAFonts.footnote,
+                                        weight = 600,
+                                        color = c.orange,
+                                        maxLines = 1,
+                                        modifier = Modifier.pressable(Press.Dim) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            state.requestNormalFallbackConfirm(deviceId)
+                                        },
+                                    )
+                                }
                                 1 -> Row(
                                     modifier = capsuleAnim,
                                     verticalAlignment = Alignment.CenterVertically,

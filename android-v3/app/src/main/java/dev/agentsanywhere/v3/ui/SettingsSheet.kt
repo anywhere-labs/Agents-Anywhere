@@ -1390,6 +1390,8 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
                 trusted.forEachIndexed { idx, rec ->
                     if (idx > 0) SettingsDivider(hairline)
                     val displayLabel = DeviceSync.resolveTrustedDeviceLabel(rec, state.devices)
+                    val liveDevice = state.devices.firstOrNull { it.id == rec.deviceId }
+                    val isNormalDowngraded = liveDevice != null && state.isDeviceNormalDowngraded(liveDevice)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1397,22 +1399,44 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol("Lock", size = 17.dp, tint = c.green)
+                        AASymbol(
+                            if (isNormalDowngraded) "ShieldAlert" else "Lock",
+                            size = 17.dp,
+                            tint = if (isNormalDowngraded) c.orange else c.green,
+                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             AAText(displayLabel, font = AAFonts.body, color = c.label, maxLines = 1)
+                            if (isNormalDowngraded) {
+                                AAText(
+                                    "已切回标准保护 · 已拦截",
+                                    font = AAFonts.caption,
+                                    color = c.orange,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                AAText(
+                                    runCatching { SasCrypto.formatKeyFingerprint(rec.devicePub) }.getOrDefault(rec.devicePub),
+                                    font = AAFonts.caption2,
+                                    color = c.secondaryLabel,
+                                    mono = true,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (isNormalDowngraded) {
                             AAText(
-                                runCatching { SasCrypto.formatKeyFingerprint(rec.devicePub) }.getOrDefault(rec.devicePub),
-                                font = AAFonts.caption2,
-                                color = c.secondaryLabel,
-                                mono = true,
-                                maxLines = 1,
+                                "更新信任",
+                                font = AAFonts.subheadline,
+                                weight = 500,
+                                color = c.orange,
+                                modifier = Modifier.pressable(Press.Dim) { state.requestNormalFallbackConfirm(rec.deviceId) },
                             )
                         }
                         AAText(
-                            "移除",
+                            "取消配对",
                             font = AAFonts.subheadline,
                             color = c.red,
-                            modifier = Modifier.pressable(Press.Dim) { state.removeDeviceTrust(rec.deviceId) },
+                            modifier = Modifier.pressable(Press.Dim) { state.requestUnpairDeviceConfirm(rec.deviceId) },
                         )
                     }
                 }

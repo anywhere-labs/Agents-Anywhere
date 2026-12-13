@@ -142,6 +142,22 @@ class DeviceSyncTest {
             isActivatedEncrypted = true,
         )
         assertTrue(switchedNormal.switchedToNormal)
+        assertFalse(switchedNormal.shouldRefreshNormalOnline)
+
+        val downgradedDev = sampleDevice(id = "dev-downgraded", modeHint = "normal")
+        val normalDev = sampleDevice(id = "dev-normal", modeHint = "normal")
+        val encDev = sampleDevice(id = "dev-enc", modeHint = "encrypted")
+        assertTrue(DeviceSync.isRemoteEncryptedDevice(downgradedDev, hasTrust = true))
+        assertFalse(DeviceSync.isRemoteEncryptedDevice(normalDev, hasTrust = false))
+        assertTrue(DeviceSync.isNormalModeDowngraded(downgradedDev, hasTrust = true))
+        assertFalse(DeviceSync.isNormalModeDowngraded(encDev, hasTrust = true))
+        assertEquals(
+            listOf("dev-downgraded"),
+            DeviceSync.normalModeDowngradeDevices(
+                listOf(downgradedDev, normalDev, encDev),
+                trustedDeviceIds = setOf("dev-downgraded", "dev-enc"),
+            ).map { it.id },
+        )
 
         val colorCleared = DeviceSync.classifyDeviceUpsertTransition(
             prev = sampleDevice(name = "Mac", color = "blue"),

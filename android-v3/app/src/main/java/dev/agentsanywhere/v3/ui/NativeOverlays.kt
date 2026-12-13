@@ -107,6 +107,38 @@ fun NativeOverlaysHost(state: AppState) {
         is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(state, ov) { state.activeOverlay = null }
     }
 
+    // 2b. E2EE anti-downgrade (`encrypted -> normal`) explicit confirmation dialog (Scenario 2)
+    state.activeNormalFallbackDevice?.let { dev ->
+        val name = state.resolveDeviceName(dev.id)
+        NativeE2eeActionDialog(
+            title = "保护级别已切换为标准保护",
+            message = "「$name」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在那台电脑上的操作，更新信任后即可重新连接；如果不是，请取消以继续拦截。",
+            confirmLabel = "以标准保护重新连接",
+            cancelLabel = "保持拦截",
+            destructive = true,
+            pending = state.confirmingNormalFallback,
+            onCancel = { state.dismissNormalFallbackConfirm(dev.id) },
+            onConfirm = { state.confirmNormalModeFallback(dev.id) },
+        )
+    }
+
+    // 2c. Secondary confirmation dialog for local E2EE unpair (Scenario 1 Path 2)
+    if (state.activeNormalFallbackDevice == null) {
+        state.unpairConfirmDeviceId?.let { devId ->
+            val name = state.resolveDeviceName(devId)
+            NativeE2eeActionDialog(
+                title = "取消配对「$name」？",
+                message = "取消配对后，将清除本机保存的端到端加密公钥与离线缓存，并断开当前连接。如需再次访问该设备，需要重新核对 8 位安全码。",
+                confirmLabel = "取消配对",
+                cancelLabel = "取消",
+                destructive = true,
+                pending = state.unpairingDevice,
+                onCancel = { state.dismissUnpairDeviceConfirm() },
+                onConfirm = { state.confirmUnpairDevice(devId) },
+            )
+        }
+    }
+
     // 3. Top floating Liquid Glass Toast (supports Undo action for unified hide/recovery)
     ToastOverlay(state.toast, onDismiss = { state.toast = null })
 }
@@ -188,6 +220,91 @@ private fun NativeConfirmDialog(
                     height = 44.dp,
                     onClick = { onResolve(true) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeE2eeActionDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    cancelLabel: String,
+    destructive: Boolean,
+    pending: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    BackHandler(enabled = !pending) { onCancel() }
+    val c = AA.colors
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.sheetScrim)
+            .clickable(remember { MutableInteractionSource() }, null) {
+                if (!pending) onCancel()
+            }
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .glass(continuousRect(28.dp), GlassKind.Sheet)
+                .clickable(remember { MutableInteractionSource() }, null) {}
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AASymbol("ShieldAlert", size = 19.dp, tint = if (destructive) c.orange else c.label)
+                AAText(title, font = AAFonts.headline, color = c.label, modifier = Modifier.weight(1f))
+            }
+            AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
+            Spacer(Modifier.height(4.dp))
+            if (confirmLabel.length > 6 || cancelLabel.length > 6) {
+                // iOS HIG stacked alert buttons for longer labels (zero truncation on compact widths).
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassButton(
+                        title = if (pending) "处理中…" else confirmLabel,
+                        prominent = !destructive,
+                        destructive = destructive,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                        enabled = !pending,
+                        onClick = onConfirm,
+                    )
+                    GlassButton(
+                        title = cancelLabel,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 44.dp,
+                        enabled = !pending,
+                        onClick = onCancel,
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        title = cancelLabel,
+                        modifier = Modifier.weight(1f),
+                        height = 44.dp,
+                        enabled = !pending,
+                        onClick = onCancel,
+                    )
+                    GlassButton(
+                        title = if (pending) "处理中…" else confirmLabel,
+                        prominent = !destructive,
+                        destructive = destructive,
+                        modifier = Modifier.weight(1f),
+                        height = 44.dp,
+                        enabled = !pending,
+                        onClick = onConfirm,
+                    )
+                }
             }
         }
     }

@@ -300,6 +300,28 @@ object DeviceSync {
         )
     }
 
+    /**
+     * Mirrors Web v3 `isRemoteEncryptedDevice`: as long as a local E2EE pin exists,
+     * the device stays treated as a protected device even if `mode_hint` flips to `"normal"`.
+     */
+    fun isRemoteEncryptedDevice(
+        device: ListDevicesResponseDeviceRecord,
+        hasTrust: Boolean,
+    ): Boolean = device.modeHint == "encrypted" || hasTrust
+
+    /** True when the remote device reports `"normal"` mode while a local E2EE pin is still stored. */
+    fun isNormalModeDowngraded(
+        device: ListDevicesResponseDeviceRecord,
+        hasTrust: Boolean,
+    ): Boolean = device.modeHint == "normal" && hasTrust
+
+    /** Returns all remote devices currently reporting `"normal"` mode while locally pinned for E2EE. */
+    fun normalModeDowngradeDevices(
+        devices: List<ListDevicesResponseDeviceRecord>,
+        trustedDeviceIds: Set<String>,
+    ): List<ListDevicesResponseDeviceRecord> =
+        devices.filter { it.modeHint == "normal" && it.id in trustedDeviceIds }
+
     /** Prefers the live device record's name over the frozen pairing-time `device_name_hint`. */
     fun resolveTrustedDeviceLabel(
         trust: DeviceTrustRecord,

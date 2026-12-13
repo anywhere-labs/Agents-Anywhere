@@ -36,6 +36,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +45,7 @@ import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 data class DeviceTunnelInfo(
     val deviceId: String,
@@ -107,6 +109,23 @@ class DeviceTunnelPool(
     private val generation = HashMap<String, Long>()
     private val modeHints = ConcurrentHashMap<String, String>()
     private val pubKeyHints = ConcurrentHashMap<String, String>()
+    private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
+
+    /**
+     * Subscribes to remote client-revocation events detected on encrypted tunnels
+     * (`client_revoked`, `client_not_paired`, or server `e2e_handshake_failed` with unchanged device pubkey).
+     * Returns an unsubscribe handle.
+     */
+    fun addClientRevokedListener(listener: (String) -> Unit): () -> Unit {
+        clientRevokedListeners.add(listener)
+        return { clientRevokedListeners.remove(listener) }
+    }
+
+    private fun emitClientRevoked(deviceId: String) {
+        for (listener in clientRevokedListeners) {
+            runCatching { listener(deviceId) }
+        }
+    }
 
     /** Records server-advertised hints (can only tighten E2EE enforcement, never loosen a local pin). */
     fun updateDeviceHints(devices: List<ListDevicesResponseDeviceRecord>) {
@@ -278,7 +297,7 @@ class DeviceTunnelPool(
                 e2eIdentity = E2EIdentity(privateKey = identityStore.privateKey(), instanceId = deviceId),
                 httpClient = okHttpClient,
             )
-            val mesh = createAndConnect(routerUrl, options)
+            val mesh = createAndConnect(deviceId, routerUrl, options)
             return PooledTunnel(
                 mesh = mesh,
                 info = DeviceTunnelInfo(
@@ -302,7 +321,7 @@ class DeviceTunnelPool(
             tunnel = granted.credential,
             httpClient = okHttpClient,
         )
-        val mesh = createAndConnect(routerUrl, options)
+        val mesh = createAndConnect(deviceId, routerUrl, options)
         return PooledTunnel(
             mesh = mesh,
             info = DeviceTunnelInfo(
@@ -314,7 +333,7 @@ class DeviceTunnelPool(
         )
     }
 
-    private suspend fun createAndConnect(routerUrl: String, options: MeshOptions): Mesh {
+    private suspend fun createAndConnect(deviceId: String, routerUrl: String, options: MeshOptions): Mesh {
         val mesh = meshFactory?.invoke(routerUrl, options) ?: Mesh(Router(routerUrl), options)
         return try {
             mesh.connect()
@@ -322,6 +341,14 @@ class DeviceTunnelPool(
         } catch (err: Throwable) {
             runCatching { mesh.close() }
             if (options.e2eKey != null) {
+                if (isClientRevokedError(err, deviceId, pinnedPubOverride = options.e2eKey)) {
+                    emitClientRevoked(deviceId)
+                    throw PairingException(
+                        PairingErrorCode.TUNNEL_REVOKED,
+                        err.message?.takeIf { it.isNotBlank() } ?: "Client pairing was revoked by the device.",
+                        err,
+                    )
+                }
                 throw PairingException(
                     PairingErrorCode.E2E_HANDSHAKE_FAILED,
                     "End-to-end encrypted tunnel handshake failed: ${err.message}",
@@ -332,10 +359,59 @@ class DeviceTunnelPool(
         }
     }
 
-    private fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean = when (err) {
-        is UnauthenticatedException, is UnavailableException -> true
-        is DeadlineExceededException -> pooled.isExpiringSoon(nowMs())
-        else -> false
+    private fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean {
+        if (pooled.info.encrypted && isClientRevokedError(err, pooled.info.deviceId, pooled.info.pinnedPub)) {
+            return false
+        }
+        return when (err) {
+            is UnauthenticatedException ->
+                // Router refusal (`source == "router"`) indicates expired/invalid tunnel token;
+                // never retry app-level `client_revoked` / `client_not_paired` / `agent_auth_required`.
+                err.source == "router" || (!pooled.info.encrypted && err.source == null)
+            is UnavailableException -> true
+            is DeadlineExceededException -> pooled.isExpiringSoon(nowMs())
+            else -> false
+        }
+    }
+
+    private suspend fun handlePossibleRevocation(
+        deviceId: String,
+        pooled: PooledTunnel,
+        err: Throwable,
+    ): Nothing {
+        if (pooled.info.encrypted && isClientRevokedError(err, deviceId, pooled.info.pinnedPub)) {
+            invalidate(deviceId, ifMatching = pooled.id)
+            emitClientRevoked(deviceId)
+            throw PairingException(
+                PairingErrorCode.TUNNEL_REVOKED,
+                err.message?.takeIf { it.isNotBlank() } ?: "Client pairing was revoked by the device.",
+                err,
+            )
+        }
+        throw err
+    }
+
+    /**
+     * Checks an error raised on an active stream/duplex for [deviceId]; if it signals remote E2EE
+     * client revocation, evicts [pooledId], notifies revocation listeners, and returns [PairingException].
+     */
+    suspend fun handleActiveStreamError(
+        deviceId: String,
+        pooledId: String,
+        err: Throwable,
+        encrypted: Boolean = requiresE2ee(deviceId),
+        pinnedPub: String? = trustStore.record(deviceId)?.devicePub,
+    ): Throwable {
+        if (encrypted && isClientRevokedError(err, deviceId, pinnedPub)) {
+            invalidate(deviceId, ifMatching = pooledId)
+            emitClientRevoked(deviceId)
+            return PairingException(
+                PairingErrorCode.TUNNEL_REVOKED,
+                err.message?.takeIf { it.isNotBlank() } ?: "Client pairing was revoked by the device.",
+                err,
+            )
+        }
+        return err
     }
 
     // ── Auto-Refreshing Tunnel Execution (Safe Concurrent Retry) ──
@@ -354,15 +430,22 @@ class DeviceTunnelPool(
         return try {
             operation(first)
         } catch (err: Throwable) {
+            if (first.info.encrypted && isClientRevokedError(err, deviceId, first.info.pinnedPub)) {
+                handlePossibleRevocation(deviceId, first, err)
+            }
             val retry = if (preDispatchOnly) {
                 isPreDispatchTunnelError(err)
             } else {
                 isRefreshableTunnelError(err, first)
             }
-            if (!retry) throw err
+            if (!retry) handlePossibleRevocation(deviceId, first, err)
             invalidate(deviceId, ifMatching = first.id)
             val fresh = tunnel(deviceId)
-            operation(fresh)
+            try {
+                operation(fresh)
+            } catch (retryErr: Throwable) {
+                handlePossibleRevocation(deviceId, fresh, retryErr)
+            }
         }
     }
 
@@ -421,6 +504,7 @@ class DeviceTunnelPool(
     suspend fun openDeviceWatchStream(deviceId: String): Pair<String, Flow<DeviceWatchEvent>> {
         val pooled = tunnel(deviceId)
         val flow = DeviceClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+            .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
 
@@ -428,6 +512,7 @@ class DeviceTunnelPool(
     suspend fun openAgentsWatchStream(deviceId: String): Pair<String, Flow<AgentsEvent>> {
         val pooled = tunnel(deviceId)
         val flow = AgentsClient(pooled.mesh, deviceId).withOptions(DEFAULT_PLATFORM_OPTIONS).watch()
+            .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
 
@@ -439,6 +524,7 @@ class DeviceTunnelPool(
         val pooled = tunnel(deviceId)
         val flow = AapSessionsClient(pooled.mesh.withOptions(DEFAULT_PLATFORM_OPTIONS), deviceId)
             .watchSessions(summaryOnly = summaryOnly)
+            .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
 
@@ -461,6 +547,7 @@ class DeviceTunnelPool(
                 includeCommands = includeCommands,
                 slotKinds = slotKinds,
             )
+            .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
         return pooled.id to flow
     }
 
@@ -503,17 +590,42 @@ class DeviceTunnelPool(
         val callOpts = if (baseOpts.instance == null) baseOpts.withInstance(deviceId) else baseOpts
         val pooled = tunnel(deviceId)
         return pooled.mesh.serverStream(service, method, payload, callOpts)
+            .catch { err -> handlePossibleRevocation(deviceId, pooled, err) }
     }
 
-    /** True when an E2EE RPC error indicates this client was revoked from the device's `paired_clients` allowlist. */
-    fun isClientRevokedError(err: Throwable, deviceId: String): Boolean {
-        val rpc = err as? MeshCallException ?: return false
-        if (rpc.source == "router") return false
-        if (rpc.reason == "client_revoked" || rpc.reason == "client_not_paired") return true
-        val pinnedPub = trustStore.record(deviceId)?.devicePub
+    /**
+     * True when an E2EE RPC/stream/handshake error indicates this client's pairing was revoked on the device
+     * (mirrors `web-v3/lib/mesh/device-tunnel.ts` `isClientRevokedRpcError`):
+     * - Guarded against `mode_hint == "normal"` (which is downgrade protection, never silent pin clear).
+     * - Excludes Router refusals (`source == "router"`).
+     * - Matches explicit Connector revocation (`reason == "client_revoked"` or `"client_not_paired"`).
+     * - Matches fresh Noise_IK handshake refusal (`source == "server"` & `reason == "e2e_handshake_failed"`)
+     *   when the device still advertises the exact same public key as locally pinned (`hintPub == pinnedPub`).
+     */
+    fun isClientRevokedError(
+        err: Throwable,
+        deviceId: String,
+        pinnedPubOverride: String? = null,
+    ): Boolean {
+        if (modeHints[deviceId] == "normal") return false
+        var cur: Throwable? = err
+        var depth = 0
+        var rpc: MeshCallException? = null
+        while (cur != null && depth < 6) {
+            if (cur is PairingException && cur.code == PairingErrorCode.TUNNEL_REVOKED) return true
+            if (cur is MeshCallException && rpc == null) {
+                rpc = cur
+            }
+            cur = cur.cause
+            depth += 1
+        }
+        val mce = rpc ?: return false
+        if (mce.source == "router") return false
+        if (mce.reason == "client_revoked" || mce.reason == "client_not_paired") return true
+        val pinnedPub = pinnedPubOverride ?: trustStore.record(deviceId)?.devicePub
         val hintPub = pubKeyHints[deviceId]
-        return rpc.source == "server" &&
-            rpc.reason == "e2e_handshake_failed" &&
+        return mce.source == "server" &&
+            mce.reason == "e2e_handshake_failed" &&
             pinnedPub != null &&
             hintPub != null &&
             pinnedPub == hintPub
@@ -613,7 +725,8 @@ class DeviceTunnelPool(
 
         /** Errors guaranteed to happen before the server ever received the RPC (safe for `sessions.create`). */
         fun isPreDispatchTunnelError(err: Throwable): Boolean = when (err) {
-            is UnauthenticatedException -> true
+            is UnauthenticatedException ->
+                err.source == "router" || (err.source == null && err.reason != "client_revoked" && err.reason != "client_not_paired")
             is UnavailableException -> err.message?.contains("client is closed", ignoreCase = true) == true
             else -> false
         }

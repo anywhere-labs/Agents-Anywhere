@@ -25,6 +25,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -181,11 +183,119 @@ class SecurityCacheAndTunnelTest {
 
     @Test
     fun preDispatchTunnelErrorClassificationProtectsNonIdempotentMutations() {
+        val routerUnauth = UnauthenticatedException(
+            "router 401",
+            details = buildJsonObject { put("source", JsonPrimitive("router")) },
+        )
+        val clientRevoked = UnauthenticatedException(
+            "revoked",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("server"))
+                put("reason", JsonPrimitive("client_revoked"))
+            },
+        )
+        assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(routerUnauth))
         assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnauthenticatedException("expired")))
+        assertFalse(DeviceTunnelPool.isPreDispatchTunnelError(clientRevoked))
         assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("Client is closed")))
         assertTrue(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("transport: client is closed")))
         assertFalse(DeviceTunnelPool.isPreDispatchTunnelError(UnavailableException("upstream timeout")))
         assertFalse(DeviceTunnelPool.isPreDispatchTunnelError(PermissionDeniedException("forbidden")))
+    }
+
+    @Test
+    fun clientRevocationClassificationHandlesExplicitReasonsHandshakeMatchingAndAntiFalsePositives() = runTest {
+        val secure = InMemorySecureStore()
+        val identity = ClientIdentityStore(secure)
+        val trust = TrustStore(secure, "acct")
+        val pinnedPub = Base64Url.encode(ByteArray(32) { (it + 3).toByte() })
+        val otherPub = Base64Url.encode(ByteArray(32) { (it + 99).toByte() })
+
+        trust.save(DeviceTrustRecord(deviceId = "dev-enc", devicePub = pinnedPub, requireE2ee = true))
+        val issuer = object : TunnelIssuer {
+            override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse =
+                error("not called in classification unit test")
+        }
+        val pool = DeviceTunnelPool(issuer = issuer, trustStore = trust, identityStore = identity)
+        pool.updateDeviceHint("dev-enc", modeHint = "encrypted", e2ePublicKeyHint = pinnedPub)
+
+        val errRevoked = UnauthenticatedException(
+            "revoked by host",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("server"))
+                put("reason", JsonPrimitive("client_revoked"))
+            },
+        )
+        val errNotPaired = UnauthenticatedException(
+            "client not paired",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("server"))
+                put("reason", JsonPrimitive("client_not_paired"))
+            },
+        )
+        val errRouter = UnauthenticatedException(
+            "router closed",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("router"))
+                put("reason", JsonPrimitive("client_revoked"))
+            },
+        )
+        val errHandshakeServer = UnauthenticatedException(
+            "handshake rejected",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("server"))
+                put("reason", JsonPrimitive("e2e_handshake_failed"))
+            },
+        )
+        val errHandshakeClient = UnauthenticatedException(
+            "local decode error",
+            details = buildJsonObject {
+                put("source", JsonPrimitive("client"))
+                put("reason", JsonPrimitive("e2e_handshake_failed"))
+            },
+        )
+
+        // 1. Explicit Connector revocation signals
+        assertTrue(pool.isClientRevokedError(errRevoked, "dev-enc"))
+        assertTrue(pool.isClientRevokedError(errNotPaired, "dev-enc"))
+
+        // 2. Router refusal is NEVER treated as client revocation
+        assertFalse(pool.isClientRevokedError(errRouter, "dev-enc"))
+
+        // 3. Server handshake rejection with UNCHANGED device pubkey == revoked peer
+        assertTrue(pool.isClientRevokedError(errHandshakeServer, "dev-enc"))
+        assertFalse(pool.isClientRevokedError(errHandshakeClient, "dev-enc"))
+
+        // 4. Server handshake rejection with DIFFERENT device pubkey == key rotation, NOT silent revocation
+        pool.updateDeviceHint("dev-enc", modeHint = "encrypted", e2ePublicKeyHint = otherPub)
+        assertFalse(pool.isClientRevokedError(errHandshakeServer, "dev-enc"))
+
+        // 5. Anti-false-positive guard: when device flipped to mode_hint = "normal", NEVER classify as revocation!
+        pool.updateDeviceHint("dev-enc", modeHint = "normal", e2ePublicKeyHint = pinnedPub)
+        assertFalse(pool.isClientRevokedError(errRevoked, "dev-enc"))
+        assertFalse(pool.isClientRevokedError(errHandshakeServer, "dev-enc"))
+
+        // 6. Active stream revocation emits listener + converts to TUNNEL_REVOKED (which stops reconnect loops)
+        pool.updateDeviceHint("dev-enc", modeHint = "encrypted", e2ePublicKeyHint = pinnedPub)
+        val notified = mutableListOf<String>()
+        val unsub = pool.addClientRevokedListener { notified += it }
+        val converted = pool.handleActiveStreamError("dev-enc", "tun-1", errRevoked, encrypted = true, pinnedPub = pinnedPub)
+        assertTrue(converted is PairingException)
+        assertEquals(PairingErrorCode.TUNNEL_REVOKED, converted.code)
+        assertTrue(converted.code.stopsReconnectLoop)
+        assertEquals(listOf("dev-enc"), notified)
+        unsub()
+
+        // Non-revocation errors pass through without notifying listeners
+        val passThrough = pool.handleActiveStreamError("dev-enc", "tun-1", errRouter, encrypted = true, pinnedPub = pinnedPub)
+        assertEquals(errRouter, passThrough)
+        assertEquals(listOf("dev-enc"), notified)
+
+        // Terminal stop-loop codes
+        assertTrue(PairingErrorCode.TUNNEL_REVOKED.stopsReconnectLoop)
+        assertTrue(PairingErrorCode.E2E_NOT_PAIRED.stopsReconnectLoop)
+        assertTrue(PairingErrorCode.E2E_REQUIRED_LOCALLY.stopsReconnectLoop)
+        assertFalse(PairingErrorCode.E2E_HANDSHAKE_FAILED.stopsReconnectLoop)
     }
 
     @Test

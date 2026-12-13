@@ -209,17 +209,18 @@ fun Sidebar(state: AppState) {
             retainedDrillDeviceId = null
         }
     }
-    LaunchedEffect(state.devices, drillDeviceId) {
+    LaunchedEffect(state.devices, state.trustStoreRevision, drillDeviceId) {
         val current = drillDeviceId ?: return@LaunchedEffect
-        if (state.devices.none { it.id == current }) drillDeviceId = null
+        val dev = state.devices.firstOrNull { it.id == current }
+        if (dev == null || !state.isRemoteEncryptedDevice(dev)) drillDeviceId = null
     }
 
     BackHandler(enabled = drillDeviceId != null) {
         drillDeviceId = null
     }
 
-    val encryptedDeviceIds = remember(state.devices) {
-        state.devices.filter { it.modeHint == "encrypted" }.map { it.id }.toSet()
+    val encryptedDeviceIds = remember(state.devices, state.trustStoreRevision) {
+        state.devices.filter { state.isRemoteEncryptedDevice(it) }.map { it.id }.toSet()
     }
     val homeNonEncryptedDevices = remember(state.devices, encryptedDeviceIds) {
         state.devices.filterNot { it.id in encryptedDeviceIds }
@@ -315,11 +316,24 @@ fun Sidebar(state: AppState) {
                 state.showToast("已复制设备 ID", "success")
             },
         )
-        if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
+        if (state.isDeviceNormalDowngraded(device)) {
+            items.add(
+                MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
+                    state.requestNormalFallbackConfirm(device.id)
+                },
+            )
+        } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
             items.add(
                 MenuItem("核对 8 位安全码", "ShieldCheck") {
                     state.drawerOpen = false
                     state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
+                },
+            )
+        }
+        if (state.isDevicePaired(device.id)) {
+            items.add(
+                MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
+                    state.requestUnpairDeviceConfirm(device.id)
                 },
             )
         }
@@ -441,7 +455,7 @@ fun Sidebar(state: AppState) {
                         }
                     } else {
                         items(state.devices, key = { "dev_${it.id}" }) { device ->
-                            val isEnc = device.modeHint == "encrypted"
+                            val isEnc = state.isRemoteEncryptedDevice(device)
                             SidebarDeviceRow(
                                 device = device,
                                 displayName = state.resolveDeviceName(device.id),
@@ -818,6 +832,9 @@ fun Sidebar(state: AppState) {
         if (targetId != null && (drillDeviceId != null || drillProgress > 0.005f)) {
             val dev = state.devices.firstOrNull { it.id == targetId }
             val isPaired = state.isDevicePaired(targetId)
+            val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
+            val isDowngradedAny = dev != null && state.isDeviceDowngraded(dev)
+            val encConnError = state.encryptedConnectionErrorByDevice[targetId]
             val isOnline = dev?.presence == "online"
             val encSections = remember(targetId, state.mergeState, state.projectsByDevice, state.sortMode) {
                 state.sidebarSections(deviceIds = listOf(targetId))
@@ -878,12 +895,14 @@ fun Sidebar(state: AppState) {
                                 AAText(state.resolveDeviceName(dev.id), font = AAFonts.body, weight = 500, color = c.label, maxLines = 1)
                                 AAText(
                                     when {
+                                        isNormalDowngraded -> "已切回标准保护 · 已拦截"
                                         !isOnline -> "端到端加密 · 离线"
+                                        isPaired && encConnError != null -> "端到端加密 · 连接受阻"
                                         isPaired -> "端到端加密 · 已连接"
                                         else -> "端到端加密 · 未配对"
                                     },
                                     font = AAFonts.footnote,
-                                    color = c.secondaryLabel,
+                                    color = if (isNormalDowngraded || encConnError != null) c.orange else c.secondaryLabel,
                                     maxLines = 1,
                                 )
                             }
@@ -899,7 +918,42 @@ fun Sidebar(state: AppState) {
                         }
                     }
 
-                    if (!isPaired) {
+                    if (isNormalDowngraded) {
+                        item(key = "enc_downgraded") {
+                            Column(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AASymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                                    AAText(
+                                        "这台设备已切换为标准保护，但本机仍要求端到端加密连接。更新信任后即可重新连接。",
+                                        font = AAFonts.footnote,
+                                        color = c.secondaryLabel,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .border(1.dp, c.orange.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .pressable(Press.Dim) {
+                                            state.requestNormalFallbackConfirm(dev.id)
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                    AAText("以标准保护重新连接", font = AAFonts.subheadline, weight = 500, color = c.orange)
+                                }
+                            }
+                        }
+                    } else if (!isPaired) {
                         item(key = "enc_unpaired") {
                             Column(
                                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -931,6 +985,45 @@ fun Sidebar(state: AppState) {
                             }
                         }
                     } else {
+                        if (encConnError != null) {
+                            item(key = "enc_conn_error") {
+                                Column(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        AASymbol("TriangleAlert", size = 15.dp, tint = c.red, modifier = Modifier.padding(top = 2.dp))
+                                        AAText(encConnError, font = AAFonts.footnote, color = c.red, modifier = Modifier.weight(1f))
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (isDowngradedAny) {
+                                            Box(
+                                                Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .border(1.dp, c.red.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                                    .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                AAText("取消配对", font = AAFonts.caption, weight = 500, color = c.red)
+                                            }
+                                        } else {
+                                            Box(
+                                                Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                                    .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            ) {
+                                                AAText("重试连接", font = AAFonts.caption, weight = 500, color = c.label)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item(key = "enc_new") {
                             val isNewOnDev = (state.destination as? PrimaryDestination.NewSession)?.deviceId == dev.id
                             Row(

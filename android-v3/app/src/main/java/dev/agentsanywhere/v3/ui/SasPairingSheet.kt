@@ -90,6 +90,21 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
 
             when (current) {
                 is SasPairingUiState.Ready -> {
+                    current.notice?.takeIf { it.isNotBlank() }?.let { noticeText ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(continuousRect(14.dp))
+                                .background(c.orange.copy(alpha = 0.14f))
+                                .border(0.75.dp, c.orange.copy(alpha = 0.35f), continuousRect(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AASymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                            AAText(noticeText, font = AAFonts.footnote, color = c.label, modifier = Modifier.weight(1f))
+                        }
+                    }
                     GlassButton(
                         title = "发起配对请求",
                         symbol = "KeyRound",
