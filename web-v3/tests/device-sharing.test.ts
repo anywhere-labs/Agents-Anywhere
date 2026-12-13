@@ -207,5 +207,14 @@ describe("Device sharing core helpers & UX invariants", () => {
     const sasSrc = fs.readFileSync(path.join(ROOT, "components/desktop/sas-approval-dialog.tsx"), "utf8")
     expect(sasSrc).toContain("desktop.sasCollaboratorBadge")
     expect(sasSrc).toContain('role === "collaborator"')
+
+    const sharePanelSrc = fs.readFileSync(
+      path.join(ROOT, "components/workbench/device-share-panel.tsx"),
+      "utf8"
+    )
+    expect(sharePanelSrc).toContain("sharing.toggleLabel")
+    expect(sharePanelSrc).toContain('data-slot="create-share-link-dialog"')
+    expect(sharePanelSrc).toContain("max_uses: REUSABLE_INVITE_MAX_USES")
+    expect(sharePanelSrc).not.toContain("invitee_email:")
   })
 })
