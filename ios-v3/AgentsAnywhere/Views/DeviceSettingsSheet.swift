@@ -18,6 +18,7 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
     case encryption
     case permissions
+    case sharing
     case hidden
 
     var id: String { rawValue }
@@ -27,6 +28,7 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: return "通用"
         case .encryption: return "远程与加密"
         case .permissions: return "外部控制"
+        case .sharing: return "分享"
         case .hidden: return "已隐藏"
         }
     }
@@ -36,6 +38,7 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: return "sliders.horizontal"
         case .encryption: return "checkmark.shield"
         case .permissions: return "bolt"
+        case .sharing: return "person.2"
         case .hidden: return "eye.slash"
         }
     }
@@ -79,10 +82,23 @@ struct DeviceSettingsSheet: View {
         device?.modeHint == "encrypted"
     }
 
+    private var isShared: Bool {
+        device?.isShared == true
+    }
+
+    private var sharedOwnerName: String {
+        device?.trimmedOwnerDisplayName ?? "共享设备"
+    }
+
     private var visibleSections: [DeviceSettingsSection] {
-        // Remote encrypted devices never expose external cloud MCP (mirrors Web `device-settings-dialog.tsx`),
-        // while `已隐藏` is always available for both standard and encrypted devices.
-        isEncrypted ? [.general, .encryption, .hidden] : [.general, .encryption, .permissions, .hidden]
+        // Collaborators on shared devices only see General (read-only name + local color + leave share),
+        // Remote & Encryption (only if encrypted), and Hidden. Owners see Sharing as well.
+        if isShared {
+            return isEncrypted ? [.general, .encryption, .hidden] : [.general, .hidden]
+        }
+        return isEncrypted
+            ? [.general, .encryption, .sharing, .hidden]
+            : [.general, .encryption, .permissions, .sharing, .hidden]
     }
 
     private var hiddenCount: Int {
@@ -90,11 +106,22 @@ struct DeviceSettingsSheet: View {
         return items.hiddenProjects.count + items.hiddenSessions.count
     }
 
-    private var prewarmWebSection: DeviceSettingsSection {
-        guard let initial = request.initialSection, initial != .hidden, visibleSections.contains(initial) else {
-            return .general
+    private func isNativeSection(_ section: DeviceSettingsSection) -> Bool {
+        switch section {
+        case .hidden, .sharing:
+            return true
+        case .general:
+            return isShared
+        case .encryption, .permissions:
+            return false
         }
-        return initial
+    }
+
+    private var prewarmWebSection: DeviceSettingsSection? {
+        if let initial = request.initialSection, !isNativeSection(initial), visibleSections.contains(initial) {
+            return initial
+        }
+        return visibleSections.first(where: { !isNativeSection($0) })
     }
 
     private func symbol(for section: DeviceSettingsSection) -> String {
@@ -164,9 +191,16 @@ struct DeviceSettingsSheet: View {
                     ForEach(visibleSections) { section in
                         NavigationLink(value: section) {
                             HStack(spacing: 12) {
-                                AppSymbol(symbol(for: section), size: 18)
-                                    .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                                    .frame(width: 22, alignment: .center)
+                                Group {
+                                    if section == .sharing {
+                                        Image(systemName: "person.2")
+                                            .font(.system(size: 15, weight: .medium))
+                                    } else {
+                                        AppSymbol(symbol(for: section), size: 18)
+                                    }
+                                }
+                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                .frame(width: 22, alignment: .center)
                                 Text(section.title)
                                     .font(.body)
                                     .foregroundStyle(.primary)
@@ -191,7 +225,7 @@ struct DeviceSettingsSheet: View {
                                 compactLeading: true
                             )
                         }
-                        Text(deviceName)
+                        Text(isShared ? "\(deviceName) · 由 \(sharedOwnerName) 共享" : deviceName)
                             .textCase(nil)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -224,12 +258,14 @@ struct DeviceSettingsSheet: View {
             .contentMargins(.top, 4, for: .scrollContent)
             .background {
                 // Pre-warm WebView + `useDevice(deviceId)` immediately on sheet open behind the opaque list.
-                SettingsWebPrewarmAnchor(
-                    host: webHost,
-                    initialRoute: route(for: prewarmWebSection)
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                if let prewarmSection = prewarmWebSection {
+                    SettingsWebPrewarmAnchor(
+                        host: webHost,
+                        initialRoute: route(for: prewarmSection)
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
             }
             .navigationTitle("设备设置")
             .navigationBarTitleDisplayMode(.large)
@@ -248,6 +284,32 @@ struct DeviceSettingsSheet: View {
                                 SheetCloseButton { dismiss() }
                             }
                         }
+                } else if section == .sharing {
+                    DeviceShareSettingsView(
+                        model: model,
+                        deviceID: request.deviceID,
+                        isEncrypted: isEncrypted
+                    )
+                    .navigationTitle(section.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            SheetCloseButton { dismiss() }
+                        }
+                    }
+                } else if section == .general && isShared {
+                    SharedDeviceGeneralView(
+                        model: model,
+                        deviceID: request.deviceID,
+                        onLeftShare: { dismiss() }
+                    )
+                    .navigationTitle(section.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            SheetCloseButton { dismiss() }
+                        }
+                    }
                 } else {
                     PrewarmedSettingsSectionWebContainer(
                         host: webHost,
@@ -627,6 +689,552 @@ private struct DeviceHiddenItemsView: View {
         } catch {
             errorMessage = error.localizedDescription
             model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+}
+
+// MARK: - Owner Device Sharing Management (`设备设置 › 分享`)
+
+private struct DeviceShareSettingsView: View {
+    @Bindable var model: AppModel
+    let deviceID: String
+    let isEncrypted: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var loading = true
+    @State private var loadError: String?
+    @State private var shares: [DeviceShareMemberView] = []
+    @State private var invites: [DeviceShareInviteView] = []
+
+    @State private var emailInput = ""
+    @State private var expiryHours = 168
+    @State private var maxUses = 1
+    @State private var creating = false
+    @State private var latestShareURL: String?
+
+    @State private var removeTarget: DeviceShareMemberView?
+    @State private var removing = false
+    @State private var revokingInviteID: String?
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasic = ISO8601DateFormatter()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日"
+        return f
+    }()
+
+    private static let expiryDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
+
+    private func parseISO(_ raw: String) -> Date? {
+        Self.isoFractional.date(from: raw) ?? Self.isoBasic.date(from: raw)
+    }
+
+    var body: some View {
+        WebAlignedList {
+            if isEncrypted {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        AppSymbol("lock", size: 15)
+                            .foregroundStyle(.green)
+                            .padding(.top, 2)
+                        Text("这台电脑已开启端到端加密：对方接受邀请后，还需要在本机核对 8 位安全码并由你批准才能接入。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            Section {
+                TextField("留空则任何收到链接的人都可接受", text: $emailInput)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .disabled(creating)
+
+                Picker("链接有效期", selection: $expiryHours) {
+                    Text("1 小时").tag(1)
+                    Text("24 小时").tag(24)
+                    Text("7 天").tag(168)
+                    Text("30 天").tag(720)
+                }
+                .disabled(creating)
+
+                Picker("最多使用次数", selection: $maxUses) {
+                    Text("1 次").tag(1)
+                    Text("5 次").tag(5)
+                    Text("10 次").tag(10)
+                }
+                .disabled(creating)
+
+                Button {
+                    Task { await createInvite() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if creating {
+                            WebSpinner(size: 14)
+                        } else {
+                            AppSymbol("link", size: 16)
+                        }
+                        Text(creating ? "正在创建…" : "创建邀请链接")
+                            .font(.body.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
+                }
+                .disabled(creating)
+            } header: {
+                Text("新建邀请链接")
+            } footer: {
+                Text("限定接收人邮箱为可选项。接受邀请的协作者可以参与对话、浏览文件与终端，但无法修改设备设置或查看运行日志。")
+            }
+
+            if let shareURL = latestShareURL {
+                Section("邀请链接（请仅发给可信任的人）") {
+                    Text(shareURL)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            UIPasteboard.general.string = shareURL
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            model.showToast("已复制邀请链接。", tone: "success")
+                        } label: {
+                            Label("复制链接", systemImage: "doc.on.doc")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+
+                        if let url = URL(string: shareURL) {
+                            ShareLink(item: url) {
+                                Label("分享", systemImage: "square.and.arrow.up")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            Section("协作者") {
+                if loading && shares.isEmpty {
+                    HStack(spacing: 10) {
+                        WebSpinner(size: 14)
+                        Text("加载中…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let loadError, shares.isEmpty {
+                    HStack(spacing: 10) {
+                        Text("无法加载共享成员列表：\(loadError)")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Spacer(minLength: 8)
+                        Button("重试") {
+                            Task { await loadShares() }
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
+                } else if shares.isEmpty {
+                    Text("还没有与任何人共享这台电脑。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(shares) { member in
+                        let displayName = member.guestDisplayName.isEmpty
+                            ? (member.guestEmail ?? member.guestUserID)
+                            : member.guestDisplayName
+                        let joinedText = parseISO(member.createdAt).map { Self.shortDateFormatter.string(from: $0) } ?? member.createdAt
+                        let hint = [member.guestEmail, "加入于 \(joinedText)"]
+                            .compactMap { $0 }
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " · ")
+
+                        HStack(spacing: 12) {
+                            AccountAvatarView(
+                                displayName: displayName,
+                                avatarURL: member.guestAvatar.flatMap(URL.init(string:)),
+                                size: 30
+                            )
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(displayName)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("协作者")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                }
+                                if !hint.isEmpty {
+                                    Text(hint)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("移除", role: .destructive) {
+                                removeTarget = member
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            Section("待使用的邀请链接") {
+                if loading && invites.isEmpty {
+                    HStack(spacing: 10) {
+                        WebSpinner(size: 14)
+                        Text("加载中…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if loadError != nil && invites.isEmpty {
+                    Text("无法加载邀请链接列表。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if invites.isEmpty {
+                    Text("没有有效的邀请链接。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(invites) { invite in
+                        let busy = revokingInviteID == invite.inviteID
+                        let label = invite.inviteeEmail.map { "仅限 \($0)" } ?? "不限接收人"
+                        let expiryText = parseISO(invite.expiresAt).map { Self.expiryDateFormatter.string(from: $0) } ?? invite.expiresAt
+                        let hint = "已使用 \(invite.useCount)/\(invite.maxUses) 次 · 有效期至 \(expiryText)"
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(label)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(hint)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            Button(role: .destructive) {
+                                Task { await revokeInvite(invite.inviteID) }
+                            } label: {
+                                if busy {
+                                    WebSpinner(size: 13)
+                                } else {
+                                    Text("撤销")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(busy)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .task(id: deviceID) {
+            await loadShares()
+        }
+        .refreshable {
+            await loadShares()
+        }
+        .alert(
+            "移除协作者「\(removeTarget?.guestDisplayName ?? removeTarget?.guestEmail ?? "")」？",
+            isPresented: Binding(
+                get: { removeTarget != nil },
+                set: { if !$0 && !removing { removeTarget = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { removeTarget = nil }
+            Button("移除协作者", role: .destructive) {
+                Task { await confirmRemoveMember() }
+            }
+            .disabled(removing)
+        } message: {
+            Text("移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。")
+        }
+    }
+
+    private func loadShares() async {
+        loading = true
+        loadError = nil
+        defer { loading = false }
+        do {
+            let res = try await model.auth.listDeviceShares(deviceID: deviceID)
+            shares = res.shares
+            invites = res.invites
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func createInvite() async {
+        guard !creating else { return }
+        creating = true
+        defer { creating = false }
+        let trimmed = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let res = try await model.auth.createDeviceShareInvite(
+                deviceID: deviceID,
+                request: CreateShareInviteRequest(
+                    inviteeEmail: trimmed.isEmpty ? nil : trimmed,
+                    expiresInHours: expiryHours,
+                    maxUses: maxUses
+                )
+            )
+            latestShareURL = res.shareURL
+            emailInput = ""
+            invites.removeAll { $0.inviteID == res.invite.inviteID }
+            invites.insert(res.invite, at: 0)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            model.showToast("已创建邀请链接。", tone: "success")
+        } catch {
+            model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+
+    private func revokeInvite(_ inviteID: String) async {
+        guard revokingInviteID == nil else { return }
+        revokingInviteID = inviteID
+        defer { revokingInviteID = nil }
+        do {
+            _ = try await model.auth.revokeDeviceShareInvite(deviceID: deviceID, inviteID: inviteID)
+            invites.removeAll { $0.inviteID == inviteID }
+            model.showToast("已撤销邀请链接。", tone: "success")
+        } catch {
+            model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+
+    private func confirmRemoveMember() async {
+        guard let target = removeTarget, !removing else { return }
+        let displayName = target.guestDisplayName.isEmpty
+            ? (target.guestEmail ?? target.guestUserID)
+            : target.guestDisplayName
+        removing = true
+        defer { removing = false }
+        do {
+            let res = try await model.auth.revokeDeviceShare(deviceID: deviceID, shareID: target.shareID)
+            shares.removeAll { $0.shareID == target.shareID }
+            removeTarget = nil
+            if isEncrypted && !res.deviceNotified {
+                model.showToast("已移除「\(displayName)」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。", tone: "info")
+            } else {
+                model.showToast("已移除协作者「\(displayName)」。", tone: "success")
+            }
+        } catch {
+            model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+}
+
+// MARK: - Collaborator Shared Device General View (`设备设置 › 通用`)
+
+private struct SharedDeviceGeneralView: View {
+    @Bindable var model: AppModel
+    let deviceID: String
+    let onLeftShare: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var confirmsLeave = false
+    @State private var leaving = false
+
+    private var device: ListDevicesResponseDeviceRecord? {
+        model.devices.first(where: { $0.id == deviceID })
+    }
+
+    private var deviceName: String {
+        model.resolveDeviceDisplayName(deviceID: deviceID)
+    }
+
+    private var ownerName: String {
+        device?.trimmedOwnerDisplayName ?? "共享设备"
+    }
+
+    private var activeSwatch: DevicePalette.Swatch {
+        DevicePalette.resolve(deviceID: deviceID, customColorID: device?.color)
+    }
+
+    private var hasLocalColorOverride: Bool {
+        model.localSharedDeviceColor(for: deviceID) != nil
+    }
+
+    private static let swatchColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 8)
+
+    var body: some View {
+        WebAlignedList {
+            Section {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("设备名称")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Text("由 \(ownerName) 共享")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(deviceName)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("设备标识色")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Text("仅在当前设备上显示，不会修改对方设备配置。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(activeSwatch.label)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    LazyVGrid(columns: Self.swatchColumns, spacing: 10) {
+                        ForEach(DevicePalette.all) { swatch in
+                            let selected = swatch.id == activeSwatch.id
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                model.setLocalSharedDeviceColor(swatch.id, for: deviceID)
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(swatch.color(for: colorScheme))
+                                        .frame(width: 26, height: 26)
+                                    if selected {
+                                        Circle()
+                                            .strokeBorder(AppTheme.primaryText(colorScheme), lineWidth: 2)
+                                            .frame(width: 32, height: 32)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(swatch.label)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+
+                    if hasLocalColorOverride {
+                        Button("恢复默认颜色") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            model.setLocalSharedDeviceColor(nil, for: deviceID)
+                        }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if let device {
+                Section("设备信息") {
+                    LabeledContent("状态", value: device.presence == "online" ? "在线" : "离线")
+                    LabeledContent("平台", value: Self.formatPlatform(device.platform))
+                    LabeledContent("保护级别", value: device.modeHint == "encrypted" ? "端到端加密" : "标准保护")
+                    if !device.connectorVersion.isEmpty {
+                        LabeledContent("Connector", value: device.connectorVersion)
+                    }
+                }
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    confirmsLeave = true
+                } label: {
+                    HStack(spacing: 10) {
+                        if leaving {
+                            WebSpinner(size: 14)
+                        } else {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(.red)
+                                .frame(width: 22, alignment: .center)
+                        }
+                        Text(leaving ? "正在退出共享…" : "退出共享")
+                            .font(.body)
+                            .foregroundStyle(.red)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .disabled(leaving)
+            } footer: {
+                Text("退出后将从设备列表中移除这台电脑，如需再次访问需要对方重新邀请。")
+            }
+        }
+        .alert("退出「\(deviceName)」的共享？", isPresented: $confirmsLeave) {
+            Button("取消", role: .cancel) {}
+            Button("退出共享", role: .destructive) {
+                Task { await performLeave() }
+            }
+            .disabled(leaving)
+        } message: {
+            Text("退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。")
+        }
+    }
+
+    private func performLeave() async {
+        guard !leaving else { return }
+        leaving = true
+        defer { leaving = false }
+        do {
+            try await model.leaveSharedDevice(deviceID: deviceID)
+            model.showToast("已退出「\(deviceName)」的共享。", tone: "success")
+            onLeftShare()
+        } catch {
+            model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+
+    private static func formatPlatform(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "macos", "darwin": return "macOS"
+        case "windows", "win32": return "Windows"
+        case "linux": return "Linux"
+        default: return raw
         }
     }
 }

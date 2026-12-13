@@ -269,7 +269,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         existing.name === device.name &&
         existing.mode_hint === device.mode_hint &&
         existing.presence === device.presence &&
-        existing.color === device.color
+        existing.color === device.color &&
+        existing.ownership === device.ownership &&
+        existing.owner_display_name === device.owner_display_name
       ) {
         return prev
       }
@@ -384,6 +386,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         setDeviceMap((prev) => {
           const existing = prev[deviceId]
           const nextRecord: DeviceRecord = {
+            ...existing,
             id: deviceId,
             name: existing?.name || deviceId,
             platform: existing?.platform ?? "macos",

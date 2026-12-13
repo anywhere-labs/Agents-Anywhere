@@ -68,11 +68,28 @@ public actor DeviceTunnelPool {
 
     public static let clientPlatformMetadataKey = "aa-client-platform"
     public static let clientPlatformMetadataValue = "ios"
+    public static let clientUserNameMetadataKey = "aa-client-user-name"
+    public static let maxClientUserNameLength = 64
 
-    private static var defaultMeshOptions: MeshOptions {
+    public static func normalizedClientUserName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return String(trimmed.prefix(maxClientUserNameLength))
+    }
+
+    public static func makeDefaultMetadata(userName: String?) -> [String: String] {
+        var metadata = [clientPlatformMetadataKey: clientPlatformMetadataValue]
+        if let normalized = normalizedClientUserName(userName) {
+            metadata[clientUserNameMetadataKey] = normalized
+        }
+        return metadata
+    }
+
+    private func currentMeshOptions() -> MeshOptions {
         MeshOptions(
             callOptions: CallOptions(
-                metadata: [clientPlatformMetadataKey: clientPlatformMetadataValue]
+                metadata: Self.makeDefaultMetadata(userName: clientUserName)
             )
         )
     }
@@ -85,12 +102,23 @@ public actor DeviceTunnelPool {
     private var generation: [String: UInt64] = [:]
     private var modeHints: [String: String] = [:]
     private var e2ePublicKeyHints: [String: String] = [:]
+    private var clientUserName: String?
     private var clientRevokedHandler: (@Sendable (String) -> Void)?
 
     public init(issuer: any TunnelIssuer, trust: TrustStore, identity: ClientIdentityStore) {
         self.issuer = issuer
         self.trust = trust
         self.identity = identity
+    }
+
+    public func setClientUserName(_ displayName: String?) async {
+        let next = Self.normalizedClientUserName(displayName)
+        guard next != clientUserName else { return }
+        clientUserName = next
+        // Close existing pooled tunnels so subsequent RPCs carry the updated `aa-client-user-name` metadata.
+        if !pool.isEmpty {
+            await closeAll()
+        }
     }
 
     public func setClientRevokedHandler(_ handler: (@Sendable (String) -> Void)?) {
@@ -343,7 +371,7 @@ public actor DeviceTunnelPool {
             // Pure Noise_IK mutual authentication (IKpsk2 is permanently retired in v3).
             let e2eIdentity = E2EIdentity(privateKey: privateKey, instanceID: deviceID)
             do {
-                let mesh = try Mesh(tunnel: grant, identity: e2eIdentity, options: Self.defaultMeshOptions)
+                let mesh = try Mesh(tunnel: grant, identity: e2eIdentity, options: currentMeshOptions())
                 try await mesh.connect()
                 return PooledTunnel(
                     mesh: mesh,
@@ -373,7 +401,7 @@ public actor DeviceTunnelPool {
             tunnelID: response.tunnelID,
             e2eKey: nil
         )
-        let mesh = try Mesh(tunnel: grant, options: Self.defaultMeshOptions)
+        let mesh = try Mesh(tunnel: grant, options: currentMeshOptions())
         return PooledTunnel(
             mesh: mesh,
             info: DeviceTunnelInfo(deviceID: deviceID, encrypted: false, tunnelID: response.tunnelID),

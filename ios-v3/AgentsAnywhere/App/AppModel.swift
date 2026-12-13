@@ -267,6 +267,14 @@ final class AppModel {
     var showingAddDevice = false
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
     var deviceSettingsTarget: DeviceSettingsRequest?
+    /// Pending Device Share invite opened via Universal Link, custom URL scheme, or pasted link.
+    /// Preserved across explicit account switch so re-authenticating immediately resumes acceptance.
+    var pendingShareInvite: ShareInviteDeepLink?
+    /// Collaborator-local color overrides for shared devices (never mutates remote owner settings).
+    private static let localSharedDeviceColorsKey = "aa.v3.localSharedDeviceColors"
+    var localSharedDeviceColors: [String: String] =
+        UserDefaults.standard.dictionary(forKey: "aa.v3.localSharedDeviceColors") as? [String: String] ?? [:]
+    @ObservationIgnored private var remoteSharedDeviceColors: [String: String?] = [:]
     /// Incremented whenever the local E2EE `TrustStore` changes so all `@Observable` SwiftUI views
     /// reading `isDevicePaired` / `isDeviceDowngraded` / `normalModeDowngradeDevices` refresh immediately.
     var trustRevision: UInt64 = 0
@@ -480,6 +488,7 @@ final class AppModel {
         self.isSignedIn = signedIn
         self.hasResolvedAuth = true
         if signedIn {
+            await tunnels.setClientUserName(currentUser?.displayName)
             await startConnectedSession()
             #if DEBUG
             DebugLaunch.applyPostAuthOptions(to: self)
@@ -553,6 +562,7 @@ final class AppModel {
         UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
         self.serverURLText = serverURL
         self.currentUser = user
+        await tunnels.setClientUserName(user.displayName)
         if activateImmediately {
             self.isSignedIn = true
             self.destination = .newSession()
@@ -650,12 +660,14 @@ final class AppModel {
             await push.unregister(clientID: cid)
         }
         liveActivity.endAll()
+        await tunnels.setClientUserName(nil)
         await tunnels.closeAll()
         await control.close()
         await auth.signOut()
         self.isSignedIn = false
         self.currentUser = nil
         self.devices = []
+        self.remoteSharedDeviceColors = [:]
         self.mergedSessions = []
         self.deviceProjects = [:]
         self.deviceSortModes = [:]
@@ -765,6 +777,10 @@ final class AppModel {
     }
 
     func handleDeepLinkURL(_ url: URL) {
+        if let invite = ShareInviteDeepLink.parse(url) {
+            pendingShareInvite = invite
+            return
+        }
         guard let target = LiveActivityDeepLink.parse(url) else { return }
         switch target {
         case .session(let deviceID, let sessionID):
@@ -772,6 +788,70 @@ final class AppModel {
         case .device(let deviceID):
             destination = .device(deviceID: deviceID)
         }
+    }
+
+    func switchAccountForShareInvite() async {
+        let preserved = pendingShareInvite
+        await signOut()
+        pendingShareInvite = preserved
+    }
+
+    func isSharedDevice(_ deviceID: String?) -> Bool {
+        guard let deviceID, !deviceID.isEmpty else { return false }
+        return devices.first(where: { $0.id == deviceID })?.isShared == true
+    }
+
+    func localSharedDeviceColor(for deviceID: String) -> String? {
+        localSharedDeviceColors[deviceID]
+    }
+
+    private func applyingLocalSharedColor(_ device: ListDevicesResponseDeviceRecord) -> ListDevicesResponseDeviceRecord {
+        guard device.isShared else { return device }
+        remoteSharedDeviceColors[device.id] = device.color
+        guard let local = localSharedDeviceColors[device.id], !local.isEmpty else {
+            return device
+        }
+        var copy = device
+        copy.color = local
+        return copy
+    }
+
+    /// Updates collaborator-local display color for a shared device without mutating remote owner settings.
+    func setLocalSharedDeviceColor(_ colorID: String?, for deviceID: String) {
+        let trimmed = colorID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            localSharedDeviceColors[deviceID] = trimmed
+        } else {
+            localSharedDeviceColors.removeValue(forKey: deviceID)
+        }
+        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+        if let idx = devices.firstIndex(where: { $0.id == deviceID && $0.isShared }) {
+            var updated = devices[idx]
+            updated.color = localSharedDeviceColors[deviceID] ?? (remoteSharedDeviceColors[deviceID] ?? nil)
+            if devices[idx] != updated {
+                devices[idx] = updated
+                let snapshot = devices
+                Task { await self.cache?.saveDevices(snapshot) }
+                syncLiveActivity()
+            }
+        }
+    }
+
+    /// Leaves a shared device as a collaborator, clearing local E2EE trust, caches, and local color preference.
+    func leaveSharedDevice(deviceID: String) async throws {
+        _ = try await auth.leaveSharedDevice(deviceID: deviceID)
+        await removeLocalDeviceTrust(deviceID)
+        localSharedDeviceColors.removeValue(forKey: deviceID)
+        remoteSharedDeviceColors.removeValue(forKey: deviceID)
+        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+        devices.removeAll { $0.id == deviceID }
+        await cache?.saveDevices(devices)
+        if case .device(let activeID) = destination, activeID == deviceID {
+            destination = .newSession()
+        } else if case .conversation(let activeID, _) = destination, activeID == deviceID {
+            destination = .newSession()
+        }
+        syncLiveActivity()
     }
 
     func syncLiveActivity() {
@@ -1554,8 +1634,15 @@ final class AppModel {
             if let resolvedName {
                 updated.name = resolvedName
             }
-            // Overwrite color unconditionally (including `nil` when cleared) so stale cached colors never resurrect.
-            updated.color = info.deviceColor ?? info.settings.deviceColor
+            // Overwrite color unconditionally for owned devices (including `nil` when cleared),
+            // while preserving any collaborator-local color override on shared devices.
+            let remoteColor = info.deviceColor ?? info.settings.deviceColor
+            if updated.isShared {
+                remoteSharedDeviceColors[deviceID] = remoteColor
+                updated.color = localSharedDeviceColors[deviceID] ?? remoteColor
+            } else {
+                updated.color = remoteColor
+            }
             if devices[idx] != updated {
                 devices[idx] = updated
                 trust.updateDeviceNameHint(deviceID: deviceID, name: updated.name)
@@ -1577,10 +1664,12 @@ final class AppModel {
     // MARK: - Live Streams & Offline Hydration
 
     private func startConnectedSession() async {
+        await tunnels.setClientUserName(currentUser?.displayName)
         Task { [weak self] in
             guard let self else { return }
             if let fresh = try? await self.auth.refreshCurrentUser(force: false) {
                 self.currentUser = fresh
+                await self.tunnels.setClientUserName(fresh.displayName)
             }
         }
         if let uid = currentUser?.id {
@@ -1593,7 +1682,7 @@ final class AppModel {
             Task(priority: .utility) {
                 await localCache.clearConversationSnapshots()
             }
-            let cachedDevices = await localCache.devices()
+            let cachedDevices = await localCache.devices().map { applyingLocalSharedColor($0) }
             if !cachedDevices.isEmpty {
                 self.devices = cachedDevices
                 let slices = await localCache.allSessionSlices(deviceIDs: cachedDevices.map(\.id))
@@ -1640,15 +1729,28 @@ final class AppModel {
         if devicesError != nil { devicesError = nil }
         switch event.type {
         case "snapshot":
-            if let list = event.devices {
+            if let rawList = event.devices {
+                let list = rawList.map { applyingLocalSharedColor($0) }
                 let prevMap = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
                 let validIDs = Set(list.map(\.id))
 
-                for oldID in prevMap.keys where !validIDs.contains(oldID) {
+                for (oldID, oldDev) in prevMap where !validIDs.contains(oldID) {
                     stopDeviceSessionWatcher(deviceID: oldID)
                     clearCachedDeviceState(deviceID: oldID)
                     await tunnels.invalidate(deviceID: oldID)
                     await cache?.deleteSessionSlice(deviceID: oldID)
+                    if oldDev.isShared {
+                        try? trust.remove(deviceID: oldID)
+                        localSharedDeviceColors.removeValue(forKey: oldID)
+                        remoteSharedDeviceColors.removeValue(forKey: oldID)
+                        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+                        notifyTrustStateChanged()
+                    }
+                    if case .device(let activeID) = destination, activeID == oldID {
+                        destination = .newSession()
+                    } else if case .conversation(let activeID, _) = destination, activeID == oldID {
+                        destination = .newSession()
+                    }
                 }
 
                 if devices != list { devices = list }
@@ -1678,7 +1780,8 @@ final class AppModel {
                 connectivityEpoch &+= 1
             }
         case "upsert":
-            if let updated = event.device {
+            if let rawUpdated = event.device {
+                let updated = applyingLocalSharedColor(rawUpdated)
                 let previous = devices.first(where: { $0.id == updated.id })
                 let deviceRecordChanged: Bool
                 if let idx = devices.firstIndex(where: { $0.id == updated.id }) {
@@ -1726,11 +1829,24 @@ final class AppModel {
             }
         case "remove":
             if let removedID = event.deviceID {
+                let removedWasShared = devices.first(where: { $0.id == removedID })?.isShared == true
                 stopDeviceSessionWatcher(deviceID: removedID)
                 devices.removeAll { $0.id == removedID }
                 clearCachedDeviceState(deviceID: removedID)
                 await tunnels.invalidate(deviceID: removedID)
                 await cache?.deleteSessionSlice(deviceID: removedID)
+                if removedWasShared {
+                    try? trust.remove(deviceID: removedID)
+                    localSharedDeviceColors.removeValue(forKey: removedID)
+                    remoteSharedDeviceColors.removeValue(forKey: removedID)
+                    UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+                    notifyTrustStateChanged()
+                }
+                if case .device(let activeID) = destination, activeID == removedID {
+                    destination = .newSession()
+                } else if case .conversation(let activeID, _) = destination, activeID == removedID {
+                    destination = .newSession()
+                }
                 await cache?.saveDevices(devices)
                 syncLiveActivity()
             }

@@ -90,6 +90,10 @@ struct ModelAndThinkingSheet: View {
         return appModel.subscriptionUsageSupported(deviceID: deviceID, agentID: agentID)
     }
 
+    private var isSharedDevice: Bool {
+        appModel.isSharedDevice(deviceID)
+    }
+
     private var showsUsageSection: Bool {
         #if DEBUG
         if Self.debugPreviewUsageEntry() != nil {
@@ -97,6 +101,8 @@ struct ModelAndThinkingSheet: View {
         }
         #endif
         guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        // Collaborators on shared devices cannot read the owner's subscription usage.
+        if isSharedDevice { return false }
         // Show persisted/cached usage immediately when available, or whenever device is online & agent supports usage.
         if let explicitSupported = usageEntry.supported {
             return explicitSupported && (deviceOnlineAndAccessible || usageEntry.hasValidUsage)
@@ -229,7 +235,7 @@ struct ModelAndThinkingSheet: View {
             }
         }
         .task(id: "\(deviceID ?? ""):\(agentID ?? "")") {
-            guard let deviceID, !deviceID.isEmpty, deviceOnlineAndAccessible else { return }
+            guard !isSharedDevice, let deviceID, !deviceID.isEmpty, deviceOnlineAndAccessible else { return }
             if knownUsageSupported == nil {
                 await appModel.ensureAgentUsageCapabilities(deviceID: deviceID)
                 triggerDetachedUsageLoadIfNeeded(force: false)

@@ -21,10 +21,10 @@ public enum BridgeErrorMapper {
                 return ("invalid_argument", "无效服务器地址：\(url)")
             case .unauthorized(let msg):
                 return ("unauthenticated", msg)
-            case .forbidden(let msg):
-                return ("permission_denied", msg)
-            case .notFound(let msg):
-                return ("not_found", msg)
+            case .forbidden(let msg, let code):
+                return (code ?? "permission_denied", msg)
+            case .notFound(let msg, let code):
+                return (code ?? "not_found", msg)
             case .serverError(let status, let code, let msg):
                 if status == 401 { return ("unauthenticated", msg) }
                 if status == 403 { return ("permission_denied", msg) }

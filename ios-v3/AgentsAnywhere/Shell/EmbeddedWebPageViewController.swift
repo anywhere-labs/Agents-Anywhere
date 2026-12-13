@@ -606,7 +606,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sessionID: sessionID,
                 encrypted: isEncrypted,
                 paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
-                me: model.currentUser?.label
+                me: model.currentUser?.label,
+                userID: model.currentUser?.id
             )))
 
         case .device(let deviceID):
@@ -1008,6 +1009,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             // When the native sidebar is visibly tiled right beside New Session, avoid duplicating
             // the `Agents Anywhere` wordmark and account avatar that already sit in the sidebar.
             syncTitleView(isPrimaryTiled ? nil : wordmarkTitleView, on: navigationItem)
@@ -1031,6 +1033,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             if headerModel.subtitle != nextSubtitle { headerModel.subtitle = nextSubtitle }
+
+            let normalizedAgentID = agentID.isEmpty ? nil : agentID
+            if !headerModel.showsIdentityMark { headerModel.showsIdentityMark = true }
+            if headerModel.agentID != normalizedAgentID { headerModel.agentID = normalizedAgentID }
+            if headerModel.agentName != agentDisplay { headerModel.agentName = agentDisplay }
+            if headerModel.deviceID != deviceID { headerModel.deviceID = deviceID }
+            if headerModel.deviceName != device?.name { headerModel.deviceName = device?.name }
+            if headerModel.deviceColor != device?.color { headerModel.deviceColor = device?.color }
 
             let deviceOnline = (device?.presence == "online")
             let nextStatus: ChatHeaderStatus?
@@ -1059,6 +1069,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             syncTitleView(nil, on: navigationItem)
 
             let device = model.devices.first { $0.id == deviceID }
@@ -1071,6 +1082,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.title = ""
             headerModel.subtitle = nil
             headerModel.status = nil
+            headerModel.showsIdentityMark = false
             syncTitleView(nil, on: navigationItem)
 
             let newFolderAction = dynamicActions.first { $0.id == "drive.new_folder" }

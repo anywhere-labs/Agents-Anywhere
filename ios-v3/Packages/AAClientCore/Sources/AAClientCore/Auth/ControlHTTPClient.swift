@@ -4,18 +4,27 @@ public enum ControlHTTPError: Error, LocalizedError, Sendable, Hashable {
     case invalidServerURL(String)
     case invalidRelativePath(String)
     case unauthorized(String)
-    case forbidden(String)
-    case notFound(String)
+    case forbidden(String, code: String? = nil)
+    case notFound(String, code: String? = nil)
     case serverError(status: Int, code: String?, message: String)
     case network(String)
+
+    public var errorCode: String? {
+        switch self {
+        case .forbidden(_, let code): return code
+        case .notFound(_, let code): return code
+        case .serverError(_, let code, _): return code
+        default: return nil
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
         case .invalidServerURL(let url): return "无效的服务器地址：\(url)"
         case .invalidRelativePath(let path): return "不允许的相对路径：\(path)"
         case .unauthorized(let msg): return msg.isEmpty ? "登录已过期，请重新登录" : msg
-        case .forbidden(let msg): return msg.isEmpty ? "没有权限执行此操作" : msg
-        case .notFound(let msg): return msg.isEmpty ? "请求的资源不存在" : msg
+        case .forbidden(let msg, _): return msg.isEmpty ? "没有权限执行此操作" : msg
+        case .notFound(let msg, _): return msg.isEmpty ? "请求的资源不存在" : msg
         case .serverError(let status, _, let msg): return msg.isEmpty ? "服务器错误（HTTP \(status)）" : msg
         case .network(let msg): return msg
         }
@@ -480,6 +489,102 @@ public struct ControlHTTPClient: Sendable {
         return ProxiedHTTPResponse(status: http.statusCode, headers: outHeaders, body: data)
     }
 
+    // MARK: - Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)
+
+    private static func encodePathSegment(_ raw: String) -> String {
+        raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? raw
+    }
+
+    public func listDeviceShares(
+        accessToken: String,
+        deviceID: String
+    ) async throws -> DeviceSharesListResponse {
+        try await requestJSON(
+            method: "GET",
+            path: "/devices/\(Self.encodePathSegment(deviceID))/shares",
+            accessToken: accessToken,
+            as: DeviceSharesListResponse.self
+        )
+    }
+
+    public func createDeviceShareInvite(
+        accessToken: String,
+        deviceID: String,
+        request: CreateShareInviteRequest
+    ) async throws -> CreateShareInviteResponse {
+        try await requestJSON(
+            method: "POST",
+            path: "/devices/\(Self.encodePathSegment(deviceID))/shares/invites",
+            accessToken: accessToken,
+            body: request,
+            as: CreateShareInviteResponse.self
+        )
+    }
+
+    public func revokeDeviceShareInvite(
+        accessToken: String,
+        deviceID: String,
+        inviteID: String
+    ) async throws -> Bool {
+        struct OkResponse: Decodable { let ok: Bool }
+        let res = try await requestJSON(
+            method: "DELETE",
+            path: "/devices/\(Self.encodePathSegment(deviceID))/shares/invites/\(Self.encodePathSegment(inviteID))",
+            accessToken: accessToken,
+            as: OkResponse.self
+        )
+        return res.ok
+    }
+
+    public func revokeDeviceShare(
+        accessToken: String,
+        deviceID: String,
+        shareID: String
+    ) async throws -> RevokeShareResponse {
+        try await requestJSON(
+            method: "DELETE",
+            path: "/devices/\(Self.encodePathSegment(deviceID))/shares/\(Self.encodePathSegment(shareID))",
+            accessToken: accessToken,
+            as: RevokeShareResponse.self
+        )
+    }
+
+    public func leaveSharedDevice(
+        accessToken: String,
+        deviceID: String
+    ) async throws -> RevokeShareResponse {
+        try await requestJSON(
+            method: "DELETE",
+            path: "/devices/\(Self.encodePathSegment(deviceID))/shares/me",
+            accessToken: accessToken,
+            as: RevokeShareResponse.self
+        )
+    }
+
+    public func previewShareInvite(
+        accessToken: String,
+        inviteToken: String
+    ) async throws -> ShareInvitePreviewResponse {
+        try await requestJSON(
+            method: "GET",
+            path: "/shares/invites/\(Self.encodePathSegment(inviteToken))",
+            accessToken: accessToken,
+            as: ShareInvitePreviewResponse.self
+        )
+    }
+
+    public func acceptShareInvite(
+        accessToken: String,
+        inviteToken: String
+    ) async throws -> AcceptShareInviteResponse {
+        try await requestJSON(
+            method: "POST",
+            path: "/shares/invites/\(Self.encodePathSegment(inviteToken))/accept",
+            accessToken: accessToken,
+            as: AcceptShareInviteResponse.self
+        )
+    }
+
     // MARK: - Helpers
 
     private func requestJSON<Response: Decodable>(
@@ -548,8 +653,8 @@ public struct ControlHTTPClient: Sendable {
         let message = parsed?.detail ?? parsed?.message ?? parsed?.error ?? ""
         switch status {
         case 401: return .unauthorized(message)
-        case 403: return .forbidden(message)
-        case 404: return .notFound(message)
+        case 403: return .forbidden(message, code: parsed?.code)
+        case 404: return .notFound(message, code: parsed?.code)
         default: return .serverError(status: status, code: parsed?.code, message: message)
         }
     }

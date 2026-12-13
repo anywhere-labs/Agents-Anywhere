@@ -19,7 +19,7 @@ import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 
 function parseDeviceSection(raw?: string): DeviceSection | null {
-  if (raw === "general" || raw === "encryption" || raw === "permissions" || raw === "hidden") return raw
+  if (raw === "general" || raw === "encryption" || raw === "permissions" || raw === "sharing" || raw === "hidden") return raw
   return null
 }
 
@@ -57,6 +57,7 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
 
   const effectiveDevice = useMemo(
     () =>
+      device ??
       tunnelDevice ??
       (deviceId
         ? {
@@ -65,13 +66,14 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
             presence: "online" as const,
           }
         : null),
-    [deviceId, encrypted, tunnelDevice]
+    [device, deviceId, encrypted, tunnelDevice]
   )
 
   const deviceRecord = useMemo<DeviceRecord | null>(() => {
     if (!deviceId) return null
     const now = new Date().toISOString()
     return {
+      ...device,
       id: deviceId,
       name: resolveEmbedDeviceName({
         settingsName: settings?.device_name,

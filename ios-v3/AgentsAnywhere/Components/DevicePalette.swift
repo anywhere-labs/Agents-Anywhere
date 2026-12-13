@@ -157,12 +157,31 @@ struct DeviceStatusIconView: View {
     }
 
     private var isDotVariant: Bool {
-        !isOnline || isDowngradeProblem || !isEncrypted
+        !device.isShared && (!isOnline || isDowngradeProblem || !isEncrypted)
     }
 
     var body: some View {
         ZStack {
-            if !isOnline {
+            if device.isShared {
+                let dotColor: Color = {
+                    if !isOnline { return Color.secondary.opacity(0.42) }
+                    if isDowngradeProblem { return Color.orange }
+                    if isEncrypted && !isPaired { return Color.secondary.opacity(0.75) }
+                    return swatchColor
+                }()
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isOnline ? .primary : .secondary)
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle().stroke(AppTheme.appBackground(colorScheme), lineWidth: 1)
+                        )
+                        .offset(x: 2, y: 1.5)
+                }
+            } else if !isOnline {
                 Circle()
                     .fill(Color.secondary.opacity(0.42))
                     .frame(width: 8, height: 8)

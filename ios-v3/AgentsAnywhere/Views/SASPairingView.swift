@@ -10,6 +10,8 @@ struct AddDeviceGuideSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
+    @State private var shareLinkInput = ""
+    @State private var shareLinkError: String?
 
     private var unpairedEncryptedDevices: [ListDevicesResponseDeviceRecord] {
         model.devices.filter { $0.modeHint == "encrypted" && !model.isDevicePaired($0.id) }
@@ -43,6 +45,65 @@ struct AddDeviceGuideSheet: View {
 
                         Divider()
                     }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.2")
+                                .font(.title3.weight(.semibold))
+                            Text("加入他人共享的设备")
+                                .font(.title3.weight(.bold))
+                        }
+                        Text("粘贴设备所有者发给你的邀请链接，核对权限后即可加入协作。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TextField("粘贴共享邀请链接或凭证", text: $shareLinkInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.subheadline)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    AppTheme.cardFill(colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
+                            Button {
+                                if let pasted = UIPasteboard.general.string, !pasted.isEmpty {
+                                    shareLinkInput = pasted
+                                    shareLinkError = nil
+                                }
+                            } label: {
+                                Text("粘贴")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        AppTheme.secondaryFill(colorScheme),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if let shareLinkError {
+                            Text(shareLinkError)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                        AppGlassButton("查看邀请", systemImage: "arrow.right", style: .prominent) {
+                            if let parsed = ShareInviteDeepLink.parseRawInput(shareLinkInput) {
+                                shareLinkError = nil
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                    model.pendingShareInvite = parsed
+                                }
+                            } else {
+                                shareLinkError = "无法识别邀请链接，请确认已复制完整的 /share/accept 链接。"
+                            }
+                        }
+                        .disabled(shareLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    Divider()
 
                     VStack(alignment: .leading, spacing: 12) {
                         Label("通过桌面应用接入", appSymbol: "desktopcomputer")

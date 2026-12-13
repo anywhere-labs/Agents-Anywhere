@@ -282,11 +282,20 @@ final class NavigationHeaderModel {
     var title: String = ""
     var subtitle: String?
     var status: ChatHeaderStatus?
+    /// True on `.conversation` routes to render the Desktop-aligned leading identity mark
+    /// (Agent icon + bottom-right 6pt device color dot, or 8pt device color dot when no agent).
+    var showsIdentityMark: Bool = false
+    var agentID: String?
+    var agentName: String?
+    var deviceID: String?
+    var deviceName: String?
+    var deviceColor: String?
 }
 
 struct PageLeadingTitleView: View {
     let header: NavigationHeaderModel
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .caption) private var subtitleHeight: CGFloat = 15
 
     private var isCompactHeight: Bool {
@@ -304,39 +313,84 @@ struct PageLeadingTitleView: View {
         if header.title.isEmpty {
             Color.clear.frame(height: 1)
         } else {
-            VStack(alignment: .leading, spacing: isCompactHeight ? 0 : 1) {
-                Text(header.title)
-                    .font(isCompactHeight ? .subheadline.weight(.semibold) : .headline)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-
-                if !compactSubtitle.isEmpty || header.status != nil {
-                    HStack(spacing: 5) {
-                        if let status = header.status {
-                            Group {
-                                if status.isProgress {
-                                    WebSpinner(size: isCompactHeight ? 11 : 12)
-                                } else {
-                                    AppSymbol(status.symbol, size: isCompactHeight ? 11 : 12)
-                                }
-                            }
-                            .frame(width: 13, height: 13)
-                        }
-
-                        if !compactSubtitle.isEmpty {
-                            Text(verbatim: compactSubtitle)
-                                .font(isCompactHeight ? .caption2 : .caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                    .frame(height: isCompactHeight ? 13 : subtitleHeight)
+            HStack(alignment: .center, spacing: 9) {
+                if header.showsIdentityMark {
+                    conversationIdentityMark
                 }
+
+                VStack(alignment: .leading, spacing: isCompactHeight ? 0 : 1) {
+                    Text(header.title)
+                        .font(isCompactHeight ? .subheadline.weight(.semibold) : .headline)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if !compactSubtitle.isEmpty || header.status != nil {
+                        HStack(spacing: 5) {
+                            if let status = header.status {
+                                Group {
+                                    if status.isProgress {
+                                        WebSpinner(size: isCompactHeight ? 11 : 12)
+                                    } else {
+                                        AppSymbol(status.symbol, size: isCompactHeight ? 11 : 12)
+                                    }
+                                }
+                                .frame(width: 13, height: 13)
+                            }
+
+                            if !compactSubtitle.isEmpty {
+                                Text(verbatim: compactSubtitle)
+                                    .font(isCompactHeight ? .caption2 : .caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .frame(height: isCompactHeight ? 13 : subtitleHeight)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder
+    private var conversationIdentityMark: some View {
+        let dotColor = DevicePalette.resolve(
+            deviceID: header.deviceID ?? "",
+            customColorID: header.deviceColor
+        ).color(for: colorScheme)
+        let accessibilityText: String = {
+            let parts = [header.agentName ?? header.agentID, header.deviceName]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            return parts.isEmpty ? "对话标识" : parts.joined(separator: " · ")
+        }()
+
+        Group {
+            if let agentID = header.agentID, !agentID.isEmpty {
+                let iconSize: CGFloat = isCompactHeight ? 16 : 18
+                ZStack(alignment: .bottomTrailing) {
+                    SessionAgentIcon(agent: agentID, name: header.agentName, size: iconSize)
+                        .foregroundStyle(.primary)
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle()
+                                .stroke(AppTheme.appBackground(colorScheme), lineWidth: 1)
+                        )
+                        .offset(x: 2, y: 1.5)
+                }
+                .frame(width: iconSize, height: iconSize)
+            } else {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 }
 

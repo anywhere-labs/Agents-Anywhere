@@ -69,6 +69,7 @@ struct SidebarView: View {
     @State private var projectRenameText = ""
     @State private var dropTargetProjectID: String?
     @State private var unpairingDeviceTarget: ListDevicesResponseDeviceRecord?
+    @State private var leavingSharedDeviceTarget: ListDevicesResponseDeviceRecord?
 
     private var expandAnimation: Animation? {
         reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)
@@ -92,15 +93,19 @@ struct SidebarView: View {
         filterDeviceID != "all" || filterAgentID != "all"
     }
 
-    /// Remote encrypted devices (`modeHint == "encrypted"`) — as well as pinned E2EE devices
-    /// that switched back to `normal` pending user confirmation — stay isolated in Pane 2 so
-    /// the UI never treats a downgraded device as a normal plaintext device until confirmed.
-    private var remoteEncryptedDeviceIDs: Set<String> {
-        Set(model.devices.filter { $0.modeHint == "encrypted" || model.isDeviceDowngraded($0) }.map(\.id))
+    /// Remote encrypted devices (`modeHint == "encrypted"`), downgraded pinned E2EE devices, and
+    /// shared devices (`ownership == "shared"`) stay isolated in Pane 2 so they never mix into the
+    /// personal workbench lists on Pane 1.
+    private var isolatedDrillDeviceIDs: Set<String> {
+        Set(
+            model.devices
+                .filter { $0.modeHint == "encrypted" || model.isDeviceDowngraded($0) || $0.isShared }
+                .map(\.id)
+        )
     }
 
     private var homeNonEncryptedDevices: [ListDevicesResponseDeviceRecord] {
-        model.devices.filter { !remoteEncryptedDeviceIDs.contains($0.id) }
+        model.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
     }
 
     private var availableAgentsForFilter: [String] {
@@ -212,6 +217,23 @@ struct SidebarView: View {
         } message: {
             Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
+        .alert(
+            "退出「\(leavingSharedDeviceTarget?.name ?? "该设备")」的共享？",
+            isPresented: Binding(
+                get: { leavingSharedDeviceTarget != nil },
+                set: { if !$0 { leavingSharedDeviceTarget = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { leavingSharedDeviceTarget = nil }
+            Button("退出共享", role: .destructive) {
+                if let target = leavingSharedDeviceTarget {
+                    leavingSharedDeviceTarget = nil
+                    Task { try? await model.leaveSharedDevice(deviceID: target.id) }
+                }
+            }
+        } message: {
+            Text("退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。")
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .tint(.primary)
     }
@@ -219,7 +241,7 @@ struct SidebarView: View {
     // MARK: - Pane 1: Home Workbench Pane
 
     private var homePane: some View {
-        let excluded = remoteEncryptedDeviceIDs
+        let excluded = isolatedDrillDeviceIDs
         let homeDeviceIDs = model.devices.map(\.id).filter { !excluded.contains($0) }
         let sections = model.sidebarSections(
             deviceIDs: homeDeviceIDs,
@@ -295,7 +317,7 @@ struct SidebarView: View {
                                 .padding(.vertical, 6)
                         } else {
                             ForEach(model.devices, id: \.id) { device in
-                                let isRemoteEnc = remoteEncryptedDeviceIDs.contains(device.id)
+                                let isIsolated = isolatedDrillDeviceIDs.contains(device.id)
                                 let isSelected: Bool = {
                                     if case .device(let id) = model.destination { return id == device.id }
                                     return false
@@ -304,11 +326,11 @@ struct SidebarView: View {
                                     device: device,
                                     isPaired: model.isDevicePaired(device.id),
                                     isDowngradeProblem: model.isDeviceDowngraded(device),
-                                    showsDrillChevron: isRemoteEnc,
+                                    showsDrillChevron: isIsolated,
                                     isSelected: isSelected,
                                     onTap: {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        if isRemoteEnc {
+                                        if isIsolated {
                                             openEncryptedDrill(deviceID: device.id)
                                         } else {
                                             onSelectDestination(.device(deviceID: device.id))
@@ -331,6 +353,9 @@ struct SidebarView: View {
                                     },
                                     onUnpair: {
                                         unpairingDeviceTarget = device
+                                    },
+                                    onLeaveShare: {
+                                        leavingSharedDeviceTarget = device
                                     }
                                 )
                             }
@@ -565,6 +590,14 @@ struct SidebarView: View {
                                         Label("取消配对", systemImage: "lock.slash")
                                     }
                                 }
+                                if device.isShared {
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        leavingSharedDeviceTarget = device
+                                    } label: {
+                                        Label("退出共享", systemImage: "rectangle.portrait.and.arrow.right")
+                                    }
+                                }
                             } label: {
                                 AppSymbol("ellipsis", size: 15)
                                     .foregroundStyle(.secondary)
@@ -615,7 +648,7 @@ struct SidebarView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
-                    } else if !isPaired {
+                    } else if device.modeHint == "encrypted" && !isPaired {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。")
                                 .font(.footnote)
@@ -761,6 +794,7 @@ struct SidebarView: View {
         let showDeviceDot = !hideDeviceDisambiguation && (forceDeviceDot || hasDuplicateName || project.pinned)
         let device = model.devices.first(where: { $0.id == project.deviceID })
         let deviceOnline = device?.presence == "online"
+        let isShared = device?.isShared == true
         let sessions = project.sessions
         let containsActiveSession: Bool = {
             if case .conversation(let d, let s) = model.destination {
@@ -851,6 +885,7 @@ struct SidebarView: View {
             .dropDestination(for: String.self) { items, _ in
                 dropTargetProjectID = nil
                 guard deviceOnline,
+                      !isShared,
                       let draggedID = items.first,
                       draggedID != project.id,
                       let source = sameDevicePartition.first(where: { $0.id == draggedID }),
@@ -900,7 +935,7 @@ struct SidebarView: View {
                     } label: {
                         Label("重命名项目", systemImage: "pencil")
                     }
-                    if let idx = partIndex, sameDevicePartition.count > 1 {
+                    if !isShared, let idx = partIndex, sameDevicePartition.count > 1 {
                         Divider()
                         if idx > 0 {
                             Button {
@@ -1053,6 +1088,7 @@ struct SidebarView: View {
         }()
         let dev = model.devices.first { $0.id == session.deviceID }
         let deviceOnline = dev?.presence == "online"
+        let isShared = dev?.isShared == true
         let samePartition = siblingSessions.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
         let partIndex = samePartition.firstIndex(where: { $0.id == session.id })
 
@@ -1063,8 +1099,8 @@ struct SidebarView: View {
             indented: indented,
             showsDeviceDot: showsDeviceDot,
             isSelected: isSelected,
-            canMoveUp: deviceOnline && (partIndex ?? 0) > 0,
-            canMoveDown: deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
+            canMoveUp: !isShared && deviceOnline && (partIndex ?? 0) > 0,
+            canMoveDown: !isShared && deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
             onOpen: {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await model.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
@@ -1307,6 +1343,15 @@ struct SidebarView: View {
     }
 
     private func encryptedDeviceSubtitle(device: ListDevicesResponseDeviceRecord, isPaired: Bool, isDowngraded: Bool = false) -> String {
+        if device.isShared {
+            let owner = device.trimmedOwnerDisplayName ?? "共享设备"
+            if isDowngraded { return "由 \(owner) 共享 · 已切回标准保护" }
+            if device.modeHint == "encrypted" {
+                if device.presence != "online" { return "由 \(owner) 共享 · 离线" }
+                return isPaired ? "由 \(owner) 共享 · 端到端加密" : "由 \(owner) 共享 · 未配对 · 端到端加密"
+            }
+            return device.presence == "online" ? "由 \(owner) 共享 · 在线" : "由 \(owner) 共享 · 离线"
+        }
         if isDowngraded { return "已切回标准保护 · 已拦截" }
         if device.presence != "online" { return "端到端加密 · 离线" }
         return isPaired ? "端到端加密 · 已连接" : "端到端加密 · 未配对"
@@ -1547,6 +1592,7 @@ private struct SidebarDeviceCapsuleRow: View {
     let onPair: () -> Void
     let onConfirmNormalFallback: () -> Void
     let onUnpair: () -> Void
+    let onLeaveShare: () -> Void
 
     private var isOnline: Bool { device.presence == "online" }
     private var needsPairing: Bool { device.modeHint == "encrypted" && !isPaired }
@@ -1617,6 +1663,12 @@ private struct SidebarDeviceCapsuleRow: View {
                 Divider()
                 Button(role: .destructive, action: onUnpair) {
                     Label("取消配对", systemImage: "lock.slash")
+                }
+            }
+            if device.isShared {
+                Divider()
+                Button(role: .destructive, action: onLeaveShare) {
+                    Label("退出共享", systemImage: "rectangle.portrait.and.arrow.right")
                 }
             }
         }
