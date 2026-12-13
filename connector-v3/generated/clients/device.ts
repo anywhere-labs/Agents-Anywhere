@@ -1321,6 +1321,10 @@ export interface PairedClientInfo {
   platform: string | null;
   paired_at: string;
   last_seen_at: string | null;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  user_id?: string | null;
+  user_display_name?: string | null;
 }
 
 export interface PairedClientsListResponse {
@@ -1368,6 +1372,31 @@ export const PairedClientsListResponseSchema: JsonSchema = {
           "type": "string"
         },
         "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
           "type": [
             "string",
             "null"
@@ -1676,6 +1705,31 @@ export const DeviceWatchEventSchema: JsonSchema = {
           "type": "string"
         },
         "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
           "type": [
             "string",
             "null"

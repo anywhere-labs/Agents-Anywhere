@@ -202,12 +202,46 @@ export const DeviceAdminForceLogoutResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceAdminServiceRevokeCollaboratorClientsRequest {
+  share_id?: string;
+  user_id?: string;
+  tunnel_ids?: Array<string>;
+}
+
+export interface DeviceAdminRevokeCollaboratorClientsResponse {
+  revoked_clients: number;
+  closed_sessions: number;
+}
+
+export const DeviceAdminRevokeCollaboratorClientsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "revoked_clients": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "closed_sessions": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "revoked_clients",
+    "closed_sessions"
+  ]
+};
+
 export interface DeviceAdminServicePairingStartRequest {
   pairing_id: string;
   c_pub: string;
   client_label: string;
   commit: string;
   platform?: string;
+  role?: "owner" | "collaborator";
+  share_id?: string;
+  requester_user_id?: string;
+  requester_display_name?: string;
+  requester_email?: string;
 }
 
 export interface DeviceAdminPairingStartResponse {
@@ -425,6 +459,27 @@ export class DeviceAdminClient {
   }
 
   /**
+   * Shrink-only collaborator revocation: delete collaborator paired E2EE keys matching share_id or user_id and drop their active tunnels. Never removes owner keys.
+   */
+  public revoke_collaborator_clients(
+    share_id?: string,
+    user_id?: string,
+    tunnel_ids?: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeviceAdminRevokeCollaboratorClientsResponse> {
+    return this.rpc.unary<DeviceAdminServiceRevokeCollaboratorClientsRequest, DeviceAdminRevokeCollaboratorClientsResponse>(
+      "aa.v3.DeviceAdmin",
+      "revoke_collaborator_clients",
+      {
+        share_id: share_id,
+        user_id: user_id,
+        tunnel_ids: tunnel_ids,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceAdminRevokeCollaboratorClientsResponseSchema },
+    );
+  }
+
+  /**
    * SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.
    */
   public pairing_start(
@@ -433,6 +488,11 @@ export class DeviceAdminClient {
     client_label: string,
     commit: string,
     platform?: string,
+    role?: "owner" | "collaborator",
+    share_id?: string,
+    requester_user_id?: string,
+    requester_display_name?: string,
+    requester_email?: string,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceAdminPairingStartResponse> {
     return this.rpc.unary<DeviceAdminServicePairingStartRequest, DeviceAdminPairingStartResponse>(
@@ -444,6 +504,11 @@ export class DeviceAdminClient {
         client_label: client_label,
         commit: commit,
         platform: platform,
+        role: role,
+        share_id: share_id,
+        requester_user_id: requester_user_id,
+        requester_display_name: requester_display_name,
+        requester_email: requester_email,
       },
       { ...options, instance: this.#instance, responseSchema: DeviceAdminPairingStartResponseSchema },
     );
