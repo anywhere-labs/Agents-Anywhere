@@ -34,6 +34,7 @@ import {
   agentSupportsArgs,
   baseArgsForAgent,
   defaultScratchDirsForAgent,
+  agentAutoTitle,
   findCatalogAgent,
   scanAgents,
   type ProbeBinary,
@@ -100,6 +101,7 @@ export interface OfflineAgentSettingsPatch {
   env_remove?: string[];
   scratch_dirs?: string[] | null;
   agy_app_data_dir?: AgyAppDataDir | null;
+  auto_title?: boolean | null;
 }
 
 function failedPrecondition(reason: string, message: string): MeshCallError {
@@ -686,6 +688,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
     scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
     default_scratch_dirs: defaults,
     agy_app_data_dir: agentId === "antigravity" ? (config?.agyAppDataDir ?? "antigravity-cli") : null,
+    auto_title: agentAutoTitle(catalogAgent, config),
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -750,6 +753,7 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
         customized,
         can_sign_out: installed && agentCanSignOut(AGENT_CATALOG, id),
         agy_app_data_dir: !custom && id === "antigravity" ? (cfg?.agyAppDataDir ?? "antigravity-cli") : null,
+        auto_title: agentAutoTitle(catalog, cfg),
       };
     });
     return { agents };
@@ -819,6 +823,11 @@ export async function offlineAgentSettings(
         details: { reason: "agy_app_data_dir_unsupported" },
       });
     }
+    if (patch.auto_title !== undefined && agentAutoTitle(catalog, null) === undefined) {
+      throw new InvalidArgumentError(`${agentId} does not support auto_title`, {
+        details: { reason: "auto_title_unsupported" },
+      });
+    }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (patch.scratch_dirs !== undefined) {
       if (patch.scratch_dirs === null) {
@@ -871,6 +880,7 @@ export async function offlineAgentSettings(
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
         ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
         ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
+        ...(patch.auto_title !== undefined ? { autoTitle: patch.auto_title } : {}),
       });
     }
     if (normalizedScratchDirs !== undefined) {

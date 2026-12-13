@@ -74,6 +74,8 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Omitted if this agent has no configurable first-turn title generator. */
+    auto_title: z.boolean().optional(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -121,6 +123,7 @@ export const AgentInfoSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    auto_title: z.boolean().optional(),
     /** Subscription usage can be queried on this device via `subscription_usage`. */
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
@@ -658,6 +661,7 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: ccApp !== undefined,
     };
@@ -700,6 +704,7 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -813,7 +818,7 @@ export class AgentsService {
   // ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @query({
-    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
     input: { agent_id: z.string().min(1) },
     output: AgentSettingsSchema,
   })
@@ -825,7 +830,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -837,6 +842,7 @@ export class AgentsService {
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
+      auto_title: z.boolean().nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -850,6 +856,7 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
     agy_app_data_dir: AgyAppDataDir | null | undefined,
+    auto_title: boolean | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -860,6 +867,9 @@ export class AgentsService {
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
+    }
+    if (auto_title !== undefined && this.hub.effectiveAutoTitle(agent_id) === undefined) {
+      throw invalid(`${agent_id} does not support auto_title`, "auto_title_unsupported");
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (scratch_dirs !== undefined) {
@@ -910,6 +920,7 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
+          ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
         });
       }
       if (normalizedScratchDirs !== undefined) {
@@ -923,7 +934,7 @@ export class AgentsService {
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
+      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined || auto_title !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };

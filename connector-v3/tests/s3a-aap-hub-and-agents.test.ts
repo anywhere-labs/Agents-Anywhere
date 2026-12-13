@@ -474,6 +474,92 @@ function itemTexts(snapshot: Snapshot): string[] {
 
 // ── 1. composite ids, AAP round trip, overlays, sidecar, no bodies ───────────────────────────────────────────────
 
+test("Codex auto titles default on, switch live, and respect explicit AA names", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const dir = makeTempDir(t, "aa-codex-titles-");
+  const script = path.join(dir, "app-server.mjs");
+  const sampled = path.join(dir, "sampled");
+  writeFileSync(script, `
+    import { createInterface } from "node:readline";
+    import { appendFileSync } from "node:fs";
+    const threads = new Map();
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      let result = {};
+      const thread = threads.get(params?.threadId);
+      if (method === "model/list" || method === "permissionProfile/list") result = { data: [] };
+      if (method === "thread/list") result = { data: [...threads.values()] };
+      if (method === "thread/start") {
+        const created = { id: "thread" + threads.size, cwd: params.cwd, name: null };
+        threads.set(created.id, created);
+        result = { thread: created };
+      }
+      if (method === "turn/start") result = { turn: { id: "first" } };
+      if (method === "thread/sample") {
+        appendFileSync(${JSON.stringify(sampled)}, thread.id + "\\n");
+        result = { sourceTurnId: params.expectedTurnId, text: "Generated title" };
+      }
+      if (method === "thread/read") result = { thread };
+      if (method === "thread/name/set") thread.name = params.name;
+      console.log(JSON.stringify({ id, result }));
+      if (method === "turn/start") console.log(JSON.stringify({
+        method: "turn/completed", params: { threadId: thread.id, turn: { id: "first", status: "completed" } }
+      }));
+    }
+  `);
+  const codex = AGENT_CATALOG.find((a) => a.id === "codex")!;
+  const catalog = [{ ...codex, args: [script] }, AGENT_CATALOG.find((a) => a.id === "antigravity")!];
+  const h = makeHarness(t, { hubOptions: {
+    handlerFactory: undefined, catalog, probeBinary: noProbe({ n: 0 }, { codex: process.execPath }),
+  } });
+  const svc = new AgentsService({
+    hub: h.hub, stateDb: h.stateDb, cacheDb: h.cacheDb, catalog, ccSwitch: h.ccSwitch,
+    resolveCaller: () => h.caller.current, platform: "macos",
+  });
+  const { aap, clientMesh } = await mountMesh(t, [...createAapMeshServices(withCaller(h.hub, h.caller)), svc]);
+  await h.hub.enableAgent("codex");
+  type Settings = { auto_title?: boolean };
+  const settings = () => unary<Settings>(clientMesh, "get_settings", { agent_id: "codex" });
+  const change = (value: boolean | null) => unary<{ settings: Settings; restart_required: boolean }>(
+    clientMesh, "update_settings", { agent_id: "codex", auto_title: value },
+  );
+  const create = async (title?: string) => {
+    const { session } = await aap.createSession({
+      agent: "codex", cwd: dir, ...(title ? { title } : {}),
+      initial_send: { client_msg_id: "msg", parts: [{ type: "text", text: "The first message" }] },
+    });
+    await waitFor(() => aap.getSession(session.id).then((s) => s.session.status === "idle"), "first turn");
+    return session.id;
+  };
+  assert.equal((await settings()).auto_title, true);
+  const first = await create();
+  await waitFor(() => h.stateDb.getSessionMeta(first)?.title === "Generated title", "generated title");
+  assert.equal((await aap.getSession(first)).session.title, "Generated title");
+  type WatchedAgent = Settings & { agent_id: string };
+  const watch = clientMesh.serverStream<
+    Record<string, never>, { type: string; agents?: WatchedAgent[]; agent?: WatchedAgent }
+  >("aa.v3.Agents", "watch", {}, { instance: INSTANCE });
+  const snapshot = await waitForEvent(watch, (event) => event.type === "snapshot");
+  assert.equal(snapshot.agents?.find((a) => a.agent_id === "codex")?.auto_title, true);
+  const disabled = await change(false);
+  await waitForEvent(watch, (event) =>
+    event.type === "upsert" && event.agent?.agent_id === "codex" && event.agent.auto_title === false);
+  await watch.cancel("done");
+  assert.equal(disabled.restart_required, false);
+  assert.equal(disabled.settings.auto_title, false);
+  assert.equal((await settings()).auto_title, false);
+  assert.equal(h.stateDb.getAgentConfig("codex")?.autoTitle, false);
+  const second = await create();
+  assert.equal((await aap.getSession(second)).session.title, "The first message");
+  assert.equal((await change(null)).settings.auto_title, true);
+  const named = await create("Custom");
+  assert.equal((await aap.getSession(named)).session.title, "Custom");
+  assert.equal(readFileSync(sampled, "utf8"), "thread0\n");
+  await expectCode(unary(clientMesh, "update_settings", { agent_id: "antigravity", auto_title: false }),
+    "invalid_argument", "auto_title_unsupported");
+});
+
 test("Codex async questions survive restart, but answers and local skips stay closed", { timeout: 30_000 }, async (t) => {
   const script = path.join(makeTempDir(t, "aa-codex-questions-"), "app-server.mjs");
   // Serve the same historical questions after every restart, including one the user has skipped locally.
@@ -978,6 +1064,8 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   type ListResponse = { agents: Array<Record<string, unknown>> };
   const first = await unary<ListResponse>(clientMesh, "list");
   const claudeInfo = first.agents.find((a) => a.agent_id === "claude")!;
+  assert.equal(first.agents.find((a) => a.agent_id === "codex")!.auto_title, true);
+  assert.equal(claudeInfo.auto_title, undefined);
   assert.equal(claudeInfo.installed, true);
   assert.equal(claudeInfo.program, "/usr/local/bin/claude");
   assert.equal(claudeInfo.enabled, false);
@@ -1436,7 +1524,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const claudeOverride = resolveAgentLaunchSpec({
     agentId: "claude",
     catalog: AGENT_CATALOG,
-    config: { agentId: "claude", enabled: true, command: "/custom/claude", args: ["--ignored"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "claude", enabled: true, command: "/custom/claude", args: ["--ignored"], env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: "/bin/claude",
   });
@@ -1451,7 +1539,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const piExtra = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
-    config: { agentId: "pi", enabled: true, command: null, args: ["--debug"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "pi", enabled: true, command: null, args: ["--debug"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: null,
   });
@@ -1470,7 +1558,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const codexOverride = resolveAgentLaunchSpec({
     agentId: "codex",
     catalog: AGENT_CATALOG,
-    config: { agentId: "codex", enabled: true, command: "/custom/codex", args: ["-c", "model=\"o3\""], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "codex", enabled: true, command: "/custom/codex", args: ["-c", "model=\"o3\""], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: "/bin/codex",
   });
@@ -1487,7 +1575,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const minimaxExtra = resolveAgentLaunchSpec({
     agentId: "minimax",
     catalog: AGENT_CATALOG,
-    config: { agentId: "minimax", enabled: true, command: null, args: ["--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "minimax", enabled: true, command: null, args: ["--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: "/bin/mcode",
   });
@@ -1496,7 +1584,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const minimaxLegacy = resolveAgentLaunchSpec({
     agentId: "minimax",
     catalog: AGENT_CATALOG,
-    config: { agentId: "minimax", enabled: true, command: null, args: ["acp", "--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "minimax", enabled: true, command: null, args: ["acp", "--profile", "work"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: "/bin/mcode",
   });
@@ -1516,7 +1604,7 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   const changed = resolveAgentLaunchSpec({
     agentId: "claude",
     catalog: AGENT_CATALOG,
-    config: { agentId: "claude", enabled: true, command: null, args: null, env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "" },
+    config: { agentId: "claude", enabled: true, command: null, args: null, env: { A: "1" }, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
     program: "/bin/claude",
   });
@@ -1573,7 +1661,7 @@ test("Pi launch passes the scanned Windows npm package directory to the ACP adap
   const program = path.join(prefix, "pi.cmd");
   const config = {
     agentId: "pi", enabled: true, command: null, args: null, env: { [envKey]: "chosen-install" },
-    gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, updatedAt: "",
+    gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "",
   };
   const configured = resolveAgentLaunchSpec({ ...options, program, config });
   assert.ok(configured.ok);
@@ -1693,6 +1781,7 @@ test("Pi launch resolves managed installer releases layout (~/.pi/agent/install/
 test("hub: a native AAP child (stdio NDJSON) is driven through the same composite ids; turn end marks unread until someone watches", { timeout: 30_000 }, async (t) => {
   enableStrictMode(t);
   const native = new AgentStore(2, "native", [{ id: "n_1", cwd: "/work/native", title: "Native session" }]);
+  const nativeCreates: Parameters<AapHandler["createSession"]>[0][] = [];
   const nativeFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
     // the "child": an AAP handler served over NDJSON, the hub talks to it through connectStdio
     const clientToAgent = new PassThrough();
@@ -1706,8 +1795,14 @@ test("hub: a native AAP child (stdio NDJSON) is driven through the same composit
     serveStdio(adapter, { input: toChild, output: fromChild });
     const client = connectStdio({ input: fromChild, output: toChild });
     const { aapClientToHandler } = await import("../src/runtime/agents/agent-process.js");
+    const handler = aapClientToHandler(client);
+    const create = handler.createSession;
+    handler.createSession = (params, ctx) => {
+      nativeCreates.push(params);
+      return create(params, ctx);
+    };
     return {
-      handler: aapClientToHandler(client),
+      handler,
       protocolVersion: null,
       close: async () => {
         await client.close().catch(() => undefined);
@@ -1728,6 +1823,9 @@ test("hub: a native AAP child (stdio NDJSON) is driven through the same composit
   assert.deepEqual((await aap.getSessions()).sessions.map((s) => s.id), ["native:n_1"]);
 
   const created = await aap.createSession({ agent: "native", cwd: "/work/native", title: "From AA" });
+  assert.equal(nativeCreates.length, 1);
+  assert.equal("title" in nativeCreates[0]!, false);
+  assert.equal(created.session.title, "From AA");
   const id = created.session.id;
   assert.ok(id.startsWith("native:native_new_"));
   assert.equal((await aap.renameSession(id, "Renamed")).session.title, "Renamed");

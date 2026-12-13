@@ -600,6 +600,8 @@ export interface AgentEntry {
   default_scratch_dirs?: string[]
   /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Absent when the agent has no configurable title generator. */
+  auto_title?: boolean
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
@@ -825,6 +827,7 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  auto_title?: boolean | null
 }
 
 /**
