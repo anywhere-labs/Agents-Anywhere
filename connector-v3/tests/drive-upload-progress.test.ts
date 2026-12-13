@@ -11,59 +11,60 @@ import { pushDriveFile, type PushDriveFileProgress } from "../src/runtime/device
 import { DeviceService } from "../src/services/device-service.js";
 import { StateDb } from "../src/storage/state-db.js";
 
-test("pushDriveFile streams single-pass SHA-256 and emits throttled upload progress", async (t) => {
+test("pushDriveFile reports only consumed bytes once per second and flushes the last chunk", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aa-v3-drive-progress-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
-  // 2 MiB random payload so multiple stream chunks flow through the HTTP server.
   const payload = randomBytes(2 * 1024 * 1024);
   const expectedSha = createHash("sha256").update(payload).digest("hex");
   const filePath = path.join(dir, "payload.bin");
   await fs.writeFile(filePath, payload);
 
-  const receivedChunks: Buffer[] = [];
-  let contentLengthHeader: string | undefined;
-  const server = http.createServer((req, res) => {
-    contentLengthHeader = req.headers["content-length"];
-    req.on("data", (chunk: Buffer) => {
-      receivedChunks.push(chunk);
-      // Throttle reads slightly so the interval progress callback fires mid-stream.
-      req.pause();
-      setTimeout(() => req.resume(), 12);
-    });
-    req.on("end", () => {
-      res.writeHead(200, { ETag: '"etag-stream-1"' });
-      res.end("ok");
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== "string");
-
+  // A slow HTTP server may still buffer the entire PUT locally. Control reads at the
+  // fetch boundary so the test doesn't depend on socket sizes or filesystem speed.
+  const receivedChunks: Uint8Array[] = [];
   const progressEvents: PushDriveFileProgress[] = [];
   const result = await pushDriveFile({
     filePath,
-    uploadUrl: `http://127.0.0.1:${addr.port}/upload`,
-    expectedSha256: expectedSha,
-    progressIntervalMs: 80,
+    uploadUrl: "https://example.test/upload",
+    fetchImpl: async (_, init) => {
+      assert.equal(new Headers(init?.headers).get("content-length"), String(payload.length));
+      assert.ok(init?.body instanceof ReadableStream);
+      const reader = init.body.getReader();
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        receivedChunks.push(value);
+        received += value.byteLength;
+        if (receivedChunks.length <= 2) {
+          t.mock.timers.tick(999);
+          assert.equal(progressEvents.length, receivedChunks.length - 1);
+          t.mock.timers.tick(1);
+          assert.deepEqual(progressEvents.at(-1), {
+            transferredBytes: received,
+            totalBytes: payload.length,
+            bytesPerSecond: value.byteLength,
+          });
+        }
+      }
+      // The PUT is still pending even when fetch has pulled the entire file.
+      t.mock.timers.tick(1000);
+      assert.equal(progressEvents.length, 2);
+      assert.ok(progressEvents[1]!.transferredBytes < payload.length);
+      return new Response(null, { headers: { ETag: '"etag-stream-1"' } });
+    },
     onProgress: (p) => progressEvents.push(p),
   });
 
-  assert.equal(contentLengthHeader, String(payload.length));
   assert.equal(Buffer.concat(receivedChunks).equals(payload), true);
   assert.equal(result.size_bytes, payload.length);
   assert.equal(result.sha256, expectedSha);
   assert.equal(result.etag, "etag-stream-1");
-
-  // At least one intermediate tick + final completion tick, monotonically non-decreasing.
-  assert.ok(progressEvents.length >= 2, `expected >= 2 progress ticks, got ${progressEvents.length}`);
-  for (let i = 1; i < progressEvents.length; i++) {
-    assert.ok(progressEvents[i]!.transferredBytes >= progressEvents[i - 1]!.transferredBytes);
-    assert.equal(progressEvents[i]!.totalBytes, payload.length);
-  }
-  assert.equal(progressEvents[progressEvents.length - 1]!.transferredBytes, payload.length);
+  t.mock.timers.tick(1000);
+  assert.equal(progressEvents.length, 3);
+  assert.equal(progressEvents.at(-1)!.transferredBytes, payload.length);
 });
 
 test("DeviceService.push_drive_file forwards file_id progress events to onDriveUploadProgress", async (t) => {
