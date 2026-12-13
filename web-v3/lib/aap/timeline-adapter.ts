@@ -23,6 +23,7 @@ import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import type {
   AssistantMessage,
   AssistantPart,
+  CompactionPart,
   ConfigOption,
   Control,
   FilePart,
@@ -399,6 +400,27 @@ function readResolvedByExt(raw: unknown): {
   }
 }
 
+// Older connectors omitted the compaction status. Subsequent agent output confirms it finished,
+// while a user's steer can arrive at any point during compaction.
+function isAgentProgress(item: TimelineItem): boolean {
+  return (
+    item.type === "message" ||
+    item.type === "thinking" ||
+    item.type === "tool" ||
+    (item.type === "notice" && item.kind === "compaction")
+  )
+}
+
+function compactionStatus(item: TimelineItem, turn: AapTurn): CompactionPart["status"] {
+  const status = item.ext?.["aap/status"]
+  if (status === "running" || status === "completed" || status === "failed" || status === "cancelled") return status
+  if (turn.items.some((entry) => entry.seq > item.seq && isAgentProgress(entry))) return "completed"
+  if (turn.status === "running") return "running"
+  if (turn.status === "error") return "failed"
+  if (turn.status === "interrupted") return "cancelled"
+  return "completed"
+}
+
 export function mapAapItemToMessage(
   item: TimelineItem,
   turn: AapTurn,
@@ -521,17 +543,7 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
-      const extStatus = item.ext?.["aap/status"]
-      const status: "running" | "completed" | "failed" | "cancelled" =
-        extStatus === "running" || extStatus === "completed" || extStatus === "failed" || extStatus === "cancelled"
-          ? extStatus
-          : turn.status === "running"
-            ? "running"
-            : turn.status === "error"
-              ? "failed"
-              : turn.status === "interrupted"
-                ? "cancelled"
-                : "completed"
+      const status = compactionStatus(item, turn)
       const rawTrigger = item.ext?.["aap/compaction_trigger"] ?? item.ext?.["dsh/compaction_trigger"]
       const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
       const positiveFiniteNumber = (v: unknown): number | undefined =>
@@ -873,6 +885,13 @@ export function reduceAapWatchEventToUiEvents(
       const item = turn.items.find((i) => i.id === event.item.id)
       if (!item) return []
       const out: WatchEvent[] = []
+      if (turn.status === "running" && isAgentProgress(item)) {
+        const prev = prevTurn?.items.findLast(isAgentProgress)
+        if (prev?.type === "notice" && prev.seq < item.seq && !prev.ext?.["aap/status"]) {
+          const finalized = mapAapItemToMessage(prev, turn, next)
+          if (finalized) out.push({ type: "item", message: finalized })
+        }
+      }
       // When a later item arrives in a running turn, finalize the preceding thinking/message item(s)
       // whose `done` flag just transitioned from `false` -> `true` so earlier thoughts stop showing "Thinking".
       if (turn.status === "running" && item.seq > prevMaxSeq && prevMaxSeq > -Infinity) {
