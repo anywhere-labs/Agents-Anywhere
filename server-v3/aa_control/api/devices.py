@@ -35,6 +35,16 @@ async def register_device(
     )
 
 
+@router.get("/devices/{device_id}", response_model=DeviceEnvelopeResponse)
+async def get_device(
+    device_id: str,
+    user: Annotated[UserView, Depends(current_user)],
+    devices: Annotated[DeviceService, Depends(get_device_service)],
+) -> DeviceEnvelopeResponse:
+    record = await devices.get_device(user_id=user.id, device_id=device_id)
+    return DeviceEnvelopeResponse(device=record)
+
+
 @router.patch("/devices/{device_id}", response_model=DeviceEnvelopeResponse)
 async def update_device(
     device_id: str,

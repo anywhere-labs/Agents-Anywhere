@@ -9468,7 +9468,7 @@
         "kind": "round_robin",
         "key": null
       },
-      "description": "Device info, global settings, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.",
+      "description": "Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.",
       "targeted": true,
       "methods": [
         {
@@ -13640,6 +13640,283 @@
             "idempotent": false,
             "read_only": false,
             "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "watch",
+          "stream": "server_stream",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceWatchRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "typescript",
+            "qualname": "DeviceWatchEvent",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "snapshot",
+                    "settings_updated",
+                    "projects_updated",
+                    "paired_clients_updated"
+                  ]
+                },
+                "info": {
+                  "$ref": "#/$defs/DeviceInfo"
+                },
+                "projects": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/ProjectRecord"
+                  }
+                },
+                "paired_clients": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/PairedClientInfo"
+                  }
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "$defs": {
+                "DeviceInfo": {
+                  "type": "object",
+                  "properties": {
+                    "device_id": {
+                      "type": "string"
+                    },
+                    "device_name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": "string",
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ]
+                    },
+                    "arch": {
+                      "type": "string"
+                    },
+                    "hostname": {
+                      "type": "string"
+                    },
+                    "os_release": {
+                      "type": "string"
+                    },
+                    "node_version": {
+                      "type": "string"
+                    },
+                    "uptime_seconds": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "max_rpc_file_bytes": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "connector_version": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "encrypted",
+                            "normal"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_mcp": {
+                      "type": "boolean"
+                    },
+                    "scratch_root": {
+                      "type": "string"
+                    },
+                    "settings": {
+                      "$ref": "#/$defs/DeviceSettings"
+                    }
+                  },
+                  "required": [
+                    "device_id",
+                    "device_name",
+                    "device_color",
+                    "platform",
+                    "arch",
+                    "hostname",
+                    "os_release",
+                    "node_version",
+                    "uptime_seconds",
+                    "max_rpc_file_bytes",
+                    "connector_version",
+                    "mode",
+                    "allow_mcp",
+                    "scratch_root",
+                    "settings"
+                  ]
+                },
+                "DeviceSettings": {
+                  "type": "object",
+                  "properties": {
+                    "idle_sleep_seconds": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sort_mode": {
+                      "type": "string",
+                      "enum": [
+                        "recent",
+                        "manual"
+                      ]
+                    },
+                    "default_cwd": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "device_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "idle_sleep_seconds",
+                    "sort_mode",
+                    "default_cwd",
+                    "device_name",
+                    "device_color"
+                  ]
+                },
+                "ProjectRecord": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "pinned": {
+                      "type": "boolean"
+                    },
+                    "sort_key": {
+                      "type": "string"
+                    },
+                    "archived": {
+                      "type": "boolean"
+                    },
+                    "manual": {
+                      "type": "boolean"
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "cwd",
+                    "name",
+                    "pinned",
+                    "sort_key",
+                    "archived",
+                    "manual",
+                    "created_at",
+                    "updated_at"
+                  ]
+                },
+                "PairedClientInfo": {
+                  "type": "object",
+                  "properties": {
+                    "client_pub_key": {
+                      "type": "string"
+                    },
+                    "client_label": {
+                      "type": "string"
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "paired_at": {
+                      "type": "string"
+                    },
+                    "last_seen_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "client_pub_key",
+                    "client_label",
+                    "platform",
+                    "paired_at",
+                    "last_seen_at"
+                  ]
+                }
+              }
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
           },
           "deprecated": null,
           "duplex_reason": null

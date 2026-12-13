@@ -8,10 +8,12 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react"
 
 import { ControlApiError, fetchDriveQuota } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
+import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
+import type { DeviceInfo } from "@/lib/generated/device"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AgentEntry, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
+import type { AgentEntry, DeviceMode, DeviceRecord, DeviceSettings, DeviceStatus, DriveQuotaView } from "@/lib/types/v3"
 import { isInstalled } from "@/lib/workbench/agents"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
@@ -35,6 +37,7 @@ class DeviceInfoCache {
   private entries = new WeakMap<DeviceTunnelManager, Map<string, DeviceInfoState>>()
   private inflight = new WeakMap<DeviceTunnelManager, Map<string, Promise<void>>>()
   private failedAt = new WeakMap<DeviceTunnelManager, Map<string, number>>()
+  private pairedClientsRev = new WeakMap<DeviceTunnelManager, Map<string, number>>()
   private listeners = new Set<() => void>()
   private rev = 0
 
@@ -97,7 +100,162 @@ class DeviceInfoCache {
   }
 
   patchSettings(manager: DeviceTunnelManager, deviceId: string, settings: DeviceSettings) {
-    this.set(manager, deviceId, { settings })
+    const current = this.get(manager, deviceId)
+    const nextStatus =
+      current.status
+        ? {
+            ...current.status,
+            ...(settings.device_name ? { device_name: settings.device_name } : {}),
+            ...(settings.default_cwd !== undefined ? { cwd: settings.default_cwd ?? "~" } : {}),
+            mode: settings.mode,
+            allow_mcp: settings.allow_mcp,
+          }
+        : current.status
+    this.set(manager, deviceId, { settings, status: nextStatus })
+  }
+
+  /** Apply a live `Device/watch` `DeviceInfo` payload without wiping `status.runtimes` or `agent_scratch_dirs`. */
+  patchFromDeviceInfo(
+    manager: DeviceTunnelManager,
+    deviceId: string,
+    info: DeviceInfo,
+    fallbackMode?: DeviceMode | null
+  ) {
+    const current = this.get(manager, deviceId)
+    const effectiveMode: DeviceMode = info.mode ?? fallbackMode ?? current.settings?.mode ?? current.status?.mode ?? "normal"
+    const nextSettings: DeviceSettings = {
+      mode: effectiveMode,
+      allow_mcp: info.allow_mcp,
+      require_pairing_confirm: current.settings?.require_pairing_confirm ?? true,
+      max_rpc_file_bytes: info.max_rpc_file_bytes ?? current.settings?.max_rpc_file_bytes ?? 10 * 1024 * 1024,
+      device_name: info.device_name,
+      device_color: info.device_color ?? info.settings.device_color ?? null,
+      idle_sleep_seconds: info.settings.idle_sleep_seconds,
+      sort_mode: info.settings.sort_mode,
+      default_cwd: info.settings.default_cwd,
+    }
+    const nextStatus: DeviceStatus | null = current.status
+      ? {
+          ...current.status,
+          device_id: info.device_id,
+          device_name: info.device_name,
+          platform: info.platform,
+          hostname: info.hostname,
+          cwd: info.settings.default_cwd ?? "~",
+          arch: info.arch,
+          node_version: info.node_version ?? info.os_release,
+          connector_version: info.connector_version,
+          uptime_seconds: info.uptime_seconds ?? current.status.uptime_seconds,
+          mode: effectiveMode,
+          allow_mcp: info.allow_mcp,
+          scratch_root: info.scratch_root,
+        }
+      : null
+    const settingsSame =
+      current.settings !== null &&
+      current.settings.mode === nextSettings.mode &&
+      current.settings.allow_mcp === nextSettings.allow_mcp &&
+      current.settings.max_rpc_file_bytes === nextSettings.max_rpc_file_bytes &&
+      current.settings.device_name === nextSettings.device_name &&
+      (current.settings.device_color ?? null) === (nextSettings.device_color ?? null) &&
+      (current.settings.idle_sleep_seconds ?? null) === (nextSettings.idle_sleep_seconds ?? null) &&
+      current.settings.sort_mode === nextSettings.sort_mode &&
+      (current.settings.default_cwd ?? null) === (nextSettings.default_cwd ?? null)
+    const statusSame =
+      current.status === null ||
+      (current.status.device_name === nextStatus?.device_name &&
+        current.status.cwd === nextStatus?.cwd &&
+        current.status.mode === nextStatus?.mode &&
+        current.status.allow_mcp === nextStatus?.allow_mcp &&
+        current.status.connector_version === nextStatus?.connector_version &&
+        current.status.scratch_root === nextStatus?.scratch_root)
+    if (settingsSame && statusSame) return
+    this.set(manager, deviceId, {
+      settings: nextSettings,
+      ...(nextStatus ? { status: nextStatus } : {}),
+    })
+  }
+
+  /** Keep cached status/settings name & color aligned with control-plane `watch_devices` updates. */
+  patchAppearance(
+    manager: DeviceTunnelManager,
+    deviceId: string,
+    patch: { name?: string; color?: string | null }
+  ) {
+    const current = this.get(manager, deviceId)
+    if (!current.status && !current.settings) return
+    const nextName = patch.name?.trim() || undefined
+    let changed = false
+    let nextStatus = current.status
+    let nextSettings = current.settings
+    if (nextStatus && nextName && nextStatus.device_name !== nextName) {
+      nextStatus = { ...nextStatus, device_name: nextName }
+      changed = true
+    }
+    if (nextSettings) {
+      const nameDiff = Boolean(nextName && nextSettings.device_name !== nextName)
+      const colorDiff =
+        patch.color !== undefined && (nextSettings.device_color ?? null) !== (patch.color ?? null)
+      if (nameDiff || colorDiff) {
+        nextSettings = {
+          ...nextSettings,
+          ...(nameDiff ? { device_name: nextName } : {}),
+          ...(colorDiff ? { device_color: patch.color ?? null } : {}),
+        }
+        changed = true
+      }
+    }
+    if (!changed) return
+    this.set(manager, deviceId, { status: nextStatus, settings: nextSettings })
+  }
+
+  bumpPairedClients(manager: DeviceTunnelManager, deviceId: string) {
+    let map = this.pairedClientsRev.get(manager)
+    if (!map) this.pairedClientsRev.set(manager, (map = new Map()))
+    map.set(deviceId, (map.get(deviceId) ?? 0) + 1)
+    this.rev += 1
+    for (const l of this.listeners) l()
+  }
+
+  getPairedClientsRevision(
+    manager: DeviceTunnelManager | null,
+    deviceId: string | null | undefined
+  ): number {
+    if (!manager || !deviceId) return 0
+    return this.pairedClientsRev.get(manager)?.get(deviceId) ?? 0
+  }
+
+  /** Sync raw `aa.v3.Agents` watch payloads directly into cached `status.runtimes` and `agent_scratch_dirs`. */
+  syncAgentInfos(
+    manager: DeviceTunnelManager,
+    deviceId: string,
+    infos: readonly AgentsListResponseAgentInfo[]
+  ) {
+    const current = this.get(manager, deviceId)
+    if (!current.status) return
+    const nextRuntimes = infos
+      .filter((a) => a.installed && a.enabled)
+      .map((a) => ({ id: a.agent_id, name: a.name, ...(a.usage_supported ? { usage: true } : {}) }))
+    const prevKey = current.status.runtimes.map((r) => `${r.id}:${r.name}:${r.usage ? 1 : 0}`).join("|")
+    const nextKey = nextRuntimes.map((r) => `${r.id}:${r.name}:${r.usage ? 1 : 0}`).join("|")
+    const nextScratch: Record<string, string[]> = { ...(current.status.agent_scratch_dirs ?? {}) }
+    let scratchChanged = false
+    for (const a of infos) {
+      if (a.scratch_dirs === undefined) continue
+      const prevDirs = nextScratch[a.agent_id]
+      if (!prevDirs || prevDirs.join("\0") !== a.scratch_dirs.join("\0")) {
+        nextScratch[a.agent_id] = [...a.scratch_dirs]
+        scratchChanged = true
+      }
+    }
+    if (prevKey === nextKey && !scratchChanged) return
+    this.set(manager, deviceId, {
+      status: {
+        ...current.status,
+        runtimes: nextRuntimes,
+        agent_scratch_dirs: nextScratch,
+      },
+    })
   }
 
   clear(manager: DeviceTunnelManager, deviceId: string) {

@@ -1,6 +1,6 @@
 import os from "node:os";
 
-import { MeshCallError, mutates, query, service, z, type RpcContext } from "meshcall";
+import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { resolveOnlineDeviceName } from "../common/device-name.js";
@@ -232,6 +232,23 @@ export const RevokePairedClientResponseSchema = z
   })
   .meta({ id: "RevokePairedClientResponse" });
 
+export const DeviceWatchEventSchema = z
+  .object({
+    type: z.enum(["snapshot", "settings_updated", "projects_updated", "paired_clients_updated"]),
+    /** Present on `snapshot` and `settings_updated`. */
+    info: DeviceInfoSchema.optional(),
+    /** Present on `snapshot` and `projects_updated` (includes hidden/archived projects). */
+    projects: z.array(ProjectRecordSchema).optional(),
+    /** Present on `paired_clients_updated`. */
+    paired_clients: z.array(PairedClientInfoSchema).optional(),
+  })
+  .meta({ id: "DeviceWatchEvent" });
+
+export interface DeviceSettingsChangeHints {
+  deviceNameChanged?: boolean;
+  deviceColorChanged?: boolean;
+}
+
 export interface DeviceServiceOptions {
   stateDb: StateDb;
   dataDir: string;
@@ -244,14 +261,22 @@ export interface DeviceServiceOptions {
   onSessionArchive?: (sessionId: string, archived: boolean, alsoAgent: boolean) => void | Promise<void>;
   /** Rename a session in AA; `alsoAgent` also renames it in the agent. */
   onSessionRename?: (sessionId: string, title: string, alsoAgent: boolean) => void | Promise<void>;
-  onSettingsChanged?: () => void | Promise<void>;
+  onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
+  onProjectsChanged?: () => void | Promise<void>;
   fetchImpl?: typeof fetch;
+}
+
+interface DeviceWatcher {
+  settingsDirty: boolean;
+  projectsDirty: boolean;
+  pairedClientsDirty: boolean;
+  wake: (() => void) | null;
 }
 
 @service("aa.v3.Device", {
   targeted: true,
   description:
-    "Device info, global settings, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.",
+    "Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.",
 })
 export class DeviceService {
   private readonly stateDb: StateDb;
@@ -274,8 +299,10 @@ export class DeviceService {
     title: string,
     alsoAgent: boolean,
   ) => void | Promise<void>;
-  private readonly onSettingsChanged?: () => void | Promise<void>;
+  private readonly onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
+  private readonly onProjectsChanged?: () => void | Promise<void>;
   private readonly fetchImpl?: typeof fetch;
+  private readonly watchers = new Set<DeviceWatcher>();
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
@@ -288,31 +315,41 @@ export class DeviceService {
     this.onSessionArchive = options.onSessionArchive;
     this.onSessionRename = options.onSessionRename;
     this.onSettingsChanged = options.onSettingsChanged;
+    this.onProjectsChanged = options.onProjectsChanged;
     this.fetchImpl = options.fetchImpl;
   }
 
-  private assertWriteAllowed(ctx: RpcContext): CallerIdentity {
-    const caller = this.resolveCaller(ctx);
-    if (caller.kind === "mcp" || caller.kind === "control_plane") {
-      throw mcpForbiddenError("aa.v3.Device");
+  /** Push the latest device info & settings to all active `aa.v3.Device/watch` subscribers. */
+  notifySettingsChanged(): void {
+    for (const watcher of this.watchers) {
+      watcher.settingsDirty = true;
+      const wake = watcher.wake;
+      watcher.wake = null;
+      wake?.();
     }
-    return caller;
   }
 
-  private assertClientOrMcpAllowed(ctx: RpcContext): CallerIdentity {
-    const caller = this.resolveCaller(ctx);
-    if (caller.kind === "control_plane") {
-      throw mcpForbiddenError("aa.v3.Device");
+  /** Push the latest project list (including hidden/archived) to all active `aa.v3.Device/watch` subscribers. */
+  notifyProjectsChanged(): void {
+    for (const watcher of this.watchers) {
+      watcher.projectsDirty = true;
+      const wake = watcher.wake;
+      watcher.wake = null;
+      wake?.();
     }
-    return caller;
   }
 
-  @query({
-    description:
-      "Return device identity, platform metadata, active mode, MCP policy, and global settings.",
-    output: DeviceInfoSchema,
-  })
-  async info(_ctx: RpcContext) {
+  /** Push the latest paired E2EE clients list to all active `aa.v3.Device/watch` subscribers. */
+  notifyPairedClientsChanged(): void {
+    for (const watcher of this.watchers) {
+      watcher.pairedClientsDirty = true;
+      const wake = watcher.wake;
+      watcher.wake = null;
+      wake?.();
+    }
+  }
+
+  private buildInfo() {
     const activeProfileId = this.stateDb.getActiveProfileId();
     const activeProfile = activeProfileId ? this.stateDb.getProfile(activeProfileId) : null;
     const binding = activeProfile?.binding ?? null;
@@ -347,6 +384,43 @@ export class DeviceService {
     };
   }
 
+  private buildPairedClients() {
+    const profileId = this.stateDb.getActiveProfileId();
+    if (!profileId) return [];
+    return this.stateDb.listPairedClients(profileId).map((r) => ({
+      client_pub_key: r.clientPubKey,
+      client_label: r.clientLabel,
+      platform: r.platform,
+      paired_at: r.pairedAt,
+      last_seen_at: r.lastSeenAt,
+    }));
+  }
+
+  private assertWriteAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    return caller;
+  }
+
+  private assertClientOrMcpAllowed(ctx: RpcContext): CallerIdentity {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    return caller;
+  }
+
+  @query({
+    description:
+      "Return device identity, platform metadata, active mode, MCP policy, and global settings.",
+    output: DeviceInfoSchema,
+  })
+  async info(_ctx: RpcContext) {
+    return this.buildInfo();
+  }
+
   @mutates({
     description:
       "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, and indicator color.",
@@ -370,6 +444,7 @@ export class DeviceService {
   ) {
     this.assertWriteAllowed(ctx);
     try {
+      const prev = this.stateDb.getSettings();
       const normalizedCwd =
         default_cwd === undefined
           ? undefined
@@ -383,8 +458,12 @@ export class DeviceService {
         ...(device_name !== undefined ? { deviceName: device_name } : {}),
         ...(device_color !== undefined ? { deviceColor: device_color } : {}),
       });
+      this.notifySettingsChanged();
       if (this.onSettingsChanged) {
-        await this.onSettingsChanged();
+        await this.onSettingsChanged({
+          deviceNameChanged: device_name !== undefined && updated.deviceName !== prev.deviceName,
+          deviceColorChanged: device_color !== undefined && updated.deviceColor !== prev.deviceColor,
+        });
       }
       return {
         idle_sleep_seconds: updated.idleSleepSeconds,
@@ -433,7 +512,12 @@ export class DeviceService {
     this.assertWriteAllowed(ctx);
     try {
       const resolved = canonicalizePath(resolveUserPath(cwd));
-      return this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
+      const record = this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
+      this.notifyProjectsChanged();
+      if (this.onProjectsChanged) {
+        await this.onProjectsChanged();
+      }
+      return record;
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }
@@ -469,6 +553,10 @@ export class DeviceService {
         details: { reason: "project_not_found", id },
       });
     }
+    this.notifyProjectsChanged();
+    if (this.onProjectsChanged) {
+      await this.onProjectsChanged();
+    }
     return updated;
   }
 
@@ -498,8 +586,20 @@ export class DeviceService {
           details: { reason: "project_not_found", id },
         });
       }
+      let sortFlipped = false;
       if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
-        this.stateDb.updateSettings({ sortMode: "manual" });
+        this.stateDb.updateSettings({ sortMode: "manual" }, { markCloudSync: false });
+        sortFlipped = true;
+      }
+      this.notifyProjectsChanged();
+      if (sortFlipped) {
+        this.notifySettingsChanged();
+        if (this.onSettingsChanged) {
+          await this.onSettingsChanged({});
+        }
+      }
+      if (this.onProjectsChanged) {
+        await this.onProjectsChanged();
       }
       return updated;
     } catch (err) {
@@ -518,6 +618,12 @@ export class DeviceService {
   async delete_project(id: string, ctx: RpcContext) {
     this.assertWriteAllowed(ctx);
     const deleted = this.stateDb.deleteProject(id);
+    if (deleted) {
+      this.notifyProjectsChanged();
+      if (this.onProjectsChanged) {
+        await this.onProjectsChanged();
+      }
+    }
     return { id, deleted };
   }
 
@@ -572,7 +678,11 @@ export class DeviceService {
         });
       }
       if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
-        this.stateDb.updateSettings({ sortMode: "manual" });
+        this.stateDb.updateSettings({ sortMode: "manual" }, { markCloudSync: false });
+        this.notifySettingsChanged();
+        if (this.onSettingsChanged) {
+          await this.onSettingsChanged({});
+        }
       }
       if (this.onSessionMetaChanged) {
         await this.onSessionMetaChanged(session_id);
@@ -1149,6 +1259,66 @@ export class DeviceService {
     if (this.onRevokeClient) {
       await this.onRevokeClient(client_pub_key, profileId ?? "");
     }
+    this.notifyPairedClientsChanged();
     return { client_pub_key, revoked };
+  }
+
+  @stream({
+    description:
+      "Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.",
+    output: DeviceWatchEventSchema,
+  })
+  async *watch(ctx: RpcContext) {
+    this.assertWriteAllowed(ctx);
+    if (ctx.signal.aborted) return;
+    const watcher: DeviceWatcher = {
+      settingsDirty: false,
+      projectsDirty: false,
+      pairedClientsDirty: false,
+      wake: null,
+    };
+    this.watchers.add(watcher);
+    const onAbort = () => {
+      const wake = watcher.wake;
+      watcher.wake = null;
+      wake?.();
+    };
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      yield {
+        type: "snapshot" as const,
+        info: this.buildInfo(),
+        projects: this.stateDb.listProjects({ includeArchived: true }),
+      };
+      while (!ctx.signal.aborted) {
+        if (watcher.settingsDirty) {
+          watcher.settingsDirty = false;
+          yield { type: "settings_updated" as const, info: this.buildInfo() };
+          continue;
+        }
+        if (watcher.projectsDirty) {
+          watcher.projectsDirty = false;
+          yield {
+            type: "projects_updated" as const,
+            projects: this.stateDb.listProjects({ includeArchived: true }),
+          };
+          continue;
+        }
+        if (watcher.pairedClientsDirty) {
+          watcher.pairedClientsDirty = false;
+          yield {
+            type: "paired_clients_updated" as const,
+            paired_clients: this.buildPairedClients(),
+          };
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          watcher.wake = resolve;
+        });
+      }
+    } finally {
+      this.watchers.delete(watcher);
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
   }
 }

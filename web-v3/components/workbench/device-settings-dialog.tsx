@@ -9,7 +9,7 @@
 //      remote encrypted devices never open external cloud MCP)
 //   4. Hidden: recover hidden projects and hidden conversations for this device
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ChevronRightIcon,
   EyeIcon,
@@ -144,6 +144,7 @@ export function DeviceSettingsDialog({
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
+  const [lastSyncedName, setLastSyncedName] = useState(name)
   const [renaming, setRenaming] = useState(false)
   const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
@@ -162,6 +163,12 @@ export function DeviceSettingsDialog({
   if (open !== wasOpen) {
     setWasOpen(open)
     if (open) {
+      setDraftName(name)
+      setLastSyncedName(name)
+    }
+  } else if (name !== lastSyncedName) {
+    setLastSyncedName(name)
+    if (draftName === lastSyncedName && !renaming) {
       setDraftName(name)
     }
   }
@@ -379,6 +386,12 @@ export function DeviceSettingsDialog({
     }
   }
 
+  const pairedClientsRevision = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    () => deviceInfoCache.getPairedClientsRevision(tunnelManager, device?.id),
+    () => 0
+  )
+
   useEffect(() => {
     if (!open || shown !== "encryption") return
     let alive = true
@@ -388,7 +401,7 @@ export function DeviceSettingsDialog({
     return () => {
       alive = false
     }
-  }, [loadPaired, open, shown])
+  }, [loadPaired, open, pairedClientsRevision, shown])
 
   useEffect(() => {
     let alive = true
