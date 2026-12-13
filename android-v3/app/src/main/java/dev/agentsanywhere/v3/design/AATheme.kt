@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,8 +43,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -299,11 +303,60 @@ fun AgentIcon(agent: String, size: Dp = AAMetrics.sidebarAgentIcon, tint: Color 
     AASymbol(resolveAgentIconName(agent), size = size, tint = tint)
 }
 
-/** iOS `AccountAvatarView`: the first letter on green. */
+/**
+ * 1:1 Android counterpart to iOS `AccountAvatarView.swift` & Web `UserAvatar`:
+ * loads [avatarUrl] via [AvatarImageCache] (memory LRU + disk cache, zero `Referer` header)
+ * and renders a crisp circular photo, falling back to the initial glyph while loading or on error.
+ */
 @Composable
-fun AccountAvatar(name: String, size: Dp) {
-    Box(Modifier.size(size).clip(CircleShape).background(AA.colors.avatar), contentAlignment = Alignment.Center) {
-        AAText(name.firstOrNull()?.uppercase() ?: "?", font = AAFont(maxOf(size.value * 0.38f, 14f), maxOf(size.value * 0.38f, 14f) * 1.2f, 600), color = Color.White)
+fun AccountAvatar(
+    name: String,
+    size: Dp,
+    avatarUrl: String? = null,
+    backgroundColor: Color = AA.colors.avatar,
+    textColor: Color = Color.White,
+) {
+    val context = LocalContext.current
+    val normalizedUrl = avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+    var loadedBitmap by remember(normalizedUrl) {
+        mutableStateOf<ImageBitmap?>(AvatarImageCache.peekMemory(normalizedUrl))
+    }
+
+    LaunchedEffect(normalizedUrl) {
+        if (normalizedUrl == null) {
+            loadedBitmap = null
+            return@LaunchedEffect
+        }
+        val cached = AvatarImageCache.peekMemory(normalizedUrl)
+        if (cached != null) {
+            loadedBitmap = cached
+            return@LaunchedEffect
+        }
+        loadedBitmap = AvatarImageCache.load(context, normalizedUrl)
+    }
+
+    val activeBitmap = loadedBitmap ?: AvatarImageCache.peekMemory(normalizedUrl)
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(backgroundColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (activeBitmap != null) {
+            Image(
+                bitmap = activeBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AAText(
+                name.trim().firstOrNull()?.uppercase() ?: "?",
+                font = AAFont(maxOf(size.value * 0.38f, 14f), maxOf(size.value * 0.38f, 14f) * 1.2f, 600),
+                color = textColor,
+            )
+        }
     }
 }
 

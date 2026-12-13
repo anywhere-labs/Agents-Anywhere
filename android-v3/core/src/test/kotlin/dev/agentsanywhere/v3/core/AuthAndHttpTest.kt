@@ -2,6 +2,8 @@ package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.auth.UserView
+import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.auth.ControlHttpClient
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.RelativePathValidator
@@ -226,5 +228,67 @@ class AuthAndHttpTest {
             }
         }
         assertFailsWith<IllegalArgumentException> { RelativePathValidator.validateMethod("TRACE") }
+    }
+
+    @Test
+    fun avatarUrlResolutionSupportsAbsoluteAndRelativeAndRejectsUnsafeSchemes() {
+        val u1 = UserView(id = "u1", avatar = "https://cdn.example.com/a.png", avatarUrl = "https://old.example.com/b.png")
+        assertEquals("https://cdn.example.com/a.png", u1.resolvedAvatarUrl("https://v3.agents-anywhere.com/api/control"))
+
+        val u2 = UserView(id = "u2", avatar = null, avatarUrl = "/static/avatars/u2.webp")
+        assertEquals(
+            "https://v3.agents-anywhere.com/static/avatars/u2.webp",
+            u2.resolvedAvatarUrl("https://v3.agents-anywhere.com/api/control"),
+        )
+
+        assertNull(resolveUserAvatarUrl("javascript:alert(1)", "https://v3.agents-anywhere.com"))
+        assertNull(resolveUserAvatarUrl("file:///etc/passwd", "https://v3.agents-anywhere.com"))
+        assertNull(resolveUserAvatarUrl("data:image/png;base64,abc", "https://v3.agents-anywhere.com"))
+        assertNull(resolveUserAvatarUrl("//evil.example/a.png", "https://v3.agents-anywhere.com"))
+        assertNull(resolveUserAvatarUrl("   ", "https://v3.agents-anywhere.com"))
+    }
+
+    @Test
+    fun refreshProfileSyncsUpdatedAvatarAndPersistsToSecureStore() = runTest {
+        val seenPaths = mutableListOf<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seenPaths.add(request.target)
+                return when (request.target) {
+                    "/auth/login" -> MockResponse(
+                        code = 200,
+                        body = """{"user":{"id":"u1","display_name":"Alice","role":"user"},"access_token":"acc-1","refresh_token":"ref-1","expires_in":3600,"client_id":"cid-1"}""",
+                    )
+                    "/auth/me" -> MockResponse(
+                        code = 200,
+                        body = """{"id":"u1","display_name":"Alice","role":"user","avatar":"https://cdn.example.com/alice-v1.png"}""",
+                    )
+                    "/auth/me?force=true" -> MockResponse(
+                        code = 200,
+                        body = """{"id":"u1","display_name":"Alice Updated","role":"user","avatar":"https://cdn.example.com/alice-v2.png"}""",
+                    )
+                    else -> MockResponse(code = 404)
+                }
+            }
+        }
+
+        val secure = InMemorySecureStore()
+        val auth = AuthSession(secure)
+        auth.signInLocal(baseUrl(), "a@b.c", "pw")
+        assertNull(auth.currentUser?.resolvedAvatarUrl(baseUrl()))
+
+        val synced = auth.refreshProfile(force = false)
+        assertEquals("https://cdn.example.com/alice-v1.png", synced.avatar)
+        assertEquals("https://cdn.example.com/alice-v1.png", (auth.state.value as AuthState.SignedIn).user.avatar)
+
+        val forced = auth.refreshProfile(force = true)
+        assertEquals("Alice Updated", forced.displayName)
+        assertEquals("https://cdn.example.com/alice-v2.png", forced.avatar)
+
+        // Fresh AuthSession restores the persisted avatar immediately on cold restart
+        val restored = AuthSession(secure)
+        assertEquals("https://cdn.example.com/alice-v2.png", restored.currentUser?.resolvedAvatarUrl(baseUrl()))
+        assertTrue(seenPaths.contains("/auth/me"))
+        assertTrue(seenPaths.contains("/auth/me?force=true"))
     }
 }

@@ -45,6 +45,47 @@ data class UserView(
 ) {
     val label: String
         get() = displayName.trim().ifEmpty { email?.trim().orEmpty().ifEmpty { id } }
+
+    /**
+     * Resolves the user's avatar URL (preferring `avatar`, falling back to `avatar_url`),
+     * supporting both absolute http(s) URLs from upstream OIDC and server-relative paths.
+     */
+    fun resolvedAvatarUrl(serverUrl: String? = null): String? =
+        resolveUserAvatarUrl(
+            raw = avatar?.trim()?.takeIf { it.isNotEmpty() } ?: avatarUrl,
+            serverUrl = serverUrl,
+        )
+}
+
+/**
+ * Resolves a raw avatar reference (absolute `http(s)://` URL or server-relative path like `/avatars/...`)
+ * against [serverUrl], rejecting non-HTTP schemes (`javascript:`, `file:`, `data:`, etc.).
+ * Mirrors iOS `AppModel.currentUserAvatarURL` and Web `UserAvatar`.
+ */
+fun resolveUserAvatarUrl(raw: String?, serverUrl: String? = null): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val scheme = parsed.scheme?.lowercase()
+    if (scheme != null) {
+        return if ((scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()) {
+            parsed.toString()
+        } else {
+            null
+        }
+    }
+    // Block scheme-relative URLs (`//evil.example/...`) unless explicitly absolute with http(s) scheme.
+    if (trimmed.startsWith("//")) return null
+    val baseRaw = serverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val baseUri = runCatching { java.net.URI(baseRaw) }.getOrNull() ?: return null
+    val baseScheme = baseUri.scheme?.lowercase()
+    if (baseScheme != "https" && baseScheme != "http") return null
+    val resolved = runCatching { baseUri.resolve(trimmed) }.getOrNull() ?: return null
+    val resolvedScheme = resolved.scheme?.lowercase()
+    return if ((resolvedScheme == "https" || resolvedScheme == "http") && !resolved.host.isNullOrBlank()) {
+        resolved.toString()
+    } else {
+        null
+    }
 }
 
 @Serializable

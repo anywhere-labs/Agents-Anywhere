@@ -1355,7 +1355,11 @@ fun Sidebar(state: AppState) {
                                 .glass(CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AccountAvatar(signedInUser?.label ?: "?", size = 38.dp)
+                            AccountAvatar(
+                                name = signedInUser?.label ?: "?",
+                                size = 38.dp,
+                                avatarUrl = state.currentUserAvatarUrl,
+                            )
                         }
                     }
                 }

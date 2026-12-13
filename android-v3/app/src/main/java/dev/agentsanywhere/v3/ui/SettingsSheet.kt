@@ -343,7 +343,11 @@ private fun SettingsRootPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                AccountAvatar(signedIn.user.label, size = 54.dp)
+                AccountAvatar(
+                    name = signedIn.user.label,
+                    size = 54.dp,
+                    avatarUrl = state.currentUserAvatarUrl,
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     AAText(signedIn.user.label, font = AAFonts.title3, weight = 700, color = c.label, maxLines = 1)
                     signedIn.user.email?.takeIf { it.isNotBlank() }?.let { email ->
@@ -407,6 +411,13 @@ private fun SettingsAccountPage(
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
 
+    // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens.
+    LaunchedEffect(signedIn?.user?.id) {
+        if (signedIn != null) {
+            state.syncAccountProfile(force = true)
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -424,7 +435,11 @@ private fun SettingsAccountPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AccountAvatar(signedIn.user.label, size = 60.dp)
+                AccountAvatar(
+                    name = signedIn.user.label,
+                    size = 60.dp,
+                    avatarUrl = state.currentUserAvatarUrl,
+                )
                 AAText(signedIn.user.label, font = AAFonts.title3, weight = 600, color = c.label, maxLines = 1)
                 signedIn.user.email?.takeIf { it.isNotBlank() }?.let {
                     AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
@@ -453,6 +468,7 @@ private fun SettingsAccountPage(
                         .pressable(Press.Dim, enabled = !refreshing) {
                             refreshing = true
                             scope.launch {
+                                dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown()
                                 runCatching { state.auth.refreshProfile(force = true) }
                                     .onSuccess { state.showToast("已刷新账号信息", "success") }
                                     .onFailure {

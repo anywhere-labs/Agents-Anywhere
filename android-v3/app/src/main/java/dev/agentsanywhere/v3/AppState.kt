@@ -49,6 +49,7 @@ import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.auth.UserView
+import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.bridge.BridgeAnchorRect
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
@@ -437,8 +438,42 @@ class AppState(
     private var lastForegroundResumeAtMs: Long? = null
     private var backgroundedAtMs: Long? = null
     private var activeAccountScopeKey: String? = null
+    private var lastProfileSyncAccountKey: String? = null
+    private var lastProfileSyncAtMs: Long = 0L
     @Volatile private var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
+
+    /** Resolved current-account avatar URL (absolute http(s) or server-relative, 1:1 iOS `currentUserAvatarURL`). */
+    val currentUserAvatarUrl: String?
+        get() = (authState as? AuthState.SignedIn)?.let { it.user.resolvedAvatarUrl(it.serverUrl) }
+
+    fun resolveAvatarUrl(raw: String?): String? =
+        resolveUserAvatarUrl(raw, (authState as? AuthState.SignedIn)?.serverUrl)
+
+    /**
+     * Syncs the active account's profile (avatar, display name, plan, entitlements) from `GET /auth/me`.
+     * Throttled to once per 15s when `force == false` (matching Web `workbench-provider.tsx` & iOS `AppModel`).
+     */
+    fun syncAccountProfile(force: Boolean = false) {
+        if (debugDemoActive || authState !is AuthState.SignedIn) return
+        val accountKey = auth.accountScopeKey()
+        val now = System.currentTimeMillis()
+        if (!force && lastProfileSyncAccountKey == accountKey && now - lastProfileSyncAtMs < 15_000L) {
+            return
+        }
+        lastProfileSyncAccountKey = accountKey
+        lastProfileSyncAtMs = now
+        if (force) {
+            dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown(currentUserAvatarUrl)
+        }
+        scope.launch {
+            runCatching { auth.refreshProfile(force = force) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.d(TAG, "Background /auth/me sync skipped: ${err.message}")
+                }
+        }
+    }
 
     val mergedSessions: List<MergedSessionSummary> by derivedStateOf {
         SessionMerge.mergedSessions(mergeState)
@@ -619,6 +654,7 @@ class AppState(
                 }
 
                 startControlPlaneSync()
+                syncAccountProfile(force = false)
                 syncPush()
                 pendingShareInviteToken?.let { token ->
                     pendingShareInviteToken = null
@@ -863,6 +899,7 @@ class AppState(
         // Surface Reconnecting / Syncing feedback IMMEDIATELY before the 4s tunnel health check starts.
         prepareConversationForForegroundResume(awayDurationMs)
         evaluateBackgroundKeepAlive()
+        syncAccountProfile(force = false)
         scope.launch {
             recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
         }

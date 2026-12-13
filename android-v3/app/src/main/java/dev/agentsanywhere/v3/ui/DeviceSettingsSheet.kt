@@ -58,6 +58,7 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
@@ -957,17 +958,13 @@ private fun OwnerSharingSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Box(
-                                    Modifier.size(34.dp).clip(CircleShape).background(c.groupedFill),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AAText(
-                                        display.firstOrNull()?.uppercase() ?: "?",
-                                        font = AAFonts.subheadline,
-                                        weight = 600,
-                                        color = c.label,
-                                    )
-                                }
+                                AccountAvatar(
+                                    name = display,
+                                    size = 34.dp,
+                                    avatarUrl = state.resolveAvatarUrl(member.guestAvatar),
+                                    backgroundColor = c.groupedFill,
+                                    textColor = c.label,
+                                )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

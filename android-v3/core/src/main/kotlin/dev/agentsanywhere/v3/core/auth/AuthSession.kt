@@ -291,6 +291,10 @@ class AuthSession(
         withAuthenticatedClient { client, token -> client.acceptShareInvite(token, inviteToken) }
 
     suspend fun refreshProfile(force: Boolean = false): UserView {
+        val snapshot = stored
+            ?: throw ControlHttpException(401, "not_signed_in", "Not signed in", retryable = false)
+        val expectedServerUrl = snapshot.serverUrl
+        val expectedUserId = snapshot.user.id
         val client = httpClient()
         val user = try {
             client.me(validAccessToken(false), force = force)
@@ -300,10 +304,15 @@ class AuthSession(
         }
         refreshMutex.withLock {
             val current = stored ?: return@withLock
-            val updated = current.copy(user = user)
-            stored = updated
-            persistStored(updated)
-            _state.value = toAuthState(updated)
+            if (current.serverUrl != expectedServerUrl || current.user.id != expectedUserId) {
+                return@withLock
+            }
+            if (current.user != user) {
+                val updated = current.copy(user = user)
+                stored = updated
+                persistStored(updated)
+                _state.value = toAuthState(updated)
+            }
         }
         return user
     }
