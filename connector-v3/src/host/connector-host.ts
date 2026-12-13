@@ -332,6 +332,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #serviceFetch: typeof fetch | undefined;
   #appearanceSyncPromise: Promise<void> | null = null;
   #appearanceSyncRequested = false;
+  #driveProgressInFlight = new Set<string>();
 
   /** `aa.v3.LocalAdmin` lives on its own Mesh for the whole host lifetime (never re-mounted). */
   #localAdminMesh: Mesh | null = null;
@@ -741,6 +742,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       },
       getRemoteUpdateState: () => this.getHostUpdateState(),
       onRemoteUpdateCommand: (action) => this.#dispatchHostUpdateCommand(action),
+      onDriveUploadProgress: (ev) => {
+        this.#reportDriveUploadProgress(ev);
+      },
       ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
@@ -776,6 +780,35 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
       optionDeviceName: this.options.deviceName,
     });
+  }
+
+  #reportDriveUploadProgress(event: {
+    fileId: string;
+    transferredBytes: number;
+    totalBytes: number;
+    bytesPerSecond: number | null;
+  }): void {
+    const profile = this.#activeProfile();
+    const binding = profile?.binding;
+    if (!profile || !binding?.deviceSecret) return;
+    if (this.#driveProgressInFlight.has(event.fileId)) return;
+    this.#driveProgressInFlight.add(event.fileId);
+    void this.#cloud
+      .reportDriveUploadProgress(profile.serverUrl, {
+        deviceId: binding.deviceId,
+        deviceSecret: binding.deviceSecret,
+        fileId: event.fileId,
+        phase: "uploading",
+        transferredBytes: event.transferredBytes,
+        totalBytes: event.totalBytes,
+        bytesPerSecond: event.bytesPerSecond,
+      })
+      .catch((err) => {
+        this.#logStore?.log("debug", "drive", `progress report skipped for ${event.fileId}: ${String(err)}`);
+      })
+      .finally(() => {
+        this.#driveProgressInFlight.delete(event.fileId);
+      });
   }
 
   #effectiveAllowLocalMcp(): boolean {

@@ -17,6 +17,7 @@ from aa_control.core.auth import AccessLevel
 from aa_control.core.models import (
     AssistantStreamEvent,
     ClientPlatform,
+    DriveTransferStreamEvent,
     NormalDeviceSummary,
     SessionListPayload,
     WatchDevicesEvent,
@@ -48,6 +49,8 @@ LIVE_ACTIVITY_DEFAULT_TTL_SECONDS = 8 * 3600
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
+DRIVE_TRANSFERS_PREFIX = "aa:v3:drive:transfers:"
+DRIVE_TRANSFERS_ACTIVE_STATUSES = frozenset({"queued", "reading", "uploading"})
 
 _RELEASE_LOCK_LUA = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -600,6 +603,36 @@ class AssistantEventSubscription:
             try:
                 parsed = json.loads(data)
                 return AssistantStreamEvent.model_validate(parsed)
+            except (ValueError, TypeError):
+                continue
+        return None
+
+    async def close(self) -> None:
+        await self._sub.close()
+
+
+class DriveTransferEventSubscription:
+    """Subscribed handle for one user's real-time Cloud Drive transfer events over :class:`RedisPubSubHub`."""
+
+    def __init__(self, sub: _HubSubscription) -> None:
+        self._sub = sub
+
+    @property
+    def closed(self) -> bool:
+        return self._sub.closed
+
+    async def next_event(self, *, timeout: float = 1.0) -> DriveTransferStreamEvent | None:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while not self._sub.closed:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            data = await self._sub.next_raw(timeout=remaining)
+            if data is None:
+                return None
+            try:
+                parsed = json.loads(data)
+                return DriveTransferStreamEvent.model_validate(parsed)
             except (ValueError, TypeError):
                 continue
         return None
@@ -1528,6 +1561,169 @@ class RedisControlStore:
                 event = await sub.next_event(timeout=1.0)
                 if event is not None:
                     yield event
+
+    # ------------------------------------------------------------------
+    # Cloud Drive unified transfer ledger & real-time Pub/Sub
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _drive_transfers_key(user_id: str) -> str:
+        return f"{DRIVE_TRANSFERS_PREFIX}{user_id}"
+
+    @staticmethod
+    def _drive_transfers_channel(user_id: str) -> str:
+        return f"{WATCH_CHANNEL_PREFIX}{user_id}:drive_transfers"
+
+    async def publish_drive_transfer_event(self, user_id: str, event: DriveTransferStreamEvent) -> None:
+        await self._redis.publish(
+            self._drive_transfers_channel(user_id),
+            json.dumps(event.model_dump(), ensure_ascii=False),
+        )
+
+    @asynccontextmanager
+    async def open_drive_transfer_events(
+        self,
+        user_id: str,
+        *,
+        max_per_user: int | None = None,
+    ) -> AsyncIterator[DriveTransferEventSubscription]:
+        channel = self._drive_transfers_channel(user_id)
+        limit = max_per_user if max_per_user is not None else self._max_assistant_sse_per_user
+        hub_sub = await self._pubsub_hub.subscribe(channel, max_per_channel=limit)
+        sub = DriveTransferEventSubscription(hub_sub)
+        try:
+            yield sub
+        finally:
+            await sub.close()
+
+    async def get_drive_transfer(self, user_id: str, file_id: str) -> dict[str, Any] | None:
+        raw = await self._redis.hget(self._drive_transfers_key(user_id), file_id)
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else None
+        except (ValueError, TypeError):
+            return None
+
+    async def upsert_drive_transfer(
+        self,
+        user_id: str,
+        record: dict[str, Any],
+        *,
+        max_entries: int = 100,
+        ttl_seconds: int = 86_400,
+    ) -> None:
+        key = self._drive_transfers_key(user_id)
+        file_id = str(record["file_id"])
+        await self._redis.hset(key, file_id, json.dumps(record, ensure_ascii=False))
+        await self._redis.expire(key, max(60, int(ttl_seconds)))
+
+        # Keep the per-user ledger bounded without ever evicting active uploads unless over hard cap.
+        count = int(await self._redis.hlen(key))
+        if count > max_entries:
+            raw_map = await self._redis.hgetall(key)
+            finished: list[tuple[int, str]] = []
+            for k, v in raw_map.items():
+                fid = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+                try:
+                    item = json.loads(v.decode("utf-8") if isinstance(v, bytes) else str(v))
+                except (ValueError, TypeError):
+                    finished.append((0, fid))
+                    continue
+                if item.get("status") not in DRIVE_TRANSFERS_ACTIVE_STATUSES:
+                    finished.append((int(item.get("updated_at_ms") or 0), fid))
+            finished.sort(key=lambda pair: pair[0])
+            overflow = count - max_entries
+            to_drop = [fid for _, fid in finished[:overflow]]
+            if to_drop:
+                await self._redis.hdel(key, *to_drop)
+
+        await self.publish_drive_transfer_event(
+            user_id,
+            DriveTransferStreamEvent(event="upsert", payload=record),
+        )
+
+    async def list_drive_transfers(
+        self,
+        user_id: str,
+        *,
+        now_ms: int | None = None,
+        finished_ttl_ms: int = 86_400_000,
+        stale_active_ttl_ms: int = 3_600_000,
+    ) -> list[dict[str, Any]]:
+        key = self._drive_transfers_key(user_id)
+        raw_map = await self._redis.hgetall(key)
+        if not raw_map:
+            return []
+        current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+        expired_ids: list[str] = []
+        active: list[dict[str, Any]] = []
+        finished: list[dict[str, Any]] = []
+
+        for k, v in raw_map.items():
+            fid = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+            try:
+                item = json.loads(v.decode("utf-8") if isinstance(v, bytes) else str(v))
+            except (ValueError, TypeError):
+                expired_ids.append(fid)
+                continue
+            if not isinstance(item, dict):
+                expired_ids.append(fid)
+                continue
+            status = item.get("status")
+            updated_at_ms = int(item.get("updated_at_ms") or item.get("created_at_ms") or 0)
+            if status in DRIVE_TRANSFERS_ACTIVE_STATUSES:
+                if current_ms - updated_at_ms > stale_active_ttl_ms:
+                    expired_ids.append(fid)
+                    continue
+                active.append(item)
+            else:
+                if current_ms - updated_at_ms > finished_ttl_ms:
+                    expired_ids.append(fid)
+                    continue
+                finished.append(item)
+
+        if expired_ids:
+            await self._redis.hdel(key, *expired_ids)
+
+        active.sort(key=lambda r: int(r.get("created_at_ms") or 0), reverse=True)
+        finished.sort(key=lambda r: int(r.get("updated_at_ms") or 0), reverse=True)
+        return active + finished
+
+    async def delete_drive_transfer(self, user_id: str, file_id: str) -> bool:
+        key = self._drive_transfers_key(user_id)
+        removed = int(await self._redis.hdel(key, file_id)) > 0
+        if removed:
+            await self.publish_drive_transfer_event(
+                user_id,
+                DriveTransferStreamEvent(event="remove", payload={"file_id": file_id}),
+            )
+        return removed
+
+    async def clear_finished_drive_transfers(self, user_id: str) -> list[str]:
+        key = self._drive_transfers_key(user_id)
+        raw_map = await self._redis.hgetall(key)
+        if not raw_map:
+            return []
+        to_remove: list[str] = []
+        for k, v in raw_map.items():
+            fid = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+            try:
+                item = json.loads(v.decode("utf-8") if isinstance(v, bytes) else str(v))
+                if isinstance(item, dict) and item.get("status") in DRIVE_TRANSFERS_ACTIVE_STATUSES:
+                    continue
+            except (ValueError, TypeError):
+                pass
+            to_remove.append(fid)
+        if to_remove:
+            await self._redis.hdel(key, *to_remove)
+            await self.publish_drive_transfer_event(
+                user_id,
+                DriveTransferStreamEvent(event="cleared", payload={"removed_ids": to_remove}),
+            )
+        return to_remove
 
     async def acquire_lock(self, name: str, *, ttl_seconds: int = 30) -> str | None:
         token = secrets.token_urlsafe(16)

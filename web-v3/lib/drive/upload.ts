@@ -5,13 +5,19 @@
 import { completeDriveUpload, createDriveUpload, deleteDriveFile } from "@/lib/api/control-http"
 import { putWithProgress, sha256HexOf, TransferError } from "@/lib/attachments/transfer"
 import { sha256HexOfBlob } from "@/lib/crypto/sha256"
-import type { DriveFileView } from "@/lib/types/v3"
+import { createServerDriveProgressReporter } from "@/lib/drive/progress-reporter"
+import type { DriveFileView, DriveTransferSourceKind } from "@/lib/types/v3"
 
 export interface DriveUploadOptions {
   serverUrl: string
   getToken: () => Promise<string>
   /** Folder the file goes into, e.g. "/报告/2026". */
   folder: string
+  sourceKind?: DriveTransferSourceKind
+  sourceDeviceId?: string
+  sourceDeviceName?: string
+  sourcePath?: string
+  onFileCreated?: (file: DriveFileView) => void
   onProgress?: (sent: number, total: number) => void
   signal?: AbortSignal
 }
@@ -27,7 +33,20 @@ async function uploadPreparedToDrive(
   sha256: string,
   opts: DriveBytesUploadOptions
 ): Promise<DriveFileView> {
-  const { serverUrl, getToken, folder, filename, mimeType, onProgress, signal } = opts
+  const {
+    serverUrl,
+    getToken,
+    folder,
+    filename,
+    mimeType,
+    sourceKind,
+    sourceDeviceId,
+    sourceDeviceName,
+    sourcePath,
+    onFileCreated,
+    onProgress,
+    signal,
+  } = opts
   const check = () => {
     if (signal?.aborted) throw new TransferError("aborted", "Upload cancelled")
   }
@@ -41,16 +60,45 @@ async function uploadPreparedToDrive(
     mime_type: mimeType || "application/octet-stream",
     folder,
     on_conflict: "rename",
+    ...(sourceKind ? { source_kind: sourceKind } : {}),
+    ...(sourceDeviceId ? { source_device_id: sourceDeviceId } : {}),
+    ...(sourceDeviceName ? { source_device_name: sourceDeviceName } : {}),
+    ...(sourcePath ? { source_path: sourcePath } : {}),
+  })
+  onFileCreated?.(created.file)
+  const reporter = createServerDriveProgressReporter({
+    serverUrl,
+    getToken,
+    fileId: created.file.id,
+    totalBytes: sizeBytes,
+    signal,
   })
   try {
     onProgress?.(0, sizeBytes)
-    const put = await putWithProgress(created.upload, body, (sent) => onProgress?.(sent, sizeBytes), signal)
+    const put = await putWithProgress(
+      created.upload,
+      body,
+      (sent) => {
+        onProgress?.(sent, sizeBytes)
+        reporter.report(sent, "uploading")
+      },
+      signal
+    )
+    reporter.stop()
     check()
     return await completeDriveUpload(serverUrl, await getToken(), created.file.id, put.etag)
   } catch (err) {
-    // The reservation would otherwise hold quota until it expires.
+    reporter.stop()
+    const aborted =
+      Boolean(signal?.aborted) || (err instanceof TransferError && err.code === "aborted")
+    // The reservation would otherwise hold quota until it expires; record failure/cancellation in transfer ledger.
     void getToken()
-      .then((tok) => deleteDriveFile(serverUrl, tok, created.file.id))
+      .then((tok) =>
+        deleteDriveFile(serverUrl, tok, created.file.id, {
+          reason: aborted ? "cancelled" : "failed",
+          ...(aborted ? {} : { error: err instanceof Error ? err.message : String(err) }),
+        })
+      )
       .catch(() => undefined)
     throw err
   }

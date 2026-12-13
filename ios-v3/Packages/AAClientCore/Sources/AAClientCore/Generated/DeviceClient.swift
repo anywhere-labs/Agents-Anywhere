@@ -11,9 +11,9 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
-    public var terminalProxy: ProxySettings?
+    public var terminalProxy: TerminalProxySettings?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettings? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
@@ -42,7 +42,7 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
     }
 }
 
-public struct ProxySettings: Codable, Sendable, Hashable {
+public struct TerminalProxySettings: Codable, Sendable, Hashable {
     public var mode: String
     public var url: String?
     public var noProxy: String?
@@ -148,7 +148,7 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     }
 }
 
-public struct ProxySettingsInput: Codable, Sendable, Hashable {
+public struct TerminalProxySettingsInput: Codable, Sendable, Hashable {
     public var mode: String
     public var url: String?
     public var noProxy: String?
@@ -172,9 +172,9 @@ public struct DeviceServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
-    public var terminalProxy: ProxySettingsInput?
+    public var terminalProxy: TerminalProxySettingsInput?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettingsInput? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
@@ -199,9 +199,9 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
     public var defaultCwd: String?
     public var deviceName: String?
     public var deviceColor: String?
-    public var terminalProxy: ProxySettings?
+    public var terminalProxy: TerminalProxySettings?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettings? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
@@ -1184,17 +1184,23 @@ public struct DeviceServicePushDriveFileRequest: Codable, Sendable, Hashable {
     public var filePath: String
     public var uploadURL: String
     public var headers: [String: String]?
+    public var fileID: String?
+    public var expectedSha256: String?
 
-    public init(filePath: String, uploadURL: String, headers: [String: String]? = nil) {
+    public init(filePath: String, uploadURL: String, headers: [String: String]? = nil, fileID: String? = nil, expectedSha256: String? = nil) {
         self.filePath = filePath
         self.uploadURL = uploadURL
         self.headers = headers
+        self.fileID = fileID
+        self.expectedSha256 = expectedSha256
     }
 
     enum CodingKeys: String, CodingKey {
         case filePath = "file_path"
         case uploadURL = "upload_url"
         case headers
+        case fileID = "file_id"
+        case expectedSha256 = "expected_sha256"
     }
 }
 
@@ -1632,7 +1638,7 @@ public struct DeviceClient: Sendable {
     }
 
     /// Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.
-    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: ProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
+    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds: idleSleepSeconds, sortMode: sortMode, defaultCwd: defaultCwd, deviceName: deviceName, deviceColor: deviceColor, terminalProxy: terminalProxy), as: DeviceSettings.self, options: options)
@@ -1807,10 +1813,10 @@ public struct DeviceClient: Sendable {
     }
 
     /// Upload a local regular file directly to a presigned cloud drive PUT URL and return its size, SHA-256, and ETag.
-    public func pushDriveFile(filePath: String, uploadURL: String, headers: [String: String]? = nil, options: CallOptions = CallOptions()) async throws -> PushedDriveFileResponse {
+    public func pushDriveFile(filePath: String, uploadURL: String, headers: [String: String]? = nil, fileID: String? = nil, expectedSha256: String? = nil, options: CallOptions = CallOptions()) async throws -> PushedDriveFileResponse {
         var options = options
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "push_drive_file", DeviceServicePushDriveFileRequest(filePath: filePath, uploadURL: uploadURL, headers: headers), as: PushedDriveFileResponse.self, options: options)
+        return try await rpc.unary(Self.serviceName, "push_drive_file", DeviceServicePushDriveFileRequest(filePath: filePath, uploadURL: uploadURL, headers: headers, fileID: fileID, expectedSha256: expectedSha256), as: PushedDriveFileResponse.self, options: options)
     }
 
     /// List paired E2E client public keys authorized for the active device profile.

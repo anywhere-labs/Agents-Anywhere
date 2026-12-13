@@ -10976,7 +10976,7 @@
                       ]
                     },
                     "terminal_proxy": {
-                      "$ref": "#/$defs/ProxySettings"
+                      "$ref": "#/$defs/TerminalProxySettings"
                     }
                   },
                   "required": [
@@ -10987,7 +10987,7 @@
                     "device_color"
                   ]
                 },
-                "ProxySettings": {
+                "TerminalProxySettings": {
                   "type": "object",
                   "properties": {
                     "mode": {
@@ -11094,7 +11094,7 @@
                 "terminal_proxy": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/ProxySettingsInput"
+                      "$ref": "#/$defs/TerminalProxySettingsInput"
                     },
                     {
                       "type": "null"
@@ -11103,7 +11103,7 @@
                 }
               },
               "$defs": {
-                "ProxySettingsInput": {
+                "TerminalProxySettingsInput": {
                   "type": "object",
                   "properties": {
                     "mode": {
@@ -11185,7 +11185,7 @@
                   ]
                 },
                 "terminal_proxy": {
-                  "$ref": "#/$defs/ProxySettings"
+                  "$ref": "#/$defs/TerminalProxySettings"
                 }
               },
               "required": [
@@ -11196,7 +11196,7 @@
                 "device_color"
               ],
               "$defs": {
-                "ProxySettings": {
+                "TerminalProxySettings": {
                   "type": "object",
                   "properties": {
                     "mode": {
@@ -14913,6 +14913,15 @@
                   "additionalProperties": {
                     "type": "string"
                   }
+                },
+                "file_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "expected_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
                 }
               },
               "required": [
@@ -14924,7 +14933,9 @@
           "parameters": [
             "file_path",
             "upload_url",
-            "headers"
+            "headers",
+            "file_id",
+            "expected_sha256"
           ],
           "response": {
             "module": "typescript",
@@ -16090,7 +16101,7 @@
                       ]
                     },
                     "terminal_proxy": {
-                      "$ref": "#/$defs/ProxySettings"
+                      "$ref": "#/$defs/TerminalProxySettings"
                     }
                   },
                   "required": [
@@ -16101,7 +16112,7 @@
                     "device_color"
                   ]
                 },
-                "ProxySettings": {
+                "TerminalProxySettings": {
                   "type": "object",
                   "properties": {
                     "mode": {

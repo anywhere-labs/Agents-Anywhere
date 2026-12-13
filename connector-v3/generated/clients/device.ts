@@ -11,10 +11,10 @@ export interface DeviceInfoDeviceSettings {
   default_cwd: string | null;
   device_name: string | null;
   device_color: string | null;
-  terminal_proxy?: ProxySettings;
+  terminal_proxy?: TerminalProxySettings;
 }
 
-export interface ProxySettings {
+export interface TerminalProxySettings {
   mode: "system" | "direct" | "custom";
   url: string | null;
   no_proxy: string | null;
@@ -174,7 +174,7 @@ export const DeviceInfoSchema: JsonSchema = {
           ]
         },
         "terminal_proxy": {
-          "$ref": "#/$defs/ProxySettings"
+          "$ref": "#/$defs/TerminalProxySettings"
         }
       },
       "required": [
@@ -185,7 +185,7 @@ export const DeviceInfoSchema: JsonSchema = {
         "device_color"
       ]
     },
-    "ProxySettings": {
+    "TerminalProxySettings": {
       "type": "object",
       "properties": {
         "mode": {
@@ -218,7 +218,7 @@ export const DeviceInfoSchema: JsonSchema = {
   }
 };
 
-export interface ProxySettingsInput {
+export interface TerminalProxySettingsInput {
   mode: "system" | "direct" | "custom";
   url?: string | null;
   no_proxy?: string | null;
@@ -230,7 +230,7 @@ export interface DeviceServiceUpdateSettingsRequest {
   default_cwd?: string | null;
   device_name?: string | null;
   device_color?: string | null;
-  terminal_proxy?: ProxySettingsInput | null;
+  terminal_proxy?: TerminalProxySettingsInput | null;
 }
 
 export interface DeviceSettings {
@@ -239,7 +239,7 @@ export interface DeviceSettings {
   default_cwd: string | null;
   device_name: string | null;
   device_color: string | null;
-  terminal_proxy?: ProxySettings;
+  terminal_proxy?: TerminalProxySettings;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -282,7 +282,7 @@ export const DeviceSettingsSchema: JsonSchema = {
       ]
     },
     "terminal_proxy": {
-      "$ref": "#/$defs/ProxySettings"
+      "$ref": "#/$defs/TerminalProxySettings"
     }
   },
   "required": [
@@ -293,7 +293,7 @@ export const DeviceSettingsSchema: JsonSchema = {
     "device_color"
   ],
   "$defs": {
-    "ProxySettings": {
+    "TerminalProxySettings": {
       "type": "object",
       "properties": {
         "mode": {
@@ -1358,6 +1358,8 @@ export interface DeviceServicePushDriveFileRequest {
   file_path: string;
   upload_url: string;
   headers?: Record<string, string>;
+  file_id?: string;
+  expected_sha256?: string;
 }
 
 export interface PushedDriveFileResponse {
@@ -2033,7 +2035,7 @@ export const DeviceWatchEventSchema: JsonSchema = {
           ]
         },
         "terminal_proxy": {
-          "$ref": "#/$defs/ProxySettings"
+          "$ref": "#/$defs/TerminalProxySettings"
         }
       },
       "required": [
@@ -2044,7 +2046,7 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "device_color"
       ]
     },
-    "ProxySettings": {
+    "TerminalProxySettings": {
       "type": "object",
       "properties": {
         "mode": {
@@ -2333,7 +2335,7 @@ export class DeviceClient {
     default_cwd?: string | null,
     device_name?: string | null,
     device_color?: string | null,
-    terminal_proxy?: ProxySettingsInput | null,
+    terminal_proxy?: TerminalProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -2850,6 +2852,8 @@ export class DeviceClient {
     file_path: string,
     upload_url: string,
     headers?: Record<string, string>,
+    file_id?: string,
+    expected_sha256?: string,
     options?: Omit<CallOptions, "instance">,
   ): Promise<PushedDriveFileResponse> {
     return this.rpc.unary<DeviceServicePushDriveFileRequest, PushedDriveFileResponse>(
@@ -2859,6 +2863,8 @@ export class DeviceClient {
         file_path: file_path,
         upload_url: upload_url,
         headers: headers,
+        file_id: file_id,
+        expected_sha256: expected_sha256,
       },
       { ...options, instance: this.#instance, responseSchema: PushedDriveFileResponseSchema },
     );

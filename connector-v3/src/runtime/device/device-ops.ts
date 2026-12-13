@@ -4,7 +4,7 @@ import { createReadStream, type Dirent, type Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { MeshCallError } from "meshcall";
@@ -1500,6 +1500,12 @@ export async function fetchDriveFile(
   }
 }
 
+export interface PushDriveFileProgress {
+  transferredBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number | null;
+}
+
 export interface PushDriveFileOptions {
   filePath: string;
   uploadUrl: string;
@@ -1508,6 +1514,12 @@ export interface PushDriveFileOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Optional caller-supplied SHA-256 digest (used as fallback only if a custom fetch ignores the request stream). */
+  expectedSha256?: string;
+  /** Throttled upload byte progress callback (defaults to every 1000ms). */
+  onProgress?: (progress: PushDriveFileProgress) => void;
+  /** Minimum interval in ms between progress callbacks (default 1000). */
+  progressIntervalMs?: number;
 }
 
 export interface PushedDriveFileResult {
@@ -1519,7 +1531,7 @@ export interface PushedDriveFileResult {
 
 /**
  * Read a local regular file and PUT it directly to a presigned cloud drive upload URL.
- * Keeps large transfers off the control-plane memory path while enforcing regular-file and size caps.
+ * Streams in a single pass while incrementally computing SHA-256 and emitting throttled byte progress.
  */
 export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedDriveFileResult> {
   let parsedUrl: URL;
@@ -1556,12 +1568,10 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     }
   }
 
-  let digest: string;
-  try {
-    digest = await hashFileSha256(target);
-  } catch (err) {
-    throw mapFsError(err, target);
-  }
+  const normalizedExpectedSha =
+    typeof opts.expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(opts.expectedSha256.trim())
+      ? opts.expectedSha256.trim().toLowerCase()
+      : null;
 
   const headers: Record<string, string> = {};
   if (opts.headers) {
@@ -1580,25 +1590,73 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
     opts.signal,
     opts.timeoutMs ?? DEFAULT_DRIVE_TRANSFER_TIMEOUT_MS,
   );
-  const useBufferBody = opts.fetchImpl !== undefined && stat.size <= 32 * 1024 * 1024;
-  let body: BodyInit;
-  let extraInit: Record<string, unknown> = {};
-  let fileReadStream: ReturnType<typeof createReadStream> | null = null;
-  if (useBufferBody) {
-    let data: Buffer;
-    try {
-      data = await fs.readFile(target);
-    } catch (err) {
-      transferAbort.cleanup();
-      throw mapFsError(err, target);
+
+  const hash = createHash("sha256");
+  const totalBytes = stat.size;
+  const progressIntervalMs = Math.max(50, opts.progressIntervalMs ?? 1000);
+  let transferredBytes = 0;
+  let lastEmitAt = Date.now();
+  let lastEmitBytes = 0;
+  const startedAt = lastEmitAt;
+  let streamConsumed = false;
+
+  const emitProgress = (force: boolean) => {
+    if (!opts.onProgress) return;
+    const now = Date.now();
+    const elapsedSinceLast = now - lastEmitAt;
+    if (!force && elapsedSinceLast < progressIntervalMs) return;
+    if (!force && transferredBytes === lastEmitBytes && transferredBytes === 0) return;
+
+    const deltaBytes = transferredBytes - lastEmitBytes;
+    let bytesPerSecond: number | null = null;
+    if (elapsedSinceLast > 0 && deltaBytes > 0) {
+      bytesPerSecond = Math.round((deltaBytes * 1000) / elapsedSinceLast);
+    } else if (now > startedAt && transferredBytes > 0) {
+      bytesPerSecond = Math.round((transferredBytes * 1000) / (now - startedAt));
     }
-    body = new Uint8Array(data);
-  } else {
-    fileReadStream = createReadStream(target);
-    fileReadStream.on("error", () => undefined);
-    body = Readable.toWeb(fileReadStream) as unknown as BodyInit;
-    extraInit = { duplex: "half" };
-  }
+    lastEmitAt = now;
+    lastEmitBytes = transferredBytes;
+    try {
+      opts.onProgress({
+        transferredBytes: Math.min(totalBytes, transferredBytes),
+        totalBytes,
+        bytesPerSecond,
+      });
+    } catch {
+      // Progress listener failures must never abort the underlying upload.
+    }
+  };
+
+  const fileReadStream = createReadStream(target);
+  const progressStream = new Transform({
+    transform(chunk, _encoding, callback) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(buf);
+      transferredBytes += buf.byteLength;
+      emitProgress(false);
+      callback(null, buf);
+    },
+    flush(callback) {
+      streamConsumed = true;
+      callback();
+    },
+  });
+  fileReadStream.on("error", (err) => {
+    progressStream.destroy(err);
+  });
+  progressStream.on("error", () => undefined);
+  fileReadStream.pipe(progressStream);
+
+  const progressTimer = opts.onProgress
+    ? setInterval(() => {
+        if (transferredBytes > lastEmitBytes) {
+          emitProgress(false);
+        }
+      }, progressIntervalMs)
+    : null;
+  progressTimer?.unref();
+
+  const body = Readable.toWeb(progressStream) as unknown as BodyInit;
 
   let res: Response;
   try {
@@ -1607,23 +1665,44 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
       headers,
       body,
       signal: transferAbort.signal,
-      ...extraInit,
+      ...({ duplex: "half" } as Record<string, unknown>),
     });
   } catch (err) {
-    fileReadStream?.destroy();
-    transferAbort.cleanup();
+    fileReadStream.destroy();
+    progressStream.destroy();
     throw new DeviceOpsError("drive_failed", `upload failed: ${(err as Error).message}`, {
       cause: err,
     });
   } finally {
+    if (progressTimer) clearInterval(progressTimer);
     transferAbort.cleanup();
   }
 
   if (!res.ok) {
+    fileReadStream.destroy();
+    progressStream.destroy();
     await res.body?.cancel().catch(() => undefined);
     throw new DeviceOpsError("drive_failed", `upload failed with HTTP ${res.status}`);
   }
   await res.body?.cancel().catch(() => undefined);
+
+  if (transferredBytes > lastEmitBytes || (totalBytes > 0 && lastEmitBytes < totalBytes)) {
+    transferredBytes = totalBytes;
+    emitProgress(true);
+  }
+
+  let digest: string;
+  if (streamConsumed) {
+    digest = hash.digest("hex");
+  } else if (normalizedExpectedSha) {
+    digest = normalizedExpectedSha;
+  } else {
+    try {
+      digest = await hashFileSha256(target);
+    } catch (err) {
+      throw mapFsError(err, target);
+    }
+  }
 
   const rawEtag = res.headers.get("etag");
   const etag = rawEtag ? rawEtag.trim().replace(/^"+|"+$/g, "") || null : null;

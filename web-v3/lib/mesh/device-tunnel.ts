@@ -2669,6 +2669,8 @@ export class DeviceTunnelManager {
       filePath: string
       uploadUrl: string
       headers?: Record<string, string>
+      fileId?: string
+      expectedSha256?: string
     },
     options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{ path: string; size_bytes: number; sha256: string; etag: string | null }> {
@@ -2677,6 +2679,8 @@ export class DeviceTunnelManager {
         payload.filePath,
         payload.uploadUrl,
         payload.headers,
+        payload.fileId,
+        payload.expectedSha256,
         options
       )
       return {

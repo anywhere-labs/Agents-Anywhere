@@ -1397,6 +1397,48 @@ export interface DriveResolveResponse {
   file: DriveFileView | null
 }
 
+export type DriveTransferApiStatus =
+  | "hashing"
+  | "uploading"
+  | "completing"
+  | "done"
+  | "failed"
+  | "cancelled"
+
+export type DriveTransferProgressPhase = "hashing" | "uploading" | "completing"
+
+export type DriveTransferSourceKind = "browser" | "device" | "attachment" | "mcp" | "mobile"
+
+export interface DriveTransferTaskView {
+  id: string
+  file_id: string
+  name: string | null
+  encrypted: boolean
+  folder: string
+  drive_path: string | null
+  size_bytes: number
+  transferred_bytes: number
+  bytes_per_second: number | null
+  status: DriveTransferApiStatus
+  source_kind: DriveTransferSourceKind
+  source_device_id: string | null
+  source_device_name: string | null
+  source_path: string | null
+  error: string | null
+  created_at_ms: number
+  updated_at_ms: number
+  completed_at_ms: number | null
+}
+
+export interface ListDriveTransfersResponse {
+  transfers: DriveTransferTaskView[]
+}
+
+export type DriveTransferSseEvent =
+  | { event: "upsert"; data: DriveTransferTaskView }
+  | { event: "remove"; data: { file_id: string } }
+  | { event: "cleared"; data: { removed_ids: string[] } }
+
 export interface DriveQuotaView {
   enabled: boolean
   rpc_direct_max_bytes: number

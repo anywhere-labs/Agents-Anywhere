@@ -15,7 +15,7 @@ import {
   validateProxyConfigInput,
   type ProxyConfig,
 } from "../common/network-proxy.js";
-import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import { TerminalProxySettingsInputSchema, TerminalProxySettingsSchema } from "../common/proxy-schemas.js";
 import {
   createUnsupportedRemoteUpdateState,
   DeviceInstallUpdateResponseSchema,
@@ -76,7 +76,7 @@ export const DeviceSettingsSchema = z
     device_name: z.string().nullable(),
     device_color: z.string().nullable(),
     /** Outbound proxy policy for newly opened terminals and terminal commands (optional on wire for <=3.0.0-beta.5 Connectors). */
-    terminal_proxy: ProxySettingsSchema.optional(),
+    terminal_proxy: TerminalProxySettingsSchema.optional(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -311,6 +311,12 @@ export interface DeviceServiceOptions {
   onRemoteUpdateCommand?: (
     action: LocalAdminHostUpdateAction,
   ) => DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
+  onDriveUploadProgress?: (event: {
+    fileId: string;
+    transferredBytes: number;
+    totalBytes: number;
+    bytesPerSecond: number | null;
+  }) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -354,6 +360,12 @@ export class DeviceService {
   private readonly onRemoteUpdateCommandFn?: (
     action: LocalAdminHostUpdateAction,
   ) => DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
+  private readonly onDriveUploadProgressFn?: (event: {
+    fileId: string;
+    transferredBytes: number;
+    totalBytes: number;
+    bytesPerSecond: number | null;
+  }) => void;
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
 
@@ -371,6 +383,7 @@ export class DeviceService {
     this.onProjectsChanged = options.onProjectsChanged;
     this.getRemoteUpdateStateFn = options.getRemoteUpdateState;
     this.onRemoteUpdateCommandFn = options.onRemoteUpdateCommand;
+    this.onDriveUploadProgressFn = options.onDriveUploadProgress;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -517,7 +530,7 @@ export class DeviceService {
       default_cwd: z.string().nullable().optional(),
       device_name: z.string().trim().min(1).max(120).nullable().optional(),
       device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional(),
-      terminal_proxy: ProxySettingsInputSchema.nullable().optional(),
+      terminal_proxy: TerminalProxySettingsInputSchema.nullable().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -527,7 +540,7 @@ export class DeviceService {
     default_cwd: string | null | undefined,
     device_name: string | null | undefined,
     device_color: string | null | undefined,
-    terminal_proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
+    terminal_proxy: z.infer<typeof TerminalProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
@@ -1302,6 +1315,8 @@ export class DeviceService {
       file_path: z.string().min(1),
       upload_url: z.string().min(1),
       headers: z.record(z.string(), z.string()).optional(),
+      file_id: z.string().min(1).max(128).optional(),
+      expected_sha256: z.string().regex(/^[0-9a-f]{64}$/i).optional(),
     },
     output: PushedDriveFileResponseSchema,
   })
@@ -1309,14 +1324,30 @@ export class DeviceService {
     file_path: string,
     upload_url: string,
     headers: Record<string, string> | undefined,
+    file_id: string | undefined,
+    expected_sha256: string | undefined,
     ctx: RpcContext,
   ) {
     this.assertClientOrMcpAllowed(ctx);
+    const trimmedFileId = typeof file_id === "string" && file_id.trim() ? file_id.trim() : null;
     try {
       return await pushDriveFile({
         filePath: file_path,
         uploadUrl: upload_url,
         ...(headers !== undefined ? { headers } : {}),
+        ...(expected_sha256 !== undefined ? { expectedSha256: expected_sha256 } : {}),
+        ...(trimmedFileId && this.onDriveUploadProgressFn
+          ? {
+              onProgress: (progress) => {
+                this.onDriveUploadProgressFn?.({
+                  fileId: trimmedFileId,
+                  transferredBytes: progress.transferredBytes,
+                  totalBytes: progress.totalBytes,
+                  bytesPerSecond: progress.bytesPerSecond,
+                });
+              },
+            }
+          : {}),
         signal: ctx.signal,
         ...(this.fetchImpl !== undefined ? { fetchImpl: this.fetchImpl } : {}),
       });

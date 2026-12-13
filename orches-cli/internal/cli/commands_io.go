@@ -316,7 +316,7 @@ func (a *App) cmdDrive(ctx context.Context, p *parsedArgs, rest []string) int {
 			"file_path": filePath,
 		}
 		if v, ok := p.lastVal("folder"); ok {
-			toolArgs["folder"] = v
+			toolArgs["drive_folder"] = v
 		}
 		if v, ok := p.lastVal("filename"); ok {
 			toolArgs["filename"] = v
@@ -332,7 +332,13 @@ func (a *App) cmdDrive(ctx context.Context, p *parsedArgs, rest []string) int {
 			return a.emitJSON(out.Mode, out.Tool, out.Data)
 		}
 		m, _ := out.Data.(map[string]any)
-		ref, _ := m["ref"].(string)
+		var ref string
+		if fileObj, ok := m["file"].(map[string]any); ok {
+			ref, _ = fileObj["ref"].(string)
+		}
+		if ref == "" {
+			ref, _ = m["ref"].(string)
+		}
 		if ref == "" {
 			ref, _ = m["drive_ref"].(string)
 		}
