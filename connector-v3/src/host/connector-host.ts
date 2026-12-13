@@ -65,7 +65,15 @@ import {
   type SasPairingView,
 } from "../security/sas-pairing.js";
 import { AgentsService } from "../services/agents-service.js";
-import { DeviceAdminService, type DeviceAdminController, type DeviceAdminProfile, type DeviceUpdateInfo, type CloseTunnelSessionsInput } from "../services/device-admin-service.js";
+import {
+  DeviceAdminService,
+  type CloseTunnelSessionsInput,
+  type DeviceAdminController,
+  type DeviceAdminProfile,
+  type DeviceUpdateInfo,
+  type RevokeCollaboratorClientsInput,
+  type RevokeCollaboratorClientsResult,
+} from "../services/device-admin-service.js";
 import { DeviceService } from "../services/device-service.js";
 import {
   LocalAdminService,
@@ -1975,6 +1983,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       mesh.mount(...this.#businessServices, {
         ...common,
         acceptTunnels: true,
+        onTunnelClosed: (closed) => {
+          this.#gate.closeTunnel(closed.tunnelId, closed.reason);
+        },
         ...(binding.mode === "encrypted"
           ? {
               requireE2E: true,
@@ -2317,7 +2328,30 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   closeTunnelSessions(input: CloseTunnelSessionsInput): number {
     const profile = this.#activeProfile();
     if (!profile) return 0;
-    return this.#gate.closePeerSessions(profile.profileId, input.clientPubKey);
+    let closed = 0;
+    if (input.tunnelId) {
+      closed += this.#gate.closeTunnel(input.tunnelId, input.reason);
+    }
+    if (input.clientPubKey) {
+      closed += this.#gate.closePeerSessions(profile.profileId, input.clientPubKey);
+    }
+    if (!input.tunnelId && !input.clientPubKey) {
+      closed += this.#gate.closePeerSessions(profile.profileId);
+      closed += this.#gate.closeAllTunnels(input.reason);
+    }
+    return closed;
+  }
+
+  revokeCollaboratorClients(input: RevokeCollaboratorClientsInput): RevokeCollaboratorClientsResult {
+    const profile = this.#activeProfile();
+    if (!profile) {
+      return { revokedClients: 0, closedSessions: 0 };
+    }
+    const res = this.#gate.revokeCollaboratorClients(profile.profileId, input);
+    if (res.revokedClients > 0) {
+      this.#deviceService?.notifyPairedClientsChanged();
+    }
+    return res;
   }
 
   checkUpdate(): DeviceUpdateInfo {

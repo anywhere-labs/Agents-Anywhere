@@ -87,6 +87,8 @@ export interface AnsweredRequest {
   request: PendingRequest
   by: string
   by_platform?: string
+  by_user_id?: string
+  by_user_name?: string
   device?: string
   option_id: string
 }
@@ -112,7 +114,16 @@ export const StepRow = memo(function StepRow({ step, ctx }: { step: Step; ctx: S
           <ToolStep message={step} part={part} request={pending} />
           {pending && env.approvals === 'inline' && <Confirmation request={pending} tool={part} />}
           {answered.map((a) => (
-            <Answered key={a.request.request_id} request={a.request} by={a.by} byPlatform={a.by_platform} device={a.device} option_id={a.option_id} />
+            <Answered
+              key={a.request.request_id}
+              request={a.request}
+              by={a.by}
+              byPlatform={a.by_platform}
+              byUserId={a.by_user_id}
+              byUserName={a.by_user_name}
+              device={a.device}
+              option_id={a.option_id}
+            />
           ))}
         </>
       )

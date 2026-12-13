@@ -219,6 +219,10 @@ export const PairedClientInfoSchema = z
     platform: z.string().nullable(),
     paired_at: z.string(),
     last_seen_at: z.string().nullable(),
+    role: z.enum(["owner", "collaborator"]).optional(),
+    share_id: z.string().nullable().optional(),
+    user_id: z.string().nullable().optional(),
+    user_display_name: z.string().nullable().optional(),
   })
   .meta({ id: "PairedClientInfo" });
 
@@ -399,6 +403,10 @@ export class DeviceService {
       platform: r.platform,
       paired_at: r.pairedAt,
       last_seen_at: r.lastSeenAt,
+      role: r.role,
+      share_id: r.shareId,
+      user_id: r.userId,
+      user_display_name: r.userDisplayName,
     }));
   }
 
@@ -1243,6 +1251,10 @@ export class DeviceService {
         platform: r.platform,
         paired_at: r.pairedAt,
         last_seen_at: r.lastSeenAt,
+        role: r.role,
+        share_id: r.shareId,
+        user_id: r.userId,
+        user_display_name: r.userDisplayName,
       })),
     };
   }
@@ -1275,7 +1287,8 @@ export class DeviceService {
     output: DeviceWatchEventSchema,
   })
   async *watch(ctx: RpcContext) {
-    this.assertWriteAllowed(ctx);
+    const caller = this.assertWriteAllowed(ctx);
+    const isCollaborator = caller.role === "collaborator";
     if (ctx.signal.aborted) return;
     const watcher: DeviceWatcher = {
       settingsDirty: false,
@@ -1312,10 +1325,12 @@ export class DeviceService {
         }
         if (watcher.pairedClientsDirty) {
           watcher.pairedClientsDirty = false;
-          yield {
-            type: "paired_clients_updated" as const,
-            paired_clients: this.buildPairedClients(),
-          };
+          if (!isCollaborator) {
+            yield {
+              type: "paired_clients_updated" as const,
+              paired_clients: this.buildPairedClients(),
+            };
+          }
           continue;
         }
         await new Promise<void>((resolve) => {

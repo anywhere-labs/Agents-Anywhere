@@ -58,12 +58,16 @@ export function Answered({
   request,
   by,
   byPlatform,
+  byUserId,
+  byUserName,
   device,
   option_id,
 }: {
   request: PendingRequest
   by: string
   byPlatform?: string
+  byUserId?: string
+  byUserName?: string
   device?: string
   option_id: string
 }) {
@@ -71,7 +75,7 @@ export function Answered({
   const { t, locale } = useI18n()
   const option = request.options.find((o) => o.id === option_id)
   const allowed = isAllowedOption(option, option_id)
-  const resolved = env.whoIs ? env.whoIs(by, byPlatform) : by === env.me ? null : by
+  const resolved = env.whoIs ? env.whoIs(by, byPlatform, byUserId, byUserName) : by === env.me ? null : by
   const isMe = resolved === null
   const who = isMe ? t('conv.answeredYou') : resolved
   const deviceText = device ? t('conv.answeredOnDevice', { device }) : ''

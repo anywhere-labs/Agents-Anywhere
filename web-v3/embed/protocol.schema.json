@@ -750,6 +750,12 @@
         "author_platform": {
           "type": "string"
         },
+        "author_user_id": {
+          "type": "string"
+        },
+        "author_name": {
+          "type": "string"
+        },
         "client_msg_id": {
           "type": "string"
         },
@@ -1682,6 +1688,12 @@
           "type": "string"
         },
         "by_platform": {
+          "type": "string"
+        },
+        "by_user_id": {
+          "type": "string"
+        },
+        "by_user_name": {
           "type": "string"
         },
         "device": {

@@ -57,7 +57,7 @@ import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
-import type { SignInMethod } from "@/lib/types/v3"
+import { isSharedDevice, type SignInMethod } from "@/lib/types/v3"
 import { signInText } from "@/lib/workbench/sign-in"
 import {
   agentLabel,
@@ -782,7 +782,7 @@ function NewConversationInner() {
             tunnelManager,
             device: tunnelDevice,
             agentId: agent ?? "",
-            supported: Boolean(runtimes.find((r) => r.id === agent)?.usage),
+            supported: Boolean((!device || !isSharedDevice(device)) && runtimes.find((r) => r.id === agent)?.usage),
           }}
           commands={startCommands}
           disabled={!ready || starting}

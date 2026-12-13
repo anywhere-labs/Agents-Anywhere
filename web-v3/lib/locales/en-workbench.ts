@@ -170,6 +170,7 @@ export const enWorkbench = {
   "conv.authorMcp": "MCP",
   "conv.authorLocal": "This machine",
   "conv.authorLocalAdmin": "Local admin",
+  "conv.authorCollaborator": "Collaborator",
 
   // Composer
   "composer.placeholder": "Message {agent}…",

@@ -289,5 +289,12 @@ describe("notifications core logic & settings", () => {
     const resolved = resolveNotificationDeviceColorHex("dev_abc", null)
     expect(resolved).toBeTruthy()
     expect(Object.keys(DEVICE_COLOR_HEX)).toContain(resolved!.id)
+
+    // Extended palette colors (slots 9-16) resolve cleanly to distinct notification hex badges.
+    for (const id of ["teal", "cyan", "sky", "indigo", "purple", "fuchsia", "lime", "yellow"]) {
+      const hit = resolveNotificationDeviceColorHex("dev_abc", id)
+      expect(hit).toEqual({ id, hex: DEVICE_COLOR_HEX[id] })
+    }
+    expect(Object.keys(DEVICE_COLOR_HEX)).toHaveLength(16)
   })
 })

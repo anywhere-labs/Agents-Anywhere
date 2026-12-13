@@ -18,6 +18,7 @@ export type ClientAuthorPlatform =
   | "mcp"
 
 export const CLIENT_PLATFORM_METADATA_KEY = "aa-client-platform"
+export const CLIENT_USER_NAME_METADATA_KEY = "aa-client-user-name"
 
 const VALID_AUTHOR_PLATFORMS = new Set<string>([
   "desktop",
@@ -147,6 +148,8 @@ function inferPlatformFromLegacyAuthor(author: string): ClientAuthorPlatform | n
 export function resolveMessageAuthorLabel(input: {
   author?: string | null
   authorPlatform?: string | null
+  authorUserId?: string | null
+  authorName?: string | null
   currentPlatform: ClientAuthorPlatform
   myUserId?: string | null
   myClientId?: string | null
@@ -154,6 +157,27 @@ export function resolveMessageAuthorLabel(input: {
   t: (key: MessageKey) => string
 }): string | null {
   const author = (input.author ?? "").trim()
+  const authorUserId = (input.authorUserId ?? "").trim()
+  const authorName = (input.authorName ?? "").trim()
+  const myUserId = (input.myUserId ?? "").trim()
+
+  // Multi-user shared device attribution: messages from another user ALWAYS display their name,
+  // even when sent from the same client platform (e.g. Web -> Web).
+  if (authorUserId && myUserId && authorUserId !== myUserId) {
+    if (authorName) return authorName
+    if (
+      author &&
+      !author.startsWith("principal:") &&
+      !author.startsWith("share:") &&
+      !author.startsWith("user:") &&
+      !author.startsWith("e2e:") &&
+      !author.startsWith("local:")
+    ) {
+      return author
+    }
+    return input.t("conv.authorCollaborator")
+  }
+
   const explicitPlatform = parseClientAuthorPlatform(input.authorPlatform)
   const effectivePlatform = explicitPlatform ?? inferPlatformFromLegacyAuthor(author)
 

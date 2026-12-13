@@ -20,6 +20,7 @@ import {
   LogOutIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  UsersIcon,
   ZapIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -31,20 +32,29 @@ import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { leaveSharedDevice } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceMode, DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import {
+  isSharedDevice,
+  type DeviceMode,
+  type DeviceRecord,
+  type DeviceSettings,
+  type PairedClientEntry,
+} from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -57,8 +67,11 @@ import {
   tildePath,
 } from "@/lib/workbench/tree"
 
-type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
-export type DeviceSection = "general" | "encryption" | "permissions" | "hidden"
+type TunnelDevice = Pick<
+  DeviceRecord,
+  "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id"
+>
+export type DeviceSection = "general" | "encryption" | "permissions" | "sharing" | "hidden"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -92,6 +105,7 @@ export function DeviceSettingsDialog({
   onPair,
   onUnpin,
   onDelete,
+  onLeftShare,
   inline = false,
   hideInlineHeader = false,
 }: {
@@ -114,6 +128,7 @@ export function DeviceSettingsDialog({
   onPair: () => void
   onUnpin: () => Promise<void>
   onDelete?: () => void
+  onLeftShare?: () => void
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
@@ -125,6 +140,8 @@ export function DeviceSettingsDialog({
     desktopState,
     sessions,
     deviceProjectsMap,
+    getFreshAccessToken,
+    updatePreferences,
     updateDeviceAppearance,
     updateDeviceProject,
     setDeviceSessionHidden,
@@ -137,13 +154,19 @@ export function DeviceSettingsDialog({
   const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
   const tempContext = useTemporarySessionContext(deviceIdsForTemp)
   const [restoringKey, setRestoringKey] = useState<string | null>(null)
+  const isShared = Boolean(device && isSharedDevice(device))
+  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
+  const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const online = device?.presence === "online"
   const deviceColorId = device
-    ? device.color !== undefined
-      ? device.color
-      : settings?.device_color !== undefined
-        ? settings.device_color
-        : preferences.deviceColors?.[device.id]
+    ? isShared
+      ? (preferences.deviceColors?.[device.id] ?? device.color)
+      : device.color !== undefined
+        ? device.color
+        : settings?.device_color !== undefined
+          ? settings.device_color
+          : preferences.deviceColors?.[device.id]
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
@@ -193,19 +216,28 @@ export function DeviceSettingsDialog({
     ? (localStatus?.mode ?? "normal")
     : preferMode
 
-  // External Control tab is shown on all normal devices AND on local encrypted Desktop devices
+  // External Control tab is shown on all owned normal devices AND on local encrypted Desktop devices
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
-  const showPermissionsTab = !encrypted || Boolean(isLocal && bridge)
+  const showPermissionsTab = !isShared && (!encrypted || Boolean(isLocal && bridge))
+  const showEncryptionTab = !isShared || encrypted
+  const showSharingTab = !isShared && Boolean(activeAccount)
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    {
-      id: "encryption",
-      label: t("device.navRemoteEncryption"),
-      Icon: encrypted ? LockIcon : ShieldCheckIcon,
-    },
+    ...(showEncryptionTab
+      ? [
+          {
+            id: "encryption" as const,
+            label: t("device.navRemoteEncryption"),
+            Icon: encrypted ? LockIcon : ShieldCheckIcon,
+          },
+        ]
+      : []),
     ...(showPermissionsTab
       ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ZapIcon }]
+      : []),
+    ...(showSharingTab
+      ? [{ id: "sharing" as const, label: t("device.navSharing"), Icon: UsersIcon }]
       : []),
     { id: "hidden", label: t("device.navHidden"), Icon: EyeOffIcon },
   ]
@@ -290,7 +322,7 @@ export function DeviceSettingsDialog({
     localBridge && desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status))
   )
 
-  const canReadPaired = Boolean(trust || isLocal)
+  const canReadPaired = !isShared && Boolean(trust || isLocal)
   const [pairedLoading, setPairedLoading] = useState(false)
   const [pairedError, setPairedError] = useState<string | null>(null)
   const loadPaired = useCallback(async () => {
@@ -311,6 +343,10 @@ export function DeviceSettingsDialog({
                 label: c.client_label,
                 platform,
                 paired_at: c.paired_at,
+                ...(c.role ? { role: c.role } : {}),
+                ...(c.share_id !== undefined ? { share_id: c.share_id } : {}),
+                ...(c.user_id !== undefined ? { user_id: c.user_id } : {}),
+                ...(c.user_display_name !== undefined ? { user_display_name: c.user_display_name } : {}),
               }
             })
           )
@@ -534,52 +570,72 @@ export function DeviceSettingsDialog({
             <>
               <Group>
                 <Card>
-                  <div className="space-y-1.5 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-sm text-foreground" htmlFor="device-name">
-                        {t("devices.deviceName")}
-                      </label>
-                      {renaming && <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />}
+                  {isShared ? (
+                    <Row
+                      label={t("devices.deviceName")}
+                      hint={t("devices.sharedBy", { owner: sharedOwner })}
+                    >
+                      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+                    </Row>
+                  ) : (
+                    <div className="space-y-1.5 py-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-sm text-foreground" htmlFor="device-name">
+                          {t("devices.deviceName")}
+                        </label>
+                        {renaming && <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />}
+                      </div>
+                      <Input
+                        id="device-name"
+                        value={draftName}
+                        maxLength={120}
+                        disabled={renaming}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        onBlur={saveName}
+                        onKeyDown={(e) => {
+                          if (isImeComposing(e)) return
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur()
+                          } else if (e.key === "Escape") {
+                            e.stopPropagation()
+                            setDraftName(name)
+                            e.currentTarget.blur()
+                          }
+                        }}
+                        autoComplete="off"
+                      />
                     </div>
-                    <Input
-                      id="device-name"
-                      value={draftName}
-                      maxLength={120}
-                      disabled={renaming}
-                      onChange={(e) => setDraftName(e.target.value)}
-                      onBlur={saveName}
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return
-                        if (e.key === "Enter") {
-                          e.currentTarget.blur()
-                        } else if (e.key === "Escape") {
-                          e.stopPropagation()
-                          setDraftName(name)
-                          e.currentTarget.blur()
-                        }
-                      }}
-                      autoComplete="off"
-                    />
-                  </div>
+                  )}
                   {device && (
                     <div className="space-y-2.5 py-3">
-                      <div>
-                        <div className="text-sm text-foreground">{t("device.color")}</div>
-                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("device.colorHint")}</p>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div>
+                          <div className="text-sm text-foreground">{t("device.color")}</div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {isShared ? t("device.colorLocalHint") : t("device.colorHint")}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs text-muted-foreground">{t(activeColor.labelKey)}</span>
                       </div>
                       <DeviceColorSwatchGroup
                         value={activeColor.id}
                         ariaLabel={t("device.color")}
                         onChange={(colorId) =>
                           void call(
-                            () => updateDeviceAppearance(device.id, { color: colorId }),
+                            () =>
+                              isShared
+                                ? updatePreferences({
+                                    deviceColors: { ...(preferences.deviceColors ?? {}), [device.id]: colorId },
+                                  }).then(() => undefined)
+                                : updateDeviceAppearance(device.id, { color: colorId }),
                             t("common.saved")
                           )
                         }
                       />
                     </div>
                   )}
-                  {settings ? (
+                  {!isShared &&
+                    (settings ? (
                     <>
                       <Row label={t("device.idleSleep")} hint={t("device.idleSleepHint")}>
                         <DropdownSelect
@@ -656,7 +712,7 @@ export function DeviceSettingsDialog({
                     </>
                   ) : (
                     <Note>{online ? t("common.loading") : t("device.settingsOffline")}</Note>
-                  )}
+                  ))}
                 </Card>
               </Group>
               <Group title={t("device.info")}>
@@ -664,20 +720,38 @@ export function DeviceSettingsDialog({
                   <DetailList items={details} />
                 </div>
               </Group>
-              {onDelete && (
+              {isShared && device && activeAccount ? (
                 <Group>
                   <Card>
-                    <Row
-                      label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
-                      hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
-                    >
-                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                    <Row label={t("sharing.leaveTitle")} hint={t("sharing.leaveHint")}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => setLeaveOpen(true)}
+                      >
                         <LogOutIcon className="size-3.5" />
-                        {isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        {t("sharing.leaveAction")}
                       </Button>
                     </Row>
                   </Card>
                 </Group>
+              ) : (
+                onDelete && (
+                  <Group>
+                    <Card>
+                      <Row
+                        label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
+                      >
+                        <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                          <LogOutIcon className="size-3.5" />
+                          {isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        </Button>
+                      </Row>
+                    </Card>
+                  </Group>
+                )
               )}
             </>
           )}
@@ -795,17 +869,29 @@ export function DeviceSettingsDialog({
                         const verified = isVerifiedAppPlatform(client.platform)
                         const pairedDate = formatPairedDate(client.paired_at)
                         const fp = clientFingerprints[client.client_pub]
-                        const hintText = pairedDate
-                          ? t("device.pairedOnDate", { date: pairedDate })
-                          : fp
-                            ? `${t("settings.fingerprint")} ${fp}`
-                            : undefined
+                        const collaborator = client.role === "collaborator"
+                        const collaboratorLabel = client.user_display_name?.trim()
+                        const hintParts = [
+                          collaborator && collaboratorLabel ? collaboratorLabel : null,
+                          pairedDate
+                            ? t("device.pairedOnDate", { date: pairedDate })
+                            : fp
+                              ? `${t("settings.fingerprint")} ${fp}`
+                              : null,
+                        ].filter(Boolean)
+                        const hintText = hintParts.length > 0 ? hintParts.join(" · ") : undefined
                         return (
                           <Row
                             key={client.client_pub}
                             label={
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 <span>{client.label || client.platform}</span>
+                                {collaborator && (
+                                  <Badge variant="warning">
+                                    <UsersIcon className="size-3" />
+                                    {t("device.pairedRoleCollaborator")}
+                                  </Badge>
+                                )}
                                 <span
                                   className={cn(
                                     "inline-flex items-center gap-1 text-xs font-normal",
@@ -917,17 +1003,29 @@ export function DeviceSettingsDialog({
                         const verified = isVerifiedAppPlatform(client.platform)
                         const pairedDate = formatPairedDate(client.paired_at)
                         const fp = clientFingerprints[client.client_pub]
-                        const hintText = pairedDate
-                          ? t("device.pairedOnDate", { date: pairedDate })
-                          : fp
-                            ? `${t("settings.fingerprint")} ${fp}`
-                            : undefined
+                        const collaborator = client.role === "collaborator"
+                        const collaboratorLabel = client.user_display_name?.trim()
+                        const hintParts = [
+                          collaborator && collaboratorLabel ? collaboratorLabel : null,
+                          pairedDate
+                            ? t("device.pairedOnDate", { date: pairedDate })
+                            : fp
+                              ? `${t("settings.fingerprint")} ${fp}`
+                              : null,
+                        ].filter(Boolean)
+                        const hintText = hintParts.length > 0 ? hintParts.join(" · ") : undefined
                         return (
                           <Row
                             key={client.client_pub}
                             label={
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 <span>{client.label || client.platform}</span>
+                                {collaborator && (
+                                  <Badge variant="warning">
+                                    <UsersIcon className="size-3" />
+                                    {t("device.pairedRoleCollaborator")}
+                                  </Badge>
+                                )}
                                 <span
                                   className={cn(
                                     "inline-flex items-center gap-1 text-xs font-normal",
@@ -1069,6 +1167,14 @@ export function DeviceSettingsDialog({
                 </Card>
               </Group>
             )
+          )}
+
+          {shown === "sharing" && !isShared && device && (
+            <DeviceSharePanel
+              deviceId={device.id}
+              encrypted={encrypted}
+              onRevokedMember={() => void loadPaired()}
+            />
           )}
 
           {shown === "hidden" && (
@@ -1326,6 +1432,38 @@ export function DeviceSettingsDialog({
             setRevokeTarget(null)
           } finally {
             setRevoking(false)
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={leaveOpen}
+        onOpenChange={(next) => {
+          if (!leaving) setLeaveOpen(next)
+        }}
+        title={t("sharing.leaveConfirmTitle", { name })}
+        description={t("sharing.leaveConfirmDesc")}
+        confirmLabel={t("sharing.leaveConfirmAction")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={leaving}
+        onConfirm={async () => {
+          if (!activeAccount || !device) return
+          setLeaving(true)
+          try {
+            const token = await getFreshAccessToken()
+            await leaveSharedDevice(activeAccount.serverUrl, token, device.id)
+            if (trust) {
+              await onUnpin().catch(() => undefined)
+            }
+            await refreshDevices()
+            setLeaveOpen(false)
+            onOpenChange(false)
+            toast.success(t("sharing.leftDone", { name }))
+            onLeftShare?.()
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setLeaving(false)
           }
         }}
       />

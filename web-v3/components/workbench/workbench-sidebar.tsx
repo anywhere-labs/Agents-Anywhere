@@ -125,7 +125,7 @@ import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/l
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
+import { isSharedDevice, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { getDesktopSingleDevice, resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -368,6 +368,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const isRemoteEnc = (dev: DeviceRecord) =>
     isRemoteEncryptedDevice(dev, { isLocalDevice, hasTrust: Boolean(deviceTrusts[dev.id]) })
+  const isShared = (dev: DeviceRecord) => isSharedDevice(dev)
+  const isSharedDeviceId = (id: string) => {
+    const dev = devices.find((d) => d.id === id)
+    return Boolean(dev && isSharedDevice(dev))
+  }
+  const isIsolatedDrill = (dev: DeviceRecord) => isRemoteEnc(dev) || isShared(dev)
 
   const orchesEnabled = preferences.orchesEnabled !== false
   const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
@@ -397,7 +403,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
     if (devId) {
       const routeDev = devices.find((d) => d.id === devId)
-      return !routeDev || isRemoteEnc(routeDev) ? { kind: "device", id: devId } : null
+      return !routeDev || isIsolatedDrill(routeDev) ? { kind: "device", id: devId } : null
     }
     if (path === "/new") return prevTarget?.kind === "device" ? prevTarget : null
     return null
@@ -443,7 +449,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     if (target.kind === "orches") return !orchesAssistantEnabled || assistantPrimary ? null : target
     const dev = devices.find((d) => d.id === target.id)
     if (!dev) return null
-    return assistantPrimary || isRemoteEnc(dev) ? target : null
+    return assistantPrimary || isIsolatedDrill(dev) ? target : null
   }
 
   const activeTarget = resolveValidTarget(drillState.target)
@@ -514,12 +520,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const isUnpairedRemote = (dev: DeviceRecord) =>
     dev.mode_hint === "encrypted" && !dev.is_local && !isLocalDevice(dev.id) && !deviceTrusts[dev.id]
 
-  // Default Page 1 excludes ALL remote encrypted devices (paired or unpaired):
-  // their projects and conversations live inside their dedicated flipped sidebar page behind their E2EE mesh.
+  // Default Page 1 excludes ALL remote encrypted devices (paired or unpaired) and ALL shared devices:
+  // their projects and conversations live inside their dedicated flipped secondary sidebar page.
   const excludedDeviceIds = useMemo(() => {
     const out = new Set<string>()
     for (const d of devices) {
-      if (isRemoteEncryptedDevice(d, { isLocalDevice, hasTrust: Boolean(deviceTrusts[d.id]) })) {
+      if (
+        isSharedDevice(d) ||
+        isRemoteEncryptedDevice(d, { isLocalDevice, hasTrust: Boolean(deviceTrusts[d.id]) })
+      ) {
         out.add(d.id)
       }
     }
@@ -529,20 +538,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return out
   }, [deviceTrusts, devices, isLocalDevice])
 
-  // Hydrate DeviceInfo (scratch_root + per-agent scratch_dirs + sort_mode) for online reachable devices on cold boot.
+  // Hydrate DeviceInfo (scratch_root + per-agent scratch_dirs + sort_mode) for online reachable devices on cold boot
+  // and for whichever isolated (remote encrypted or shared) device the user has drilled into.
+  const activeDrilledDeviceId = activeDrilledDevice?.id ?? null
+  const canHydrateDevice = (d: DeviceRecord) => {
+    if (!excludedDeviceIds.has(d.id)) return true
+    if (activeDrilledDeviceId !== d.id) return false
+    if (isRemoteEnc(d)) return Boolean(deviceTrusts[d.id])
+    return true
+  }
   const hydrateInfoKey = devices
-    .filter((d) => {
-      if (d.presence !== "online") return false
-      if (!excludedDeviceIds.has(d.id)) return true
-      return Boolean(activeEncryptedDrillId === d.id && deviceTrusts[d.id])
-    })
+    .filter((d) => d.presence === "online" && canHydrateDevice(d))
     .map((d) => `${d.id}:${d.mode_hint}`)
     .join("|")
   useEffect(() => {
     if (!tunnelManager || !hydrateInfoKey) return
     for (const dev of devices) {
-      if (dev.presence !== "online") continue
-      if (excludedDeviceIds.has(dev.id) && !(activeEncryptedDrillId === dev.id && deviceTrusts[dev.id])) continue
+      if (dev.presence !== "online" || !canHydrateDevice(dev)) continue
       void deviceInfoCache.load(tunnelManager, { id: dev.id, mode_hint: dev.mode_hint, presence: dev.presence })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -702,6 +714,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     fromIndex: number,
     toIndex: number
   ) => {
+    if (isSharedDeviceId(deviceId)) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     const targetPinned = Boolean(target.pinned)
@@ -726,6 +739,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
 
   const moveSession = async (deviceId: string, list: SessionSummary[], fromIndex: number, toIndex: number) => {
+    if (isSharedDeviceId(deviceId)) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     const targetPinned = isPinned(target)
@@ -769,7 +783,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         icon: isPinned(s) ? "pin-off" : "pin",
         onSelect: () => togglePin(s),
       },
-      ...(orderCtx && orderCtx.online && orderCtx.list.length > 1
+      ...(orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1
         ? [
             {
               id: "move-up",
@@ -838,7 +852,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           {isPinned(s) ? <PinOffIcon /> : <PinIcon />}
           {isPinned(s) ? t("wb.unpin") : t("wb.pin")}
         </DropdownMenuItem>
-        {orderCtx && orderCtx.online && orderCtx.list.length > 1 && (
+        {orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1 && (
           <>
             <DropdownMenuItem
               disabled={orderCtx.index === 0}
@@ -972,7 +986,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       <SidebarMenuItem
         key={sessionKey(s)}
         onContextMenu={(e) => openSessionContextMenu(e, s, orderCtx)}
-        draggable={!isMobile && Boolean(orderCtx?.online)}
+        draggable={!isMobile && Boolean(orderCtx?.online) && !isSharedDeviceId(s.device_id)}
         onDragStart={(e) => {
           if (!orderCtx?.online) return
           e.stopPropagation()
@@ -1184,9 +1198,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       // would then all show their hover actions whenever the pointer is anywhere in the project.
       <li
         key={project.key}
-        draggable={!isMobile && project.deviceOnline}
+        draggable={!isMobile && project.deviceOnline && !isSharedDeviceId(project.deviceId)}
         onDragStart={(e) => {
-          if (!project.deviceOnline) return
+          if (!project.deviceOnline || isSharedDeviceId(project.deviceId)) return
           setDragState({
             kind: "project",
             deviceId: project.deviceId,
@@ -1284,7 +1298,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         }
                       })(),
                   },
-                  ...(project.deviceOnline && sameDeviceProjects.length > 1
+                  ...(project.deviceOnline && !isSharedDeviceId(project.deviceId) && sameDeviceProjects.length > 1
                     ? [
                         {
                           id: "move-up",
@@ -1427,7 +1441,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {project.pinned ? <PinOffIcon /> : <PinIcon />}
                     {project.pinned ? t("projects.unpin") : t("projects.pin")}
                   </DropdownMenuItem>
-                  {project.deviceOnline && sameDeviceProjects.length > 1 && (
+                  {project.deviceOnline && !isSharedDeviceId(project.deviceId) && sameDeviceProjects.length > 1 && (
                     <>
                       <DropdownMenuItem
                         disabled={sameDeviceIndex <= 0}
@@ -1637,7 +1651,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const href = deviceHref(dev.id)
       const unpaired = isUnpairedRemote(dev)
       const online = dev.presence === "online"
-      const remoteEnc = isRemoteEnc(dev)
+      const isolated = isIsolatedDrill(dev)
       const openDevicePage = () => {
         if (drillIn) {
           openDeviceDrill(dev.id, href)
@@ -1647,7 +1661,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       }
       const startDeviceConversation = () => {
         const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
-        if (drillIn || remoteEnc) {
+        if (drillIn || isolated) {
           openDeviceDrill(dev.id, nextHref)
         } else {
           go(nextHref)
@@ -1695,7 +1709,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <span className="min-w-0 truncate">{dev.name || t("desktop.thisComputer")}</span>
               <DeviceProblemIcon device={dev} />
             </span>
-            {(drillIn || remoteEnc) && (
+            {(drillIn || isolated) && (
               <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
             )}
           </SidebarMenuButton>
@@ -1813,7 +1827,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               ) : (
                 flatDeviceRows((dev) => {
                   const href = deviceHref(dev.id)
-                  if (isRemoteEnc(dev)) {
+                  if (isIsolatedDrill(dev)) {
                     openDeviceDrill(dev.id, href)
                   } else {
                     go(href)
@@ -2117,6 +2131,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const unpaired = isUnpairedRemote(dev)
     const online = dev.presence === "online"
     const remoteEnc = isRemoteEnc(dev)
+    const shared = isShared(dev)
+    const ownerName = dev.owner_display_name?.trim() || t("devices.sharedBadge")
     const meshState = remoteEnc ? encryptedMeshStates[dev.id] : undefined
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
@@ -2145,17 +2161,29 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       limit: RECENT_SESSION_PREVIEW,
     })
     const devRecentUnread = devSections.recentSessions.some((s) => s.unread)
-    const subtitle = remoteEnc
-      ? !online
-        ? t("devices.e2eeOffline")
-        : unpaired
-          ? t("devices.e2eeUnpaired")
-          : meshState?.status === "connecting"
-            ? t("devices.sidebarConnectingMesh")
-            : t("devices.e2eeOnline")
-      : online
-        ? t("devices.online")
-        : t("devices.offline")
+    const subtitle = shared
+      ? remoteEnc
+        ? !online
+          ? t("devices.sharedOffline", { owner: ownerName })
+          : unpaired
+            ? t("devices.sharedUnpaired", { owner: ownerName })
+            : meshState?.status === "connecting"
+              ? t("devices.sharedConnecting", { owner: ownerName })
+              : t("devices.sharedEncrypted", { owner: ownerName })
+        : online
+          ? t("devices.sharedOnline", { owner: ownerName })
+          : t("devices.sharedOffline", { owner: ownerName })
+      : remoteEnc
+        ? !online
+          ? t("devices.e2eeOffline")
+          : unpaired
+            ? t("devices.e2eeUnpaired")
+            : meshState?.status === "connecting"
+              ? t("devices.sidebarConnectingMesh")
+              : t("devices.e2eeOnline")
+        : online
+          ? t("devices.online")
+          : t("devices.offline")
     const backLabel = variant === "assistant" ? t("shell.backToAssistantList") : t("shell.backToWorkbench")
     const handleBack = () =>
       closeDrill(variant === "assistant" ? false : routeDeviceId === dev.id || pathname === "/new")

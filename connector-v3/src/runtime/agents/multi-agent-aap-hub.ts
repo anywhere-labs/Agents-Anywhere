@@ -277,6 +277,8 @@ export const AA_EXT = {
   authorDeviceId: "aa/author_device_id",
   authorLabel: "aa/author_label",
   authorPlatform: "aa/author_platform",
+  authorUserId: "aa/author_user_id",
+  authorName: "aa/author_name",
   resolvedBy: "aa/resolved_by",
   sleeping: "aa/sleeping",
   processStatus: "aa/process_status",
@@ -381,8 +383,28 @@ interface MetaBusEvent {
 }
 
 interface SidecarOverlay {
-  byClientMsg: Map<string, { deviceId: string | null; label: string | null; platform: string | null }>;
-  byItem: Map<string, { device_id: string | null; label: string | null; platform?: string; at: string; action_id?: string }>;
+  byClientMsg: Map<
+    string,
+    {
+      deviceId: string | null;
+      label: string | null;
+      platform: string | null;
+      userId: string | null;
+      userName: string | null;
+    }
+  >;
+  byItem: Map<
+    string,
+    {
+      device_id: string | null;
+      label: string | null;
+      platform?: string;
+      user_id?: string;
+      user_name?: string;
+      at: string;
+      action_id?: string;
+    }
+  >;
 }
 
 const SLOW_REFRESH_PAGE_LIMIT = 50;
@@ -1733,11 +1755,15 @@ export class MultiAgentAapHub implements AapHandler {
     overlay = { byClientMsg: new Map(), byItem: new Map() };
     for (const item of this.stateDb.listSidecarItems(composite)) {
       const platform = typeof item.extra.author_platform === "string" ? item.extra.author_platform : null;
+      const userId = typeof item.extra.author_user_id === "string" ? item.extra.author_user_id : null;
+      const userName = typeof item.extra.author_name === "string" ? item.extra.author_name : null;
       if (item.clientMsgId) {
         overlay.byClientMsg.set(item.clientMsgId, {
           deviceId: item.authorDeviceId,
           label: item.authorLabel,
           platform,
+          userId,
+          userName,
         });
       }
       const itemId = item.extra.item_id;
@@ -1746,6 +1772,8 @@ export class MultiAgentAapHub implements AapHandler {
           device_id: item.authorDeviceId,
           label: item.authorLabel,
           ...(platform ? { platform } : {}),
+          ...(userId ? { user_id: userId } : {}),
+          ...(userName ? { user_name: userName } : {}),
           at: item.createdAt,
           ...(typeof item.extra.action_id === "string" ? { action_id: item.extra.action_id } : {}),
         });
@@ -1771,6 +1799,8 @@ export class MultiAgentAapHub implements AapHandler {
             ...(author.deviceId ? { [AA_EXT.authorDeviceId]: author.deviceId } : {}),
             ...(author.label ? { [AA_EXT.authorLabel]: author.label } : {}),
             ...(author.platform ? { [AA_EXT.authorPlatform]: author.platform } : {}),
+            ...(author.userId ? { [AA_EXT.authorUserId]: author.userId } : {}),
+            ...(author.userName ? { [AA_EXT.authorName]: author.userName } : {}),
           },
         };
       }
@@ -1903,6 +1933,8 @@ export class MultiAgentAapHub implements AapHandler {
     const mergedExtra: Record<string, unknown> = {
       ...(input.extra ?? {}),
       ...(caller?.clientPlatform ? { author_platform: caller.clientPlatform } : {}),
+      ...(caller?.userId ? { author_user_id: caller.userId } : {}),
+      ...(caller?.userDisplayName ? { author_name: caller.userDisplayName } : {}),
     };
     this.stateDb.upsertSidecarItem({
       sessionId: composite,

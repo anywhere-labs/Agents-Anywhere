@@ -28,6 +28,7 @@ import {
   SearchIcon,
   Settings2Icon,
   SquarePenIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -39,6 +40,7 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { TerminalsPanel } from "@/components/terminal/terminals-panel"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DropInsertionLine } from "@/components/ui/drop-insertion-line"
 import {
@@ -76,7 +78,7 @@ import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/networ
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import { isSharedDevice, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -118,6 +120,7 @@ function resolveDeviceSettingsDeepLink(raw: string | null): DeviceSection | null
   if (normalized === "general" || normalized === "1") return "general"
   if (normalized === "encryption" || normalized === "remote" || normalized === "security") return "encryption"
   if (normalized === "permissions" || normalized === "mcp" || normalized === "external") return "permissions"
+  if (normalized === "sharing" || normalized === "share" || normalized === "collaborators") return "sharing"
   if (normalized === "hidden" || normalized === "archived") return "hidden"
   return "general"
 }
@@ -352,6 +355,8 @@ function DeviceWorkbenchPageInner() {
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
+  const isShared = Boolean(device && isSharedDevice(device))
+  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
   const unpaired = encrypted && !trust && !isLocal
   const status = info.status
   const settings = info.settings
@@ -372,6 +377,7 @@ function DeviceWorkbenchPageInner() {
         ? "conversations"
         : "overview"
   )
+  const activeTab: Tab = isShared && tab === "logs" ? "overview" : tab
   const [settingsOpen, setSettingsOpen] = useState(
     initialTab === "security" || initialDeepLinkSection !== null
   )
@@ -937,6 +943,7 @@ function DeviceWorkbenchPageInner() {
   }
 
   const moveProject = async (list: DeviceProjectGroup[], fromIndex: number, toIndex: number) => {
+    if (isShared) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     if (list[toIndex]!.pinned !== target.pinned) return
@@ -958,6 +965,7 @@ function DeviceWorkbenchPageInner() {
   }
 
   const moveSession = async (list: SessionSummary[], fromIndex: number, toIndex: number) => {
+    if (isShared) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
     const target = list[fromIndex]!
     const targetPinned = isSessionPinned(target)
@@ -997,7 +1005,7 @@ function DeviceWorkbenchPageInner() {
         {/* Header: device name (click to rename), semantic color dot when online / amber degraded / grey offline, E2EE badge */}
         <div ref={headerRef} className="flex min-w-0 items-center gap-3">
           <div ref={headerTitleRef} className={cn("flex min-w-0 items-center gap-3", editingName !== null && "flex-1")}>
-            {editingName !== null ? (
+            {editingName !== null && !isShared ? (
               <input
                 autoFocus
                 value={editingName}
@@ -1017,6 +1025,14 @@ function DeviceWorkbenchPageInner() {
                 }}
                 className="h-10 max-w-sm min-w-0 flex-1 rounded-lg bg-card px-2 font-heading text-2xl font-semibold tracking-tight text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
               />
+            ) : isShared ? (
+              <h1
+                ref={headerNameRef as React.RefObject<HTMLHeadingElement | null>}
+                title={device.name}
+                className="min-w-0 truncate font-heading text-2xl font-semibold tracking-tight text-foreground"
+              >
+                {device.name}
+              </h1>
             ) : (
               <h1 className="flex min-w-0">
                 <button
@@ -1032,6 +1048,12 @@ function DeviceWorkbenchPageInner() {
                   {device.name}
                 </button>
               </h1>
+            )}
+            {isShared && (
+              <Badge variant="secondary" className="shrink-0">
+                <UsersIcon className="size-3" />
+                {t("devices.sharedBy", { owner: sharedOwner })}
+              </Badge>
             )}
             <span
               title={liveDeviceState.label}
@@ -1102,14 +1124,14 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
+            <Tabs value={activeTab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
               <TabsList variant="pill" scrollable>
                 <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
                 <TabsTrigger value="conversations">{t("device.tabConversations")}</TabsTrigger>
                 <TabsTrigger value="terminals">{t("devices.tabTerminals")}</TabsTrigger>
                 <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
                 <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>
-                <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>
+                {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
               </TabsList>
 
               {/* Overview */}
@@ -1124,6 +1146,7 @@ function DeviceWorkbenchPageInner() {
                   error={agentsError}
                   showErrorRetry={false}
                   refreshing={info.loading}
+                  readOnly={isShared}
                   onRefresh={refresh}
                   onOpenTerminal={() => {
                     setNewTerminal(true)
@@ -1174,9 +1197,9 @@ function DeviceWorkbenchPageInner() {
                           return (
                             <div
                               key={p.key}
-                              draggable={!isMobile && online}
+                              draggable={!isShared && !isMobile && online}
                               onDragStart={(e) => {
-                                if (!online) return
+                                if (isShared || !online) return
                                 setDragState({ kind: "project", projectKey: p.key })
                                 e.dataTransfer.effectAllowed = "move"
                               }}
@@ -1499,17 +1522,19 @@ function DeviceWorkbenchPageInner() {
                       <XIcon className="size-3.5" />
                     </Button>
                   )}
-                  <DropdownSelect
-                    value={sortMode}
-                    disabled={!online || !tunnelManager || !tunnelDevice}
-                    label={t("device.sortMode")}
-                    options={[
-                      { value: "recent", label: t("device.sortRecent") },
-                      { value: "manual", label: t("device.sortManual") },
-                    ]}
-                    onChange={(v) => changeSortMode(v === "manual" ? "manual" : "recent")}
-                    align="end"
-                  />
+                  {!isShared && (
+                    <DropdownSelect
+                      value={sortMode}
+                      disabled={!online || !tunnelManager || !tunnelDevice}
+                      label={t("device.sortMode")}
+                      options={[
+                        { value: "recent", label: t("device.sortRecent") },
+                        { value: "manual", label: t("device.sortManual") },
+                      ]}
+                      onChange={(v) => changeSortMode(v === "manual" ? "manual" : "recent")}
+                      align="end"
+                    />
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -1578,9 +1603,9 @@ function DeviceWorkbenchPageInner() {
                     return (
                       <section
                         key={p.key}
-                        draggable={!isMobile && online && !filter.trim() && !cwdFilter}
+                        draggable={!isShared && !isMobile && online && !filter.trim() && !cwdFilter}
                         onDragStart={(e) => {
-                          if (!online || filter.trim() || cwdFilter) return
+                          if (isShared || !online || filter.trim() || cwdFilter) return
                           setDragState({ kind: "project", projectKey: p.key })
                           e.dataTransfer.effectAllowed = "move"
                         }}
@@ -1797,11 +1822,11 @@ function DeviceWorkbenchPageInner() {
                                   deviceId={device.id}
                                   pinned={sPinned}
                                   showAgent
-                                  draggable={!isMobile && online && !filter.trim()}
+                                  draggable={!isShared && !isMobile && online && !filter.trim()}
                                   dragging={isDraggingSession}
                                   dropEdge={sDropEdge}
                                   onDragStart={(e) => {
-                                    if (!online || filter.trim()) return
+                                    if (isShared || !online || filter.trim()) return
                                     e.stopPropagation()
                                     setDragState({ kind: "session", projectKey: p.key, sessionId: s.id })
                                     e.dataTransfer.effectAllowed = "move"
@@ -1851,12 +1876,12 @@ function DeviceWorkbenchPageInner() {
                                   onTogglePin={() => toggleSessionPin(s)}
                                   onHide={online ? () => void hideSession(s) : undefined}
                                   onMoveUp={
-                                    online && !filter.trim() && partIdx > 0
+                                    !isShared && online && !filter.trim() && partIdx > 0
                                       ? () => void moveSession(samePartition, partIdx, partIdx - 1)
                                       : undefined
                                   }
                                   onMoveDown={
-                                    online && !filter.trim() && partIdx >= 0 && partIdx < samePartition.length - 1
+                                    !isShared && online && !filter.trim() && partIdx >= 0 && partIdx < samePartition.length - 1
                                       ? () => void moveSession(samePartition, partIdx, partIdx + 1)
                                       : undefined
                                   }
@@ -1937,13 +1962,16 @@ function DeviceWorkbenchPageInner() {
                   device={tunnelDevice}
                   online={online}
                   encrypted={encrypted}
+                  privateOnly={isShared}
                 />
               </TabsContent>
 
               {/* Logs */}
-              <TabsContent value="logs" className="mt-6">
-                <DeviceLogsPanel tunnelManager={tunnelManager} device={tunnelDevice} online={online} />
-              </TabsContent>
+              {!isShared && (
+                <TabsContent value="logs" className="mt-6">
+                  <DeviceLogsPanel tunnelManager={tunnelManager} device={tunnelDevice} online={online} />
+                </TabsContent>
+              )}
             </Tabs>
           </>
         )}
@@ -1967,7 +1995,12 @@ function DeviceWorkbenchPageInner() {
         onSettings={(updated) => tunnelManager && deviceInfoCache.patchSettings(tunnelManager, device.id, updated)}
         onPair={() => setPairOpen(true)}
         onUnpin={() => removeLocalDeviceTrust(deviceId)}
-        onDelete={!isLocal || Boolean(desktopState?.status?.mode) ? () => setDeleteOpen(true) : undefined}
+        onDelete={
+          !isShared && (!isLocal || Boolean(desktopState?.status?.mode))
+            ? () => setDeleteOpen(true)
+            : undefined
+        }
+        onLeftShare={() => router.replace("/")}
       />
 
       <PairDeviceDialog

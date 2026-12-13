@@ -1,5 +1,5 @@
 import type { DesktopStateSnapshot } from "@/lib/platform/desktop"
-import type { DeviceRecord } from "@/lib/types/v3"
+import { isSharedDevice, type DeviceRecord } from "@/lib/types/v3"
 
 /**
  * On Desktop when the workspace has strictly one device (and the device list has settled),
@@ -16,7 +16,9 @@ export function getDesktopSingleDevice({
   devices: readonly DeviceRecord[]
 }): DeviceRecord | null {
   if (!desktopMode || !devicesLoaded || devices.length !== 1) return null
-  return devices[0] ?? null
+  const only = devices[0]
+  if (!only || isSharedDevice(only)) return null
+  return only
 }
 
 /**
@@ -36,6 +38,7 @@ export function resolveDesktopLocalDeviceId({
     desktopState?.status?.device_id ??
     desktopState?.localConnection?.deviceId ??
     devices.find((d) => Boolean(d.is_local || isLocalDevice?.(d.id)))?.id ??
+    devices.find((d) => !isSharedDevice(d))?.id ??
     devices[0]?.id ??
     null
   )

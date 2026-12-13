@@ -133,4 +133,20 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
             col["name"] for col in inspect(conn).get_columns("assistant_tokens_connections")
         }
 
+        # Incremental v3_8 -> v3_9 -> v3_8 -> head check (device_shares & device_share_invites).
+        command.downgrade(cfg, "v3_8")
+        tables_v3_8 = set(inspect(conn).get_table_names())
+        assert "device_shares" not in tables_v3_8
+        assert "device_share_invites" not in tables_v3_8
+
+        command.upgrade(cfg, "v3_9")
+        tables_v3_9 = set(inspect(conn).get_table_names())
+        assert {"device_shares", "device_share_invites"} <= tables_v3_9
+
+        command.downgrade(cfg, "v3_8")
+        assert "device_shares" not in set(inspect(conn).get_table_names())
+
+        command.upgrade(cfg, "head")
+        assert {"device_shares", "device_share_invites"} <= set(inspect(conn).get_table_names())
+
     sync_engine.dispose()

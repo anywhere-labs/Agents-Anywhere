@@ -97,6 +97,7 @@ class FakeRouterPool:
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: dict[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel:
         if device_id in self.offline_devices:
             raise DeviceOfflineError(f"device {device_id} offline on router")
@@ -112,6 +113,7 @@ class FakeRouterPool:
                 "principal": principal,
                 "e2e_key": e2e_key,
                 "tunnel_id": tid,
+                "service_methods": dict(service_methods) if service_methods is not None else None,
             }
         )
         return OpenedRouterTunnel(
@@ -145,6 +147,8 @@ class FakeRouterPool:
             return {"ok": True, "device_id": device_id, "server_time": utc_now_iso(), "uptime_seconds": 10}
         if method == "close_tunnel_sessions":
             return {"closed": 1}
+        if method == "revoke_collaborator_clients":
+            return {"revoked_clients": 1, "closed_sessions": 1}
         if method == "rename":
             return {"device_name": payload.get("device_name", "")}
         if method == "check_update":

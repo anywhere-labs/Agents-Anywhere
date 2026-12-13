@@ -9,14 +9,14 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
 import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
-import type { ClientDeviceTrustRecord, DeviceRecord, SessionSummary } from "@/lib/types/v3"
+import { isSharedDevice, type ClientDeviceTrustRecord, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -28,7 +28,10 @@ export interface DeviceColorSwatch {
   labelKey: MessageKey
 }
 
-/** Anywhere UI validated semantic categorical palette (colored dot when online; neutral grey when offline). */
+/** Number of primary palette slots used for deterministic hash fallback when a device has no custom color set. */
+export const DEFAULT_DEVICE_COLOR_COUNT = 8
+
+/** Anywhere UI validated semantic categorical palette (16 chromatic options across 2 rows of 8; neutral grey is reserved for offline). */
 export const DEVICE_COLOR_PALETTE: readonly DeviceColorSwatch[] = [
   { id: "emerald", dotClass: "bg-series-3", labelKey: "device.color.emerald" },
   { id: "blue", dotClass: "bg-series-1", labelKey: "device.color.blue" },
@@ -38,6 +41,14 @@ export const DEVICE_COLOR_PALETTE: readonly DeviceColorSwatch[] = [
   { id: "orange", dotClass: "bg-series-2", labelKey: "device.color.orange" },
   { id: "green", dotClass: "bg-series-6", labelKey: "device.color.green" },
   { id: "crimson", dotClass: "bg-series-8", labelKey: "device.color.crimson" },
+  { id: "teal", dotClass: "bg-device-teal", labelKey: "device.color.teal" },
+  { id: "cyan", dotClass: "bg-device-cyan", labelKey: "device.color.cyan" },
+  { id: "sky", dotClass: "bg-device-sky", labelKey: "device.color.sky" },
+  { id: "indigo", dotClass: "bg-device-indigo", labelKey: "device.color.indigo" },
+  { id: "purple", dotClass: "bg-device-purple", labelKey: "device.color.purple" },
+  { id: "fuchsia", dotClass: "bg-device-fuchsia", labelKey: "device.color.fuchsia" },
+  { id: "lime", dotClass: "bg-device-lime", labelKey: "device.color.lime" },
+  { id: "yellow", dotClass: "bg-device-yellow", labelKey: "device.color.yellow" },
 ]
 
 export function resolveDeviceColor(deviceId: string, customColorId?: string | null): DeviceColorSwatch {
@@ -49,7 +60,7 @@ export function resolveDeviceColor(deviceId: string, customColorId?: string | nu
   for (let i = 0; i < deviceId.length; i++) {
     hash = (hash * 31 + deviceId.charCodeAt(i)) >>> 0
   }
-  return DEVICE_COLOR_PALETTE[hash % DEVICE_COLOR_PALETTE.length]!
+  return DEVICE_COLOR_PALETTE[hash % DEFAULT_DEVICE_COLOR_COUNT]!
 }
 
 /** Accessible radio-group swatch picker with keyboard arrow support, checkmark cue, and semantic color tokens. */
@@ -95,8 +106,8 @@ export function DeviceColorSwatchGroup({
       aria-label={ariaLabel}
       className={cn(
         size === "compact"
-          ? "flex flex-wrap items-center gap-1.5"
-          : "grid w-full grid-cols-8 justify-items-center gap-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2",
+          ? "grid w-fit grid-cols-8 justify-items-center gap-1.5"
+          : "grid w-full max-w-[23rem] grid-cols-8 justify-items-center gap-x-1 gap-y-2 sm:gap-x-1.5",
         className
       )}
     >
@@ -207,11 +218,12 @@ export function resolveDeviceError({
 
 /** The device's state, with the last status/mesh/session read's error (nothing is fetched here). */
 export function useDeviceState(
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
 ): {
   state: DeviceState
   label: string
   color: DeviceColorSwatch
+  shared: boolean
 } {
   const { t } = useI18n()
   const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
@@ -225,12 +237,16 @@ export function useDeviceState(
     encryptedMeshState: encryptedMeshStates[device.id] ?? null,
     mergeSlice: mergeState.byDevice[device.id] ?? null,
   })
+  const shared = isSharedDevice(device)
   const local = Boolean(device.is_local || isLocalDevice(device.id))
   const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
-  const persistedColor = device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id]
+  // Collaborators personalize shared device colors locally without mutating the owner's device color.
+  const persistedColor = shared
+    ? (preferences.deviceColors?.[device.id] ?? device.color)
+    : (device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id])
   const color = resolveDeviceColor(device.id, persistedColor)
-  const label =
+  const baseLabel =
     state === "offline"
       ? t("devices.offline")
       : state === "online"
@@ -242,26 +258,49 @@ export function useDeviceState(
             : error && error.code !== "e2e_not_paired"
               ? `${t("devices.stateProblem")}: ${error.message}`
               : t("devices.stateProblemPinned")
-  return { state, label, color }
+  const owner = device.owner_display_name?.trim()
+  const label = shared
+    ? owner
+      ? `${t("devices.sharedBy", { owner })} · ${baseLabel}`
+      : `${t("devices.sharedBadge")} · ${baseLabel}`
+    : baseLabel
+  return { state, label, color, shared }
 }
 
 export function DeviceStatusIcon({
   device,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
   className?: string
 }) {
-  const { state, label, color } = useDeviceState(device)
+  const { state, label, color, shared } = useDeviceState(device)
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
       data-state={state}
+      data-shared={shared ? "true" : undefined}
       className={cn("relative flex size-4 shrink-0 items-center justify-center", className)}
     >
-      {state === "locked" ? (
+      {shared ? (
+        <>
+          <UsersIcon className={cn("size-3.5!", state === "offline" ? "text-muted-foreground" : "text-foreground")} />
+          <span
+            className={cn(
+              "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-sidebar",
+              state === "online" || state === "unlocked"
+                ? color.dotClass
+                : state === "problem"
+                  ? "bg-warning"
+                  : state === "locked"
+                    ? "bg-muted-foreground/75"
+                    : "bg-muted-foreground/40"
+            )}
+          />
+        </>
+      ) : state === "locked" ? (
         <LockIcon className="size-3.5! text-foreground" />
       ) : state === "unlocked" ? (
         <>
@@ -286,7 +325,7 @@ export function DeviceProblemIcon({
   withTooltip = true,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color">
+  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
   withTooltip?: boolean
   className?: string
 }) {

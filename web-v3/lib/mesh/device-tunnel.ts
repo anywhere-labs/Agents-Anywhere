@@ -66,7 +66,11 @@ import {
   type SessionLayoutTabPatch,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
-import { CLIENT_PLATFORM_METADATA_KEY, detectClientAuthorPlatform } from "@/lib/workbench/authors"
+import {
+  CLIENT_PLATFORM_METADATA_KEY,
+  CLIENT_USER_NAME_METADATA_KEY,
+  detectClientAuthorPlatform,
+} from "@/lib/workbench/authors"
 import { toSessionLayout, type PanelTabSpec } from "@/lib/workbench/panel-tabs"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
 import {
@@ -384,6 +388,7 @@ export class DeviceTunnelManager {
   private readonly control: ControlPlaneClient | null
   private readonly localProvider?: LocalTunnelProvider
   private readonly bridgeTransport?: BridgeTunnelTransport
+  private readonly getUserDisplayName?: () => string | null | undefined
   private readonly pool = new Map<string, PooledTunnel>()
   private readonly connecting = new Map<string, { promise: Promise<PooledTunnel>; forced: boolean }>()
   private readonly connectGen = new Map<string, number>()
@@ -401,12 +406,14 @@ export class DeviceTunnelManager {
     accountId: string,
     control: ControlPlaneClient | null,
     localProvider?: LocalTunnelProvider,
-    bridgeTransport?: BridgeTunnelTransport
+    bridgeTransport?: BridgeTunnelTransport,
+    getUserDisplayName?: () => string | null | undefined
   ) {
     this.accountId = accountId
     this.control = control
     this.localProvider = localProvider
     this.bridgeTransport = bridgeTransport
+    this.getUserDisplayName = getUserDisplayName
   }
 
   onClientRevoked(listener: (deviceId: string) => void): () => void {
@@ -1057,11 +1064,14 @@ export class DeviceTunnelManager {
 
   private withClientPlatform(mesh: MeshCallRpc): MeshCallRpc {
     if (typeof mesh.withOptions !== "function") return mesh
-    return mesh.withOptions({
-      metadata: {
-        [CLIENT_PLATFORM_METADATA_KEY]: detectClientAuthorPlatform(),
-      },
-    })
+    const metadata: Record<string, string> = {
+      [CLIENT_PLATFORM_METADATA_KEY]: detectClientAuthorPlatform(),
+    }
+    const displayName = this.getUserDisplayName?.()?.trim()
+    if (displayName) {
+      metadata[CLIENT_USER_NAME_METADATA_KEY] = displayName.slice(0, 64)
+    }
+    return mesh.withOptions({ metadata })
   }
 
   private async withRefresh<T>(
@@ -2625,6 +2635,10 @@ export class DeviceTunnelManager {
           platform: (c.platform as PairedClientEntry["platform"]) ?? "web",
           paired_at: c.paired_at,
           ...(c.last_seen_at ? { last_seen_at: c.last_seen_at } : {}),
+          ...(c.role ? { role: c.role } : {}),
+          ...(c.share_id !== undefined ? { share_id: c.share_id } : {}),
+          ...(c.user_id !== undefined ? { user_id: c.user_id } : {}),
+          ...(c.user_display_name !== undefined ? { user_display_name: c.user_display_name } : {}),
         })),
       }
     })

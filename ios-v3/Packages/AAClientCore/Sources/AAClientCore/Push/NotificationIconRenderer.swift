@@ -17,10 +17,22 @@ public enum NotificationDeviceColor: String, CaseIterable, Sendable, Hashable {
     case orange
     case green
     case crimson
+    case teal
+    case cyan
+    case sky
+    case indigo
+    case purple
+    case fuchsia
+    case lime
+    case yellow
+
+    /// Number of primary palette slots used for deterministic hash fallback when a device has no custom color.
+    public static let defaultFallbackCount = 8
 
     /// Exact palette order matching `DEVICE_COLOR_PALETTE` in `web-v3/components/workbench/device-status.tsx`.
     public static let paletteOrder: [NotificationDeviceColor] = [
         .emerald, .blue, .violet, .amber, .rose, .orange, .green, .crimson,
+        .teal, .cyan, .sky, .indigo, .purple, .fuchsia, .lime, .yellow,
     ]
 
     /// Exact hex values matching `DEVICE_COLOR_HEX` in `web-v3/lib/notifications/notification-icon.ts`.
@@ -34,6 +46,14 @@ public enum NotificationDeviceColor: String, CaseIterable, Sendable, Hashable {
         case .orange:  return "#eb6834"
         case .green:   return "#22a559"
         case .crimson: return "#e66767"
+        case .teal:    return "#14b8a6"
+        case .cyan:    return "#06b6d4"
+        case .sky:     return "#0ea5e9"
+        case .indigo:  return "#6366f1"
+        case .purple:  return "#a855f7"
+        case .fuchsia: return "#d946ef"
+        case .lime:    return "#84cc16"
+        case .yellow:  return "#eab308"
         }
     }
 
@@ -47,6 +67,14 @@ public enum NotificationDeviceColor: String, CaseIterable, Sendable, Hashable {
         case .orange:  return (0xeb / 255.0, 0x68 / 255.0, 0x34 / 255.0)
         case .green:   return (0x22 / 255.0, 0xa5 / 255.0, 0x59 / 255.0)
         case .crimson: return (0xe6 / 255.0, 0x67 / 255.0, 0x67 / 255.0)
+        case .teal:    return (0x14 / 255.0, 0xb8 / 255.0, 0xa6 / 255.0)
+        case .cyan:    return (0x06 / 255.0, 0xb6 / 255.0, 0xd4 / 255.0)
+        case .sky:     return (0x0e / 255.0, 0xa5 / 255.0, 0xe9 / 255.0)
+        case .indigo:  return (0x63 / 255.0, 0x66 / 255.0, 0xf1 / 255.0)
+        case .purple:  return (0xa8 / 255.0, 0x55 / 255.0, 0xf7 / 255.0)
+        case .fuchsia: return (0xd9 / 255.0, 0x46 / 255.0, 0xef / 255.0)
+        case .lime:    return (0x84 / 255.0, 0xcc / 255.0, 0x16 / 255.0)
+        case .yellow:  return (0xea / 255.0, 0xb3 / 255.0, 0x08 / 255.0)
         }
     }
 
@@ -66,7 +94,7 @@ public enum NotificationDeviceColor: String, CaseIterable, Sendable, Hashable {
         for codeUnit in rawDevice.utf16 {
             hash = hash &* 31 &+ UInt32(codeUnit)
         }
-        return paletteOrder[Int(hash % UInt32(paletteOrder.count))]
+        return paletteOrder[Int(hash % UInt32(defaultFallbackCount))]
     }
 }
 

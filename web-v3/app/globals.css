@@ -27,6 +27,14 @@
   --color-series-7: var(--series-7);
   --color-series-8: var(--series-8);
   --color-series-other: var(--series-other);
+  --color-device-teal: var(--device-teal);
+  --color-device-cyan: var(--device-cyan);
+  --color-device-sky: var(--device-sky);
+  --color-device-indigo: var(--device-indigo);
+  --color-device-purple: var(--device-purple);
+  --color-device-fuchsia: var(--device-fuchsia);
+  --color-device-lime: var(--device-lime);
+  --color-device-yellow: var(--device-yellow);
   --color-surface-hover: var(--surface-hover);
   --color-border-strong: var(--border-strong);
   --color-header-menu: var(--header-menu);
@@ -161,6 +169,15 @@
   --series-7: #6250d6;
   --series-8: #e34948;
   --series-other: #a3a3a3;
+  /* Extended device indicator colors (slots 9-16; all chromatic so none clash with offline grey). */
+  --device-teal: #0d9488;
+  --device-cyan: #0891b2;
+  --device-sky: #0284c7;
+  --device-indigo: #4f46e5;
+  --device-purple: #9333ea;
+  --device-fuchsia: #c026d3;
+  --device-lime: #65a30d;
+  --device-yellow: #ca8a04;
   --surface-raised: #ececec;
   --surface-hover: #e4e4e4;
   --border-strong: #d0d0d0;
@@ -248,6 +265,14 @@
   --series-7: #9085e9;
   --series-8: #e66767;
   --series-other: #5c5c5c;
+  --device-teal: #2dd4bf;
+  --device-cyan: #22d3ee;
+  --device-sky: #38bdf8;
+  --device-indigo: #818cf8;
+  --device-purple: #c084fc;
+  --device-fuchsia: #e879f9;
+  --device-lime: #a3e635;
+  --device-yellow: #facc15;
   --surface-raised: #191919;
   --surface-hover: #252525;
   --border-strong: #303030;

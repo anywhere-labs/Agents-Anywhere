@@ -135,7 +135,14 @@ class FanoutService:
         mcp_client: str | None = None,
         allowed_device_ids: set[str] | None = None,
     ) -> AsyncIterator[DeviceSessionResult]:
-        all_devices = await self._repo.list_devices_for_user(user_id)
+        all_devices = list(await self._repo.list_devices_for_user(user_id))
+        if via == "client":
+            shared_rows = await self._repo.list_active_shared_devices_for_user(user_id)
+            seen_ids = {d.id for d in all_devices}
+            for s in shared_rows:
+                if s.device.id not in seen_ids:
+                    all_devices.append(s.device)
+                    seen_ids.add(s.device.id)
         requested_ids = set(req.device_ids) if req.device_ids is not None else None
         selected: list[DeviceRow] = []
         for dev in all_devices:

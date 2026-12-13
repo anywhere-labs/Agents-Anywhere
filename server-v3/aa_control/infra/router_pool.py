@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -25,15 +26,17 @@ from aa_control.core.models import (
     DeviceAdminCloseTunnelSessionsResponse,
     DeviceAdminForceLogoutRequest,
     DeviceAdminForceLogoutResponse,
+    DeviceAdminPairingStartRequest,
     DeviceAdminPingResponse,
     DeviceAdminRenameRequest,
     DeviceAdminRenameResponse,
+    DeviceAdminRevokeCollaboratorClientsRequest,
+    DeviceAdminRevokeCollaboratorClientsResponse,
     DeviceAdminSetColorRequest,
     DeviceAdminSetColorResponse,
     DeviceAdminUpdateInfo,
     EmptyRequest,
     PairingRevealRequest,
-    PairingStartRequest,
     PairingStartResponse,
     PairingStatusRequest,
     PairingStatusResponse,
@@ -107,6 +110,7 @@ class RouterPoolPort(Protocol):
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: Mapping[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel: ...
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool: ...
@@ -480,6 +484,7 @@ class MeshCallRouterPool:
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: Mapping[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel:
         candidates = self._ordered_endpoints(preferred_router_ids)
         last_router_error: Exception | None = None
@@ -491,8 +496,8 @@ class MeshCallRouterPool:
             mesh = self._meshes.get(ep.id)
             if mesh is None:
                 continue
-            # Intersect requested 7 business services with those currently registered by this instance
-            # so headless/partial Connectors can still accept tunnels cleanly.
+            # Intersect requested 7 business services (or collaborator method allowlist) with those
+            # currently registered by this instance so headless/partial Connectors accept tunnels cleanly.
             try:
                 registered_services = await asyncio.wait_for(
                     mesh.registry.list(),
@@ -504,11 +509,29 @@ class MeshCallRouterPool:
                 last_router_id = ep.id
                 continue
             checked_any_registry = True
-            active_scopes = [
-                TunnelScope(service=svc.name, methods=["*"])
-                for svc in registered_services
-                if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
-            ]
+            if service_methods is not None:
+                active_scopes = []
+                for svc in registered_services:
+                    allowed = service_methods.get(svc.name)
+                    if not allowed or not any(inst.id == device_id for inst in svc.instances):
+                        continue
+                    if "*" in allowed:
+                        active_scopes.append(TunnelScope(service=svc.name, methods=["*"]))
+                        continue
+                    served = {
+                        m.name
+                        for m in svc.methods
+                        if (not m.instances) or (device_id in m.instances)
+                    }
+                    matched = [m for m in allowed if m in served] if svc.methods else list(allowed)
+                    if matched:
+                        active_scopes.append(TunnelScope(service=svc.name, methods=matched))
+            else:
+                active_scopes = [
+                    TunnelScope(service=svc.name, methods=["*"])
+                    for svc in registered_services
+                    if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
+                ]
             if not active_scopes:
                 continue
             try:
@@ -603,8 +626,11 @@ class MeshCallRouterPool:
         elif method == "force_logout":
             req_model = DeviceAdminForceLogoutRequest.model_validate(payload)
             resp_cls = DeviceAdminForceLogoutResponse
+        elif method == "revoke_collaborator_clients":
+            req_model = DeviceAdminRevokeCollaboratorClientsRequest.model_validate(payload)
+            resp_cls = DeviceAdminRevokeCollaboratorClientsResponse
         elif method == "pairing_start":
-            req_model = PairingStartRequest.model_validate(payload)
+            req_model = DeviceAdminPairingStartRequest.model_validate(payload)
             resp_cls = PairingStartResponse
         elif method == "pairing_reveal":
             req_model = PairingRevealRequest.model_validate(payload)

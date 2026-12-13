@@ -2685,6 +2685,37 @@
                     },
                     "updated_at": {
                       "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_display_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_email": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -2864,6 +2895,37 @@
                     },
                     "updated_at": {
                       "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_display_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_email": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -3031,6 +3093,37 @@
                     },
                     "updated_at": {
                       "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_display_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "requester_email": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -3066,6 +3159,31 @@
                       "type": "string"
                     },
                     "last_seen_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_display_name": {
                       "type": [
                         "string",
                         "null"
@@ -3157,6 +3275,31 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_display_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -3242,6 +3385,31 @@
                   "type": "string"
                 },
                 "last_seen_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "owner",
+                    "collaborator"
+                  ]
+                },
+                "share_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "user_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "user_display_name": {
                   "type": [
                     "string",
                     "null"
@@ -3763,6 +3931,78 @@
           "duplex_reason": null
         },
         {
+          "name": "revoke_collaborator_clients",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceAdminServiceRevokeCollaboratorClientsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "share_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "user_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "tunnel_ids": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "share_id",
+            "user_id",
+            "tunnel_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "DeviceAdminRevokeCollaboratorClientsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "revoked_clients": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "closed_sessions": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "revoked_clients",
+                "closed_sessions"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Shrink-only collaborator revocation: delete collaborator paired E2EE keys matching share_id or user_id and drop their active tunnels. Never removes owner keys.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "pairing_start",
           "stream": "unary",
           "request": {
@@ -3794,6 +4034,31 @@
                 "platform": {
                   "type": "string",
                   "maxLength": 32
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "owner",
+                    "collaborator"
+                  ]
+                },
+                "share_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "requester_user_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "requester_display_name": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "requester_email": {
+                  "type": "string",
+                  "maxLength": 320
                 }
               },
               "required": [
@@ -3809,7 +4074,12 @@
             "c_pub",
             "client_label",
             "commit",
-            "platform"
+            "platform",
+            "role",
+            "share_id",
+            "requester_user_id",
+            "requester_display_name",
+            "requester_email"
           ],
           "response": {
             "module": "typescript",
@@ -13770,6 +14040,31 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_display_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -14107,6 +14402,31 @@
                       "type": "string"
                     },
                     "last_seen_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ]
+                    },
+                    "share_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user_display_name": {
                       "type": [
                         "string",
                         "null"

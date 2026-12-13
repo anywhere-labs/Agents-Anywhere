@@ -162,6 +162,8 @@ export interface ProfileRecord {
   updatedAt: string;
 }
 
+export type PairedClientRole = "owner" | "collaborator";
+
 export interface PairedClientRecord {
   profileId: string;
   clientPubKey: string;
@@ -169,6 +171,10 @@ export interface PairedClientRecord {
   platform: string | null;
   pairedAt: string;
   lastSeenAt: string | null;
+  role: PairedClientRole;
+  shareId: string | null;
+  userId: string | null;
+  userDisplayName: string | null;
 }
 
 export interface AppliedBindingSummary {
@@ -366,6 +372,10 @@ export class StateDb {
           platform TEXT,
           paired_at TEXT NOT NULL,
           last_seen_at TEXT,
+          role TEXT NOT NULL DEFAULT 'owner',
+          share_id TEXT,
+          user_id TEXT,
+          user_display_name TEXT,
           PRIMARY KEY (profile_id, client_pub_key),
           FOREIGN KEY (profile_id) REFERENCES profiles(profile_id) ON DELETE CASCADE
         );
@@ -404,6 +414,19 @@ export class StateDb {
     const projectCols = this.db.prepare("PRAGMA table_info(projects)").all() as SqlRow[];
     if (!projectCols.some((c) => String(c.name) === "manual")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;");
+    }
+    const pairedCols = this.db.prepare("PRAGMA table_info(paired_clients)").all() as SqlRow[];
+    if (!pairedCols.some((c) => String(c.name) === "role")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "share_id")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN share_id TEXT;");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "user_id")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN user_id TEXT;");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "user_display_name")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN user_display_name TEXT;");
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS dismissed_sessions (
@@ -1675,6 +1698,10 @@ export class StateDb {
       platform: row.platform === null ? null : String(row.platform),
       pairedAt: String(row.paired_at),
       lastSeenAt: row.last_seen_at === null ? null : String(row.last_seen_at),
+      role: row.role === "collaborator" ? "collaborator" : "owner",
+      shareId: row.share_id == null ? null : String(row.share_id),
+      userId: row.user_id == null ? null : String(row.user_id),
+      userDisplayName: row.user_display_name == null ? null : String(row.user_display_name),
     };
   }
 
@@ -1699,16 +1726,28 @@ export class StateDb {
     platform?: string | null;
     pairedAt?: string;
     lastSeenAt?: string | null;
+    role?: PairedClientRole;
+    shareId?: string | null;
+    userId?: string | null;
+    userDisplayName?: string | null;
   }): PairedClientRecord {
     const pairedAt = input.pairedAt ?? nowIso();
+    const role: PairedClientRole = input.role === "collaborator" ? "collaborator" : "owner";
     this.db
       .prepare(
-        `INSERT INTO paired_clients (profile_id, client_pub_key, client_label, platform, paired_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO paired_clients (
+           profile_id, client_pub_key, client_label, platform, paired_at, last_seen_at,
+           role, share_id, user_id, user_display_name
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(profile_id, client_pub_key) DO UPDATE SET
            client_label = excluded.client_label,
            platform = excluded.platform,
-           last_seen_at = COALESCE(excluded.last_seen_at, paired_clients.last_seen_at)`,
+           last_seen_at = COALESCE(excluded.last_seen_at, paired_clients.last_seen_at),
+           role = excluded.role,
+           share_id = excluded.share_id,
+           user_id = excluded.user_id,
+           user_display_name = excluded.user_display_name`,
       )
       .run(
         input.profileId,
@@ -1717,6 +1756,10 @@ export class StateDb {
         input.platform ?? null,
         pairedAt,
         input.lastSeenAt ?? null,
+        role,
+        role === "collaborator" ? (input.shareId ?? null) : null,
+        input.userId ?? null,
+        input.userDisplayName ?? null,
       );
     return this.getPairedClient(input.profileId, input.clientPubKey)!;
   }
@@ -1734,6 +1777,36 @@ export class StateDb {
       .prepare("DELETE FROM paired_clients WHERE profile_id = ? AND client_pub_key = ?")
       .run(profileId, clientPubKey);
     return Number(res.changes) > 0;
+  }
+
+  /**
+   * Shrink-only revocation for shared-device collaborators: strictly requires `role = 'collaborator'`
+   * AND at least one selector (`shareId` or `userId`), so control-plane revocation signals can NEVER
+   * delete the device owner's paired clients.
+   */
+  revokeCollaboratorClients(
+    profileId: string,
+    filter: { shareId?: string; userId?: string },
+  ): string[] {
+    const clauses: string[] = [];
+    const params: string[] = [profileId];
+    if (filter.shareId && filter.shareId.trim().length > 0) {
+      clauses.push("share_id = ?");
+      params.push(filter.shareId.trim());
+    }
+    if (filter.userId && filter.userId.trim().length > 0) {
+      clauses.push("user_id = ?");
+      params.push(filter.userId.trim());
+    }
+    if (clauses.length === 0) return [];
+    const whereSql = `profile_id = ? AND role = 'collaborator' AND (${clauses.join(" OR ")})`;
+    const matching = this.db
+      .prepare(`SELECT client_pub_key FROM paired_clients WHERE ${whereSql}`)
+      .all(...params) as SqlRow[];
+    if (matching.length === 0) return [];
+    const keys = matching.map((r) => String(r.client_pub_key));
+    this.db.prepare(`DELETE FROM paired_clients WHERE ${whereSql}`).run(...params);
+    return keys;
   }
 
   // --- Model Gateway provider bindings (no raw secrets ever stored here) ---
