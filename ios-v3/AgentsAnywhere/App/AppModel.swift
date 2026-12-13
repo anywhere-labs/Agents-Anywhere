@@ -1335,6 +1335,8 @@ final class AppModel {
                     connectorVersion: info.connectorVersion,
                     mode: info.mode,
                     allowMcp: info.allowMcp,
+                    allowLocalMcp: info.allowLocalMcp,
+                    allowCloudMcp: info.allowCloudMcp,
                     scratchRoot: info.scratchRoot,
                     settings: info.settings
                 )

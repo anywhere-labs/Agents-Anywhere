@@ -234,4 +234,56 @@ struct DeviceSyncTests {
         #expect(merger.deviceStates["dev-1"] == nil)
         #expect(merger.slices["dev-2"] != nil)
     }
+
+    @Test("DeviceInfo and DeviceWatchEvent decode cleanly with or without split MCP policy flags (<= beta.5 compat)")
+    func deviceInfoOptionalSplitMcpDecoding() throws {
+        let legacyInfoJSON = """
+        {
+          "device_id": "dev-legacy",
+          "device_name": "Mac Legacy",
+          "device_color": null,
+          "platform": "macos",
+          "arch": "arm64",
+          "hostname": "Mac.local",
+          "os_release": "24.0.0",
+          "node_version": "v24.0.0",
+          "uptime_seconds": 42,
+          "max_rpc_file_bytes": 10485760,
+          "connector_version": "3.0.0-beta.5",
+          "mode": "normal",
+          "allow_mcp": true,
+          "scratch_root": "/tmp/scratch",
+          "settings": {
+            "idle_sleep_seconds": 1800,
+            "default_cwd": "/Users/test",
+            "sort_mode": "recent",
+            "device_name": "Mac Legacy",
+            "device_color": null
+          }
+        }
+        """
+        let legacyInfo = try JSONDecoder().decode(DeviceInfo.self, from: Data(legacyInfoJSON.utf8))
+        #expect(legacyInfo.allowMcp == true)
+        #expect(legacyInfo.allowLocalMcp == nil)
+        #expect(legacyInfo.allowCloudMcp == nil)
+
+        let legacyWatchJSON = """
+        {
+          "type": "settings_updated",
+          "info": \(legacyInfoJSON)
+        }
+        """
+        let legacyWatch = try JSONDecoder().decode(DeviceWatchEvent.self, from: Data(legacyWatchJSON.utf8))
+        #expect(legacyWatch.info?.deviceID == "dev-legacy")
+        #expect(legacyWatch.info?.allowLocalMcp == nil)
+        #expect(legacyWatch.info?.allowCloudMcp == nil)
+
+        let modernInfoJSON = legacyInfoJSON.replacingOccurrences(
+            of: "\"allow_mcp\": true,",
+            with: "\"allow_mcp\": true, \"allow_local_mcp\": true, \"allow_cloud_mcp\": false,"
+        )
+        let modernInfo = try JSONDecoder().decode(DeviceInfo.self, from: Data(modernInfoJSON.utf8))
+        #expect(modernInfo.allowLocalMcp == true)
+        #expect(modernInfo.allowCloudMcp == false)
+    }
 }
