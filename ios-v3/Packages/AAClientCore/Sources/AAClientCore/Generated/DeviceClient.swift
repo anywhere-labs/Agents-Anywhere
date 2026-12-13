@@ -1250,7 +1250,105 @@ public struct RevokePairedClientResponse: Codable, Sendable, Hashable {
     }
 }
 
-/// Device info, global settings, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.
+public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
+    public var deviceID: String
+    public var deviceName: String
+    public var deviceColor: String?
+    public var platform: String
+    public var arch: String
+    public var hostname: String
+    public var osRelease: String
+    public var nodeVersion: String
+    public var uptimeSeconds: Int
+    public var maxRpcFileBytes: Int
+    public var connectorVersion: String
+    public var mode: String?
+    public var allowMcp: Bool
+    public var scratchRoot: String
+    public var settings: DeviceInfoDeviceSettings
+
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.deviceColor = deviceColor
+        self.platform = platform
+        self.arch = arch
+        self.hostname = hostname
+        self.osRelease = osRelease
+        self.nodeVersion = nodeVersion
+        self.uptimeSeconds = uptimeSeconds
+        self.maxRpcFileBytes = maxRpcFileBytes
+        self.connectorVersion = connectorVersion
+        self.mode = mode
+        self.allowMcp = allowMcp
+        self.scratchRoot = scratchRoot
+        self.settings = settings
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case deviceName = "device_name"
+        case deviceColor = "device_color"
+        case platform
+        case arch
+        case hostname
+        case osRelease = "os_release"
+        case nodeVersion = "node_version"
+        case uptimeSeconds = "uptime_seconds"
+        case maxRpcFileBytes = "max_rpc_file_bytes"
+        case connectorVersion = "connector_version"
+        case mode
+        case allowMcp = "allow_mcp"
+        case scratchRoot = "scratch_root"
+        case settings
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(deviceID, forKey: .deviceID)
+        try container.encode(deviceName, forKey: .deviceName)
+        try container.encode(deviceColor, forKey: .deviceColor)
+        try container.encode(platform, forKey: .platform)
+        try container.encode(arch, forKey: .arch)
+        try container.encode(hostname, forKey: .hostname)
+        try container.encode(osRelease, forKey: .osRelease)
+        try container.encode(nodeVersion, forKey: .nodeVersion)
+        try container.encode(uptimeSeconds, forKey: .uptimeSeconds)
+        try container.encode(maxRpcFileBytes, forKey: .maxRpcFileBytes)
+        try container.encode(connectorVersion, forKey: .connectorVersion)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(allowMcp, forKey: .allowMcp)
+        try container.encode(scratchRoot, forKey: .scratchRoot)
+        try container.encode(settings, forKey: .settings)
+    }
+}
+
+public struct DeviceWatchEvent: Codable, Sendable, Hashable {
+    public var type: String
+    public var info: DeviceWatchEventDeviceInfo?
+    public var projects: [ProjectsListResponseProjectRecord]?
+    public var pairedClients: [PairedClientInfo]?
+
+    public init(type: String, info: DeviceWatchEventDeviceInfo? = nil, projects: [ProjectsListResponseProjectRecord]? = nil, pairedClients: [PairedClientInfo]? = nil) {
+        self.type = type
+        self.info = info
+        self.projects = projects
+        self.pairedClients = pairedClients
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case info
+        case projects
+        case pairedClients = "paired_clients"
+    }
+}
+
+/// Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.
 public struct DeviceClient: Sendable {
     /// The service these calls address.
     public static let serviceName = "aa.v3.Device"
@@ -1470,5 +1568,12 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "revoke_paired_client", DeviceServiceRevokePairedClientRequest(clientPubKey: clientPubKey), as: RevokePairedClientResponse.self, options: options)
+    }
+
+    /// Stream live device state updates: an initial snapshot of device info and persistent projects, followed by coalesced settings_updated, projects_updated, and paired_clients_updated events.
+    public func watch(options: CallOptions = CallOptions()) async throws -> ServerStream<DeviceWatchEvent> {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.serverStream(Self.serviceName, "watch", DeviceServiceWatchRequest(), of: DeviceWatchEvent.self, options: options)
     }
 }

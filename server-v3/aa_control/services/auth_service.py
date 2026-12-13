@@ -1364,7 +1364,13 @@ class AuthService:
             principal=principal,
             ttl_seconds=self._settings.device_router_token_ttl_seconds,
         )
-        return DeviceRouterTokenResponse(device_id=device_id, principal=principal, tokens=tokens)
+        return DeviceRouterTokenResponse(
+            device_id=device_id,
+            principal=principal,
+            tokens=tokens,
+            device_name=device.name,
+            device_color=device.color,
+        )
 
     # ------------------------------------------------------------------
     # Optional OAuth login provider (local mode)

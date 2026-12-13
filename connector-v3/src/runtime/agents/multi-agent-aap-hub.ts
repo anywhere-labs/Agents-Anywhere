@@ -337,6 +337,8 @@ export interface MultiAgentAapHubOptions {
   resolveCaller?: () => CallerIdentity | undefined;
   /** Invoked on live session transitions (approval waiting, turn completion, runtime error). */
   onSessionNotification?: (event: SessionNotificationEvent) => void;
+  /** Invoked when a session auto-registers a new project in `state.db`. */
+  onProjectsChanged?: () => void;
   now?: () => number;
   /** Default 10 minutes. */
   refreshIntervalMs?: number;
@@ -400,6 +402,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly resolveCaller: () => CallerIdentity | undefined;
   private readonly onSessionNotification: ((event: SessionNotificationEvent) => void) | undefined;
+  private readonly onProjectsChanged: (() => void) | undefined;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
   private readonly refreshDebounceMs: number;
@@ -443,6 +446,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.env = options.env;
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
     this.onSessionNotification = options.onSessionNotification;
+    this.onProjectsChanged = options.onProjectsChanged;
     this.now = options.now ?? Date.now;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 10 * 60_000;
     this.refreshDebounceMs = options.refreshDebounceMs ?? 2000;
@@ -1172,7 +1176,9 @@ export class MultiAgentAapHub implements AapHandler {
       });
       const projectCwd = this.resolveProjectCwd(agentId, cwd);
       if (projectCwd) {
+        const existed = this.stateDb.getProjectByCwd(projectCwd) !== null;
         this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: s.updated_at });
+        if (!existed) this.onProjectsChanged?.();
       }
     }
     if (!batch) {
@@ -1571,7 +1577,9 @@ export class MultiAgentAapHub implements AapHandler {
     });
     const projectCwd = this.resolveProjectCwd(row.agentId, row.cwd);
     if (projectCwd) {
+      const existed = this.stateDb.getProjectByCwd(projectCwd) !== null;
       this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: row.updatedAt });
+      if (!existed) this.onProjectsChanged?.();
     }
   }
 
