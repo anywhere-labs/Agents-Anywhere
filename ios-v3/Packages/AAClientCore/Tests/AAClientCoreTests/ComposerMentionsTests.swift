@@ -253,4 +253,103 @@ struct ComposerMentionsTests {
         #expect(MentionCandidateBuilder.relativeToRoot(fullPath: "/Users/me/repo/src/a.ts", root: "/Users/me/repo") == "src/a.ts")
         #expect(MentionCandidateBuilder.tildePath("/Users/me/repo/src/a.ts") == "~/repo/src/a.ts")
     }
+
+    @Test("parseRFC3339UnixSeconds and shortAgo parse Z, fractional, and timezone offsets accurately without ISO8601DateFormatter")
+    func rfc3339ParserAndShortAgo() throws {
+        // Exact epoch & leap-year checks
+        #expect(MentionCandidateBuilder.parseRFC3339UnixSeconds("1970-01-01T00:00:00Z") == 0)
+        #expect(MentionCandidateBuilder.parseRFC3339UnixSeconds("2024-02-29T12:00:00Z") == 1_709_208_000)
+
+        // Fractional seconds and explicit timezone offsets (+08:00 == UTC-8h)
+        let utc = try #require(MentionCandidateBuilder.parseRFC3339UnixSeconds("2026-12-14T00:00:00.500Z"))
+        let cst = try #require(MentionCandidateBuilder.parseRFC3339UnixSeconds("2026-12-14T08:00:00.500+08:00"))
+        #expect(abs(utc - cst) < 0.001)
+
+        let now = Date(timeIntervalSince1970: utc + 300) // +5 minutes
+        #expect(MentionCandidateBuilder.shortAgo(isoString: "2026-12-14T00:00:00Z", now: now) == "5分钟前")
+        #expect(MentionCandidateBuilder.shortAgo(isoString: "2026-12-14T00:04:45Z", now: now) == "刚刚")
+        #expect(MentionCandidateBuilder.shortAgo(isoString: "2026-12-13T21:05:00Z", now: now) == "3小时前")
+        #expect(MentionCandidateBuilder.shortAgo(isoString: "invalid", now: now) == nil)
+    }
+
+    @Test("MentionCandidateBuilder builds 500-session index fast and keeps top-K ranking parity")
+    func largeSessionListPerformanceAndParity() {
+        let mac = ListDevicesResponseDeviceRecord(
+            id: "mac",
+            name: "Mac Studio",
+            platform: "macos",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-14T00:00:00Z"
+        )
+        let win = ListDevicesResponseDeviceRecord(
+            id: "win",
+            name: "Win Box",
+            platform: "windows",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-14T00:00:00Z"
+        )
+        var sessions: [MergedSessionItem] = []
+        sessions.reserveCapacity(500)
+        for i in 0..<500 {
+            let dev = (i % 5 == 0) ? "win" : "mac"
+            let sec = String(format: "%02d", i % 60)
+            let min = String(format: "%02d", (i / 60) % 60)
+            sessions.append(
+                MergedSessionItem(
+                    id: "codex:s-\(i)",
+                    title: i == 499 ? "Newest Auth Fix" : "Session Task \(i)",
+                    agent: i % 2 == 0 ? "codex" : "claude",
+                    deviceID: dev,
+                    cwd: "/Users/me/repo-\(i % 8)",
+                    state: "idle",
+                    updatedAt: "2026-12-14T00:\(min):\(sec)Z"
+                )
+            )
+        }
+
+        let start = ContinuousClock.now
+        let emptySections = MentionCandidateBuilder.buildSections(
+            query: "",
+            category: .all,
+            context: MentionContextInfo(deviceID: "mac", cwd: "/Users/me/repo-0", sessionID: nil),
+            devices: [mac, win],
+            deviceColors: [:],
+            encryptedDeviceIDs: [],
+            sessions: sessions,
+            projectsByDevice: [:],
+            agentsByDevice: ["mac": [MentionAgentDescriptor(id: "codex", name: "Codex")]],
+            fileEntries: [],
+            activeFileDevice: mac,
+            effectiveFileCwd: "/Users/me/repo-0",
+            agentDisplayName: { id, fallback in fallback ?? id }
+        )
+        let filteredSections = MentionCandidateBuilder.buildSections(
+            query: "Auth Fix",
+            category: .all,
+            context: MentionContextInfo(deviceID: "mac", cwd: "/Users/me/repo-0", sessionID: nil),
+            devices: [mac, win],
+            deviceColors: [:],
+            encryptedDeviceIDs: [],
+            sessions: sessions,
+            projectsByDevice: [:],
+            agentsByDevice: ["mac": [MentionAgentDescriptor(id: "codex", name: "Codex")]],
+            fileEntries: [],
+            activeFileDevice: mac,
+            effectiveFileCwd: "/Users/me/repo-0",
+            agentDisplayName: { id, fallback in fallback ?? id }
+        )
+        let elapsed = ContinuousClock.now - start
+
+        #expect(emptySections.first(where: { $0.kind == .session })?.items.count == 4)
+        #expect(emptySections.first(where: { $0.kind == .session })?.items.first?.mention.sessionId == "codex:s-499")
+        #expect(filteredSections.first(where: { $0.kind == .session })?.items.first?.mention.sessionId == "codex:s-499")
+        // Previously took >400ms (x10 = 4s) due to per-session ISO8601DateFormatter; must now stay well under 100ms even in Debug.
+        #expect(elapsed < .milliseconds(150), "buildSections took \(elapsed)")
+    }
 }

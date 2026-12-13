@@ -244,4 +244,22 @@ struct ComposerLogicTests {
         let json = try #require(SessionExportBuilder.buildPrettyJSON(snapshot: snapshot, session: nil))
         #expect(json.content.contains("Refactor Composer"))
     }
+
+    @Test("ComposerPlaceholderPolicy returns progressive shorter tiers starting with @/ hint")
+    func composerPlaceholderTiers() {
+        let tiers = ComposerPlaceholderPolicy.readyCandidates(agentLabel: "Codex")
+        #expect(tiers == [
+            "@ 添加上下文，/调用技能与指令",
+            "@ 添加上下文，/调用指令",
+            "@ 上下文，/指令",
+            "Codex…",
+        ])
+
+        let blankAgent = ComposerPlaceholderPolicy.readyCandidates(agentLabel: "  ")
+        #expect(blankAgent.last == "发消息…")
+        // Each tier must strictly shrink in length so ViewThatFits steps down smoothly.
+        for i in 0..<(tiers.count - 2) {
+            #expect(tiers[i].count > tiers[i + 1].count)
+        }
+    }
 }

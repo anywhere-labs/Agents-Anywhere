@@ -12,6 +12,9 @@ final class ComposerEditorController {
     @ObservationIgnored weak var draft: ComposerDraft?
     @ObservationIgnored private var activeAtTriggerRange: NSRange?
     @ObservationIgnored private var savedInsertionRange: NSRange?
+    @ObservationIgnored var lastSyncedExternalRevision: UInt64 = .max
+    @ObservationIgnored weak var lastSyncedDraft: ComposerDraft?
+    @ObservationIgnored private var lastObservedTextLength: Int = -1
 
     func focus() {
         if let textView, textView.window != nil {
@@ -52,6 +55,11 @@ final class ComposerEditorController {
             textView.selectedRange = NSRange(location: end, length: 0)
             textView.invalidateHeightCache()
             textView.invalidateIntrinsicContentSize()
+            lastObservedTextLength = end
+            if let draft {
+                lastSyncedDraft = draft
+                lastSyncedExternalRevision = draft.externalSyncRevision
+            }
         }
 
         if shouldFocus {
@@ -285,16 +293,50 @@ final class ComposerEditorController {
         guard let textView, let draft, draft.isValid else { return }
         let extracted = MentionAttributedStringCodec.extractSegments(from: textView.attributedText)
         draft.setSegments(extracted)
+        lastObservedTextLength = textView.attributedText.length
+        lastSyncedDraft = draft
+        lastSyncedExternalRevision = draft.externalSyncRevision
 
         let nextComposing = textView.markedTextRange != nil
         if draft.isComposing != nextComposing { draft.isComposing = nextComposing }
 
-        if skipTriggerDetection || nextComposing {
+        updateActiveTrigger(in: textView, draft: draft, skipTriggerDetection: skipTriggerDetection, isComposing: nextComposing)
+
+        let nextFocused = textView.isFirstResponder
+        if draft.isFocused != nextFocused {
+            draft.isFocused = nextFocused
+        }
+    }
+
+    /// Lightweight caret-move sync: skips full segment extraction when text length is unchanged
+    /// and skips trigger detection while IME marked text is active.
+    func synchronizeSelection() {
+        guard let textView, let draft, draft.isValid else { return }
+        let nextComposing = textView.markedTextRange != nil
+        if draft.isComposing != nextComposing { draft.isComposing = nextComposing }
+        if nextComposing { return }
+
+        if textView.attributedText.length != lastObservedTextLength {
+            synchronize()
+            return
+        }
+        updateActiveTrigger(in: textView, draft: draft, skipTriggerDetection: false, isComposing: false)
+    }
+
+    private func updateActiveTrigger(
+        in textView: ComposerTextView,
+        draft: ComposerDraft,
+        skipTriggerDetection: Bool,
+        isComposing: Bool
+    ) {
+        if skipTriggerDetection || isComposing {
             if skipTriggerDetection {
                 activeAtTriggerRange = nil
                 if draft.activeAtTrigger != nil { draft.activeAtTrigger = nil }
             }
-        } else if let detected = MentionAttributedStringCodec.detectActiveTrigger(
+            return
+        }
+        if let detected = MentionAttributedStringCodec.detectActiveTrigger(
             in: textView.attributedText,
             selectedRange: textView.selectedRange
         ) {
@@ -307,11 +349,6 @@ final class ComposerEditorController {
             if draft.activeAtTrigger != nil {
                 draft.activeAtTrigger = nil
             }
-        }
-
-        let nextFocused = textView.isFirstResponder
-        if draft.isFocused != nextFocused {
-            draft.isFocused = nextFocused
         }
     }
 }
@@ -544,6 +581,8 @@ struct NativeComposerEditor: UIViewRepresentable {
             view.attributedText = attr
             view.typingAttributes = MentionAttributedStringCodec.defaultTypingAttributes(font: font)
         }
+        controller.lastSyncedDraft = draft
+        controller.lastSyncedExternalRevision = draft.externalSyncRevision
         return view
     }
 
@@ -552,7 +591,11 @@ struct NativeComposerEditor: UIViewRepresentable {
         controller.textView = view
         controller.draft = draft
         view.commandSend = onCommandSend
-        if view.markedTextRange == nil {
+        let needsExternalSync = (controller.lastSyncedDraft !== draft)
+            || (controller.lastSyncedExternalRevision != draft.externalSyncRevision)
+        if view.markedTextRange == nil, needsExternalSync {
+            controller.lastSyncedDraft = draft
+            controller.lastSyncedExternalRevision = draft.externalSyncRevision
             let current = MentionAttributedStringCodec.extractSegments(from: view.attributedText)
             if !ComposerMentions.segmentsEqual(current, segments) {
                 let selection = view.selectedRange
@@ -614,7 +657,7 @@ struct NativeComposerEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             resetTypingAttributesIfSafe(textView)
-            parent.controller.synchronize()
+            parent.controller.synchronizeSelection()
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {

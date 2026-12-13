@@ -243,17 +243,38 @@ final class AppModel {
         }
     }
 
-    var devices: [ListDevicesResponseDeviceRecord] = []
+    @ObservationIgnored private(set) var devicesRevision: UInt64 = 0
+    @ObservationIgnored private(set) var sessionsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var projectsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var scratchRootsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var deviceInfosRevision: UInt64 = 0
+    @ObservationIgnored private(set) var deviceAgentsRevision: UInt64 = 0
+    @ObservationIgnored private var cachedVisibleSessionsKey: (UInt64, UInt64, UInt64)?
+    @ObservationIgnored private var cachedVisibleSessions: [MergedSessionItem] = []
+
+    var devices: [ListDevicesResponseDeviceRecord] = [] {
+        didSet { devicesRevision &+= 1 }
+    }
     var devicesLoaded = false
     var devicesError: String?
-    var mergedSessions: [MergedSessionItem] = []
-    var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:]
+    var mergedSessions: [MergedSessionItem] = [] {
+        didSet { sessionsRevision &+= 1 }
+    }
+    var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:] {
+        didSet { projectsRevision &+= 1 }
+    }
     var deviceSortModes: [String: SessionSortMode] = [:]
-    var deviceScratchRoots: [String: String] = [:]
-    var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:]
+    var deviceScratchRoots: [String: String] = [:] {
+        didSet { scratchRootsRevision &+= 1 }
+    }
+    var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:] {
+        didSet { deviceInfosRevision &+= 1 }
+    }
     var devicePairedClientsRevision: [String: Int] = [:]
     var deviceUsageSupportedAgents: [String: Set<String>] = [:]
-    var deviceAgents: [String: [AgentsListResponseAgentInfo]] = [:]
+    var deviceAgents: [String: [AgentsListResponseAgentInfo]] = [:] {
+        didSet { deviceAgentsRevision &+= 1 }
+    }
     var deviceAgentMetadataLoaded: Set<String> = []
 
     var destination: MainDestination = .newSession() {
@@ -1086,14 +1107,25 @@ final class AppModel {
     // MARK: - Project & Session Mutations (Optimistic + Real Device / AAP RPCs)
 
     var visibleMergedSessions: [MergedSessionItem] {
-        let mappedProjects = deviceProjects.mapValues { records in
+        // Touch observed properties so SwiftUI views reading `visibleMergedSessions` stay reactive.
+        let sessions = mergedSessions
+        let projects = deviceProjects
+        let scratch = deviceScratchRoots
+        let key = (sessionsRevision, projectsRevision, scratchRootsRevision)
+        if let cachedKey = cachedVisibleSessionsKey, cachedKey == key {
+            return cachedVisibleSessions
+        }
+        let mappedProjects = projects.mapValues { records in
             records.map(SidebarProjectInput.init(record:))
         }
-        return SidebarTree.filterVisibleSessions(
-            mergedSessions,
+        let filtered = SidebarTree.filterVisibleSessions(
+            sessions,
             projectsByDevice: mappedProjects,
-            scratchRootByDevice: deviceScratchRoots
+            scratchRootByDevice: scratch
         )
+        cachedVisibleSessionsKey = key
+        cachedVisibleSessions = filtered
+        return filtered
     }
 
     func visibleSessions(forDeviceIDs deviceIDs: [String]) -> [MergedSessionItem] {

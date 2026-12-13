@@ -5,6 +5,24 @@
 import Foundation
 import MeshCall
 
+// MARK: - Adaptive Composer Placeholder Policy
+
+public enum ComposerPlaceholderPolicy {
+    /// Width-adaptive placeholder candidates when the composer is ready for input,
+    /// ordered from fullest to shortest so narrow phones, collapsed pills, and larger
+    /// Dynamic Type sizes step down cleanly without awkwardly clipping mid-phrase.
+    public static func readyCandidates(agentLabel: String) -> [String] {
+        let trimmed = agentLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortest = trimmed.isEmpty ? "发消息…" : "\(trimmed)…"
+        return [
+            "@ 添加上下文，/调用技能与指令",
+            "@ 添加上下文，/调用指令",
+            "@ 上下文，/指令",
+            shortest,
+        ]
+    }
+}
+
 // MARK: - Selection Partitioning & Permission Mode Levels
 
 public enum ComposerModeLevel: String, Sendable, Hashable {

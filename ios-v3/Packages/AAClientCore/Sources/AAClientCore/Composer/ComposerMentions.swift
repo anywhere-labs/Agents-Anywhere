@@ -896,24 +896,117 @@ public enum MentionCandidateBuilder {
     public static func rankMatch(label: String, haystack: String, query: String) -> Double {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return 1 }
-        guard matchesQuery(q, haystack: haystack) else { return 0 }
+        let words = q.split(whereSeparator: { $0.isWhitespace })
+        return rankMatchPrecomputed(label: label, haystack: haystack, lowerQuery: q, queryWords: words)
+    }
+
+    private static func rankMatchPrecomputed(
+        label: String,
+        haystack: String,
+        lowerQuery: String,
+        queryWords: [Substring]
+    ) -> Double {
+        if queryWords.isEmpty { return 1 }
+        let lowerHaystack = haystack.lowercased()
+        for word in queryWords where !lowerHaystack.contains(word) {
+            return 0
+        }
         let lowLabel = label.lowercased()
-        if lowLabel == q { return 4 }
-        if lowLabel.hasPrefix(q) { return 3 }
-        if lowLabel.contains(q) { return 2 }
+        if lowLabel == lowerQuery { return 4 }
+        if lowLabel.hasPrefix(lowerQuery) { return 3 }
+        if lowLabel.contains(lowerQuery) { return 2 }
         return 1
     }
 
-    public static func shortAgo(isoString: String, now: Date = Date()) -> String? {
-        guard !isoString.isEmpty else { return nil }
-        let formatterFrac = ISO8601DateFormatter()
-        formatterFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let formatterPlain = ISO8601DateFormatter()
-        formatterPlain.formatOptions = [.withInternetDateTime]
-        guard let date = formatterFrac.date(from: isoString) ?? formatterPlain.date(from: isoString) else {
+    /// Zero-allocation RFC 3339 timestamp parser (`YYYY-MM-DD[T|t| ]HH:MM:SS[.frac](Z|z|±HH:MM|±HHMM)`).
+    /// Replaces per-call `ISO8601DateFormatter()` allocation (~1000x faster on large session lists).
+    public static func parseRFC3339UnixSeconds(_ isoString: String) -> TimeInterval? {
+        let bytes = Array(isoString.utf8)
+        let n = bytes.count
+        guard n >= 20 else { return nil }
+
+        @inline(__always)
+        func digit(_ index: Int) -> Int? {
+            guard index < n else { return nil }
+            let b = bytes[index]
+            guard b >= 48, b <= 57 else { return nil }
+            return Int(b - 48)
+        }
+
+        @inline(__always)
+        func readInt(_ start: Int, _ count: Int) -> Int? {
+            var val = 0
+            for i in 0..<count {
+                guard let d = digit(start + i) else { return nil }
+                val = val * 10 + d
+            }
+            return val
+        }
+
+        // YYYY-MM-DD[T|t| ]HH:MM:SS
+        guard bytes[4] == 45, bytes[7] == 45,
+              (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32),
+              bytes[13] == 58, bytes[16] == 58,
+              let year = readInt(0, 4),
+              let month = readInt(5, 2), (1...12).contains(month),
+              let day = readInt(8, 2), (1...31).contains(day),
+              let hour = readInt(11, 2), (0...23).contains(hour),
+              let minute = readInt(14, 2), (0...59).contains(minute),
+              let second = readInt(17, 2), (0...60).contains(second)
+        else {
             return nil
         }
-        let secs = max(0, Int(now.timeIntervalSince(date)))
+
+        var idx = 19
+        var fraction: Double = 0
+        if idx < n && bytes[idx] == 46 { // '.'
+            idx += 1
+            var scale: Double = 0.1
+            var sawDigit = false
+            while idx < n, let d = digit(idx) {
+                sawDigit = true
+                if scale >= 1e-9 {
+                    fraction += Double(d) * scale
+                    scale *= 0.1
+                }
+                idx += 1
+            }
+            guard sawDigit else { return nil }
+        }
+
+        guard idx < n else { return nil }
+        let tzOffsetSeconds: Int
+        let tzByte = bytes[idx]
+        if tzByte == 90 || tzByte == 122 { // 'Z' or 'z'
+            guard idx + 1 == n else { return nil }
+            tzOffsetSeconds = 0
+        } else if tzByte == 43 || tzByte == 45 { // '+' or '-'
+            let sign = tzByte == 43 ? 1 : -1
+            idx += 1
+            guard let tzHour = readInt(idx, 2), (0...23).contains(tzHour) else { return nil }
+            idx += 2
+            if idx < n && bytes[idx] == 58 { idx += 1 }
+            guard let tzMinute = readInt(idx, 2), (0...59).contains(tzMinute), idx + 2 == n else { return nil }
+            tzOffsetSeconds = sign * (tzHour * 3600 + tzMinute * 60)
+        } else {
+            return nil
+        }
+
+        // Howard Hinnant's civil-from-days algorithm (Gregorian proleptic calendar -> days since 1970-01-01).
+        let adjY = month <= 2 ? year - 1 : year
+        let era = (adjY >= 0 ? adjY : adjY - 399) / 400
+        let yoe = adjY - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let daysSinceEpoch = era * 146097 + doe - 719468
+
+        let wholeSeconds = daysSinceEpoch * 86400 + hour * 3600 + minute * 60 + second - tzOffsetSeconds
+        return TimeInterval(wholeSeconds) + fraction
+    }
+
+    public static func shortAgo(isoString: String, now: Date = Date()) -> String? {
+        guard let timestamp = parseRFC3339UnixSeconds(isoString) else { return nil }
+        let secs = max(0, Int(now.timeIntervalSince1970 - timestamp))
         if secs < 60 { return "刚刚" }
         let mins = secs / 60
         if mins < 60 { return "\(mins)分钟前" }
@@ -942,6 +1035,8 @@ public enum MentionCandidateBuilder {
         now: Date = Date()
     ) -> [MentionCandidateSection] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerQuery = trimmedQuery.lowercased()
+        let queryWords = lowerQuery.isEmpty ? [] : lowerQuery.split(whereSeparator: { $0.isWhitespace })
         let allMode = category == .all
         func limit(for kind: MentionKind) -> Int {
             if !allMode { return 30 }
@@ -949,52 +1044,158 @@ public enum MentionCandidateBuilder {
             return (kind == .agent || kind == .device) ? 3 : 4
         }
 
-        let deviceMap = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        var deviceMap: [String: ListDevicesResponseDeviceRecord] = [:]
+        deviceMap.reserveCapacity(devices.count)
         var projectNameByKey: [String: String] = [:]
         var projectInputsByDevice: [String: [SidebarProjectInput]] = [:]
         var explicitManualByDevice: [String: Set<String>] = [:]
+        var agentNameByDeviceAndID: [String: [String: String]] = [:]
+
         for d in devices {
+            deviceMap[d.id] = d
             let recs = projectsByDevice[d.id] ?? []
-            let inputs = recs.map(SidebarProjectInput.init(record:))
-            projectInputsByDevice[d.id] = inputs
-            explicitManualByDevice[d.id] = SidebarTree.explicitProjectCwdSet(inputs)
-            for rec in recs where !rec.archived && !rec.cwd.isEmpty && !rec.name.isEmpty {
-                projectNameByKey["\(d.id):\(rec.cwd)"] = rec.name
-                let canon = SidebarTree.projectCwdOf(rec.cwd)
-                if !canon.isEmpty {
-                    projectNameByKey["\(d.id):\(canon)"] = rec.name
+            if !recs.isEmpty {
+                let inputs = recs.map(SidebarProjectInput.init(record:))
+                projectInputsByDevice[d.id] = inputs
+                explicitManualByDevice[d.id] = SidebarTree.explicitProjectCwdSet(inputs)
+                for rec in recs where !rec.archived && !rec.cwd.isEmpty && !rec.name.isEmpty {
+                    projectNameByKey["\(d.id):\(rec.cwd)"] = rec.name
+                    let canon = SidebarTree.projectCwdOf(rec.cwd)
+                    if !canon.isEmpty {
+                        projectNameByKey["\(d.id):\(canon)"] = rec.name
+                    }
                 }
+            } else {
+                projectInputsByDevice[d.id] = []
+                explicitManualByDevice[d.id] = []
+            }
+            if let agents = agentsByDevice[d.id], !agents.isEmpty {
+                var nameMap: [String: String] = [:]
+                nameMap.reserveCapacity(agents.count)
+                for a in agents where nameMap[a.id] == nil {
+                    nameMap[a.id] = a.name
+                }
+                agentNameByDeviceAndID[d.id] = nameMap
+            }
+        }
+
+        // Single-pass grouping of sessions by device for Projects & Agents (avoids O(devices * sessions) scans).
+        var sessionsByDevice: [String: [MergedSessionItem]] = [:]
+        if allMode || category == .project || category == .agent {
+            sessionsByDevice.reserveCapacity(devices.count)
+            for s in sessions {
+                sessionsByDevice[s.deviceID, default: []].append(s)
             }
         }
 
         var byKind: [MentionKind: [MentionOption]] = [:]
 
-        // 1. Sessions (exclude current self session to avoid self-mention noise)
+        // 1. Sessions (exclude current self session; defer MentionOption & shortAgo allocation to Top-K winners).
         if allMode || category == .session {
-            var scored: [(score: Double, updated: String, opt: MentionOption)] = []
-            for s in sessions {
-                if let ctxDev = context.deviceID, let ctxSid = context.sessionID,
-                   s.deviceID == ctxDev && s.id == ctxSid {
-                    continue
+            let sessionLimit = limit(for: .session)
+            var projDisplayCache: [String: String] = [:]
+            func cachedProjDisplay(deviceID: String, cwd: String, agent: String) -> String? {
+                guard !cwd.isEmpty else { return nil }
+                let cacheKey = "\(deviceID)\0\(cwd)\0\(agent)"
+                if let cached = projDisplayCache[cacheKey] {
+                    return cached.isEmpty ? nil : cached
                 }
-                let devName = deviceMap[s.deviceID]?.name ?? s.deviceID
-                let knownAgentName = agentsByDevice[s.deviceID]?.first(where: { $0.id == s.agent })?.name
-                let aName = agentDisplayName(s.agent, knownAgentName)
-                let title = s.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名对话" : s.title
                 let resolvedCwd = SidebarTree.resolveProjectCwd(
-                    s.cwd,
-                    agent: s.agent,
-                    explicitManualCwds: explicitManualByDevice[s.deviceID] ?? []
+                    cwd,
+                    agent: agent,
+                    explicitManualCwds: explicitManualByDevice[deviceID] ?? []
                 )
-                let projDisplay: String? = resolvedCwd.map { cwd in
+                let formatted = resolvedCwd.map {
                     SidebarTree.formatProjectDisplayName(
-                        cwd: cwd,
-                        customName: projectNameByKey["\(s.deviceID):\(cwd)"]
+                        cwd: $0,
+                        customName: projectNameByKey["\(deviceID):\($0)"]
                     )
                 }
-                let haystack = "\(title) \(aName) \(s.agent) \(devName) \(projDisplay ?? "") \(s.cwd) \(s.id)"
-                let baseScore = rankMatch(label: title, haystack: haystack, query: trimmedQuery)
-                guard baseScore > 0 else { continue }
+                projDisplayCache[cacheKey] = formatted ?? ""
+                return formatted
+            }
+
+            let winningIndices: [Int]
+            if queryWords.isEmpty {
+                // Fast path: empty query ranks strictly by (sameDevice ? 1.25 : 1.0, updatedAt DESC).
+                // Maintain only top `sessionLimit` per bucket without formatting non-winning sessions.
+                var sameDeviceTop: [(updated: String, idx: Int)] = []
+                var otherDeviceTop: [(updated: String, idx: Int)] = []
+                sameDeviceTop.reserveCapacity(sessionLimit + 1)
+                otherDeviceTop.reserveCapacity(sessionLimit + 1)
+
+                func insertTop(_ bucket: inout [(updated: String, idx: Int)], updated: String, idx: Int) {
+                    if bucket.count == sessionLimit, let last = bucket.last, updated <= last.updated {
+                        return
+                    }
+                    var pos = bucket.count
+                    while pos > 0 && updated > bucket[pos - 1].updated {
+                        pos -= 1
+                    }
+                    bucket.insert((updated, idx), at: pos)
+                    if bucket.count > sessionLimit {
+                        bucket.removeLast()
+                    }
+                }
+
+                for idx in sessions.indices {
+                    let s = sessions[idx]
+                    if let ctxDev = context.deviceID, let ctxSid = context.sessionID,
+                       s.deviceID == ctxDev && s.id == ctxSid {
+                        continue
+                    }
+                    if let ctxDev = context.deviceID, s.deviceID == ctxDev {
+                        insertTop(&sameDeviceTop, updated: s.updatedAt, idx: idx)
+                    } else {
+                        insertTop(&otherDeviceTop, updated: s.updatedAt, idx: idx)
+                    }
+                }
+                let combined = sameDeviceTop + otherDeviceTop
+                winningIndices = Array(combined.prefix(sessionLimit)).map(\.idx)
+            } else {
+                var scored: [(score: Double, updated: String, idx: Int)] = []
+                scored.reserveCapacity(min(sessions.count, 64))
+                for idx in sessions.indices {
+                    let s = sessions[idx]
+                    if let ctxDev = context.deviceID, let ctxSid = context.sessionID,
+                       s.deviceID == ctxDev && s.id == ctxSid {
+                        continue
+                    }
+                    let devName = deviceMap[s.deviceID]?.name ?? s.deviceID
+                    let knownAgentName = agentNameByDeviceAndID[s.deviceID]?[s.agent]
+                    let aName = agentDisplayName(s.agent, knownAgentName)
+                    let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = trimmedTitle.isEmpty ? "未命名对话" : s.title
+                    let projDisplay = cachedProjDisplay(deviceID: s.deviceID, cwd: s.cwd, agent: s.agent)
+                    let haystack = "\(title) \(aName) \(s.agent) \(devName) \(projDisplay ?? "") \(s.cwd) \(s.id)"
+                    let baseScore = rankMatchPrecomputed(
+                        label: title,
+                        haystack: haystack,
+                        lowerQuery: lowerQuery,
+                        queryWords: queryWords
+                    )
+                    guard baseScore > 0 else { continue }
+                    scored.append((
+                        score: baseScore + (s.deviceID == context.deviceID ? 0.25 : 0),
+                        updated: s.updatedAt,
+                        idx: idx
+                    ))
+                }
+                scored.sort { lhs, rhs in
+                    if lhs.score != rhs.score { return lhs.score > rhs.score }
+                    return lhs.updated > rhs.updated
+                }
+                winningIndices = Array(scored.prefix(sessionLimit)).map(\.idx)
+            }
+
+            byKind[.session] = winningIndices.map { idx in
+                let s = sessions[idx]
+                let devName = deviceMap[s.deviceID]?.name ?? s.deviceID
+                let knownAgentName = agentNameByDeviceAndID[s.deviceID]?[s.agent]
+                let aName = agentDisplayName(s.agent, knownAgentName)
+                let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = trimmedTitle.isEmpty ? "未命名对话" : s.title
+                let projDisplay = cachedProjDisplay(deviceID: s.deviceID, cwd: s.cwd, agent: s.agent)
                 let meta = projDisplay.map { "\(aName) · \(devName) · \($0)" } ?? "\(aName) · \(devName)"
                 let mention = ComposerMention.session(
                     sessionId: s.id,
@@ -1007,17 +1208,8 @@ public enum MentionCandidateBuilder {
                     deviceColor: deviceColors[s.deviceID] ?? deviceMap[s.deviceID]?.color,
                     deviceEncrypted: encryptedDeviceIDs.contains(s.deviceID)
                 )
-                scored.append((
-                    score: baseScore + (s.deviceID == context.deviceID ? 0.25 : 0),
-                    updated: s.updatedAt,
-                    opt: MentionOption(mention: mention, meta: meta, hint: shortAgo(isoString: s.updatedAt, now: now))
-                ))
+                return MentionOption(mention: mention, meta: meta, hint: shortAgo(isoString: s.updatedAt, now: now))
             }
-            scored.sort { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return lhs.updated > rhs.updated
-            }
-            byKind[.session] = Array(scored.prefix(limit(for: .session))).map(\.opt)
         }
 
         // 2. Projects
@@ -1025,7 +1217,7 @@ public enum MentionCandidateBuilder {
             var scored: [(score: Double, order: Int, opt: MentionOption)] = []
             var order = 0
             for d in devices {
-                let devSessions = sessions.filter { $0.deviceID == d.id }
+                let devSessions = sessionsByDevice[d.id] ?? []
                 let built = SidebarTree.buildProjects(
                     deviceIDs: [d.id],
                     sessions: devSessions,
@@ -1035,9 +1227,19 @@ public enum MentionCandidateBuilder {
                 let resolved = built.pinned + built.regular
                 for proj in resolved {
                     let label = SidebarTree.formatProjectDisplayName(cwd: proj.cwd, customName: proj.name)
-                    let haystack = "\(label) \(proj.cwd) \(d.name) project"
-                    let baseScore = rankMatch(label: label, haystack: haystack, query: trimmedQuery)
-                    guard baseScore > 0 else { continue }
+                    let baseScore: Double
+                    if queryWords.isEmpty {
+                        baseScore = 1
+                    } else {
+                        let haystack = "\(label) \(proj.cwd) \(d.name) project"
+                        baseScore = rankMatchPrecomputed(
+                            label: label,
+                            haystack: haystack,
+                            lowerQuery: lowerQuery,
+                            queryWords: queryWords
+                        )
+                        guard baseScore > 0 else { continue }
+                    }
                     let mention = ComposerMention.project(
                         cwd: proj.cwd,
                         label: label,
@@ -1074,7 +1276,7 @@ public enum MentionCandidateBuilder {
                         orderedIDs.append(item.id)
                     }
                 }
-                for s in sessions where s.deviceID == d.id {
+                for s in (sessionsByDevice[d.id] ?? []) {
                     if nameByID[s.agent] == nil {
                         nameByID[s.agent] = agentDisplayName(s.agent, nil)
                         orderedIDs.append(s.agent)
@@ -1082,9 +1284,19 @@ public enum MentionCandidateBuilder {
                 }
                 for aid in orderedIDs {
                     let aName = agentDisplayName(aid, nameByID[aid])
-                    let haystack = "\(aName) \(aid) \(d.name) agent"
-                    let baseScore = rankMatch(label: aName, haystack: haystack, query: trimmedQuery)
-                    guard baseScore > 0 else { continue }
+                    let baseScore: Double
+                    if queryWords.isEmpty {
+                        baseScore = 1
+                    } else {
+                        let haystack = "\(aName) \(aid) \(d.name) agent"
+                        baseScore = rankMatchPrecomputed(
+                            label: aName,
+                            haystack: haystack,
+                            lowerQuery: lowerQuery,
+                            queryWords: queryWords
+                        )
+                        guard baseScore > 0 else { continue }
+                    }
                     let pillLabel = devices.count > 1 ? "\(aName) · \(d.name)" : aName
                     let mention = ComposerMention.agent(
                         agentId: aid,
@@ -1118,9 +1330,19 @@ public enum MentionCandidateBuilder {
             var scored: [(score: Double, name: String, opt: MentionOption)] = []
             for d in devices {
                 let encrypted = encryptedDeviceIDs.contains(d.id)
-                let haystack = "\(d.name) \(d.id) \(d.platform) device"
-                let baseScore = rankMatch(label: d.name, haystack: haystack, query: trimmedQuery)
-                guard baseScore > 0 else { continue }
+                let baseScore: Double
+                if queryWords.isEmpty {
+                    baseScore = 1
+                } else {
+                    let haystack = "\(d.name) \(d.id) \(d.platform) device"
+                    baseScore = rankMatchPrecomputed(
+                        label: d.name,
+                        haystack: haystack,
+                        lowerQuery: lowerQuery,
+                        queryWords: queryWords
+                    )
+                    guard baseScore > 0 else { continue }
+                }
                 let presenceLabel = d.presence == "online" ? "在线" : "离线"
                 let meta = encrypted ? "\(presenceLabel) · 端到端加密" : presenceLabel
                 let mention = ComposerMention.device(

@@ -927,7 +927,8 @@ struct NewSessionView: View {
             canQueue: false,
             canSteer: false,
             agentLabel: controller.selectedAgentDisplayName ?? "Agent",
-            placeholder: composerPlaceholder,
+            placeholder: composerPlaceholderCandidates.first ?? "Agent…",
+            placeholderCandidates: composerPlaceholderCandidates,
             maximumEditorHeight: maximumEditorHeight,
             controls: controls,
             collapsedHorizontalInset: collapsedHorizontalInset,
@@ -1303,24 +1304,25 @@ struct NewSessionView: View {
 
     // MARK: - Placeholder & Centered Status Notices (1:1 with Web `new-conversation.tsx`)
 
-    private var composerPlaceholder: String {
+    private var composerPlaceholderCandidates: [String] {
         if controller.isCreating {
-            return "正在开始对话…"
+            return ["正在开始对话…"]
         }
         guard let device = controller.selectedDevice else {
-            return "Agent…"
+            return ["Agent…"]
         }
         if controller.appModel.isDeviceDowngraded(device) {
-            return "请确认更新信任后再连接…"
+            return ["请确认更新信任后再连接…"]
         }
         if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
-            return "配对加密设备后即可开始…"
+            return ["配对加密设备后即可开始…"]
         }
         if device.presence != "online" {
-            return "设备离线"
+            return ["设备离线"]
         }
-        let agentLabel = controller.selectedAgentDisplayName ?? "Agent"
-        return "\(agentLabel)…"
+        return ComposerPlaceholderPolicy.readyCandidates(
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent"
+        )
     }
 
     @ViewBuilder

@@ -117,6 +117,9 @@ final class ComposerDraft {
     var isComposing: Bool = false
     var isFocused: Bool = false
     var isValid: Bool = true
+    /// Incremented whenever draft segments are mutated externally (restore / clear / programmatic replace)
+    /// so `NativeComposerEditor.updateUIView` skips redundant `NSAttributedString` scans during live typing.
+    @ObservationIgnored var externalSyncRevision: UInt64 = 0
 
     var hasMentions: Bool {
         ComposerMentions.hasMentions(segments)
@@ -157,17 +160,20 @@ final class ComposerDraft {
         let next: [ComposerSegment] = raw.isEmpty ? [] : [.text(raw)]
         setSegments(next)
         if activeAtTrigger != nil { activeAtTrigger = nil }
+        externalSyncRevision &+= 1
     }
 
     func restore(fromEncoded raw: String) {
         let decoded = ComposerMentions.decodeComposerDraft(raw)
         setSegments(decoded)
         activeAtTrigger = nil
+        externalSyncRevision &+= 1
     }
 
     func appendPlainText(_ raw: String) {
         guard !raw.isEmpty else { return }
         setSegments(ComposerMentions.appendTextToSegments(segments, raw))
+        externalSyncRevision &+= 1
     }
 
     func clear() {
@@ -175,6 +181,7 @@ final class ComposerDraft {
         text = ""
         activeAtTrigger = nil
         attachments.removeAll()
+        externalSyncRevision &+= 1
     }
 }
 

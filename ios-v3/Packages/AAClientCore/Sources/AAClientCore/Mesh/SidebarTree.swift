@@ -151,6 +151,7 @@ public enum SidebarTree {
     private static let macPrivatePrefixRegex = try! NSRegularExpression(pattern: #"^/private/(tmp|var)(?=/|$)"#)
     private static let worktreeRegex = try! NSRegularExpression(pattern: #"^(.*)/\.[a-z0-9-]+/worktrees/[^/]+(?:/.*)?$"#, options: .caseInsensitive)
     private static let windowsDrivePrefixRegex = try! NSRegularExpression(pattern: #"^([a-z]):(?:[\\/]|$)"#, options: .caseInsensitive)
+    private static let connectorWorkspacesRegex = try! NSRegularExpression(pattern: #"/connector-v3/workspaces(?:/|$)"#)
     private static let throwawayPatterns: [NSRegularExpression] = [
         try! NSRegularExpression(pattern: #"^(?:/private)?/tmp(?:/|$)"#),
         try! NSRegularExpression(pattern: #"^(?:/private)?/var/tmp(?:/|$)"#),
@@ -196,7 +197,7 @@ public enum SidebarTree {
 
         let slashPreservingCase = replace(
             macPrivatePrefixRegex,
-            in: trimTrailingSlashes(trimmed.replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)),
+            in: trimTrailingSlashes(collapseSlashes(trimmed)),
             with: "/$1"
         )
         let wtMatch = firstGroup(worktreeRegex, in: slashPreservingCase)
@@ -258,7 +259,7 @@ public enum SidebarTree {
         }
         if isPathWithin(trimmed, parent: "~/.agents-anywhere/workspaces") { return true }
         let slash = normalizeSlashPath(trimmed)
-        if slash.range(of: #"/connector-v3/workspaces(?:/|$)"#, options: .regularExpression) != nil {
+        if slash.contains("/connector-v3/workspaces"), matches(connectorWorkspacesRegex, slash) {
             return true
         }
         if let agent, !agent.isEmpty {
@@ -277,7 +278,7 @@ public enum SidebarTree {
         let trimmed = trimTrailingSlashes(cwd.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty else { return "" }
         if isHomeDirectory(trimmed) { return "~" }
-        let slash = trimmed.replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)
+        let slash = collapseSlashes(trimmed)
         let step1 = replace(posixHomePrefixRegex, in: slash, with: "~")
         return replace(windowsHomePrefixRegex, in: step1, with: "~")
     }
@@ -354,20 +355,27 @@ public enum SidebarTree {
             return entry
         }
 
+        var resolvedCwdCache: [String: String] = [:]
         return sessions.filter { session in
             if session.isHiddenByMeta { return false }
             if session.pinned { return true }
             let (archivedCwds, allManualCwds) = hiddenSet(for: session.deviceID)
             if archivedCwds.isEmpty { return true }
-            guard let cwd = resolveProjectCwd(
-                session.cwd,
-                agent: session.agent,
-                deviceScratchRoot: scratchRootByDevice[session.deviceID],
-                explicitManualCwds: allManualCwds
-            ) else {
-                return true
+            let cacheKey = "\(session.deviceID)\0\(session.cwd)\0\(session.agent)"
+            let resolved: String
+            if let hit = resolvedCwdCache[cacheKey] {
+                resolved = hit
+            } else {
+                resolved = resolveProjectCwd(
+                    session.cwd,
+                    agent: session.agent,
+                    deviceScratchRoot: scratchRootByDevice[session.deviceID],
+                    explicitManualCwds: allManualCwds
+                ) ?? ""
+                resolvedCwdCache[cacheKey] = resolved
             }
-            return !archivedCwds.contains(cwd)
+            guard !resolved.isEmpty else { return true }
+            return !archivedCwds.contains(resolved)
         }
     }
 
@@ -475,9 +483,9 @@ public enum SidebarTree {
         if explicitManualCwds.contains(trimmed) || explicitManualCwds.contains(project) {
             return project
         }
-        if isThrowawayPath(trimmed) || isThrowawayPath(project) { return nil }
+        if isThrowawayPath(trimmed) || (project != trimmed && isThrowawayPath(project)) { return nil }
         if isScratchPath(cwd: trimmed, agent: agent, deviceScratchRoot: deviceScratchRoot)
-            || isScratchPath(cwd: project, agent: agent, deviceScratchRoot: deviceScratchRoot) {
+            || (project != trimmed && isScratchPath(cwd: project, agent: agent, deviceScratchRoot: deviceScratchRoot)) {
             return nil
         }
         return project
@@ -615,14 +623,25 @@ public enum SidebarTree {
             byKey.removeValue(forKey: key)
         }
 
-        for session in visibleSessions where allowedDevices.contains(session.deviceID) {
+        var resolvedCwdCache: [String: String] = [:]
+        func cachedResolveProjectCwd(for session: MergedSessionItem) -> String? {
+            let cacheKey = "\(session.deviceID)\0\(session.cwd)\0\(session.agent)"
+            if let hit = resolvedCwdCache[cacheKey] {
+                return hit.isEmpty ? nil : hit
+            }
             let explicit = explicitManualByDevice[session.deviceID] ?? []
-            guard let projectCwd = resolveProjectCwd(
+            let resolved = resolveProjectCwd(
                 session.cwd,
                 agent: session.agent,
                 deviceScratchRoot: scratchRootByDevice[session.deviceID],
                 explicitManualCwds: explicit
-            ) else {
+            )
+            resolvedCwdCache[cacheKey] = resolved ?? ""
+            return resolved
+        }
+
+        for session in visibleSessions where allowedDevices.contains(session.deviceID) {
+            guard let projectCwd = cachedResolveProjectCwd(for: session) else {
                 continue
             }
             let key = "\(session.deviceID)::\(projectCwd)"
@@ -724,13 +743,7 @@ public enum SidebarTree {
             guard !s.pinned else { return false }
             if filterDeviceID != "all" && s.deviceID != filterDeviceID { return false }
             if filterAgentID != "all" && s.agent != filterAgentID { return false }
-            let explicit = explicitManualByDevice[s.deviceID] ?? []
-            return resolveProjectCwd(
-                s.cwd,
-                agent: s.agent,
-                deviceScratchRoot: scratchRootByDevice[s.deviceID],
-                explicitManualCwds: explicit
-            ) == nil
+            return cachedResolveProjectCwd(for: s) == nil
         }.sorted { a, b in
             let actA = isActiveWork(a)
             let actB = isActiveWork(b)
@@ -752,14 +765,36 @@ public enum SidebarTree {
         return s
     }
 
+    private static func collapseSlashes(_ raw: String) -> String {
+        guard raw.utf8.contains(where: { $0 == 47 || $0 == 92 }) else { return raw }
+        var out = String()
+        out.reserveCapacity(raw.utf8.count)
+        var lastWasSlash = false
+        for ch in raw {
+            if ch == "/" || ch == "\\" {
+                if !lastWasSlash {
+                    out.append("/")
+                    lastWasSlash = true
+                }
+            } else {
+                out.append(ch)
+                lastWasSlash = false
+            }
+        }
+        return out
+    }
+
     private static func normalizeSlashPath(_ raw: String) -> String {
         let slash = trimTrailingSlashes(
-            raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: #"[/\\]+"#, with: "/", options: .regularExpression)
+            collapseSlashes(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         )
-        let macNorm = replace(macPrivatePrefixRegex, in: slash, with: "/$1")
-        if firstGroup(windowsDrivePrefixRegex, in: macNorm) != nil {
-            return macNorm.lowercased()
+        let macNorm = slash.hasPrefix("/private/")
+            ? replace(macPrivatePrefixRegex, in: slash, with: "/$1")
+            : slash
+        if macNorm.count >= 2, macNorm.utf8.dropFirst().first == 58 { // ':' at index 1 (e.g. C:/...)
+            if firstGroup(windowsDrivePrefixRegex, in: macNorm) != nil {
+                return macNorm.lowercased()
+            }
         }
         return macNorm
     }
