@@ -703,16 +703,23 @@ private struct DeviceShareSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var loading = true
+    @State private var loaded = false
     @State private var loadError: String?
     @State private var shares: [DeviceShareMemberView] = []
     @State private var invites: [DeviceShareInviteView] = []
+    @State private var userEnabled = false
 
-    @State private var emailInput = ""
-    @State private var expiryHours = 168
-    @State private var maxUses = 1
+    // Secondary "Create Share Link" sheet state (expiry-only, no email/max_uses fields)
+    @State private var createSheetOpen = false
+    @State private var expiryHours = DeviceSharingPolicy.defaultInviteExpiryHours
     @State private var creating = false
-    @State private var latestShareURL: String?
+    @State private var createdShareURL: String?
 
+    // Disable-all confirmation state
+    @State private var disableConfirmOpen = false
+    @State private var disabling = false
+
+    // Per-item removal / revocation state
     @State private var removeTarget: DeviceShareMemberView?
     @State private var removing = false
     @State private var revokingInviteID: String?
@@ -742,6 +749,38 @@ private struct DeviceShareSettingsView: View {
         Self.isoFractional.date(from: raw) ?? Self.isoBasic.date(from: raw)
     }
 
+    private var hasActive: Bool {
+        DeviceSharingPolicy.toggleOffRequiresConfirmation(
+            sharesCount: shares.count,
+            invitesCount: invites.count
+        )
+    }
+
+    private var sharingOn: Bool {
+        DeviceSharingPolicy.isSharingEnabled(
+            sharesCount: shares.count,
+            invitesCount: invites.count,
+            userEnabled: userEnabled
+        )
+    }
+
+    private var masterToggleBinding: Binding<Bool> {
+        Binding(
+            get: { sharingOn },
+            set: { next in
+                if next {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    userEnabled = true
+                } else if !hasActive {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    userEnabled = false
+                } else {
+                    disableConfirmOpen = true
+                }
+            }
+        )
+    }
+
     var body: some View {
         WebAlignedList {
             if isEncrypted {
@@ -760,91 +799,7 @@ private struct DeviceShareSettingsView: View {
             }
 
             Section {
-                TextField("留空则任何收到链接的人都可接受", text: $emailInput)
-                    .keyboardType(.emailAddress)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(creating)
-
-                Picker("链接有效期", selection: $expiryHours) {
-                    Text("1 小时").tag(1)
-                    Text("24 小时").tag(24)
-                    Text("7 天").tag(168)
-                    Text("30 天").tag(720)
-                }
-                .disabled(creating)
-
-                Picker("最多使用次数", selection: $maxUses) {
-                    Text("1 次").tag(1)
-                    Text("5 次").tag(5)
-                    Text("10 次").tag(10)
-                }
-                .disabled(creating)
-
-                Button {
-                    Task { await createInvite() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if creating {
-                            WebSpinner(size: 14)
-                        } else {
-                            AppSymbol("link", size: 16)
-                        }
-                        Text(creating ? "正在创建…" : "创建邀请链接")
-                            .font(.body.weight(.medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 2)
-                }
-                .disabled(creating)
-            } header: {
-                Text("新建邀请链接")
-            } footer: {
-                Text("限定接收人邮箱为可选项。接受邀请的协作者可以参与对话、浏览文件与终端，但无法修改设备设置或查看运行日志。")
-            }
-
-            if let shareURL = latestShareURL {
-                Section("邀请链接（请仅发给可信任的人）") {
-                    Text(shareURL)
-                        .font(.system(.footnote, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(3)
-
-                    HStack(spacing: 12) {
-                        Button {
-                            UIPasteboard.general.string = shareURL
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            model.showToast("已复制邀请链接。", tone: "success")
-                        } label: {
-                            Label("复制链接", systemImage: "doc.on.doc")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-
-                        if let url = URL(string: shareURL) {
-                            ShareLink(item: url) {
-                                Label("分享", systemImage: "square.and.arrow.up")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-
-            Section("协作者") {
-                if loading && shares.isEmpty {
-                    HStack(spacing: 10) {
-                        WebSpinner(size: 14)
-                        Text("加载中…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } else if let loadError, shares.isEmpty {
+                if let loadError, !loaded {
                     HStack(spacing: 10) {
                         Text("无法加载共享成员列表：\(loadError)")
                             .font(.footnote)
@@ -855,119 +810,213 @@ private struct DeviceShareSettingsView: View {
                         }
                         .font(.footnote.weight(.medium))
                     }
-                } else if shares.isEmpty {
-                    Text("还没有与任何人共享这台电脑。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
                 } else {
-                    ForEach(shares) { member in
-                        let displayName = member.guestDisplayName.isEmpty
-                            ? (member.guestEmail ?? member.guestUserID)
-                            : member.guestDisplayName
-                        let joinedText = parseISO(member.createdAt).map { Self.shortDateFormatter.string(from: $0) } ?? member.createdAt
-                        let hint = [member.guestEmail, "加入于 \(joinedText)"]
-                            .compactMap { $0 }
-                            .filter { !$0.isEmpty }
-                            .joined(separator: " · ")
+                    HStack(spacing: 10) {
+                        Toggle("允许分享这台电脑", isOn: masterToggleBinding)
+                            .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                            .disabled((loading && !loaded) || disabling)
+                        if (loading && !loaded) || disabling {
+                            WebSpinner(size: 14)
+                        }
+                    }
 
-                        HStack(spacing: 12) {
-                            AccountAvatarView(
-                                displayName: displayName,
-                                avatarURL: member.guestAvatar.flatMap(URL.init(string:)),
-                                size: 30
-                            )
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(displayName)
-                                        .font(.body)
+                    if sharingOn {
+                        Button {
+                            expiryHours = DeviceSharingPolicy.defaultInviteExpiryHours
+                            createdShareURL = nil
+                            createSheetOpen = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                AppSymbol("link", size: 16)
+                                    .foregroundStyle(.tint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("生成分享链接")
+                                        .font(.body.weight(.medium))
                                         .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text("协作者")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                                }
-                                if !hint.isEmpty {
-                                    Text(hint)
+                                    Text("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
-                            Spacer(minLength: 8)
-                            Button("移除", role: .destructive) {
-                                removeTarget = member
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 2)
+                        .buttonStyle(.plain)
+                        .disabled(disabling)
                     }
                 }
+            } header: {
+                Text("分享这台电脑")
+            } footer: {
+                Text(
+                    sharingOn
+                        ? "关闭后将断开并移除全部协作者与有效邀请链接。"
+                        : "开启后可生成邀请链接，让其他成员在这台电脑上协作处理对话、文件和终端。对方不能修改设备设置、查看日志或管理 Agent。"
+                )
             }
 
-            Section("待使用的邀请链接") {
-                if loading && invites.isEmpty {
-                    HStack(spacing: 10) {
-                        WebSpinner(size: 14)
-                        Text("加载中…")
+            if sharingOn {
+                Section("协作者") {
+                    if loading && shares.isEmpty {
+                        HStack(spacing: 10) {
+                            WebSpinner(size: 14)
+                            Text("加载中…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if shares.isEmpty {
+                        Text("还没有已加入的协作者。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                    }
-                } else if loadError != nil && invites.isEmpty {
-                    Text("无法加载邀请链接列表。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else if invites.isEmpty {
-                    Text("没有有效的邀请链接。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(invites) { invite in
-                        let busy = revokingInviteID == invite.inviteID
-                        let label = invite.inviteeEmail.map { "仅限 \($0)" } ?? "不限接收人"
-                        let expiryText = parseISO(invite.expiresAt).map { Self.expiryDateFormatter.string(from: $0) } ?? invite.expiresAt
-                        let hint = "已使用 \(invite.useCount)/\(invite.maxUses) 次 · 有效期至 \(expiryText)"
+                    } else {
+                        ForEach(shares) { member in
+                            let displayName = member.guestDisplayName.isEmpty
+                                ? (member.guestEmail ?? member.guestUserID)
+                                : member.guestDisplayName
+                            let joinedText = parseISO(member.createdAt).map { Self.shortDateFormatter.string(from: $0) } ?? member.createdAt
+                            let hint = [member.guestEmail, "加入于 \(joinedText)"]
+                                .compactMap { $0 }
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
 
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(label)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text(hint)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 8)
-                            Button(role: .destructive) {
-                                Task { await revokeInvite(invite.inviteID) }
-                            } label: {
-                                if busy {
-                                    WebSpinner(size: 13)
-                                } else {
-                                    Text("撤销")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.red)
+                            HStack(spacing: 12) {
+                                AccountAvatarView(
+                                    displayName: displayName,
+                                    avatarURL: member.guestAvatar.flatMap(URL.init(string:)),
+                                    size: 30
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(displayName)
+                                            .font(.body)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text("协作者")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                    }
+                                    if !hint.isEmpty {
+                                        Text(hint)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
+                                Spacer(minLength: 8)
+                                Button("移除", role: .destructive) {
+                                    removeTarget = member
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.red)
+                                .disabled(disabling)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(busy)
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section("有效的分享链接") {
+                    if loading && invites.isEmpty {
+                        HStack(spacing: 10) {
+                            WebSpinner(size: 14)
+                            Text("加载中…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if invites.isEmpty {
+                        Text("没有有效的分享链接。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(invites) { invite in
+                            let busy = revokingInviteID == invite.inviteID
+                            let expiryText = parseISO(invite.expiresAt).map { Self.expiryDateFormatter.string(from: $0) } ?? invite.expiresAt
+                            let title = DeviceSharingPolicy.inviteTitle(
+                                expiresAtText: expiryText,
+                                inviteeEmail: invite.inviteeEmail
+                            )
+                            let subtitle = DeviceSharingPolicy.inviteAcceptanceSummary(useCount: invite.useCount)
+
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(title)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Text(subtitle)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                Button(role: .destructive) {
+                                    Task { await revokeInvite(invite.inviteID) }
+                                } label: {
+                                    if busy {
+                                        WebSpinner(size: 13)
+                                    } else {
+                                        Text("撤销")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(busy || disabling)
+                            }
+                            .padding(.vertical, 2)
+                        }
                     }
                 }
             }
         }
+        .animation(.snappy(duration: 0.24), value: sharingOn)
         .task(id: deviceID) {
+            userEnabled = false
+            loaded = false
+            createSheetOpen = false
+            createdShareURL = nil
+            disableConfirmOpen = false
+            #if DEBUG
+            if await applyDebugPreviewIfRequested() { return }
+            #endif
             await loadShares()
         }
         .refreshable {
             await loadShares()
+        }
+        .sheet(isPresented: $createSheetOpen) {
+            CreateShareLinkSheet(
+                expiryHours: $expiryHours,
+                creating: creating,
+                createdShareURL: $createdShareURL,
+                onCreate: { await createInvite() },
+                onCopy: { url in
+                    UIPasteboard.general.string = url
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    model.showToast("已复制邀请链接。", tone: "success")
+                }
+            )
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
+            .interactiveDismissDisabled(creating)
+        }
+        .alert("关闭这台电脑的共享？", isPresented: $disableConfirmOpen) {
+            Button("取消", role: .cancel) {}
+            Button("关闭共享", role: .destructive) {
+                Task { await confirmDisableAll() }
+            }
+            .disabled(disabling)
+        } message: {
+            Text("关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。再次开启时需重新生成链接邀请。")
         }
         .alert(
             "移除协作者「\(removeTarget?.guestDisplayName ?? removeTarget?.guestEmail ?? "")」？",
@@ -986,6 +1035,71 @@ private struct DeviceShareSettingsView: View {
         }
     }
 
+    #if DEBUG
+    private func applyDebugPreviewIfRequested() async -> Bool {
+        guard let mode = ProcessInfo.processInfo.environment["AA_DEBUG_SHARE_PREVIEW"], !mode.isEmpty else {
+            return false
+        }
+        loading = false
+        loaded = true
+        loadError = nil
+        switch mode {
+        case "off":
+            shares = []
+            invites = []
+            userEnabled = false
+        case "active":
+            shares = [
+                DeviceShareMemberView(
+                    shareID: "shr_demo_1",
+                    deviceID: deviceID,
+                    guestUserID: "usr_demo_alice",
+                    guestEmail: "alice@example.com",
+                    guestDisplayName: "Alice",
+                    createdAt: "2026-12-10T08:00:00Z"
+                ),
+            ]
+            invites = [
+                DeviceShareInviteView(
+                    inviteID: "inv_demo_1",
+                    deviceID: deviceID,
+                    inviteeEmail: nil,
+                    maxUses: 20,
+                    useCount: 2,
+                    expiresAt: "2026-12-20T21:00:00Z",
+                    createdAt: "2026-12-13T12:00:00Z"
+                ),
+                DeviceShareInviteView(
+                    inviteID: "inv_demo_2",
+                    deviceID: deviceID,
+                    inviteeEmail: "legacy@example.com",
+                    maxUses: 1,
+                    useCount: 0,
+                    expiresAt: "2026-12-14T21:00:00Z",
+                    createdAt: "2026-12-13T12:30:00Z"
+                ),
+            ]
+        case "create_sheet":
+            shares = []
+            invites = []
+            userEnabled = true
+            createdShareURL = nil
+            try? await Task.sleep(for: .milliseconds(550))
+            createSheetOpen = true
+        case "created_sheet":
+            shares = []
+            invites = []
+            userEnabled = true
+            createdShareURL = "https://anywhere.example.com/share/accept?token=shr_tok_demo_9f8a7b6c5d4e"
+            try? await Task.sleep(for: .milliseconds(550))
+            createSheetOpen = true
+        default:
+            return false
+        }
+        return true
+    }
+    #endif
+
     private func loadShares() async {
         loading = true
         loadError = nil
@@ -994,8 +1108,79 @@ private struct DeviceShareSettingsView: View {
             let res = try await model.auth.listDeviceShares(deviceID: deviceID)
             shares = res.shares
             invites = res.invites
+            loaded = true
         } catch {
             loadError = error.localizedDescription
+        }
+    }
+
+    private func confirmDisableAll() async {
+        guard !disabling else { return }
+        disabling = true
+        defer { disabling = false }
+
+        let shareTargets = shares
+        let inviteTargets = invites
+        let auth = model.auth
+        let targetDeviceID = deviceID
+
+        enum OpResult: Sendable {
+            case shareSuccess(deviceNotified: Bool)
+            case inviteSuccess
+            case failure(String)
+        }
+
+        let results: [OpResult] = await withTaskGroup(of: OpResult.self) { group in
+            for share in shareTargets {
+                let shareID = share.shareID
+                group.addTask {
+                    do {
+                        let res = try await auth.revokeDeviceShare(deviceID: targetDeviceID, shareID: shareID)
+                        return .shareSuccess(deviceNotified: res.deviceNotified)
+                    } catch {
+                        return .failure(error.localizedDescription)
+                    }
+                }
+            }
+            for invite in inviteTargets {
+                let inviteID = invite.inviteID
+                group.addTask {
+                    do {
+                        _ = try await auth.revokeDeviceShareInvite(deviceID: targetDeviceID, inviteID: inviteID)
+                        return .inviteSuccess
+                    } catch {
+                        return .failure(error.localizedDescription)
+                    }
+                }
+            }
+            var collected: [OpResult] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+        }
+
+        if let firstFailure = results.compactMap({ item -> String? in
+            if case .failure(let msg) = item { return msg }
+            return nil
+        }).first {
+            await loadShares()
+            model.showToast(firstFailure, tone: "error")
+            return
+        }
+
+        let anyDeferredOffline = isEncrypted && results.contains { item in
+            if case .shareSuccess(let notified) = item { return !notified }
+            return false
+        }
+        shares = []
+        invites = []
+        userEnabled = false
+        disableConfirmOpen = false
+        if anyDeferredOffline {
+            model.showToast("已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。", tone: "info")
+        } else {
+            model.showToast("已关闭共享，并清空全部协作者与邀请链接。", tone: "success")
         }
     }
 
@@ -1003,22 +1188,16 @@ private struct DeviceShareSettingsView: View {
         guard !creating else { return }
         creating = true
         defer { creating = false }
-        let trimmed = emailInput.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let res = try await model.auth.createDeviceShareInvite(
                 deviceID: deviceID,
-                request: CreateShareInviteRequest(
-                    inviteeEmail: trimmed.isEmpty ? nil : trimmed,
-                    expiresInHours: expiryHours,
-                    maxUses: maxUses
-                )
+                request: DeviceSharingPolicy.makeReusableInviteRequest(expiresInHours: expiryHours)
             )
-            latestShareURL = res.shareURL
-            emailInput = ""
+            createdShareURL = res.shareURL
             invites.removeAll { $0.inviteID == res.invite.inviteID }
             invites.insert(res.invite, at: 0)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            model.showToast("已创建邀请链接。", tone: "success")
+            model.showToast("已生成分享链接。", tone: "success")
         } catch {
             model.showToast(error.localizedDescription, tone: "error")
         }
@@ -1031,7 +1210,7 @@ private struct DeviceShareSettingsView: View {
         do {
             _ = try await model.auth.revokeDeviceShareInvite(deviceID: deviceID, inviteID: inviteID)
             invites.removeAll { $0.inviteID == inviteID }
-            model.showToast("已撤销邀请链接。", tone: "success")
+            model.showToast("已撤销分享链接。", tone: "success")
         } catch {
             model.showToast(error.localizedDescription, tone: "error")
         }
@@ -1055,6 +1234,142 @@ private struct DeviceShareSettingsView: View {
             }
         } catch {
             model.showToast(error.localizedDescription, tone: "error")
+        }
+    }
+}
+
+private struct CreateShareLinkSheet: View {
+    @Binding var expiryHours: Int
+    let creating: Bool
+    @Binding var createdShareURL: String?
+    let onCreate: () async -> Void
+    let onCopy: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copiedRecently = false
+
+    private func expiryLabel(for hours: Int) -> String {
+        switch hours {
+        case 1: return "1 小时"
+        case 24: return "24 小时"
+        case 168: return "7 天"
+        case 720: return "30 天"
+        default: return "\(hours) 小时"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            WebAlignedList {
+                if let shareURL = createdShareURL {
+                    Section {
+                        Text(shareURL)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .lineLimit(4)
+                            .padding(.vertical, 2)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                onCopy(shareURL)
+                                copiedRecently = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copiedRecently = false
+                                }
+                            } label: {
+                                Label(copiedRecently ? "已复制" : "复制链接", systemImage: copiedRecently ? "checkmark" : "doc.on.doc")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if let url = URL(string: shareURL) {
+                                ShareLink(item: url) {
+                                    Label("分享", systemImage: "square.and.arrow.up")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } header: {
+                        Text("邀请链接（请仅发给可信任的人）")
+                    } footer: {
+                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
+                    }
+
+                    Section {
+                        Button("再生成一个") {
+                            copiedRecently = false
+                            createdShareURL = nil
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    Section {
+                        Picker("链接有效期", selection: $expiryHours) {
+                            ForEach(DeviceSharingPolicy.expiryHourOptions, id: \.self) { hours in
+                                Text(expiryLabel(for: hours)).tag(hours)
+                            }
+                        }
+                        .disabled(creating)
+                    } header: {
+                        Text("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。")
+                            .textCase(nil)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } footer: {
+                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
+                    }
+
+                    Section {
+                        Button {
+                            Task { await onCreate() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if creating {
+                                    WebSpinner(size: 14)
+                                } else {
+                                    AppSymbol("link", size: 16)
+                                }
+                                Text(creating ? "正在生成…" : "生成链接")
+                                    .font(.body.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(creating)
+                    }
+                }
+            }
+            .navigationTitle("生成分享链接")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if createdShareURL != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            dismiss()
+                        }
+                        .disabled(creating)
+                    }
+                }
+            }
         }
     }
 }

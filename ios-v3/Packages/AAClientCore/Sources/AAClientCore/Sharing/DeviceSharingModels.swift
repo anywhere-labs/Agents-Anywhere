@@ -148,6 +148,49 @@ public struct CreateShareInviteRequest: Codable, Sendable, Hashable {
     }
 }
 
+/// Pure UI/business policy helpers for Owner-side Device Sharing (`设备设置 › 分享`),
+/// aligned 1:1 with Web/Desktop v3 PR #1068 (`device-share-panel.tsx`).
+public enum DeviceSharingPolicy {
+    /// Matches `server-v3`'s `MAX_ACTIVE_SHARES_PER_DEVICE` so links remain reusable
+    /// throughout their validity window without exposing a confusing use-count selector.
+    public static let reusableInviteMaxUses = 20
+    public static let defaultInviteExpiryHours = 168
+    public static let expiryHourOptions: [Int] = [1, 24, 168, 720]
+
+    /// Builds an expiry-only reusable invite request (`invitee_email` is intentionally omitted).
+    public static func makeReusableInviteRequest(expiresInHours: Int) -> CreateShareInviteRequest {
+        let validHours = expiresInHours > 0 ? expiresInHours : defaultInviteExpiryHours
+        return CreateShareInviteRequest(
+            inviteeEmail: nil,
+            expiresInHours: validHours,
+            maxUses: reusableInviteMaxUses
+        )
+    }
+
+    /// Derives the master toggle state from live server lists plus explicit user activation
+    /// so an idle device with zero collaborators/invites always starts OFF.
+    public static func isSharingEnabled(sharesCount: Int, invitesCount: Int, userEnabled: Bool) -> Bool {
+        (sharesCount > 0 || invitesCount > 0) || userEnabled
+    }
+
+    /// Turning sharing OFF only requires destructive confirmation when active collaborators or links exist.
+    public static func toggleOffRequiresConfirmation(sharesCount: Int, invitesCount: Int) -> Bool {
+        sharesCount > 0 || invitesCount > 0
+    }
+
+    public static func inviteAcceptanceSummary(useCount: Int) -> String {
+        useCount > 0 ? "已有 \(useCount) 人接受" : "尚无人接受"
+    }
+
+    public static func inviteTitle(expiresAtText: String, inviteeEmail: String?) -> String {
+        let base = "有效期至 \(expiresAtText)"
+        if let email = inviteeEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+            return "\(base) · 仅限 \(email)"
+        }
+        return base
+    }
+}
+
 public struct CreateShareInviteResponse: Codable, Sendable, Hashable {
     public var invite: DeviceShareInviteView
     public var token: String

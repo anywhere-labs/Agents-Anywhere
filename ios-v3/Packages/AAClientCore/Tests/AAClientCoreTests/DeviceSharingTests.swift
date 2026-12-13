@@ -106,4 +106,43 @@ struct DeviceSharingTests {
         let truncated = DeviceTunnelPool.makeDefaultMetadata(userName: longName)
         #expect(truncated[DeviceTunnelPool.clientUserNameMetadataKey]?.count == 64)
     }
+
+    @Test("DeviceSharingPolicy derives master switch, disable confirm, reusable link request, and invite copy")
+    func sharingPolicyAlignment() throws {
+        // Master toggle defaults OFF when both lists are empty and user has not turned it on.
+        #expect(!DeviceSharingPolicy.isSharingEnabled(sharesCount: 0, invitesCount: 0, userEnabled: false))
+        #expect(DeviceSharingPolicy.isSharingEnabled(sharesCount: 0, invitesCount: 0, userEnabled: true))
+        #expect(DeviceSharingPolicy.isSharingEnabled(sharesCount: 1, invitesCount: 0, userEnabled: false))
+        #expect(DeviceSharingPolicy.isSharingEnabled(sharesCount: 0, invitesCount: 1, userEnabled: false))
+
+        // Disable confirmation is skipped only when both lists are empty.
+        #expect(!DeviceSharingPolicy.toggleOffRequiresConfirmation(sharesCount: 0, invitesCount: 0))
+        #expect(DeviceSharingPolicy.toggleOffRequiresConfirmation(sharesCount: 1, invitesCount: 0))
+        #expect(DeviceSharingPolicy.toggleOffRequiresConfirmation(sharesCount: 0, invitesCount: 2))
+
+        // Expiry-only reusable invite payload omits invitee_email and pins max_uses=20.
+        let req = DeviceSharingPolicy.makeReusableInviteRequest(expiresInHours: 24)
+        #expect(req.inviteeEmail == nil)
+        #expect(req.expiresInHours == 24)
+        #expect(req.maxUses == 20)
+        let encoded = try JSONEncoder().encode(req)
+        let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        #expect(json?["invitee_email"] == nil)
+        #expect(json?["expires_in_hours"] as? Int == 24)
+        #expect(json?["max_uses"] as? Int == 20)
+
+        let fallbackReq = DeviceSharingPolicy.makeReusableInviteRequest(expiresInHours: 0)
+        #expect(fallbackReq.expiresInHours == 168)
+        #expect(fallbackReq.maxUses == 20)
+
+        // Active invite row labels & legacy email compatibility.
+        #expect(DeviceSharingPolicy.inviteAcceptanceSummary(useCount: 0) == "尚无人接受")
+        #expect(DeviceSharingPolicy.inviteAcceptanceSummary(useCount: 3) == "已有 3 人接受")
+        #expect(DeviceSharingPolicy.inviteTitle(expiresAtText: "12月20日 21:00", inviteeEmail: nil) == "有效期至 12月20日 21:00")
+        #expect(DeviceSharingPolicy.inviteTitle(expiresAtText: "12月20日 21:00", inviteeEmail: "  ") == "有效期至 12月20日 21:00")
+        #expect(
+            DeviceSharingPolicy.inviteTitle(expiresAtText: "12月20日 21:00", inviteeEmail: "bob@example.com")
+                == "有效期至 12月20日 21:00 · 仅限 bob@example.com"
+        )
+    }
 }
