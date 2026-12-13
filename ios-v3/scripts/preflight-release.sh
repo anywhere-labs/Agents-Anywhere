@@ -74,7 +74,7 @@ pass "Versions aligned across all 3 targets: MARKETING_VERSION=$marketing_versio
 
 # 5. AAClientCore unit tests
 echo "--- Running AAClientCore swift test ---"
-(cd "$here/Packages/AAClientCore" && swift test --quiet)
+(cd "$here/Packages/AAClientCore" && swift test)
 pass "AAClientCore swift test passed"
 
 # 6. Contract drift check (best-effort when meshcall CLI is available)

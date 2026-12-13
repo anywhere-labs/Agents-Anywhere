@@ -64,9 +64,6 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
             id: deviceId,
             mode_hint: encrypted ? ("encrypted" as const) : ("normal" as const),
             presence: "online" as const,
-            ...(device?.ownership ? { ownership: device.ownership } : {}),
-            ...(device?.owner_display_name !== undefined ? { owner_display_name: device.owner_display_name } : {}),
-            ...(device?.share_id !== undefined ? { share_id: device.share_id } : {}),
           }
         : null),
     [device, deviceId, encrypted, tunnelDevice]
