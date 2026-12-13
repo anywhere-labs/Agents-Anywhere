@@ -141,3 +141,55 @@ export async function verifyMacUpdateManifest(ymlPath, releaseDir) {
   }
   return verified;
 }
+
+/**
+ * Locates the Xcode Developer directory + `usr/bin` containing Apple's real `actool` binary
+ * (required by electron-builder to compile Icon Composer `.icon` bundles into `Assets.car` +
+ * legacy `icon.icns`).
+ *
+ * Note: `/usr/bin/actool` on macOS is an `xcrun` trampoline stub that fails whenever
+ * `xcode-select` points at `/Library/Developer/CommandLineTools`, so we explicitly skip
+ * `/usr/bin` and discover a full Xcode bundle.
+ */
+export function resolveActoolBinDir(
+  env = process.env,
+  { exists = existsSync, listApplications = () => (existsSync("/Applications") ? readdirSync("/Applications") : []) } = {},
+) {
+  const pathEntries = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    if (dir === "/usr/bin") continue;
+    if (exists(path.join(dir, "actool"))) return null;
+  }
+
+  const candidates = [];
+  if (env.DEVELOPER_DIR) {
+    candidates.push(path.join(env.DEVELOPER_DIR, "usr", "bin"));
+  }
+  candidates.push("/Applications/Xcode.app/Contents/Developer/usr/bin");
+  for (const entry of listApplications().sort()) {
+    if (/^Xcode.*\.app$/i.test(entry) && entry !== "Xcode.app") {
+      candidates.push(path.join("/Applications", entry, "Contents", "Developer", "usr", "bin"));
+    }
+  }
+
+  for (const dir of candidates) {
+    if (exists(path.join(dir, "actool"))) return dir;
+  }
+  return null;
+}
+
+/**
+ * Ensures Apple's real `actool` (and matching `DEVELOPER_DIR`) is discoverable when packaging
+ * macOS builds, even on machines where `xcode-select` points at Command Line Tools.
+ */
+export function withActoolOnPath(env = process.env, options = {}) {
+  const binDir = resolveActoolBinDir(env, options);
+  if (!binDir) return { ...env };
+  const currentPath = env.PATH ?? "";
+  const developerDir = path.resolve(binDir, "..", "..");
+  return {
+    ...env,
+    ...(env.DEVELOPER_DIR ? {} : { DEVELOPER_DIR: developerDir }),
+    PATH: currentPath ? `${binDir}${path.delimiter}${currentPath}` : binDir,
+  };
+}

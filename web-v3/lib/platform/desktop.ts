@@ -12,6 +12,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -30,6 +31,7 @@ export type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -86,6 +88,7 @@ export type DesktopThemeMode = "dark" | "light" | "system"
 export type DesktopLocale = "zh-CN" | "en"
 export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
 export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30
+export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic"
 
 export interface DesktopWindowBounds {
   x?: number
@@ -109,6 +112,7 @@ export interface DesktopSettings {
   allowDevTools?: boolean
   sidebarTranslucency?: boolean
   sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial
   sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
@@ -422,6 +426,12 @@ export interface DesktopBridge {
       openBrowser?: boolean
       watch?: boolean
     }): Promise<LocalAdminLoginStart>
+    loginHandoffStart?: (input: {
+      serverUrl: string
+      userId: string
+      loginToken: string
+      watch?: boolean
+    }) => Promise<LocalAdminLoginHandoffStart>
     loginPoll(): Promise<LocalAdminLoginState>
     loginCancel?: () => Promise<LocalAdminLoginCancelResponse>
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>
@@ -431,6 +441,10 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+    setMcpPolicy?: (policy: {
+      allowLocalMcp?: boolean
+      allowCloudMcp?: boolean
+    }) => Promise<LocalAdminMcpResponse>
     getLocalMcp?: () => Promise<LocalAdminLocalMcpConfig>
     rotateLocalMcpToken?: () => Promise<LocalAdminLocalMcpConfig>
   }

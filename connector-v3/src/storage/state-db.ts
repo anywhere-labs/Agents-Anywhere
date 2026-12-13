@@ -41,8 +41,10 @@ export interface GlobalSettings {
   deviceName: string | null;
   /** Semantic device indicator color id (e.g. "emerald", "blue"), or `null` for default hash color. */
   deviceColor: string | null;
-  /** Local/default MCP access preference (default `true`; in `encrypted` mode, gates only loopback Local MCP). */
+  /** Legacy alias kept in sync with `allowLocalMcp` for older readers. */
   allowMcp: boolean;
+  /** Local loopback (`127.0.0.1`) MCP preference (default `true`). */
+  allowLocalMcp: boolean;
 }
 
 export interface PendingCloudAppearanceSync {
@@ -130,7 +132,12 @@ export interface ProfileBindingData {
   deviceSecret?: string;
   e2ePublicKey: string;
   e2ePrivateKey: string;
+  /** Legacy combined MCP flag kept populated for backwards compatibility (`allowLocalMcp || allowCloudMcp`). */
   allowMcp: boolean;
+  /** Independent loopback (`127.0.0.1`) Local MCP policy; falls back to legacy `allowMcp` when absent. */
+  allowLocalMcp?: boolean;
+  /** Independent Cloud (`/mcp`) policy in `normal` mode; always `false` in `encrypted` mode. */
+  allowCloudMcp?: boolean;
   deviceName: string;
 }
 
@@ -542,28 +549,51 @@ export class StateDb {
 
   getSettings(): GlobalSettings {
     const saved = this.getKv<Partial<GlobalSettings>>("settings") ?? {};
+    const allowLocalMcp =
+      typeof saved.allowLocalMcp === "boolean"
+        ? saved.allowLocalMcp
+        : typeof saved.allowMcp === "boolean"
+          ? saved.allowMcp
+          : true;
     return {
       idleSleepSeconds: saved.idleSleepSeconds === undefined ? 1800 : saved.idleSleepSeconds,
       sortMode: saved.sortMode === "manual" ? "manual" : "recent",
       defaultCwd: saved.defaultCwd ?? null,
       deviceName: typeof saved.deviceName === "string" && saved.deviceName.trim().length > 0 ? saved.deviceName.trim() : null,
       deviceColor: normalizeDeviceColor(saved.deviceColor),
-      allowMcp: typeof saved.allowMcp === "boolean" ? saved.allowMcp : true,
+      allowMcp: allowLocalMcp,
+      allowLocalMcp,
     };
   }
 
   /**
-   * Effective MCP policy across offline (`binding == null`), normal, and encrypted modes.
-   *
-   * Note: in `encrypted` mode, `RemoteMesh` `DeviceGate` still unconditionally rejects Cloud MCP
-   * and control-plane fanout before consulting `allowMcp`; `allowMcp` only gates loopback
-   * `127.0.0.1` Local MCP on this machine.
+   * Effective loopback (`127.0.0.1`) Local MCP policy across offline (`binding == null`),
+   * standard (`normal`), and end-to-end encrypted (`encrypted`) modes.
+   */
+  getEffectiveAllowLocalMcp(binding?: ProfileBindingData | null): boolean {
+    if (binding) {
+      return typeof binding.allowLocalMcp === "boolean" ? binding.allowLocalMcp : binding.allowMcp;
+    }
+    return this.getSettings().allowLocalMcp;
+  }
+
+  /**
+   * Effective Cloud (`/mcp`) policy. Always `false` when offline/unbound or in `encrypted` mode
+   * (zero-trust invariant: encrypted devices never accept Cloud MCP calls).
+   */
+  getEffectiveAllowCloudMcp(binding?: ProfileBindingData | null): boolean {
+    if (!binding || binding.mode === "encrypted") {
+      return false;
+    }
+    return typeof binding.allowCloudMcp === "boolean" ? binding.allowCloudMcp : binding.allowMcp;
+  }
+
+  /**
+   * Legacy combined MCP flag (`true` if either Local MCP or Cloud MCP is enabled).
+   * Prefer `getEffectiveAllowLocalMcp` / `getEffectiveAllowCloudMcp` for enforcement.
    */
   getEffectiveAllowMcp(binding?: ProfileBindingData | null): boolean {
-    if (binding) {
-      return binding.allowMcp;
-    }
-    return this.getSettings().allowMcp;
+    return this.getEffectiveAllowLocalMcp(binding) || this.getEffectiveAllowCloudMcp(binding);
   }
 
   getOrCreateLocalMcpToken(): string {
@@ -630,6 +660,12 @@ export class StateDb {
         : patch.deviceColor === null
           ? null
           : normalizeDeviceColor(patch.deviceColor);
+    const nextAllowLocalMcp =
+      typeof patch.allowLocalMcp === "boolean"
+        ? patch.allowLocalMcp
+        : typeof patch.allowMcp === "boolean"
+          ? patch.allowMcp
+          : current.allowLocalMcp;
     const next: GlobalSettings = {
       idleSleepSeconds:
         patch.idleSleepSeconds === undefined ? current.idleSleepSeconds : patch.idleSleepSeconds,
@@ -637,7 +673,8 @@ export class StateDb {
       defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
       deviceName: normalizedName,
       deviceColor: normalizedColor,
-      allowMcp: typeof patch.allowMcp === "boolean" ? patch.allowMcp : current.allowMcp,
+      allowMcp: nextAllowLocalMcp,
+      allowLocalMcp: nextAllowLocalMcp,
     };
     this.setKv("settings", next);
     if (options?.markCloudSync !== false) {

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { mapGeneratedAgentToEntry, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
@@ -171,11 +171,22 @@ export function useDeviceAgents({
           setList((cur) => {
             if (!cur || cur.deviceId !== deviceId) return cur
             if (ev.type === "snapshot") {
-              const byId = new Map((ev.agents ?? []).map((a) => [a.agent_id, a]))
-              return { ...cur, entries: cur.entries.map((e) => (byId.has(e.id) ? withLifecycle(e, byId.get(e.id)!) : e)) }
+              const prevById = new Map(cur.entries.map((e) => [e.id, e]))
+              const nextEntries = (ev.agents ?? []).map((a) => {
+                const existing = prevById.get(a.agent_id)
+                return existing ? withLifecycle(existing, a) : mapGeneratedAgentToEntry(a)
+              })
+              return { ...cur, entries: nextEntries }
             }
             const info = ev.agent
-            return info ? { ...cur, entries: cur.entries.map((e) => (e.id === info.agent_id ? withLifecycle(e, info) : e)) } : cur
+            if (!info) return cur
+            const exists = cur.entries.some((e) => e.id === info.agent_id)
+            return {
+              ...cur,
+              entries: exists
+                ? cur.entries.map((e) => (e.id === info.agent_id ? withLifecycle(e, info) : e))
+                : [...cur.entries, mapGeneratedAgentToEntry(info)],
+            }
           })
         }
       } catch {

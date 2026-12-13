@@ -12,7 +12,8 @@ export const LOCAL_MCP_SERVER_ID = "aa-local-mcp"
 
 /** Whether the local Connector currently permits loopback Local MCP (offline, normal, or encrypted when opted in). */
 export function isLocalMcpAvailable(status: LocalAdminStatus | null | undefined): boolean {
-  return Boolean(status && status.allow_mcp)
+  if (!status) return false
+  return typeof status.allow_local_mcp === "boolean" ? status.allow_local_mcp : Boolean(status.allow_mcp)
 }
 
 /**

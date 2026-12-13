@@ -375,7 +375,8 @@ export type InstallRunner = (
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
 const KEPT_OUTPUT = 8 * 1024;
-const USAGE_TTL_MS = 60_000;
+const USAGE_TTL_MS = 10 * 60_000;
+const USAGE_NON_OK_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
 
 function killInstallTree(pid: number | undefined, force: boolean): void {
@@ -513,6 +514,34 @@ function invalid(message: string, reason: string): MeshCallError {
   return new MeshCallError("invalid_argument", message, { retryable: false, details: { reason } });
 }
 
+/**
+ * Waits for `promise` while letting the caller stop waiting when `signal` aborts — without cancelling `promise`.
+ * Used so detached background fetches (such as subscription usage lookups) finish and populate the device cache
+ * even when a client closes its menu or cancels the RPC early.
+ */
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new MeshCallError("cancelled", "Request cancelled", { retryable: true }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new MeshCallError("cancelled", "Request cancelled", { retryable: true }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 // ── Service ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 @service("aa.v3.Agents", {
@@ -535,6 +564,8 @@ export class AgentsService {
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly installing = new Set<string>();
+  private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
+  private readonly usageGeneration = new Map<string, number>();
 
   constructor(options: AgentsServiceOptions) {
     this.hub = options.hub;
@@ -736,7 +767,11 @@ export class AgentsService {
           });
           continue;
         }
-        if (!this.hub.isKnownAgent(next)) continue;
+        if (!this.hub.isKnownAgent(next)) {
+          const snapshot = await this.list_(false);
+          yield { type: "snapshot" as const, agents: snapshot.agents };
+          continue;
+        }
         yield { type: "upsert" as const, agent: this.infoOf(next, this.hub.lastScanEntries()) };
       }
     } finally {
@@ -884,11 +919,11 @@ export class AgentsService {
         this.hub.applyAgyAppDataDir(agent_id);
       }
       const launchChanged = command !== undefined || args !== undefined || touchesEnv;
-      if (touchesEnv) this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      if (touchesEnv) this.invalidateUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
+      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -940,6 +975,7 @@ export class AgentsService {
     this.cacheDb.invalidateAgentsScan();
     if (enabled) await this.hub.enableAgent(agent_id);
     const scan = await this.hub.scan(true);
+    this.hub.notifyAgentChanged(agent_id);
     return this.infoOf(agent_id, scan);
   }
 
@@ -959,6 +995,9 @@ export class AgentsService {
     this.hub.purgeAgentSessions(agent_id);
     const removed = this.stateDb.removeCustomAgent(agent_id);
     await this.hub.onAgentSettingsChanged(agent_id);
+    if (removed) {
+      this.hub.notifyAgentChanged(agent_id);
+    }
     return { agent_id, removed };
   }
 
@@ -1116,7 +1155,7 @@ export class AgentsService {
             },
           );
         });
-        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        this.invalidateUsage(agent_id);
         return result.status === "authenticated"
           ? { status: "authenticated" as const, ...(result.account_label ? { account_label: result.account_label } : {}) }
           : {
@@ -1180,8 +1219,9 @@ export class AgentsService {
     const env = custom?.env ?? config?.env ?? undefined;
     const installed = Boolean(scanEntry?.installed || config?.command);
     const cachedUsageRow = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
+    const cachedUsageTtl = cachedUsageRow?.data.status === "ok" ? USAGE_TTL_MS : USAGE_NON_OK_TTL_MS;
     const cachedUsage =
-      cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < USAGE_TTL_MS
+      cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < cachedUsageTtl
         ? cachedUsageRow.data
         : undefined;
     try {
@@ -1193,6 +1233,9 @@ export class AgentsService {
         env,
         runtimeDescriptor: this.hub.lastDescriptor(agent_id),
         cachedUsage,
+        ...(agent_id === "antigravity"
+          ? { readUsage: () => this.fetchUsageDetached("antigravity", "antigravity") }
+          : {}),
         signal: ctx.signal,
       });
     } catch (err) {
@@ -1237,7 +1280,7 @@ export class AgentsService {
             : undefined,
         signal: ctx.signal,
       });
-      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       let restarted = false;
       if (this.hub.runtimeInfo(agent_id).status === "running") {
@@ -1468,7 +1511,7 @@ export class AgentsService {
           this.stateDb.upsertAgentConfig(agent_id, { providerId: null });
         }
       }
-      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
         restartIfRunning: restart_if_running === true,
@@ -1554,7 +1597,7 @@ export class AgentsService {
         this.stateDb.deleteProviderBinding(agent_id, saved.id);
       }
       if (provider_id && saved.current) {
-        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        this.invalidateUsage(agent_id);
         this.cacheDb.invalidateAgentCaps(agent_id);
         await this.hub.onAgentSettingsChanged(agent_id, { force: true });
         this.hub.notifyAgentChanged(agent_id);
@@ -1588,9 +1631,54 @@ export class AgentsService {
 
   // ── Subscription usage ─────────────────────────────────────────────────────────────────────────────────────────
 
+  private invalidateUsage(agentId: string): void {
+    this.usageGeneration.set(agentId, (this.usageGeneration.get(agentId) ?? 0) + 1);
+    const agent = usageAgentOf(agentId);
+    if (agent) this.inflightUsage.delete(agent);
+    this.cacheDb.invalidateSubscriptionUsage(agentId);
+  }
+
+  /**
+   * Starts (or joins) a detached per-agent usage fetch that runs to completion even if the requesting RPC
+   * disconnects or times out. Successful / auth-state results are persisted to `cache.db` so later calls return
+   * immediately from device cache.
+   */
+  private fetchUsageDetached(agentId: string, agent: UsageAgent): Promise<SubscriptionUsage> {
+    const gen = this.usageGeneration.get(agentId) ?? 0;
+    const existing = this.inflightUsage.get(agent);
+    if (existing && existing.generation === gen) {
+      return existing.promise;
+    }
+    const promise = Promise.resolve()
+      .then(() => this.usageReader(agent))
+      .catch((err): SubscriptionUsage => ({
+        agent,
+        status: "error",
+        windows: [],
+        error: err instanceof Error ? err.message : String(err),
+        queriedAt: this.now(),
+      }))
+      .then((usage) => {
+        if (usage.status !== "error" && (this.usageGeneration.get(agentId) ?? 0) === gen) {
+          try {
+            this.cacheDb.setSubscriptionUsage(agentId, usage, null, new Date(this.now()).toISOString());
+          } catch {
+            // Best-effort cache write (e.g. ignore if cacheDb was closed during connector shutdown).
+          }
+        }
+        return usage;
+      })
+      .finally(() => {
+        const cur = this.inflightUsage.get(agent);
+        if (cur?.promise === promise) this.inflightUsage.delete(agent);
+      });
+    this.inflightUsage.set(agent, { generation: gen, promise });
+    return promise;
+  }
+
   @mutates({
     description:
-      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.",
     idempotent: true,
     input: { agent_id: z.string().min(1), refresh: z.boolean().optional() },
     output: SubscriptionUsageResponseSchema,
@@ -1618,12 +1706,17 @@ export class AgentsService {
     });
     if (!refresh) {
       const cached = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
-      if (cached && this.now() - Date.parse(cached.updatedAt) < USAGE_TTL_MS) {
+      if (cached) {
+        const ttlMs = cached.data.status === "ok" ? USAGE_TTL_MS : USAGE_NON_OK_TTL_MS;
+        const ageMs = this.now() - Date.parse(cached.updatedAt);
+        if (!Number.isFinite(ageMs) || ageMs >= ttlMs) {
+          // Stale-while-revalidate: serve the latest device-cached snapshot immediately and refresh in the background.
+          void this.fetchUsageDetached(agent_id, agent);
+        }
         return { agent_id, supported: true, cached: true, usage: shape(cached.data) };
       }
     }
-    const usage = await this.usageReader(agent);
-    if (usage.status !== "error") this.cacheDb.setSubscriptionUsage(agent_id, usage);
+    const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
   }
 }

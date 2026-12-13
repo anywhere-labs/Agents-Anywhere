@@ -98,6 +98,7 @@ import {
   type LocalFileHostDeps,
 } from "./file-open.js";
 import {
+  ActiveNotificationTracker,
   formatDockBadge,
   sanitizeNotificationCount,
   sanitizeNotificationPayload,
@@ -173,6 +174,7 @@ const initialDeepLink = deepLinkFromArgv(process.argv);
 if (initialDeepLink) pendingDeepLinks.push(initialDeepLink);
 let rendererReadyForDeepLinks = false;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
+const activeNotifications = new ActiveNotificationTracker<Notification>(64);
 
 /** Origins explicitly authorized for `/api/remote?url=...` proxy calls (never arbitrary localhost). */
 const allowedRemoteOrigins = new Set<string>();
@@ -340,11 +342,13 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
 }
 
 function resolvedWindowBackdrop() {
+  const stored = settings?.get();
   return resolveWindowBackdrop({
     platform: process.platform,
     osRelease: os.release(),
     isDark: nativeTheme.shouldUseDarkColors,
-    sidebarTranslucency: settings?.get().sidebarTranslucency !== false,
+    sidebarTranslucency: stored?.sidebarTranslucency !== false,
+    sidebarTranslucencyMaterial: stored?.sidebarTranslucencyMaterial ?? "mica",
   });
 }
 
@@ -529,19 +533,32 @@ function createWindow(): BrowserWindow {
       rendererReadyForDeepLinks = false;
     }
   });
-  win.webContents.on("did-start-loading", () => {
-    if (mainWindow === win) {
-      rendererReadyForDeepLinks = false;
-    }
-    keychainNoticeGate?.cancel();
-    sideBrowser?.hideAll();
-  });
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      if (mainWindow === win) {
+        rendererReadyForDeepLinks = false;
+      }
+      keychainNoticeGate?.cancel();
       sideBrowser?.disposeAll();
     }
   });
+  win.webContents.on("did-finish-load", () => {
+    if (
+      mainWindow === win &&
+      rendererReadyForDeepLinks &&
+      pendingDeepLinks.length > 0 &&
+      isAppUrl(win.webContents.getURL())
+    ) {
+      const latest = pendingDeepLinks.splice(0, pendingDeepLinks.length).at(-1);
+      if (latest) {
+        win.webContents.send(IPC.deepLinkEvent, latest);
+      }
+    }
+  });
   win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) {
+      rendererReadyForDeepLinks = false;
+    }
     keychainNoticeGate?.cancel();
     sideBrowser?.disposeAll();
   });
@@ -581,6 +598,7 @@ function effectiveSettingsForRenderer(): DesktopSettings {
     ...stored,
     sidebarTranslucency: stored.sidebarTranslucency !== false,
     sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
+    sidebarTranslucencyMaterial: stored.sidebarTranslucencyMaterial ?? "mica",
     sidebarTranslucencySupported: supportsNativeSidebarTranslucency(process.platform, os.release()),
     openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
     silentLaunch: stored.silentLaunch !== false,
@@ -592,7 +610,11 @@ function effectiveSettingsForRenderer(): DesktopSettings {
 function showWindow(route?: string): void {
   if (process.platform === "darwin") {
     app.setActivationPolicy?.("regular");
-    app.dock?.setIcon(appIconPath());
+    // In packaged macOS builds, let the native bundle icon (`Assets.car` / `icon.icns`)
+    // drive the Dock so Liquid Glass, Dark, Tinted, and Clear appearances work natively.
+    if (!app.isPackaged) {
+      app.dock?.setIcon(appIconPath());
+    }
     void app.dock?.show();
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -600,18 +622,21 @@ function showWindow(route?: string): void {
     mainWindow = createWindow();
     return;
   }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === "darwin") {
+    app.focus({ steal: true });
+  }
   if (route) {
     if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
       void mainWindow.loadURL(appUrl(route));
-    } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+    } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoadingMainFrame()) {
       mainWindow.webContents.send(IPC.deepLinkEvent, route);
     } else {
       pendingDeepLinks.push(route);
     }
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
 }
 
 function openMainWindowDevTools(): void {
@@ -636,7 +661,7 @@ function openMainWindowDevTools(): void {
 
 function openSettingsInWindow(): void {
   showWindow();
-  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForDeepLinks && !mainWindow.webContents.isLoadingMainFrame()) {
     mainWindow.webContents.send(IPC.openSettingsEvent);
   } else {
     pendingDeepLinks.push("/settings");
@@ -677,7 +702,7 @@ function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
       title: `${APP_NAME} — ${tr("跨设备配对请求", "Cross-device pairing request")}`,
       body,
     });
-    note.on("click", () => showWindow());
+    activeNotifications.track(note, () => showWindow());
     note.show();
   }
   showWindow();
@@ -693,7 +718,7 @@ function handlePairingLockout(event: Extract<LocalAdminPairingEvent, { type: "lo
         `Paused pairing for ${minutes} min after ${event.failure_count ?? 5} failed pairing attempts.`,
       ),
     });
-    note.on("click", () => showWindow());
+    activeNotifications.track(note, () => showWindow());
     note.show();
   }
 }
@@ -1126,6 +1151,26 @@ function installIpc(): void {
       (input ?? {}) as { serverUrl?: string; openBrowser?: boolean; watch?: boolean },
     ),
   );
+  handleIpc(IPC.authLoginHandoffStart, (rawInput) => {
+    const input = (rawInput ?? {}) as {
+      serverUrl?: unknown;
+      userId?: unknown;
+      loginToken?: unknown;
+      watch?: unknown;
+    };
+    const serverUrl = typeof input.serverUrl === "string" ? input.serverUrl.trim() : "";
+    const userId = typeof input.userId === "string" ? input.userId.trim() : "";
+    const loginToken = typeof input.loginToken === "string" ? input.loginToken.trim() : "";
+    if (!serverUrl || !userId || !loginToken) {
+      throw new Error("serverUrl, userId, and loginToken are required");
+    }
+    return supervisor.loginHandoffStart({
+      serverUrl,
+      userId,
+      loginToken,
+      ...(typeof input.watch === "boolean" ? { watch: input.watch } : {}),
+    });
+  });
   handleIpc(IPC.authLoginPoll, () => supervisor.loginPoll());
   handleIpc(IPC.authLoginCancel, () => supervisor.loginCancel());
   handleIpc(IPC.authGetAccessToken, (minValiditySeconds) =>
@@ -1141,6 +1186,13 @@ function installIpc(): void {
   handleIpc(IPC.authGoOffline, () => supervisor.goOffline());
   handleIpc(IPC.authSwitchMode, (mode) => supervisor.switchMode(mode as DeviceMode));
   handleIpc(IPC.authSetMcp, (allow) => supervisor.setMcp(Boolean(allow)));
+  handleIpc(IPC.authSetMcpPolicy, (rawPolicy) => {
+    const policy = (rawPolicy ?? {}) as { allowLocalMcp?: unknown; allowCloudMcp?: unknown };
+    return supervisor.setMcpPolicy({
+      ...(typeof policy.allowLocalMcp === "boolean" ? { allowLocalMcp: policy.allowLocalMcp } : {}),
+      ...(typeof policy.allowCloudMcp === "boolean" ? { allowCloudMcp: policy.allowCloudMcp } : {}),
+    });
+  });
   handleIpc(IPC.authGetLocalMcp, () => supervisor.getLocalMcp());
   handleIpc(IPC.authRotateLocalMcpToken, () => supervisor.rotateLocalMcpToken());
 
@@ -1170,7 +1222,10 @@ function installIpc(): void {
     const updated = settings.update(typedPatch);
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
-    } else if (Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false)) {
+    } else if (
+      Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false) ||
+      (updated.sidebarTranslucencyMaterial ?? "mica") !== (prev.sidebarTranslucencyMaterial ?? "mica")
+    ) {
       syncWindowChromeTheme();
     }
     if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
@@ -1486,7 +1541,7 @@ function installIpc(): void {
           ? {}
           : { icon: appIconPath() }),
     });
-    note.on("click", () => {
+    activeNotifications.track(note, () => {
       showWindow(payload.route);
     });
     note.show();
@@ -1600,6 +1655,7 @@ if (!app.requestSingleInstanceLock()) {
       silentLaunch: true,
       sidebarTranslucency: true,
       sidebarTranslucencyLevel: 20,
+      sidebarTranslucencyMaterial: "mica",
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
@@ -1787,7 +1843,9 @@ if (!app.requestSingleInstanceLock()) {
     if (!startSilently) {
       if (process.platform === "darwin") {
         app.setActivationPolicy?.("regular");
-        app.dock?.setIcon(appIconPath());
+        if (!app.isPackaged) {
+          app.dock?.setIcon(appIconPath());
+        }
       }
       mainWindow = createWindow();
     }
@@ -1811,6 +1869,7 @@ if (!app.requestSingleInstanceLock()) {
     performShutdown: async () => {
       quitting = true;
       keychainNoticeGate?.cancel();
+      activeNotifications.clear();
       if (updates?.getState().status !== "installing") {
         updates?.dispose();
       }

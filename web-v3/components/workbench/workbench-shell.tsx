@@ -258,6 +258,23 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
   }
 
+  // Dismiss open workbench modals/sheets when a Desktop notification click or deep link navigates to a conversation/device.
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onDeepLinkNav = (event: Event) => {
+      const route = (event as CustomEvent<{ route?: string }>).detail?.route
+      if (!route || route === "/settings" || route.startsWith("/settings#")) return
+      setSettingsOpen(false)
+      setPaletteOpen(false)
+      setOrchesSheetOpen(false)
+      setRegisterOpen(false)
+      setMobileLoginQrOpen(false)
+      setShortcutsOpen(false)
+    }
+    window.addEventListener("aa:desktop-deep-link", onDeepLinkNav)
+    return () => window.removeEventListener("aa:desktop-deep-link", onDeepLinkNav)
+  }, [])
+
   // Leave /orches routes automatically if Orches is turned off (keeping SettingsDialog open if active).
   useEffect(() => {
     if (!orchesEnabled && (pathname === "/orches" || pathname.startsWith("/orches/"))) {

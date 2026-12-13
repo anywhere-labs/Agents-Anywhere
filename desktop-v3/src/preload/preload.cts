@@ -30,6 +30,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -69,6 +70,7 @@ const IPC = {
 
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
+  authLoginHandoffStart: "aa:auth:login-handoff-start",
   authLoginPoll: "aa:auth:login-poll",
   authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
@@ -78,6 +80,7 @@ const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authSetMcpPolicy: "aa:auth:set-mcp-policy",
   authGetLocalMcp: "aa:auth:get-local-mcp",
   authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
@@ -186,6 +189,12 @@ const bridge: DesktopBridge = {
     status: () => invoke<LocalAdminAuthStatus>(IPC.authStatus),
     loginStart: (input?: { serverUrl?: string; openBrowser?: boolean; watch?: boolean }) =>
       invoke<LocalAdminLoginStart>(IPC.authLoginStart, input ?? {}),
+    loginHandoffStart: (input: {
+      serverUrl: string;
+      userId: string;
+      loginToken: string;
+      watch?: boolean;
+    }) => invoke<LocalAdminLoginHandoffStart>(IPC.authLoginHandoffStart, input),
     loginPoll: () => invoke<LocalAdminLoginState>(IPC.authLoginPoll),
     loginCancel: () => invoke<LocalAdminLoginCancelResponse>(IPC.authLoginCancel),
     getAccessToken: (minValiditySeconds?: number) =>
@@ -197,6 +206,8 @@ const bridge: DesktopBridge = {
     goOffline: () => invoke<LocalAdminStatus>(IPC.authGoOffline),
     switchMode: (mode: DeviceMode) => invoke<LocalAdminStatus>(IPC.authSwitchMode, mode),
     setMcp: (allow: boolean) => invoke<LocalAdminMcpResponse>(IPC.authSetMcp, allow),
+    setMcpPolicy: (policy: { allowLocalMcp?: boolean; allowCloudMcp?: boolean }) =>
+      invoke<LocalAdminMcpResponse>(IPC.authSetMcpPolicy, policy ?? {}),
     getLocalMcp: () => invoke<LocalAdminLocalMcpConfig>(IPC.authGetLocalMcp),
     rotateLocalMcpToken: () => invoke<LocalAdminLocalMcpConfig>(IPC.authRotateLocalMcpToken),
   }),

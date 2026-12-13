@@ -29,6 +29,7 @@ import {
   type LocalAdminAuthStatus,
   type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
+  type LocalAdminLoginHandoffStart,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
   type LocalAdminLogoutResponse,
@@ -123,18 +124,41 @@ export interface ConnectorSupervisorOptions {
   getDefaultServerUrl?: () => string;
 }
 
-function parseMajorMinor(version: string): [number, number] | null {
-  const match = /^v?(\d+)\.(\d+)/u.exec(version.trim());
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2])];
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string | null;
 }
 
-/** Compatible iff both parse as semver with matching `major.minor` (e.g. `3.0.*`). */
+function parseSemver(version: string): ParsedSemver | null {
+  const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version.trim());
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: match[3] ? Number(match[3]) : 0,
+    prerelease: match[4] ?? null,
+  };
+}
+
+/**
+ * Compatible iff both parse as semver with matching `major.minor` AND:
+ * - both are stable releases (`3.0.x` <-> `3.0.y`), OR
+ * - `found` is a stable release with `patch >= expected.patch` (`3.0.4` satisfies `3.0.0-alpha.1`), OR
+ * - both are prereleases with the exact same `patch` and prerelease tag (`3.0.0-beta.5 === 3.0.0-beta.5`).
+ * Distinct prereleases (e.g. `3.0.0-beta.3` vs `3.0.0-beta.5`) are NEVER treated as compatible so Desktop
+ * does not silently attach to a stale pre-release Connector missing newer RPCs/policies.
+ */
 export function isCompatibleConnectorVersion(found: string, expected: string): boolean {
-  const f = parseMajorMinor(found);
-  const e = parseMajorMinor(expected);
+  const f = parseSemver(found);
+  const e = parseSemver(expected);
   if (!f || !e) return found.trim() === expected.trim();
-  return f[0] === e[0] && f[1] === e[1];
+  if (f.major !== e.major || f.minor !== e.minor) return false;
+  if (!f.prerelease && !e.prerelease) return true;
+  if (f.prerelease && !e.prerelease) return false;
+  if (!f.prerelease && e.prerelease) return f.patch >= e.patch;
+  return f.patch === e.patch && f.prerelease === e.prerelease;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -1214,6 +1238,24 @@ export class ConnectorSupervisor extends EventEmitter {
     return started;
   }
 
+  async loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+    watch?: boolean;
+  }): Promise<LocalAdminLoginHandoffStart> {
+    const admin = this.#requireAdmin();
+    const started = await admin.login_handoff_start(
+      input.serverUrl.trim(),
+      input.userId.trim(),
+      input.loginToken.trim(),
+    );
+    if (input.watch !== false) {
+      this.#startLoginWatch(this.#generation);
+    }
+    return started;
+  }
+
   #startLoginWatch(generation: number): void {
     this.#loginWatchAbort?.abort();
     const abort = new AbortController();
@@ -1320,6 +1362,17 @@ export class ConnectorSupervisor extends EventEmitter {
   async setMcp(allow: boolean): Promise<LocalAdminMcpResponse> {
     const admin = this.#requireAdmin();
     const res = await admin.set_mcp(allow);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
+  }
+
+  async setMcpPolicy(policy: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<LocalAdminMcpResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_mcp_policy(policy.allowLocalMcp, policy.allowCloudMcp);
     this.#status = await admin.status();
     this.#emitState();
     return res;

@@ -102,9 +102,10 @@ export function Thread({
     }),
     [control?.pending, control?.answered, state.requests],
   )
+  const pendingControl = control?.pending
   const waiting = useMemo(
-    () => (control?.pending?.length ? new Set(control.pending.map((p) => p.message_id)) : EMPTY_STRING_SET),
-    [control?.pending],
+    () => (pendingControl?.length ? new Set(pendingControl.map((p) => p.message_id)) : EMPTY_STRING_SET),
+    [pendingControl],
   )
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
   return (
@@ -169,7 +170,11 @@ function estimateHeight(t: TurnData, rem: number) {
 function estimateSegmentHeight(s: Segment, rem: number): number {
   if (s.kind === 'text') return Math.round((3 + Math.min(40, s.text.length / 24)) * rem)
   if (s.kind === 'steps') return Math.round((2.5 + Math.min(16, s.steps.length * 1.8)) * rem)
-  if (s.kind === 'steer') return Math.round(4.5 * rem)
+  if (s.kind === 'steer') {
+    const len = userText(s.message).length
+    const hasFiles = s.message.parts.some((p) => p.type !== 'text')
+    return Math.round((4.5 + Math.min(16, len / 60) + (hasFiles ? 10 : 0)) * rem)
+  }
   return Math.round(3 * rem)
 }
 
@@ -191,16 +196,28 @@ const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: Turn
 
 const MOBILE_USER_FOLD_TRIGGER_LINES = 6
 const MOBILE_USER_FOLD_VISIBLE_LINES = 5
+const DESKTOP_USER_FOLD_MAX_PX = 256
+const DESKTOP_USER_FOLD_TRIGGER_PX = DESKTOP_USER_FOLD_MAX_PX + 16
 
-function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
+function UserTurn({
+  message,
+  outgoing,
+  steer = false,
+}: {
+  message: UserMessage
+  outgoing?: boolean
+  steer?: boolean
+}) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
-  // Desktop keeps character/newline heuristic; mobile embed measures exact rendered lines
+  // Desktop keeps character/newline heuristic AND measures rendered height so wrapped CJK / narrow-pane
+  // messages exceeding max-h-64 (256px) fold cleanly too; mobile embed measures exact rendered lines
   // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
-  const desktopLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const desktopHeuristicLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
   const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>({
     long: false,
     collapsedMaxPx: 145,
@@ -209,21 +226,26 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
   const [expanded, setExpanded] = useState(false)
 
   useLayoutEffect(() => {
-    if (!isMobileEmbed || !text) return
+    if (!text) return
     const el = textMeasureRef.current
     if (!el) return
     const measure = () => {
-      const style = window.getComputedStyle(el)
-      const parsedLH = parseFloat(style.lineHeight)
-      const fontSize = parseFloat(style.fontSize) || 17
-      const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
-      const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
-      const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
-      setMobileFoldMetrics((prev) =>
-        prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
-          ? prev
-          : { long: isLong, collapsedMaxPx }
-      )
+      if (isMobileEmbed) {
+        const style = window.getComputedStyle(el)
+        const parsedLH = parseFloat(style.lineHeight)
+        const fontSize = parseFloat(style.fontSize) || 17
+        const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+        const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
+        const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+        setMobileFoldMetrics((prev) =>
+          prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
+            ? prev
+            : { long: isLong, collapsedMaxPx }
+        )
+      } else {
+        const isLong = el.scrollHeight > DESKTOP_USER_FOLD_TRIGGER_PX
+        setDesktopMeasuredLong((prev) => (prev === isLong ? prev : isLong))
+      }
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
@@ -232,7 +254,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
     return () => ro.disconnect()
   }, [isMobileEmbed, text])
 
-  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopLong
+  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const authorName =
     !message.author && !message.author_platform
       ? null
@@ -241,11 +263,17 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
         : message.author && message.author !== env.me
           ? message.author
           : null
+  const headerLabel = steer
+    ? authorName
+      ? `${authorName} · ${t('conv.steerLabel')}`
+      : t('conv.steerLabel')
+    : authorName
+  const canRewind = !steer && !outgoing && message.rewindable && Boolean(env.rewind)
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
-    <Message align="end" className="group/user">
+    <Message align="end" className="group/user" data-steer={steer ? 'true' : undefined}>
       <MessageContent>
-        {authorName && <MessageHeader className="justify-end">{authorName}</MessageHeader>}
+        {headerLabel && <MessageHeader className="justify-end">{headerLabel}</MessageHeader>}
         {files.length > 0 && (
           <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
             {files.map((f, i) => (
@@ -271,10 +299,8 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                   icon: 'copy',
                   onSelect: () => env.copy(text),
                 },
-                !outgoing && message.rewindable && env.rewind
-                  ? { type: 'separator' }
-                  : null,
-                !outgoing && message.rewindable && env.rewind
+                canRewind ? { type: 'separator' } : null,
+                canRewind
                   ? {
                       id: 'rewind',
                       label: t('conv.rewindBefore'),
@@ -288,6 +314,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
             <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">
               <div
                 ref={textMeasureRef}
+                data-user-text-collapsed={!expanded && long ? 'true' : 'false'}
                 className={cn(
                   !expanded &&
                     long &&
@@ -325,7 +352,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                   <CopyIcon />
                 </MessageAction>
               )}
-              {message.rewindable && env.rewind && (
+              {canRewind && (
                 <MessageAction label={t('conv.rewindBefore')} onClick={() => env.rewind!(message.id, message.files_restorable)}>
                   <Undo2Icon />
                 </MessageAction>
@@ -634,57 +661,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               content = <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
               break
             case 'steer': {
-              const steerText = userText(s.message)
-              const steerFiles = s.message.parts.filter(
-                (p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file',
-              )
-              const steerAuthor =
-                !s.message.author && !s.message.author_platform
-                  ? null
-                  : env.whoIs
-                    ? env.whoIs(s.message.author ?? '', s.message.author_platform)
-                    : s.message.author && s.message.author !== env.me
-                      ? s.message.author
-                      : null
-              content = (
-                <Message key={s.key} align="end">
-                  <MessageContent>
-                    <MessageHeader className="justify-end">
-                      {steerAuthor ? `${steerAuthor} · ${t('conv.steerLabel')}` : t('conv.steerLabel')}
-                    </MessageHeader>
-                    {steerFiles.length > 0 && (
-                      <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
-                        {steerFiles.map((f, i) => (
-                          <UserAttachment key={i} part={f} />
-                        ))}
-                      </div>
-                    )}
-                    {steerText && (
-                      <Bubble
-                        align="end"
-                        variant="muted"
-                        onContextMenu={(e) => {
-                          const hasSelection = selectedPageText().length > 0
-                          openDesktopContextMenu(e, [
-                            hasSelection
-                              ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
-                              : null,
-                            hasSelection ? { type: 'separator' } : null,
-                            {
-                              id: 'copy-message',
-                              label: t('contextMenu.copyMessage'),
-                              icon: 'copy',
-                              onSelect: () => env.copy(steerText),
-                            },
-                          ])
-                        }}
-                      >
-                        <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{steerText}</BubbleContent>
-                      </Bubble>
-                    )}
-                  </MessageContent>
-                </Message>
-              )
+              content = <UserTurn key={s.key} message={s.message} steer />
               break
             }
           }

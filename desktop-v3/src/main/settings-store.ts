@@ -9,6 +9,7 @@ import type {
   DesktopLocale,
   DesktopSettings,
   DesktopSidebarTranslucencyLevel,
+  DesktopSidebarTranslucencyMaterial,
   DesktopThemeMode,
   DesktopWindowBounds,
 } from "../shared/bridge.js";
@@ -43,6 +44,14 @@ function normalizeSidebarTranslucencyLevel(
   fallback?: DesktopSidebarTranslucencyLevel,
 ): DesktopSidebarTranslucencyLevel | undefined {
   if (value === 10 || value === 20 || value === 30) return value;
+  return fallback;
+}
+
+function normalizeSidebarTranslucencyMaterial(
+  value: unknown,
+  fallback?: DesktopSidebarTranslucencyMaterial,
+): DesktopSidebarTranslucencyMaterial | undefined {
+  if (value === "mica" || value === "acrylic") return value;
   return fallback;
 }
 
@@ -120,6 +129,10 @@ export class SettingsStore {
       stored.sidebarTranslucencyLevel,
       this.#defaults.sidebarTranslucencyLevel,
     );
+    const sidebarTranslucencyMaterial = normalizeSidebarTranslucencyMaterial(
+      stored.sidebarTranslucencyMaterial,
+      this.#defaults.sidebarTranslucencyMaterial,
+    );
     this.#cache = {
       controlUrl:
         typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
@@ -135,6 +148,7 @@ export class SettingsStore {
       ...(allowDevTools !== undefined ? { allowDevTools } : {}),
       ...(sidebarTranslucency !== undefined ? { sidebarTranslucency } : {}),
       ...(sidebarTranslucencyLevel !== undefined ? { sidebarTranslucencyLevel } : {}),
+      ...(sidebarTranslucencyMaterial !== undefined ? { sidebarTranslucencyMaterial } : {}),
     };
     return this.#cache;
   }
@@ -184,6 +198,10 @@ export class SettingsStore {
     if (patch.sidebarTranslucencyLevel !== undefined) {
       const level = normalizeSidebarTranslucencyLevel(patch.sidebarTranslucencyLevel);
       if (level !== undefined) next.sidebarTranslucencyLevel = level;
+    }
+    if (patch.sidebarTranslucencyMaterial !== undefined) {
+      const material = normalizeSidebarTranslucencyMaterial(patch.sidebarTranslucencyMaterial);
+      if (material !== undefined) next.sidebarTranslucencyMaterial = material;
     }
     delete next.sidebarTranslucencySupported;
     delete next.loginItemSupported;

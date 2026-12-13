@@ -31,6 +31,8 @@ export interface LocalAdminStatus {
   device_name: string | null;
   device_color: string | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
@@ -139,6 +141,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
+      "type": "boolean"
+    },
     "mcp_url": {
       "type": [
         "string",
@@ -191,6 +199,8 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "device_name",
     "device_color",
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url",
     "e2e_public_key",
     "connection",
@@ -456,6 +466,55 @@ export const LocalAdminLoginStartSchema: JsonSchema = {
     "verification_uri",
     "verification_uri_complete",
     "access_level",
+    "expires_at",
+    "interval_seconds"
+  ]
+};
+
+export interface LocalAdminServiceLoginHandoffStartRequest {
+  server_url: string;
+  user_id: string;
+  login_token: string;
+}
+
+export interface LocalAdminLoginHandoffStart {
+  server_url: string;
+  user_id: string;
+  status: "pending_web_confirm" | "approved" | "rejected" | "expired";
+  expires_at: string;
+  interval_seconds: number;
+}
+
+export const LocalAdminLoginHandoffStartSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "server_url": {
+      "type": "string"
+    },
+    "user_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending_web_confirm",
+        "approved",
+        "rejected",
+        "expired"
+      ]
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "interval_seconds": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    }
+  },
+  "required": [
+    "server_url",
+    "user_id",
+    "status",
     "expires_at",
     "interval_seconds"
   ]
@@ -765,6 +824,8 @@ export interface LocalAdminServiceSetMcpRequest {
 
 export interface LocalAdminMcpResponse {
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
 }
 
@@ -772,6 +833,12 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   "type": "object",
   "properties": {
     "allow_mcp": {
+      "type": "boolean"
+    },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
       "type": "boolean"
     },
     "mcp_url": {
@@ -783,9 +850,16 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   },
   "required": [
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url"
   ]
 };
+
+export interface LocalAdminServiceSetMcpPolicyRequest {
+  allow_local_mcp?: boolean;
+  allow_cloud_mcp?: boolean;
+}
 
 export interface LocalAdminServiceGetLocalMcpRequest {
 }
@@ -1665,6 +1739,27 @@ export class LocalAdminClient {
   }
 
   /**
+   * Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.
+   */
+  public login_handoff_start(
+    server_url: string,
+    user_id: string,
+    login_token: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLoginHandoffStart> {
+    return this.rpc.unary<LocalAdminServiceLoginHandoffStartRequest, LocalAdminLoginHandoffStart>(
+      "aa.v3.LocalAdmin",
+      "login_handoff_start",
+      {
+        server_url: server_url,
+        user_id: user_id,
+        login_token: login_token,
+      },
+      { ...options, responseSchema: LocalAdminLoginHandoffStartSchema },
+    );
+  }
+
+  /**
    * Poll the pending login once; on approval the credentials are stored for the profile and the state becomes approved.
    */
   public login_poll(
@@ -1800,6 +1895,25 @@ export class LocalAdminClient {
       "set_mcp",
       {
         allow: allow,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
+    );
+  }
+
+  /**
+   * Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.
+   */
+  public set_mcp_policy(
+    allow_local_mcp?: boolean,
+    allow_cloud_mcp?: boolean,
+    options?: CallOptions,
+  ): Promise<LocalAdminMcpResponse> {
+    return this.rpc.unary<LocalAdminServiceSetMcpPolicyRequest, LocalAdminMcpResponse>(
+      "aa.v3.LocalAdmin",
+      "set_mcp_policy",
+      {
+        allow_local_mcp: allow_local_mcp,
+        allow_cloud_mcp: allow_cloud_mcp,
       },
       { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
     );

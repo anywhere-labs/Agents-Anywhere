@@ -87,11 +87,11 @@ describe("Desktop single-device & bottom-left footer wiring", () => {
   const shellSrc = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
   const newConvSrc = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
 
-  it("hides the sidebar Devices section on Desktop single-device mode while keeping footer Open device settings second-to-last", () => {
+  it("hides the sidebar Devices section on Desktop single-device mode while keeping footer Open device settings single-line and second-to-last", () => {
     expect(sidebarSrc).toContain("{!isDesktopSingleDevice && devicesSection(false)}")
     expect(sidebarSrc).toContain('data-sidebar-device-settings=""')
     expect(sidebarSrc).toContain('t("shell.openDeviceSettings")')
-    expect(sidebarSrc).toContain('t("shell.openDeviceSettingsHint")')
+    expect(sidebarSrc).not.toContain('t("shell.openDeviceSettingsHint")')
 
     // In the signed-in footer menu, "Open device settings" must appear AFTER Settings/OpenWebApp
     // and BEFORE the final Add account / Sign out section (second-to-last section).
@@ -114,6 +114,17 @@ describe("Desktop single-device & bottom-left footer wiring", () => {
     expect(offSettingsIdx).toBeGreaterThan(-1)
     expect(offDevSettingsIdx).toBeGreaterThan(offSettingsIdx)
     expect(offSignInIdx).toBeGreaterThan(offDevSettingsIdx)
+  })
+
+  it("renders a bottom-left This Device Settings shortcut with ArrowUpRightIcon inside SettingsDialog on Desktop", () => {
+    const settingsSrc = readFileSync(path.join(root, "components/workbench/settings-dialog.tsx"), "utf8")
+    const splitSrc = readFileSync(path.join(root, "components/workbench/split-dialog.tsx"), "utf8")
+    expect(splitSrc).toContain("navFooter?: React.ReactNode")
+    expect(splitSrc).toContain('data-slot="split-dialog-nav-footer"')
+    expect(settingsSrc).toContain('data-settings-device-shortcut=""')
+    expect(settingsSrc).toContain("<ArrowUpRightIcon")
+    expect(settingsSrc).toContain('t("settings.openThisDeviceSettings")')
+    expect(settingsSrc).toContain('buildDeviceSettingsDeepLink(localDeviceId, "general")')
   })
 
   it("elevates the single device into the New Conversation top-left header above the drag strip and hides the inline device selector", () => {

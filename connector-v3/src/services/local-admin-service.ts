@@ -64,6 +64,10 @@ export const LocalAdminStatusSchema = z
     device_name: z.string().nullable(),
     device_color: z.string().nullable(),
     allow_mcp: z.boolean(),
+    /** Whether loopback (`127.0.0.1`) Local MCP is enabled on this computer. */
+    allow_local_mcp: z.boolean(),
+    /** Whether Cloud (`/mcp`) access to this computer is enabled (`false` offline or in `encrypted` mode). */
+    allow_cloud_mcp: z.boolean(),
     /** Loopback Streamable HTTP MCP URL (`http://127.0.0.1:<port>/mcp`) while local MCP is active, else `null`. */
     mcp_url: z.string().nullable(),
     e2e_public_key: z.string().nullable(),
@@ -111,6 +115,16 @@ export const LocalAdminLoginStartSchema = z
   })
   .meta({ id: "LocalAdminLoginStart" });
 
+export const LocalAdminLoginHandoffStartSchema = z
+  .object({
+    server_url: z.string(),
+    user_id: z.string(),
+    status: z.enum(["pending_web_confirm", "approved", "rejected", "expired"]),
+    expires_at: z.string(),
+    interval_seconds: z.number().int().positive(),
+  })
+  .meta({ id: "LocalAdminLoginHandoffStart" });
+
 export const LocalAdminLoginStateSchema = z
   .object({
     status: z.enum(["none", "pending", "slow_down", "approved", "denied", "expired"]),
@@ -153,6 +167,8 @@ export const LocalAdminShutdownResponseSchema = z
 export const LocalAdminMcpResponseSchema = z
   .object({
     allow_mcp: z.boolean(),
+    allow_local_mcp: z.boolean(),
+    allow_cloud_mcp: z.boolean(),
     mcp_url: z.string().nullable(),
   })
   .meta({ id: "LocalAdminMcpResponse" });
@@ -266,6 +282,7 @@ export const LocalAdminClearCacheResponseSchema = z
 export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
 export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
+export type LocalAdminLoginHandoffStart = z.infer<typeof LocalAdminLoginHandoffStartSchema>;
 export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
 export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancelResponseSchema>;
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
@@ -302,6 +319,12 @@ export interface LocalAdminController {
   // account
   getAuthStatus(): LocalAdminAuthStatus | Promise<LocalAdminAuthStatus>;
   loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
+  /** Claim a Web-initiated Desktop Deep Link handoff login token (`POST /auth/mobile-login/request`). */
+  loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+  }): Promise<LocalAdminLoginHandoffStart>;
   /** One poll of the pending login (`status: "none"` when there is none). */
   loginPoll(): Promise<LocalAdminLoginState>;
   /** Cancel any in-progress pending login and stop background polling. */
@@ -319,6 +342,11 @@ export interface LocalAdminController {
   switchMode(mode: DeviceMode): Promise<void>;
   /** Returns the new `allow_mcp`. Works offline, in normal mode, and (for loopback Local MCP only) in encrypted mode. */
   setMcp(allow: boolean): Promise<boolean>;
+  /** Update Local (`127.0.0.1`) and/or Cloud (`/mcp`) MCP policies independently. */
+  setMcpPolicy(input: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<{ allowMcp: boolean; allowLocalMcp: boolean; allowCloudMcp: boolean }>;
   /** Local MCP endpoint + Bearer token + stdio launcher configuration (admin-only). */
   getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
   /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
@@ -603,6 +631,30 @@ export class LocalAdminService {
 
   @mutates({
     description:
+      "Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.",
+    input: {
+      server_url: z.string().url(),
+      user_id: z.string().min(1).max(128),
+      login_token: z.string().min(20).max(256),
+    },
+    output: LocalAdminLoginHandoffStartSchema,
+  })
+  async login_handoff_start(server_url: string, user_id: string, login_token: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!/^https?:\/\//iu.test(server_url)) {
+      throw new InvalidArgumentError("server_url must be an http(s) URL", {
+        details: { field: "server_url", reason: "invalid_server_url" },
+      });
+    }
+    return this.controller.loginHandoffStart({
+      serverUrl: server_url,
+      userId: user_id.trim(),
+      loginToken: login_token.trim(),
+    });
+  }
+
+  @mutates({
+    description:
       "Poll the pending login once; on approval the credentials are stored for the profile and the state becomes approved.",
     output: LocalAdminLoginStateSchema,
   })
@@ -737,7 +789,46 @@ export class LocalAdminService {
     this.assertLocalAdmin(ctx);
     const next = await this.controller.setMcp(allow);
     const updated = await this.controller.getStatus();
-    return { allow_mcp: next, mcp_url: updated.mcp_url };
+    return {
+      allow_mcp: next,
+      allow_local_mcp: updated.allow_local_mcp,
+      allow_cloud_mcp: updated.allow_cloud_mcp,
+      mcp_url: updated.mcp_url,
+    };
+  }
+
+  @mutates({
+    description:
+      "Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.",
+    idempotent: true,
+    input: {
+      allow_local_mcp: z.boolean().optional(),
+      allow_cloud_mcp: z.boolean().optional(),
+    },
+    output: LocalAdminMcpResponseSchema,
+  })
+  async set_mcp_policy(
+    allow_local_mcp: boolean | undefined,
+    allow_cloud_mcp: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    if (allow_local_mcp === undefined && allow_cloud_mcp === undefined) {
+      throw new InvalidArgumentError("At least one of allow_local_mcp or allow_cloud_mcp is required", {
+        details: { field: "allow_local_mcp", reason: "empty_mcp_policy_patch" },
+      });
+    }
+    const next = await this.controller.setMcpPolicy({
+      ...(allow_local_mcp !== undefined ? { allowLocalMcp: allow_local_mcp } : {}),
+      ...(allow_cloud_mcp !== undefined ? { allowCloudMcp: allow_cloud_mcp } : {}),
+    });
+    const updated = await this.controller.getStatus();
+    return {
+      allow_mcp: next.allowMcp,
+      allow_local_mcp: next.allowLocalMcp,
+      allow_cloud_mcp: next.allowCloudMcp,
+      mcp_url: updated.mcp_url,
+    };
   }
 
   @query({

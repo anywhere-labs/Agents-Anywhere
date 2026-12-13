@@ -109,6 +109,8 @@ class DeviceInfoCache {
             ...(settings.default_cwd !== undefined ? { cwd: settings.default_cwd ?? "~" } : {}),
             mode: settings.mode,
             allow_mcp: settings.allow_mcp,
+            ...(settings.allow_local_mcp !== undefined ? { allow_local_mcp: settings.allow_local_mcp } : {}),
+            ...(settings.allow_cloud_mcp !== undefined ? { allow_cloud_mcp: settings.allow_cloud_mcp } : {}),
           }
         : current.status
     this.set(manager, deviceId, { settings, status: nextStatus })
@@ -123,9 +125,18 @@ class DeviceInfoCache {
   ) {
     const current = this.get(manager, deviceId)
     const effectiveMode: DeviceMode = info.mode ?? fallbackMode ?? current.settings?.mode ?? current.status?.mode ?? "normal"
+    const allowLocalMcp = typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp
+    const allowCloudMcp =
+      effectiveMode === "encrypted"
+        ? false
+        : typeof info.allow_cloud_mcp === "boolean"
+          ? info.allow_cloud_mcp
+          : info.allow_mcp
     const nextSettings: DeviceSettings = {
       mode: effectiveMode,
       allow_mcp: info.allow_mcp,
+      allow_local_mcp: allowLocalMcp,
+      allow_cloud_mcp: allowCloudMcp,
       require_pairing_confirm: current.settings?.require_pairing_confirm ?? true,
       max_rpc_file_bytes: info.max_rpc_file_bytes ?? current.settings?.max_rpc_file_bytes ?? 10 * 1024 * 1024,
       device_name: info.device_name,
@@ -148,6 +159,8 @@ class DeviceInfoCache {
           uptime_seconds: info.uptime_seconds ?? current.status.uptime_seconds,
           mode: effectiveMode,
           allow_mcp: info.allow_mcp,
+          allow_local_mcp: allowLocalMcp,
+          allow_cloud_mcp: allowCloudMcp,
           scratch_root: info.scratch_root,
         }
       : null
@@ -155,6 +168,8 @@ class DeviceInfoCache {
       current.settings !== null &&
       current.settings.mode === nextSettings.mode &&
       current.settings.allow_mcp === nextSettings.allow_mcp &&
+      current.settings.allow_local_mcp === nextSettings.allow_local_mcp &&
+      current.settings.allow_cloud_mcp === nextSettings.allow_cloud_mcp &&
       current.settings.max_rpc_file_bytes === nextSettings.max_rpc_file_bytes &&
       current.settings.device_name === nextSettings.device_name &&
       (current.settings.device_color ?? null) === (nextSettings.device_color ?? null) &&
@@ -167,6 +182,8 @@ class DeviceInfoCache {
         current.status.cwd === nextStatus?.cwd &&
         current.status.mode === nextStatus?.mode &&
         current.status.allow_mcp === nextStatus?.allow_mcp &&
+        current.status.allow_local_mcp === nextStatus?.allow_local_mcp &&
+        current.status.allow_cloud_mcp === nextStatus?.allow_cloud_mcp &&
         current.status.connector_version === nextStatus?.connector_version &&
         current.status.scratch_root === nextStatus?.scratch_root)
     if (settingsSame && statusSame) return

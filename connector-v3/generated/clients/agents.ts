@@ -2943,7 +2943,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
+   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.
    */
   public subscription_usage(
     agent_id: string,

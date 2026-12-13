@@ -671,6 +671,8 @@ export interface SubscriptionUsage {
   credits?: number
   error?: string
   queried_at: number
+  /** True when returned from the device's persistent `cache.db` snapshot (possibly revalidating in background). */
+  cached?: boolean
 }
 
 export interface AgentAuthStatus {
@@ -989,6 +991,8 @@ export interface DeviceStatus {
   uptime_seconds: number
   mode: DeviceMode
   allow_mcp: boolean
+  allow_local_mcp?: boolean
+  allow_cloud_mcp?: boolean
   /** Root directory under AA's user directory for no-project temporary conversations. */
   scratch_root?: string
   /** Per-agent effective temporary conversation subdirectories on this device. */
@@ -999,6 +1003,8 @@ export interface DeviceStatus {
 export interface DeviceSettings {
   mode: DeviceMode
   allow_mcp: boolean
+  allow_local_mcp?: boolean
+  allow_cloud_mcp?: boolean
   require_pairing_confirm: boolean
   max_rpc_file_bytes: number
   device_name: string

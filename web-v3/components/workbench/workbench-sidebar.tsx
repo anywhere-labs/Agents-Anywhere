@@ -2880,20 +2880,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <DropdownMenuItem
                     data-sidebar-device-settings=""
                     disabled={!localDeviceId}
-                    className="items-start rounded-xl py-2"
                     onClick={() => {
                       if (!localDeviceId) return
                       closeOnMobile()
                       go(deviceHref(localDeviceId))
                     }}
                   >
-                    <LaptopIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                    <div className="flex min-w-0 flex-1 flex-col leading-tight">
-                      <span className="truncate text-sm">{t("shell.openDeviceSettings")}</span>
-                      <span className="mt-0.5 text-xs leading-snug text-muted-foreground">
-                        {t("shell.openDeviceSettingsHint")}
-                      </span>
-                    </div>
+                    <LaptopIcon />
+                    <span>{t("shell.openDeviceSettings")}</span>
                   </DropdownMenuItem>
                 </>
               )}
@@ -2998,20 +2992,14 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <DropdownMenuItem
                     data-sidebar-device-settings=""
                     disabled={!localDeviceId}
-                    className="items-start rounded-xl py-2"
                     onClick={() => {
                       if (!localDeviceId) return
                       closeOnMobile()
                       go(deviceHref(localDeviceId))
                     }}
                   >
-                    <LaptopIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                    <div className="flex min-w-0 flex-1 flex-col leading-tight">
-                      <span className="truncate text-sm">{t("shell.openDeviceSettings")}</span>
-                      <span className="mt-0.5 text-xs leading-snug text-muted-foreground">
-                        {t("shell.openDeviceSettingsHint")}
-                      </span>
-                    </div>
+                    <LaptopIcon />
+                    <span>{t("shell.openDeviceSettings")}</span>
                   </DropdownMenuItem>
                 </>
               )}

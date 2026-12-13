@@ -311,9 +311,23 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const tunnel = await la<{ device_id: string; credential: string }>("open_local_tunnel", { scopes: ["aa.v3.Device"] });
   assert.equal(tunnel.device_id, deviceId);
 
-  // 3b. High-trust encrypted devices may opt in to loopback Local MCP (`127.0.0.1`) while Cloud MCP remains blocked.
-  const encLocalMcpOn = await la<{ allow_mcp: boolean; mcp_url: string | null }>("set_mcp", { allow: true });
+  // 3b. High-trust encrypted devices may opt in to loopback Local MCP (`127.0.0.1`) while Cloud MCP remains strictly blocked.
+  await assert.rejects(
+    () => la("set_mcp_policy", { allow_cloud_mcp: true }),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "failed_precondition" &&
+      err.reason === "cloud_mcp_forbidden_in_encrypted_mode",
+  );
+  const encLocalMcpOn = await la<{
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+    mcp_url: string | null;
+  }>("set_mcp_policy", { allow_local_mcp: true });
   assert.equal(encLocalMcpOn.allow_mcp, true);
+  assert.equal(encLocalMcpOn.allow_local_mcp, true);
+  assert.equal(encLocalMcpOn.allow_cloud_mcp, false);
   assert.ok(encLocalMcpOn.mcp_url?.startsWith("http://127.0.0.1:"), "loopback local MCP starts in encrypted mode");
   const encLocalCfg = await la<{ allow_mcp: boolean; mode: string | null; url: string | null; token: string | null }>("get_local_mcp");
   assert.equal(encLocalCfg.allow_mcp, true);
@@ -457,13 +471,63 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   assert.ok(requests.some((r) => r.method === "PATCH" && r.body?.mode_hint === "normal"));
   const plain = await control.tunnels.open({ instance: deviceId, scopes: ["aa.v3.Device"], principal: "web-user" });
   await using plainClient = await Mesh.connect(cloudRouter, { tunnel: plain.credential, retry: false });
-  const plainInfo = await plainClient.unary<Record<string, never>, { device_id: string; mode: string; allow_mcp: boolean }>("aa.v3.Device", "info", {}, { instance: deviceId });
+  const plainInfo = await plainClient.unary<
+    Record<string, never>,
+    { device_id: string; mode: string; allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }
+  >("aa.v3.Device", "info", {}, { instance: deviceId });
   assert.equal(plainInfo.mode, "normal");
   assert.equal(plainInfo.allow_mcp, true);
-  const mcpOff = await la<{ allow_mcp: boolean }>("set_mcp", { allow: false });
+  assert.equal(plainInfo.allow_local_mcp, true);
+  assert.equal(plainInfo.allow_cloud_mcp, true);
+
+  // Independent split policy in normal mode: Local OFF + Cloud ON keeps RemoteMesh Cloud MCP allowed while shutting down loopback HTTP.
+  const localOffCloudOn = await la<{
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+    mcp_url: string | null;
+  }>("set_mcp_policy", { allow_local_mcp: false });
+  assert.equal(localOffCloudOn.allow_local_mcp, false);
+  assert.equal(localOffCloudOn.allow_cloud_mcp, true);
+  assert.equal(localOffCloudOn.allow_mcp, true);
+  assert.equal(localOffCloudOn.mcp_url, null);
+  const cloudMcpAllowed = await control.unary<Record<string, never>, { device_id: string }>(
+    "aa.v3.Device",
+    "info",
+    {},
+    { instance: deviceId, metadata: { "aa-caller": "mcp" } },
+  );
+  assert.equal(cloudMcpAllowed.device_id, deviceId);
+
+  // Local ON + Cloud OFF restarts loopback HTTP while rejecting RemoteMesh Cloud MCP with mcp_disabled.
+  const localOnCloudOff = await la<{
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+    mcp_url: string | null;
+  }>("set_mcp_policy", { allow_local_mcp: true, allow_cloud_mcp: false });
+  assert.equal(localOnCloudOff.allow_local_mcp, true);
+  assert.equal(localOnCloudOff.allow_cloud_mcp, false);
+  assert.equal(localOnCloudOff.allow_mcp, true);
+  assert.ok(localOnCloudOff.mcp_url?.startsWith("http://127.0.0.1:"));
+  await assert.rejects(
+    () =>
+      control.unary("aa.v3.Device", "info", {}, { instance: deviceId, metadata: { "aa-caller": "mcp" } }),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+
+  const mcpOff = await la<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>("set_mcp", {
+    allow: false,
+  });
   assert.equal(mcpOff.allow_mcp, false);
-  const mcp = await la<{ allow_mcp: boolean }>("set_mcp", { allow: true });
+  assert.equal(mcpOff.allow_local_mcp, false);
+  assert.equal(mcpOff.allow_cloud_mcp, false);
+  const mcp = await la<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>("set_mcp", {
+    allow: true,
+  });
   assert.equal(mcp.allow_mcp, true);
+  assert.equal(mcp.allow_local_mcp, true);
+  assert.equal(mcp.allow_cloud_mcp, true);
 
   // 9. Normal logout keeps binding + device id; re-login re-uses them without a new choice.
   const logout = await la<{ logged_out: boolean; unbound: boolean }>("logout");

@@ -1,3 +1,5 @@
+import type { DesktopSidebarTranslucencyMaterial } from "../shared/bridge.js"
+
 export interface WindowChromeColors {
   isDark: boolean
   /** Opaque canvas background color passed to `BrowserWindow({ backgroundColor })` and `win.setBackgroundColor`. */
@@ -38,7 +40,7 @@ export function resolveWindowChromeColors(isDark: boolean): WindowChromeColors {
 
 /**
  * Determine whether this host OS natively supports Electron's window backdrop material
- * (macOS `NSVisualEffectView` vibrancy, or Windows 11 22H2+ DWM Mica).
+ * (macOS `NSVisualEffectView` vibrancy, or Windows 11 22H2+ DWM Mica / Acrylic).
  */
 export function supportsNativeSidebarTranslucency(
   platform: NodeJS.Platform,
@@ -57,18 +59,18 @@ export function supportsNativeSidebarTranslucency(
 
 export interface WindowBackdropConfig {
   supported: boolean
-  /** True when native vibrancy (macOS) or Mica (Windows 11) is active on the BrowserWindow. */
+  /** True when native vibrancy (macOS) or Mica / Acrylic (Windows 11) is active on the BrowserWindow. */
   active: boolean
   /**
    * Must be `#00000000` when `active` is true so Chromium does not paint an opaque surface over
-   * macOS vibrancy or Windows 11 Mica; falls back to opaque `#000000` / `#ffffff` when disabled or unsupported.
+   * macOS vibrancy or Windows 11 Mica / Acrylic; falls back to opaque `#000000` / `#ffffff` when disabled or unsupported.
    */
   backgroundColor: string
   /** macOS `BrowserWindow` vibrancy material (`under-window` for universal native blur). */
   macVibrancy: "under-window" | null
   macVisualEffectState: "followWindow" | undefined
-  /** Windows 11 `BrowserWindow` system backdrop material (`mica` when active, `none` otherwise). */
-  winBackgroundMaterial: "mica" | "none"
+  /** Windows 11 `BrowserWindow` system backdrop material (`mica` default, optional `acrylic`, or `none` when inactive). */
+  winBackgroundMaterial: DesktopSidebarTranslucencyMaterial | "none"
   titleBarOverlay: WindowChromeColors["titleBarOverlay"]
 }
 
@@ -77,17 +79,20 @@ export function resolveWindowBackdrop(options: {
   osRelease: string
   isDark: boolean
   sidebarTranslucency: boolean
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial
 }): WindowBackdropConfig {
   const chrome = resolveWindowChromeColors(options.isDark)
   const supported = supportsNativeSidebarTranslucency(options.platform, options.osRelease)
   const active = supported && options.sidebarTranslucency
+  const winMaterial: DesktopSidebarTranslucencyMaterial =
+    options.sidebarTranslucencyMaterial === "acrylic" ? "acrylic" : "mica"
   return {
     supported,
     active,
     backgroundColor: active ? "#00000000" : chrome.bg,
     macVibrancy: options.platform === "darwin" && active ? "under-window" : null,
     macVisualEffectState: options.platform === "darwin" && active ? "followWindow" : undefined,
-    winBackgroundMaterial: options.platform === "win32" && active ? "mica" : "none",
+    winBackgroundMaterial: options.platform === "win32" && active ? winMaterial : "none",
     titleBarOverlay: chrome.titleBarOverlay,
   }
 }
@@ -95,7 +100,7 @@ export function resolveWindowBackdrop(options: {
 export interface WindowBackdropTarget {
   setBackgroundColor: (color: string) => void
   setVibrancy?: (type: "under-window" | null) => void
-  setBackgroundMaterial?: (material: "mica" | "none") => void
+  setBackgroundMaterial?: (material: DesktopSidebarTranslucencyMaterial | "none") => void
   setTitleBarOverlay?: (overlay: WindowChromeColors["titleBarOverlay"]) => void
 }
 
@@ -117,7 +122,14 @@ export function applyWindowBackdrop(
       try {
         win.setBackgroundMaterial?.(backdrop.winBackgroundMaterial)
       } catch {
-        // Ignore on Windows builds that reject DWMWA_SYSTEMBACKDROP_TYPE
+        // Acrylic can fail on incompatible GPUs/drivers; fall back gracefully to Mica.
+        if (backdrop.winBackgroundMaterial === "acrylic") {
+          try {
+            win.setBackgroundMaterial?.("mica")
+          } catch {
+            // Ignore on Windows builds that reject DWMWA_SYSTEMBACKDROP_TYPE
+          }
+        }
       }
     }
     try {
