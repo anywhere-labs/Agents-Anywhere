@@ -545,6 +545,76 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(plainPart && plainPart.type === "compaction" ? plainPart.summary : "unexpected").toBeUndefined()
   })
 
+  it("finishes Codex compaction before the turn ends and keeps the pending question available", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const snap = makeSnapshot()
+    const turn = snap.turns[0]!
+    const apply = (event: AapWatchEvent) => {
+      for (const ev of reduceAapWatchEventToUiEvents(bridge, event, { id: "dev", name: "Mac" })) store.apply(ev)
+    }
+    const notice = { id: "cmp", seq: 2, type: "notice", kind: "compaction", title: "Context compacted" } as const
+    const emit = (item: (typeof turn.items)[number]) =>
+      apply({ type: "item_upsert", turn_id: turn.id, epoch: snap.epoch, item })
+    const marker = () => store.snapshot().messages.find((m) => m.id === notice.id)
+    snap.interactions = []
+    apply({ type: "snapshot", snapshot: snap })
+    apply({
+      type: "interactions_upsert",
+      interactions: [
+        {
+          id: "question",
+          role: "question",
+          title: "Which database?",
+          blocking: false,
+          created_at: turn.started_at,
+          actions: [
+            {
+              id: "submit",
+              kind: "form",
+              label: "Answer",
+              fields: [{ id: "db", label: "Which database?", required: true, input: { type: "text" } }],
+            },
+          ],
+        },
+      ],
+    })
+    emit({ ...notice, ext: { "aap/status": "running" } })
+    expect(marker()).toMatchObject({ done: false, parts: [{ status: "running" }] })
+    emit({ ...notice, ext: { "aap/status": "completed" } })
+    expect(marker()).toMatchObject({ done: true, parts: [{ status: "completed" }] })
+    emit({ id: "reply", seq: 3, type: "message", parts: [{ type: "text", text: "Continuing" }] })
+    expect(store.snapshot().control?.state).toBe("running")
+    expect(store.snapshot().control?.pending).toMatchObject([{ request_id: "question", blocking: false }])
+    expect(store.snapshot().messages.filter((m) => m.id === notice.id)).toHaveLength(1)
+  })
+
+  it("recognizes later agent output after a legacy compaction in both live updates and snapshots", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const snap = makeSnapshot()
+    const turn = snap.turns[0]!
+    const apply = (event: AapWatchEvent) => {
+      for (const ev of reduceAapWatchEventToUiEvents(bridge, event, { id: "dev", name: "Mac" })) store.apply(ev)
+    }
+    const marker = () => store.snapshot().messages.find((m) => m.id === "cmp")
+    turn.items.push({ id: "cmp", seq: 2, type: "notice", kind: "compaction", title: "Context compacted" })
+    apply({ type: "snapshot", snapshot: snap })
+    apply({
+      type: "item_upsert",
+      turn_id: turn.id,
+      epoch: snap.epoch,
+      item: { id: "steer", seq: 3, type: "user", parts: [{ type: "text", text: "More input" }] },
+    })
+    expect(marker()).toMatchObject({ done: false, parts: [{ status: "running" }] })
+    const reply = { id: "reply", seq: 4, type: "thinking", text: "Continuing" } as const
+    apply({ type: "item_upsert", turn_id: turn.id, epoch: snap.epoch, item: reply })
+    expect(marker()).toMatchObject({ done: true, parts: [{ status: "completed" }] })
+    turn.items.push(reply)
+    apply({ type: "snapshot", snapshot: snap })
+    expect(marker()).toMatchObject({ done: true, parts: [{ status: "completed" }] })
+  })
+
   it("maps compaction notice ext status, structured metadata, and summary independently of turn status while preserving i18n for Claude/Codex", () => {
     const bridge = createAapSessionBridgeState()
     const store = new TimelineStore()
