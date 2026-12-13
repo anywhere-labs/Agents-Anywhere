@@ -1841,6 +1841,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
             }
             self.pushThemeAndInsets(force: true)
+            self.seedWebViewSubscriptionUsageCacheIfNeeded()
             self.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -2052,11 +2053,55 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     method: method,
                     payload: payload
                 )
+                syncSubscriptionUsageStoreFromBridgeRPC(
+                    deviceID: deviceID,
+                    service: service,
+                    method: method,
+                    payload: payload,
+                    result: result
+                )
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: result, errorCode: nil, errorMessage: nil))
             } catch {
                 let mapped = BridgeErrorMapper.wireError(for: error)
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
             }
+        }
+    }
+
+    private func seedWebViewSubscriptionUsageCacheIfNeeded() {
+        guard let webView,
+              let seedJSON = model.subscriptionUsageStore.webLocalStorageSeedJSON()
+        else { return }
+        webView.callAsyncJavaScript(
+            "try { if (p && !window.localStorage.getItem('aa-v3.subscription-usage-cache')) { window.localStorage.setItem('aa-v3.subscription-usage-cache', p); } } catch (_) {}",
+            arguments: ["p": seedJSON],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    private func syncSubscriptionUsageStoreFromBridgeRPC(
+        deviceID: String,
+        service: String,
+        method: String,
+        payload: JSONValue,
+        result: JSONValue
+    ) {
+        guard service == "aa.v3.Agents" else { return }
+        if method == "subscription_usage",
+           let agentID = payload["agent_id"]?.stringValue,
+           let data = try? result.jsonData(),
+           let decoded = try? JSONDecoder().decode(SubscriptionUsageResponse.self, from: data) {
+            model.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: decoded.supported)
+            model.subscriptionUsageStore.ingestExternalResponse(
+                deviceID: deviceID,
+                agentID: agentID,
+                response: decoded
+            )
+        } else if (method == "switch_provider" || method == "sign_out"),
+                  let agentID = payload["agent_id"]?.stringValue {
+            model.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
         }
     }
 

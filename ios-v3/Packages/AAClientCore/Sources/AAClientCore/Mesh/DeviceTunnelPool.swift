@@ -365,6 +365,11 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
+        if callOptions.timeout == nil,
+           service == "aa.v3.Agents",
+           method == "subscription_usage" {
+            callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+        }
         let finalOptions = callOptions
         return try await withTunnel(for: deviceID) { pooled in
             try await pooled.mesh.unary(service, method, payload, as: JSONValue.self, options: finalOptions)
@@ -383,6 +388,11 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
+        if callOptions.timeout == nil,
+           service == "aa.v3.Agents",
+           method == "subscription_usage" {
+            callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+        }
         let finalOptions = callOptions
         return try await withTunnel(for: deviceID) { pooled in
             try await pooled.mesh.serverStream(service, method, payload, of: JSONValue.self, options: finalOptions)

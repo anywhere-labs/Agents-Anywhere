@@ -251,6 +251,7 @@ final class AppModel {
             syncLiveActivity()
         }
     }
+    let subscriptionUsageStore = SubscriptionUsageStore()
     var showingSettings = false
     var showingAddDevice = false
     var pairingDeviceTarget: ListDevicesResponseDeviceRecord?
@@ -625,6 +626,7 @@ final class AppModel {
         self.devicePairedClientsRevision = [:]
         self.deviceUsageSupportedAgents = [:]
         self.deviceAgentMetadataLoaded = []
+        self.subscriptionUsageStore.clearAll()
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil
@@ -826,7 +828,34 @@ final class AppModel {
         }
     }
 
+    func loadSubscriptionUsage(deviceID: String, agentID: String, force: Bool = false) {
+        guard !deviceID.isEmpty,
+              !agentID.isEmpty,
+              let dev = devices.first(where: { $0.id == deviceID }),
+              dev.presence == "online",
+              isDeviceAccessible(dev)
+        else { return }
+        let tunnelPool = tunnels
+        let task = subscriptionUsageStore.load(deviceID: deviceID, agentID: agentID, force: force) { devID, agID, refresh in
+            try await tunnelPool.withAgentsClient(for: devID) { client in
+                try await client.subscriptionUsage(
+                    agentID: agID,
+                    refresh: refresh ? true : nil,
+                    options: CallOptions(timeout: SubscriptionUsageLogic.rpcTimeout)
+                )
+            }
+        }
+        Task { @MainActor [weak self] in
+            await task.value
+            guard let self else { return }
+            if let supported = self.subscriptionUsageStore.entry(deviceID: deviceID, agentID: agentID).supported {
+                self.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: supported)
+            }
+        }
+    }
+
     func clearCache() async {
+        subscriptionUsageStore.clearAll()
         await cache?.clear()
     }
 
@@ -1290,6 +1319,7 @@ final class AppModel {
         devicePairedClientsRevision.removeValue(forKey: deviceID)
         deviceUsageSupportedAgents.removeValue(forKey: deviceID)
         deviceAgentMetadataLoaded.remove(deviceID)
+        subscriptionUsageStore.invalidateDevice(deviceID)
         merger.removeDevice(deviceID)
         let nextMerged = merger.mergedSessions(sortMode: sortMode)
         if mergedSessions != nextMerged {
@@ -1412,6 +1442,10 @@ final class AppModel {
         if let uid = currentUser?.id {
             let localCache = LocalCache.forAccount(uid)
             self.cache = localCache
+            let cacheDirectory = await localCache.directory
+            self.subscriptionUsageStore.attachPersistence(
+                FileSubscriptionUsagePersistence(directory: cacheDirectory)
+            )
             Task(priority: .utility) {
                 await localCache.clearConversationSnapshots()
             }
