@@ -66,6 +66,8 @@ export interface SubscriptionUsageOptions {
   timeoutMs?: number;
 }
 
+const DEFAULT_USAGE_TIMEOUT_MS = 45_000;
+
 export async function readSubscriptionUsage(agent: UsageAgent, options: SubscriptionUsageOptions = {}): Promise<SubscriptionUsage> {
   try {
     if (agent === "claude") return await claudeUsage(options);
@@ -325,7 +327,7 @@ function execAgyUsage(command: string, timeoutMs: number): Promise<{ stdout: str
 
 async function agyUsage(options: SubscriptionUsageOptions): Promise<SubscriptionUsage> {
   const command = options.agyCommand ?? findExecutable(["agy"], { folders: ["%LOCALAPPDATA%/agy/bin"] }) ?? "agy";
-  const { stdout, stderr, error } = await execAgyUsage(command, options.timeoutMs ?? 15_000);
+  const { stdout, stderr, error } = await execAgyUsage(command, options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS);
   const body = parseJsonFromOutput(stdout) ?? parseJsonFromOutput(stderr);
   if (body !== undefined) {
     const statusText = typeof body.status === "string" ? body.status.toUpperCase() : undefined;
@@ -428,7 +430,7 @@ function keychain(service: string, account: string | undefined): Promise<string 
 
 async function get(options: SubscriptionUsageOptions, url: string, headers: Record<string, string>): Promise<Response> {
   const doFetch = options.fetch ?? fetch;
-  return doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? 15_000) });
+  return doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS) });
 }
 
 function parse(text: string): Record<string, unknown> | undefined {

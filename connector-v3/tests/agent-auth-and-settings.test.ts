@@ -308,3 +308,187 @@ test("AgentsService returns subscription_usage.extra and wires auth_status + sig
     (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string })?.reason === "sign_out_unsupported",
   );
 });
+
+test("AgentsService subscription_usage runs detached past caller cancel, deduplicates, and serves stale-while-revalidate from cache.db", async (t) => {
+  const dir = makeTempDir(t, "aa-svc-usage-swr-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  const ccSwitch = new CcSwitchStore(path.join(dir, "cc-switch"));
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: dir,
+    ccSwitch,
+    tickIntervalMs: 0,
+    probeBinary: async (programs) =>
+      programs[0] === "claude" || programs[0] === "codex"
+        ? { path: `/usr/local/bin/${programs[0]}`, version: "2.0.0" }
+        : { path: undefined, version: null },
+    probeTool: async () => true,
+  });
+  t.after(() => hub.dispose());
+
+  let fakeNow = 1_700_000_000_000;
+  type Deferred = { resolve: (u: any) => void; reject: (e: unknown) => void };
+  const pendingByAgent = new Map<string, Deferred[]>();
+  const callCounts = new Map<string, number>();
+
+  const nextDeferred = (agent: string): Deferred => {
+    const list = pendingByAgent.get(agent);
+    assert.ok(list && list.length > 0, `expected pending usageReader for ${agent}`);
+    return list.shift()!;
+  };
+
+  const svc = new AgentsService({
+    hub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch,
+    now: () => fakeNow,
+    usageReader: (agent) => {
+      callCounts.set(agent, (callCounts.get(agent) ?? 0) + 1);
+      return new Promise((resolve, reject) => {
+        const list = pendingByAgent.get(agent) ?? [];
+        list.push({ resolve, reject });
+        pendingByAgent.set(agent, list);
+      });
+    },
+    signOutRunner: async () => ({ message: "Signed out" }),
+  });
+
+  const router = await LocalRouter.start({ port: 0 });
+  const serverMesh = new Mesh(router);
+  serverMesh.mount(svc, { instanceId: "dev-usage", accessLog: false, strict: true });
+  await serverMesh.startServing();
+  const clientMesh = new Mesh(router);
+  await clientMesh.connect();
+  t.after(async () => {
+    await clientMesh.close();
+    await serverMesh.close();
+    await router.close();
+  });
+
+  type UsageResp = {
+    agent_id: string;
+    supported: boolean;
+    cached: boolean;
+    usage: { status: string; plan: string | null; windows: Array<{ name: string; used_percent: number }>; error: string | null; queried_at: number } | null;
+  };
+  const callUsage = (agentId: string, refresh?: boolean, signal?: AbortSignal) =>
+    clientMesh.unary<{ agent_id: string; refresh?: boolean }, UsageResp>(
+      "aa.v3.Agents",
+      "subscription_usage",
+      { agent_id: agentId, ...(refresh !== undefined ? { refresh } : {}) },
+      { instance: "dev-usage", ...(signal ? { signal } : {}) },
+    );
+
+  // 1. Caller cancels while cold fetch is still running -> underlying fetch keeps running and populates cache.db!
+  const abort1 = new AbortController();
+  const abandonedPromise = callUsage("codex", false, abort1.signal);
+  // Wait until usageReader actually started on the device.
+  while ((callCounts.get("codex") ?? 0) === 0) await new Promise((r) => setTimeout(r, 5));
+  abort1.abort();
+  await assert.rejects(() => abandonedPromise);
+
+  // Resolve the detached fetch AFTER the caller gave up.
+  nextDeferred("codex").resolve({
+    agent: "codex",
+    status: "ok",
+    plan: "Pro 200",
+    windows: [{ name: "five_hour", usedPercent: 18 }],
+    queriedAt: fakeNow,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(cacheDb.getSubscriptionUsage("codex")?.data !== undefined, true, "detached fetch persisted to cache.db");
+
+  // Subsequent caller gets the device-cached result immediately with zero extra upstream calls.
+  const cachedCodex = await callUsage("codex", false);
+  assert.equal(cachedCodex.cached, true);
+  assert.equal(cachedCodex.usage?.plan, "Pro 200");
+  assert.equal(cachedCodex.usage?.windows[0]?.used_percent, 18);
+  assert.equal(callCounts.get("codex"), 1);
+
+  // 2. Concurrent callers on cold cache deduplicate onto a single in-flight fetch.
+  const p1 = callUsage("claude", false);
+  const p2 = callUsage("claude", false);
+  while ((callCounts.get("claude") ?? 0) === 0) await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(callCounts.get("claude"), 1, "concurrent cold callers must share one in-flight fetch");
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Max 20x",
+    windows: [{ name: "five_hour", usedPercent: 25 }],
+    queriedAt: fakeNow,
+  });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.usage?.windows[0]?.used_percent, 25);
+  assert.equal(r2.usage?.windows[0]?.used_percent, 25);
+
+  // 3. Within the 10-minute fresh TTL, reads serve device cache with zero upstream calls.
+  fakeNow += 5 * 60_000;
+  const warmResp = await callUsage("claude", false);
+  assert.equal(warmResp.cached, true);
+  assert.equal(warmResp.usage?.windows[0]?.used_percent, 25);
+  assert.equal(callCounts.get("claude"), 1, "warm cache hit must not trigger an upstream fetch");
+
+  // 4. Stale-while-revalidate after 10-minute TTL expires: returns cached snapshot immediately AND refreshes in background.
+  fakeNow += 6 * 60_000;
+  const swrResp = await callUsage("claude", false);
+  assert.equal(swrResp.cached, true);
+  assert.equal(swrResp.usage?.windows[0]?.used_percent, 25);
+  assert.equal(callCounts.get("claude"), 2, "stale cache hit starts detached background refresh");
+
+  // Explicit refresh=true joins that already-running background refresh instead of starting a 3rd upstream fetch!
+  const joinedRefresh = callUsage("claude", true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(callCounts.get("claude"), 2, "refresh=true deduplicates onto background SWR fetch");
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Max 20x",
+    windows: [{ name: "five_hour", usedPercent: 42 }],
+    queriedAt: fakeNow,
+  });
+  const freshResp = await joinedRefresh;
+  assert.equal(freshResp.cached, false);
+  assert.equal(freshResp.usage?.windows[0]?.used_percent, 42);
+
+  // 4. Upstream error on refresh does NOT clobber the last good cached snapshot in cache.db.
+  fakeNow += 120_000;
+  const errRefresh = callUsage("claude", true);
+  while ((callCounts.get("claude") ?? 0) < 3) await new Promise((r) => setTimeout(r, 5));
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "error",
+    windows: [],
+    error: "HTTP 502",
+    queriedAt: fakeNow,
+  });
+  const errResp = await errRefresh;
+  assert.equal(errResp.usage?.status, "error");
+  assert.equal(errResp.usage?.error, "HTTP 502");
+  const preserved = cacheDb.getSubscriptionUsage<{ windows: Array<{ usedPercent: number }> }>("claude");
+  assert.equal(preserved?.data.windows[0]?.usedPercent, 42, "transient error must preserve last good cache");
+
+  // 5. sign_out invalidates generation so an in-flight pre-logout fetch cannot repopulate cache.db.
+  const preLogoutFetch = callUsage("claude", true);
+  while ((callCounts.get("claude") ?? 0) < 4) await new Promise((r) => setTimeout(r, 5));
+  const preLogoutDeferred = nextDeferred("claude");
+  await clientMesh.unary("aa.v3.Agents", "sign_out", { agent_id: "claude" }, { instance: "dev-usage" });
+  preLogoutDeferred.resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Stale Pre-Logout",
+    windows: [{ name: "five_hour", usedPercent: 99 }],
+    queriedAt: fakeNow,
+  });
+  await preLogoutFetch;
+  assert.equal(cacheDb.getSubscriptionUsage("claude"), null, "pre-logout in-flight fetch must not repopulate cache.db");
+});

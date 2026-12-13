@@ -2,6 +2,8 @@
 // with its label and hint on the left and its control on the right, and a quiet note.
 import type * as React from "react"
 
+import { cn } from "@/lib/utils"
+
 export function Group({ title, description, action, children }: { title?: string; description?: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="space-y-2.5">
@@ -10,7 +12,7 @@ export function Group({ title, description, action, children }: { title?: string
           {(title || action) && (
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
               {title && <h3 className="min-w-0 text-sm font-medium text-foreground">{title}</h3>}
-              {action && <div className="ml-auto flex shrink-0 items-center">{action}</div>}
+              {action && <div className="ml-auto flex shrink-0 items-center gap-1.5">{action}</div>}
             </div>
           )}
           {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
@@ -21,8 +23,8 @@ export function Group({ title, description, action, children }: { title?: string
   )
 }
 
-export function Card({ children }: { children: React.ReactNode }) {
-  return <div className="divide-y divide-border rounded-2xl bg-card px-4">{children}</div>
+export function Card({ className, children }: { className?: string; children: React.ReactNode }) {
+  return <div className={cn("divide-y divide-border rounded-2xl bg-card px-4", className)}>{children}</div>
 }
 
 export function Row({ label, hint, children }: { label: React.ReactNode; hint?: string; children?: React.ReactNode }) {

@@ -384,7 +384,12 @@ export class CacheDb {
     }
   }
 
-  setSubscriptionUsage<T>(agentId: string, data: T, providerFingerprint?: string | null): void {
+  setSubscriptionUsage<T>(
+    agentId: string,
+    data: T,
+    providerFingerprint?: string | null,
+    updatedAt?: string,
+  ): void {
     this.db
       .prepare(
         `INSERT INTO subscription_usage (agent_id, updated_at, source_fingerprint, data_json) VALUES (?, ?, ?, ?)
@@ -393,7 +398,7 @@ export class CacheDb {
            source_fingerprint = excluded.source_fingerprint,
            data_json = excluded.data_json`,
       )
-      .run(agentId, nowIso(), providerFingerprint ?? null, JSON.stringify(data));
+      .run(agentId, updatedAt ?? nowIso(), providerFingerprint ?? null, JSON.stringify(data));
   }
 
   invalidateSubscriptionUsage(agentId?: string): void {

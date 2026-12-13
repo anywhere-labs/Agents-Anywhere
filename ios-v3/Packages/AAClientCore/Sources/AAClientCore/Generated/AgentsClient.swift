@@ -1645,7 +1645,7 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "remove_provider", AgentsServiceRemoveProviderRequest(agentID: agentID, providerID: providerID), as: RemoveProviderResponse.self, options: options)
     }
 
-    /// Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
+    /// Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.
     public func subscriptionUsage(agentID: String, refresh: Bool? = nil, options: CallOptions = CallOptions()) async throws -> SubscriptionUsageResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
