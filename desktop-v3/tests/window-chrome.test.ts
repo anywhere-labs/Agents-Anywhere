@@ -77,11 +77,34 @@ test("resolveWindowBackdrop activates under-window blur on macOS and Mica on Win
   assert.equal(win11On.backgroundColor, "#00000000")
   assert.equal(win11On.winBackgroundMaterial, "mica")
 
+  const win11Acrylic = resolveWindowBackdrop({
+    platform: "win32",
+    osRelease: "10.0.22631",
+    isDark: true,
+    sidebarTranslucency: true,
+    sidebarTranslucencyMaterial: "acrylic",
+  })
+  assert.equal(win11Acrylic.supported, true)
+  assert.equal(win11Acrylic.active, true)
+  assert.equal(win11Acrylic.backgroundColor, "#00000000")
+  assert.equal(win11Acrylic.winBackgroundMaterial, "acrylic")
+
+  const win11AcrylicOff = resolveWindowBackdrop({
+    platform: "win32",
+    osRelease: "10.0.22631",
+    isDark: false,
+    sidebarTranslucency: false,
+    sidebarTranslucencyMaterial: "acrylic",
+  })
+  assert.equal(win11AcrylicOff.active, false)
+  assert.equal(win11AcrylicOff.winBackgroundMaterial, "none")
+
   const win10On = resolveWindowBackdrop({
     platform: "win32",
     osRelease: "10.0.19045",
     isDark: true,
     sidebarTranslucency: true,
+    sidebarTranslucencyMaterial: "acrylic",
   })
   assert.equal(win10On.supported, false)
   assert.equal(win10On.active, false)
@@ -89,7 +112,7 @@ test("resolveWindowBackdrop activates under-window blur on macOS and Mica on Win
   assert.equal(win10On.winBackgroundMaterial, "none")
 })
 
-test("applyWindowBackdrop updates existing windows live for both macOS and Windows 11", () => {
+test("applyWindowBackdrop updates existing windows live for macOS and Windows 11 (with Acrylic -> Mica fallback)", () => {
   const macCalls: string[] = []
   applyWindowBackdrop(
     {
@@ -112,9 +135,49 @@ test("applyWindowBackdrop updates existing windows live for both macOS and Windo
     resolveWindowBackdrop({ platform: "win32", osRelease: "10.0.26100", isDark: false, sidebarTranslucency: true })
   )
   assert.deepEqual(winCalls, ["bg:#00000000", "mat:mica", "tbo:#ffffff00:#09090b"])
+
+  const acrylicCalls: string[] = []
+  applyWindowBackdrop(
+    {
+      setBackgroundColor: (c) => acrylicCalls.push(`bg:${c}`),
+      setBackgroundMaterial: (m) => acrylicCalls.push(`mat:${m}`),
+      setTitleBarOverlay: (o) => acrylicCalls.push(`tbo:${o.color}:${o.symbolColor}`),
+    },
+    "win32",
+    resolveWindowBackdrop({
+      platform: "win32",
+      osRelease: "10.0.26100",
+      isDark: true,
+      sidebarTranslucency: true,
+      sidebarTranslucencyMaterial: "acrylic",
+    })
+  )
+  assert.deepEqual(acrylicCalls, ["bg:#00000000", "mat:acrylic", "tbo:#00000000:#fafafa"])
+
+  // Incompatible device/driver throws when setting Acrylic -> falls back cleanly to Mica.
+  const fallbackCalls: string[] = []
+  applyWindowBackdrop(
+    {
+      setBackgroundColor: (c) => fallbackCalls.push(`bg:${c}`),
+      setBackgroundMaterial: (m) => {
+        fallbackCalls.push(`mat:${m}`)
+        if (m === "acrylic") throw new Error("DWM acrylic unsupported")
+      },
+      setTitleBarOverlay: (o) => fallbackCalls.push(`tbo:${o.color}:${o.symbolColor}`),
+    },
+    "win32",
+    resolveWindowBackdrop({
+      platform: "win32",
+      osRelease: "10.0.26100",
+      isDark: true,
+      sidebarTranslucency: true,
+      sidebarTranslucencyMaterial: "acrylic",
+    })
+  )
+  assert.deepEqual(fallbackCalls, ["bg:#00000000", "mat:acrylic", "mat:mica", "tbo:#00000000:#fafafa"])
 })
 
-test("SettingsStore defaults sidebarTranslucency to true / 20 and validates 10 | 20 | 30", () => {
+test("SettingsStore defaults sidebarTranslucency to true / 20 / mica and validates allowed values", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-settings-translucent-"))
   try {
     const file = path.join(tmpDir, "desktop-settings.json")
@@ -122,23 +185,31 @@ test("SettingsStore defaults sidebarTranslucency to true / 20 and validates 10 |
       controlUrl: "https://v3.agents-anywhere.com",
       sidebarTranslucency: true,
       sidebarTranslucencyLevel: 20,
+      sidebarTranslucencyMaterial: "mica",
     })
     assert.equal(store.get().sidebarTranslucency, true)
     assert.equal(store.get().sidebarTranslucencyLevel, 20)
+    assert.equal(store.get().sidebarTranslucencyMaterial, "mica")
 
     store.update({
       sidebarTranslucency: false,
       sidebarTranslucencyLevel: 30,
+      sidebarTranslucencyMaterial: "acrylic",
       sidebarTranslucencySupported: true,
     })
     const disk = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>
     assert.equal(disk.sidebarTranslucency, false)
     assert.equal(disk.sidebarTranslucencyLevel, 30)
+    assert.equal(disk.sidebarTranslucencyMaterial, "acrylic")
     assert.equal("sidebarTranslucencySupported" in disk, false)
 
-    // Invalid level should be ignored cleanly.
-    store.update({ sidebarTranslucencyLevel: 45 as unknown as 10 | 20 | 30 })
+    // Invalid level or material should be ignored cleanly.
+    store.update({
+      sidebarTranslucencyLevel: 45 as unknown as 10 | 20 | 30,
+      sidebarTranslucencyMaterial: "tabbed" as unknown as "mica" | "acrylic",
+    })
     assert.equal(store.get().sidebarTranslucencyLevel, 30)
+    assert.equal(store.get().sidebarTranslucencyMaterial, "acrylic")
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

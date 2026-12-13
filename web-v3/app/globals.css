@@ -695,8 +695,11 @@ html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topba
  * Tint opacities are calibrated per OS backdrop material:
  * - macOS `under-window` vibrancy already applies native frost, so lighter CSS tints (55% / 32% / 12%)
  *   let the desktop blur read clearly while preserving crisp text contrast on bright/dark wallpapers.
- * - Windows 11 Mica itself carries a strong system mask (~80% neutral surface + blurred wallpaper chroma),
+ * - Windows 11 Mica (default) carries a strong system mask (~80% neutral surface + blurred wallpaper chroma),
  *   so `win32` uses much lighter CSS tints (40% / 18% / transparent) — with Airy (30) showing 100% pure Mica.
+ * - Windows 11 Acrylic (optional) blurs live behind-window content with a much lighter DWM tint than Mica,
+ *   so `[data-desktop-sidebar-material="acrylic"]` applies calibrated frosted tints (50% / 28% / 10%)
+ *   that preserve text contrast while letting noticeably more depth through.
  */
 html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]),
 html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
@@ -758,6 +761,33 @@ html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"
 }
 html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
   --sidebar: transparent;
+}
+
+/* Windows 11 Acrylic blurs live behind-window content with lighter DWM tint — keep balanced frosted contrast. */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(250 250 250 / 28%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 50%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 28%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 10%);
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(0 0 0 / 28%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 50%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 28%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 10%);
 }
 
 html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="left"] {

@@ -18,6 +18,7 @@ import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
 import {
   applySidebarTranslucencyToDocument,
   normalizeSidebarTranslucencyLevel,
+  normalizeSidebarTranslucencyMaterial,
 } from "@/lib/platform/sidebar-translucency"
 import {
   applyPwaWcoToDocument,
@@ -50,6 +51,9 @@ export function DesktopHostSync() {
           {
             enabled: supported && s.sidebarTranslucency !== false,
             level: normalizeSidebarTranslucencyLevel(s.sidebarTranslucencyLevel),
+            ...(bridge.platform === "win32"
+              ? { material: normalizeSidebarTranslucencyMaterial(s.sidebarTranslucencyMaterial) }
+              : {}),
           },
           { notify: false }
         )
@@ -60,6 +64,7 @@ export function DesktopHostSync() {
       delete document.documentElement.dataset.desktopPlatform
       delete document.documentElement.dataset.desktopSidebarTranslucent
       delete document.documentElement.dataset.desktopSidebarTranslucency
+      delete document.documentElement.dataset.desktopSidebarMaterial
     }
   }, [])
 

@@ -197,6 +197,7 @@ export interface DesktopWindowBounds {
 }
 
 export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30;
+export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic";
 
 export interface DesktopSettings {
   controlUrl: string;
@@ -214,10 +215,12 @@ export interface DesktopSettings {
   keychainNoticeAcknowledged?: boolean;
   /** Developer option: expose launching browser DevTools from the system tray and View menu. */
   allowDevTools?: boolean;
-  /** Desktop appearance: native translucent sidebar (Windows 11 Mica / macOS under-window vibrancy). Default true. */
+  /** Desktop appearance: native translucent sidebar (Windows 11 Mica/Acrylic / macOS under-window vibrancy). Default true. */
   sidebarTranslucency?: boolean;
   /** Sidebar transparency percentage (10 = Subtle, 20 = Balanced, 30 = Airy). Default 20. */
   sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel;
+  /** Windows 11 only: native DWM backdrop material (`mica` default; `acrylic` optional). */
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial;
   /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
   sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
