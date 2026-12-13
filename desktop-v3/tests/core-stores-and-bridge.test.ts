@@ -135,6 +135,12 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
     deepLinkRoute("dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=abc&state=1"),
     "/oauth/tokens/callback?code=abc&state=1",
   );
+  assert.equal(
+    deepLinkRoute(
+      "dev.agentsanywhere.desktop.v3://auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
+    ),
+    "/auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
+  );
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://settings#encryption"), "/settings#encryption");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches"), "/orches");

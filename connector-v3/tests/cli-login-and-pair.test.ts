@@ -503,3 +503,101 @@ test("aa-connector pair interactive TTY wizard and non-interactive subcommands e
     assert.match(rejCap.out, /Rejected pairing request from Tablet/);
   }
 });
+
+test("ConnectorHost loginHandoffStart + loginPoll completes Web-to-Desktop deep-link login and handles denial", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-v3-handoff-login-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const SERVER = "https://v3.example.test/api/control";
+  const TOKEN_OK = "aaml_desktop_handoff_token_1234567890";
+  const TOKEN_REJECT = "aaml_desktop_handoff_reject_1234567890";
+  let handoffPhase: "pending_web_confirm" | "approved" | "rejected" = "pending_web_confirm";
+  const capturedRequests: Record<string, unknown>[] = [];
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const jsonResp = (obj: unknown, status = 200) =>
+      new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+
+    if (url === `${SERVER}/auth/mobile-login/request`) {
+      capturedRequests.push(body);
+      return jsonResp({
+        status: "pending_web_confirm",
+        request_secret: "aamr_claimant_secret_0987654321",
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+        server_time: new Date().toISOString(),
+      });
+    }
+    if (url === `${SERVER}/auth/mobile-login/status`) {
+      assert.equal(body.request_secret, "aamr_claimant_secret_0987654321");
+      return jsonResp({
+        status: handoffPhase,
+        user_id: "usr-handoff",
+        device_name: "Studio Mac",
+        client_platform: "desktop",
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+        server_time: new Date().toISOString(),
+      });
+    }
+    if (url === `${SERVER}/auth/mobile-login/exchange`) {
+      assert.equal(body.user_id, "usr-handoff");
+      assert.equal(body.login_token, TOKEN_OK);
+      assert.equal(body.request_secret, "aamr_claimant_secret_0987654321");
+      return jsonResp({
+        access_token: "at_handoff_full",
+        refresh_token: "rt_handoff_full",
+        expires_in: 3600,
+        user: { id: "usr-handoff", email: "handoff@example.test", display_name: "Handoff User" },
+      });
+    }
+    return jsonResp({ detail: `unexpected ${url}` }, 404);
+  };
+
+  const host = new ConnectorHost({
+    dataDir,
+    deviceName: "Studio Mac",
+    defaultServerUrl: SERVER,
+    fetchImpl,
+    enablePresence: false,
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop().catch(() => undefined);
+  });
+
+  // Case 1: Web rejects sign-in -> loginPoll returns denied and clears pending state.
+  handoffPhase = "rejected";
+  const startedRej = await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_REJECT,
+  });
+  assert.equal(startedRej.status, "pending_web_confirm");
+  assert.equal(capturedRequests[0]?.client_platform, "desktop");
+  assert.equal(capturedRequests[0]?.device_name, "Studio Mac");
+  const denied = await host.loginPoll();
+  assert.equal(denied.status, "denied");
+  assert.equal(host.getStatus().logged_in, false);
+
+  // Case 2: Pending -> Web approves -> loginPoll exchanges credentials and sets needs_enrollment_choice.
+  handoffPhase = "pending_web_confirm";
+  await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_OK,
+  });
+  const pending = await host.loginPoll();
+  assert.equal(pending.status, "pending");
+  assert.equal(host.getStatus().logged_in, false);
+
+  handoffPhase = "approved";
+  const approved = await host.loginPoll();
+  assert.equal(approved.status, "approved");
+  assert.equal(approved.auth?.logged_in, true);
+  assert.equal(approved.auth?.user?.id, "usr-handoff");
+  assert.equal(approved.auth?.user?.email, "handoff@example.test");
+  assert.equal(approved.auth?.needs_enrollment_choice, true);
+  assert.equal(host.getStatus().logged_in, true);
+  assert.equal(host.getStatus().needs_enrollment_choice, true);
+});

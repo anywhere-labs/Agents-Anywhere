@@ -30,6 +30,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -69,6 +70,7 @@ const IPC = {
 
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
+  authLoginHandoffStart: "aa:auth:login-handoff-start",
   authLoginPoll: "aa:auth:login-poll",
   authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
@@ -187,6 +189,12 @@ const bridge: DesktopBridge = {
     status: () => invoke<LocalAdminAuthStatus>(IPC.authStatus),
     loginStart: (input?: { serverUrl?: string; openBrowser?: boolean; watch?: boolean }) =>
       invoke<LocalAdminLoginStart>(IPC.authLoginStart, input ?? {}),
+    loginHandoffStart: (input: {
+      serverUrl: string;
+      userId: string;
+      loginToken: string;
+      watch?: boolean;
+    }) => invoke<LocalAdminLoginHandoffStart>(IPC.authLoginHandoffStart, input),
     loginPoll: () => invoke<LocalAdminLoginState>(IPC.authLoginPoll),
     loginCancel: () => invoke<LocalAdminLoginCancelResponse>(IPC.authLoginCancel),
     getAccessToken: (minValiditySeconds?: number) =>

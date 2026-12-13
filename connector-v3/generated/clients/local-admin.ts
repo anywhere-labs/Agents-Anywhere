@@ -471,6 +471,55 @@ export const LocalAdminLoginStartSchema: JsonSchema = {
   ]
 };
 
+export interface LocalAdminServiceLoginHandoffStartRequest {
+  server_url: string;
+  user_id: string;
+  login_token: string;
+}
+
+export interface LocalAdminLoginHandoffStart {
+  server_url: string;
+  user_id: string;
+  status: "pending_web_confirm" | "approved" | "rejected" | "expired";
+  expires_at: string;
+  interval_seconds: number;
+}
+
+export const LocalAdminLoginHandoffStartSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "server_url": {
+      "type": "string"
+    },
+    "user_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending_web_confirm",
+        "approved",
+        "rejected",
+        "expired"
+      ]
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "interval_seconds": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    }
+  },
+  "required": [
+    "server_url",
+    "user_id",
+    "status",
+    "expires_at",
+    "interval_seconds"
+  ]
+};
+
 export interface LocalAdminServiceLoginPollRequest {
 }
 
@@ -1686,6 +1735,27 @@ export class LocalAdminClient {
         access_level: access_level,
       },
       { ...options, responseSchema: LocalAdminLoginStartSchema },
+    );
+  }
+
+  /**
+   * Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.
+   */
+  public login_handoff_start(
+    server_url: string,
+    user_id: string,
+    login_token: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLoginHandoffStart> {
+    return this.rpc.unary<LocalAdminServiceLoginHandoffStartRequest, LocalAdminLoginHandoffStart>(
+      "aa.v3.LocalAdmin",
+      "login_handoff_start",
+      {
+        server_url: server_url,
+        user_id: user_id,
+        login_token: login_token,
+      },
+      { ...options, responseSchema: LocalAdminLoginHandoffStartSchema },
     );
   }
 

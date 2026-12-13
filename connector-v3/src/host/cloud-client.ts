@@ -82,6 +82,26 @@ export type DeviceLoginPoll =
   | { status: "denied" }
   | { status: "expired" };
 
+export interface HandoffLoginRequestResult {
+  status: string;
+  requestSecret: string;
+  expiresAt: string;
+}
+
+export type HandoffLoginStatus =
+  | "pending_scan"
+  | "pending_web_confirm"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "consumed";
+
+export interface HandoffLoginStatusResult {
+  status: HandoffLoginStatus;
+  deviceName?: string;
+  expiresAt?: string;
+}
+
 export interface RouterTokenEntry {
   router_id: string;
   router_url: string;
@@ -405,6 +425,95 @@ export class CloudClient {
       body,
       errorCodeOf(body),
     );
+  }
+
+  /**
+   * `POST /auth/mobile-login/request`: claims a Web-issued single-use login token (from a Desktop
+   * deep link or mobile QR) so the signed-in browser tab can confirm or reject sign-in.
+   */
+  async requestHandoffLogin(
+    serverUrl: string,
+    input: {
+      userId: string;
+      loginToken: string;
+      deviceName: string;
+      clientPlatform?: "desktop" | "ios" | "android" | "web";
+    },
+  ): Promise<HandoffLoginRequestResult> {
+    const { body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/request`, {
+      body: {
+        user_id: input.userId,
+        login_token: input.loginToken,
+        device_name: input.deviceName,
+        client_platform: input.clientPlatform ?? "desktop",
+      },
+    });
+    const rec = asRecord(body);
+    return {
+      status: typeof rec.status === "string" ? rec.status : "pending_web_confirm",
+      requestSecret: requireString(body, "request_secret", "/auth/mobile-login/request"),
+      expiresAt: expiryIso(rec, this.#now()) ?? new Date(this.#now() + 5 * 60_000).toISOString(),
+    };
+  }
+
+  /**
+   * `POST /auth/mobile-login/status`: checks whether the signed-in browser tab has approved or
+   * rejected the Desktop handoff login request.
+   */
+  async pollHandoffLoginStatus(
+    serverUrl: string,
+    input: { loginToken: string; requestSecret: string },
+  ): Promise<HandoffLoginStatusResult> {
+    const { status, body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/status`, {
+      body: {
+        login_token: input.loginToken,
+        request_secret: input.requestSecret,
+      },
+      allowStatus: [401, 404, 410],
+    });
+    if (status === 401 || status === 404 || status === 410) {
+      return { status: "expired" };
+    }
+    const rec = asRecord(body);
+    const raw = typeof rec.status === "string" ? rec.status : "expired";
+    const allowed: ReadonlySet<string> = new Set([
+      "pending_scan",
+      "pending_web_confirm",
+      "approved",
+      "rejected",
+      "expired",
+      "consumed",
+    ]);
+    const normalized = (allowed.has(raw) ? raw : "expired") as HandoffLoginStatus;
+    const deviceName = optionalString(body, "device_name");
+    const expiresAt = optionalString(body, "expires_at");
+    return {
+      status: normalized,
+      ...(deviceName !== undefined ? { deviceName } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+  }
+
+  /**
+   * `POST /auth/mobile-login/exchange`: exchanges an approved handoff login token + claimant
+   * secret for full-access user credentials.
+   */
+  async exchangeHandoffLogin(
+    serverUrl: string,
+    input: { userId: string; loginToken: string; requestSecret: string },
+  ): Promise<CloudAuthTokens & { user: CloudUser }> {
+    const { body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/exchange`, {
+      body: {
+        user_id: input.userId,
+        login_token: input.loginToken,
+        request_secret: input.requestSecret,
+      },
+    });
+    const tokens = parseTokens(body, "full", this.#now());
+    if (tokens.user === undefined) {
+      throw new CloudHttpError(502, "/auth/mobile-login/exchange approved without a user", undefined);
+    }
+    return { ...tokens, user: tokens.user };
   }
 
   /** `POST /auth/refresh`. A rotated refresh token is returned when the server issues one. */

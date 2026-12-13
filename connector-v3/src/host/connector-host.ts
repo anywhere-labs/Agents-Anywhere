@@ -77,6 +77,7 @@ import {
   type LocalAdminLocalMcpConfig,
   type LocalAdminLocalToken,
   type LocalAdminLocalTunnel,
+  type LocalAdminLoginHandoffStart,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
   type LocalAdminStatus,
@@ -225,7 +226,8 @@ export async function probeLocalAdminOverMesh(
 export const PENDING_LOGIN_KV_KEY = "pending_login";
 export const REMOTE_LOGOUT_SEQ_KV_KEY = "remote_logout_seq";
 
-export interface PersistedPendingLogin {
+export interface PersistedDeviceCodePendingLogin {
+  kind?: "device_code";
   serverUrl: string;
   deviceCode: string;
   userCode: string;
@@ -236,9 +238,22 @@ export interface PersistedPendingLogin {
   intervalSeconds: number;
 }
 
-interface PendingLogin extends PersistedPendingLogin {
-  settled: LocalAdminLoginState | null;
+export interface PersistedHandoffPendingLogin {
+  kind: "handoff";
+  serverUrl: string;
+  userId: string;
+  loginToken: string;
+  requestSecret: string;
+  accessLevel: LocalAdminAccessLevel;
+  expiresAtMs: number;
+  intervalSeconds: number;
 }
+
+export type PersistedPendingLogin = PersistedDeviceCodePendingLogin | PersistedHandoffPendingLogin;
+
+type PendingLogin = PersistedPendingLogin & {
+  settled: LocalAdminLoginState | null;
+};
 
 type Connection = LocalAdminStatus["connection"];
 
@@ -1011,7 +1026,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       expires_at: profile?.auth?.expiresAt ?? null,
       needs_enrollment_choice: Boolean(profile?.auth) && !profile?.binding,
       pending_login:
-        pending && pending.expiresAtMs > Date.now()
+        pending && pending.kind !== "handoff" && pending.expiresAtMs > Date.now()
           ? {
               server_url: pending.serverUrl,
               user_code: pending.userCode,
@@ -1113,6 +1128,122 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     });
   }
 
+  async loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+  }): Promise<LocalAdminLoginHandoffStart> {
+    return this.#exclusive(async () => {
+      let serverUrl = normalizeCliServerUrl(input.serverUrl);
+      if (serverUrl === "") {
+        throw new InvalidArgumentError("server_url is required", {
+          details: { field: "server_url", reason: "server_url_required" },
+        });
+      }
+      const deviceName = resolveOnlineDeviceName({
+        localDeviceName: this.#stateDb.getSettings().deviceName,
+        optionDeviceName: this.options.deviceName,
+        bindingDeviceName: this.#activeProfile()?.binding?.deviceName,
+      });
+      let claimed;
+      try {
+        claimed = await this.#cloud.requestHandoffLogin(serverUrl, {
+          userId: input.userId,
+          loginToken: input.loginToken,
+          deviceName,
+          clientPlatform: "desktop",
+        });
+      } catch (err) {
+        const fallbackUrl = bareOriginControlFallback(serverUrl);
+        const shouldRetryWithControlPrefix =
+          fallbackUrl !== null &&
+          err instanceof CloudHttpError &&
+          (err.status === 404 ||
+            err.status === 405 ||
+            (err.status === 502 && err.message.includes("answered without request_secret")));
+        if (shouldRetryWithControlPrefix && fallbackUrl) {
+          try {
+            claimed = await this.#cloud.requestHandoffLogin(fallbackUrl, {
+              userId: input.userId,
+              loginToken: input.loginToken,
+              deviceName,
+              clientPlatform: "desktop",
+            });
+            serverUrl = fallbackUrl;
+          } catch (retryErr) {
+            throw classifyLoginError(retryErr);
+          }
+        } else {
+          throw classifyLoginError(err);
+        }
+      }
+
+      for (const ac of [...this.#loginWatchAborts]) {
+        ac.abort();
+      }
+      this.#loginWatchAborts.clear();
+
+      const parsedExpiresAt = Date.parse(claimed.expiresAt);
+      const expiresAtMs = Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : Date.now() + 5 * 60_000;
+      const persisted: PersistedHandoffPendingLogin = {
+        kind: "handoff",
+        serverUrl,
+        userId: input.userId,
+        loginToken: input.loginToken,
+        requestSecret: claimed.requestSecret,
+        accessLevel: "full",
+        expiresAtMs,
+        intervalSeconds: 2,
+      };
+      this.#pendingLogin = { ...persisted, settled: null };
+      this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, persisted);
+      this.#emitStatus();
+
+      const status =
+        claimed.status === "approved" || claimed.status === "rejected" || claimed.status === "expired"
+          ? claimed.status
+          : "pending_web_confirm";
+      return {
+        server_url: serverUrl,
+        user_id: input.userId,
+        status,
+        expires_at: new Date(expiresAtMs).toISOString(),
+        interval_seconds: persisted.intervalSeconds,
+      };
+    });
+  }
+
+  async #finalizeApprovedLogin(
+    serverUrl: string,
+    tokens: {
+      accessToken: string;
+      refreshToken?: string;
+      accessLevel?: LocalAdminAccessLevel;
+      expiresAt?: string;
+      user: { id: string; email?: string; name?: string };
+    },
+    fallbackAccessLevel: LocalAdminAccessLevel,
+  ): Promise<LocalAdminLoginState> {
+    const user = tokens.user;
+    const profileId = computeProfileId(serverUrl, user.id);
+    this.#stateDb.upsertProfileAuth(profileId, serverUrl, user.id, {
+      accessToken: tokens.accessToken,
+      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      accessLevel: tokens.accessLevel ?? fallbackAccessLevel,
+      ...(tokens.expiresAt ? { expiresAt: tokens.expiresAt } : {}),
+      user,
+    });
+    this.#stateDb.setActiveProfileId(profileId);
+    this.#pendingLogin = null;
+    this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+    await this.#syncLocalInstance();
+    const settled: LocalAdminLoginState = { status: "approved", interval_seconds: null, auth: this.#authStatusSync() };
+    this.#emitStatus();
+    // Fresh login with a stale prior binding should clear only the dead binding so enrollment can proceed.
+    void this.#maybeAutoConnectRemote({ allowFullLogoutOnRevoked: false });
+    return settled;
+  }
+
   async loginPoll(): Promise<LocalAdminLoginState> {
     return this.#exclusive(async () => {
       const pending = this.#pendingLogin;
@@ -1124,6 +1255,32 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#pendingLogin = null;
         this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
         return { status: "expired", interval_seconds: null, auth: null };
+      }
+      if (pending.kind === "handoff") {
+        const handoff = await this.#cloud.pollHandoffLoginStatus(pending.serverUrl, {
+          loginToken: pending.loginToken,
+          requestSecret: pending.requestSecret,
+        });
+        if (handoff.status === "pending_scan" || handoff.status === "pending_web_confirm") {
+          return { status: "pending", interval_seconds: pending.intervalSeconds, auth: null };
+        }
+        if (handoff.status === "rejected") {
+          this.#pendingLogin = null;
+          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+          return { status: "denied", interval_seconds: null, auth: null };
+        }
+        if (handoff.status === "expired" || handoff.status === "consumed") {
+          this.#pendingLogin = null;
+          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
+          return { status: "expired", interval_seconds: null, auth: null };
+        }
+        // status === "approved" -> exchange single-use token + claimant secret for full user credentials.
+        const tokens = await this.#cloud.exchangeHandoffLogin(pending.serverUrl, {
+          userId: pending.userId,
+          loginToken: pending.loginToken,
+          requestSecret: pending.requestSecret,
+        });
+        return this.#finalizeApprovedLogin(pending.serverUrl, tokens, pending.accessLevel);
       }
       const result = await this.#cloud.pollDeviceLogin(pending.serverUrl, pending.deviceCode);
       switch (result.status) {
@@ -1148,25 +1305,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           return { status: result.status, interval_seconds: null, auth: null };
         }
         case "approved": {
-          const serverUrl = pending.serverUrl;
-          const user = result.tokens.user;
-          const profileId = computeProfileId(serverUrl, user.id);
-          this.#stateDb.upsertProfileAuth(profileId, serverUrl, user.id, {
-            accessToken: result.tokens.accessToken,
-            ...(result.tokens.refreshToken ? { refreshToken: result.tokens.refreshToken } : {}),
-            accessLevel: result.tokens.accessLevel ?? pending.accessLevel,
-            ...(result.tokens.expiresAt ? { expiresAt: result.tokens.expiresAt } : {}),
-            user,
-          });
-          this.#stateDb.setActiveProfileId(profileId);
-          this.#pendingLogin = null;
-          this.#stateDb.setKv(PENDING_LOGIN_KV_KEY, null);
-          await this.#syncLocalInstance();
-          const settled: LocalAdminLoginState = { status: "approved", interval_seconds: null, auth: this.#authStatusSync() };
-          this.#emitStatus();
-          // Fresh login with a stale prior binding should clear only the dead binding so enrollment can proceed.
-          void this.#maybeAutoConnectRemote({ allowFullLogoutOnRevoked: false });
-          return settled;
+          return this.#finalizeApprovedLogin(pending.serverUrl, result.tokens, pending.accessLevel);
         }
       }
     });

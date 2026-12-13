@@ -29,6 +29,7 @@ import {
   type LocalAdminAuthStatus,
   type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
+  type LocalAdminLoginHandoffStart,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
   type LocalAdminLogoutResponse,
@@ -1232,6 +1233,24 @@ export class ConnectorSupervisor extends EventEmitter {
       }
     }
     if (input?.watch !== false) {
+      this.#startLoginWatch(this.#generation);
+    }
+    return started;
+  }
+
+  async loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+    watch?: boolean;
+  }): Promise<LocalAdminLoginHandoffStart> {
+    const admin = this.#requireAdmin();
+    const started = await admin.login_handoff_start(
+      input.serverUrl.trim(),
+      input.userId.trim(),
+      input.loginToken.trim(),
+    );
+    if (input.watch !== false) {
       this.#startLoginWatch(this.#generation);
     }
     return started;

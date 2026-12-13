@@ -1151,6 +1151,26 @@ function installIpc(): void {
       (input ?? {}) as { serverUrl?: string; openBrowser?: boolean; watch?: boolean },
     ),
   );
+  handleIpc(IPC.authLoginHandoffStart, (rawInput) => {
+    const input = (rawInput ?? {}) as {
+      serverUrl?: unknown;
+      userId?: unknown;
+      loginToken?: unknown;
+      watch?: unknown;
+    };
+    const serverUrl = typeof input.serverUrl === "string" ? input.serverUrl.trim() : "";
+    const userId = typeof input.userId === "string" ? input.userId.trim() : "";
+    const loginToken = typeof input.loginToken === "string" ? input.loginToken.trim() : "";
+    if (!serverUrl || !userId || !loginToken) {
+      throw new Error("serverUrl, userId, and loginToken are required");
+    }
+    return supervisor.loginHandoffStart({
+      serverUrl,
+      userId,
+      loginToken,
+      ...(typeof input.watch === "boolean" ? { watch: input.watch } : {}),
+    });
+  });
   handleIpc(IPC.authLoginPoll, () => supervisor.loginPoll());
   handleIpc(IPC.authLoginCancel, () => supervisor.loginCancel());
   handleIpc(IPC.authGetAccessToken, (minValiditySeconds) =>

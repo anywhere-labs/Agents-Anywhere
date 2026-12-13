@@ -115,6 +115,16 @@ export const LocalAdminLoginStartSchema = z
   })
   .meta({ id: "LocalAdminLoginStart" });
 
+export const LocalAdminLoginHandoffStartSchema = z
+  .object({
+    server_url: z.string(),
+    user_id: z.string(),
+    status: z.enum(["pending_web_confirm", "approved", "rejected", "expired"]),
+    expires_at: z.string(),
+    interval_seconds: z.number().int().positive(),
+  })
+  .meta({ id: "LocalAdminLoginHandoffStart" });
+
 export const LocalAdminLoginStateSchema = z
   .object({
     status: z.enum(["none", "pending", "slow_down", "approved", "denied", "expired"]),
@@ -272,6 +282,7 @@ export const LocalAdminClearCacheResponseSchema = z
 export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
 export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
+export type LocalAdminLoginHandoffStart = z.infer<typeof LocalAdminLoginHandoffStartSchema>;
 export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
 export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancelResponseSchema>;
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
@@ -308,6 +319,12 @@ export interface LocalAdminController {
   // account
   getAuthStatus(): LocalAdminAuthStatus | Promise<LocalAdminAuthStatus>;
   loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
+  /** Claim a Web-initiated Desktop Deep Link handoff login token (`POST /auth/mobile-login/request`). */
+  loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+  }): Promise<LocalAdminLoginHandoffStart>;
   /** One poll of the pending login (`status: "none"` when there is none). */
   loginPoll(): Promise<LocalAdminLoginState>;
   /** Cancel any in-progress pending login and stop background polling. */
@@ -609,6 +626,30 @@ export class LocalAdminService {
     return this.controller.loginStart({
       ...(server_url !== undefined ? { serverUrl: server_url } : {}),
       accessLevel: access_level ?? "device",
+    });
+  }
+
+  @mutates({
+    description:
+      "Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.",
+    input: {
+      server_url: z.string().url(),
+      user_id: z.string().min(1).max(128),
+      login_token: z.string().min(20).max(256),
+    },
+    output: LocalAdminLoginHandoffStartSchema,
+  })
+  async login_handoff_start(server_url: string, user_id: string, login_token: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!/^https?:\/\//iu.test(server_url)) {
+      throw new InvalidArgumentError("server_url must be an http(s) URL", {
+        details: { field: "server_url", reason: "invalid_server_url" },
+      });
+    }
+    return this.controller.loginHandoffStart({
+      serverUrl: server_url,
+      userId: user_id.trim(),
+      loginToken: login_token.trim(),
     });
   }
 

@@ -755,6 +755,95 @@
           "duplex_reason": null
         },
         {
+          "name": "login_handoff_start",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLoginHandoffStartRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "server_url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "user_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "login_token": {
+                  "type": "string",
+                  "minLength": 20,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "server_url",
+                "user_id",
+                "login_token"
+              ]
+            }
+          },
+          "parameters": [
+            "server_url",
+            "user_id",
+            "login_token"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLoginHandoffStart",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "server_url": {
+                  "type": "string"
+                },
+                "user_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending_web_confirm",
+                    "approved",
+                    "rejected",
+                    "expired"
+                  ]
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "interval_seconds": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "server_url",
+                "user_id",
+                "status",
+                "expires_at",
+                "interval_seconds"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "login_poll",
           "stream": "unary",
           "request": {
