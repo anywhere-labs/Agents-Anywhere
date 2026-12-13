@@ -26,6 +26,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -35,6 +36,7 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { TerminalsPanel } from "@/components/terminal/terminals-panel"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -52,7 +54,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { nativeMenu } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute, NativeMenuOption } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import { isSharedDevice, type DeviceRecord, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
@@ -227,6 +229,8 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const settings = info.settings
   const tunnelError = info.error
   const online = (device?.presence ?? "online") === "online"
+  const isShared = isSharedDevice(device)
+  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
 
   const isUnpaired = Boolean(
     encrypted &&
@@ -248,15 +252,19 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             id: deviceId,
             mode_hint: encrypted ? ("encrypted" as const) : ("normal" as const),
             presence: "online" as const,
+            ...(device?.ownership ? { ownership: device.ownership } : {}),
+            ...(device?.owner_display_name !== undefined ? { owner_display_name: device.owner_display_name } : {}),
+            ...(device?.share_id !== undefined ? { share_id: device.share_id } : {}),
           }
         : null),
-    [deviceId, encrypted, tunnelDevice]
+    [device?.owner_display_name, device?.ownership, device?.share_id, deviceId, encrypted, tunnelDevice]
   )
 
   const deviceRecord = useMemo<DeviceRecord | null>(() => {
     if (!deviceId) return null
     const now = new Date().toISOString()
     return {
+      ...device,
       id: deviceId,
       name: resolveEmbedDeviceName({
         settingsName: settings?.device_name,
@@ -271,16 +279,26 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       connector_version: status?.connector_version ?? device?.connector_version ?? "",
       last_seen_at: device?.last_seen_at ?? now,
       created_at: device?.created_at ?? now,
-      ...(settings?.device_color !== undefined
-        ? { color: settings.device_color }
-        : device?.color !== undefined
+      ...(isShared
+        ? device?.color !== undefined
           ? { color: device.color }
-          : {}),
+          : settings?.device_color !== undefined
+            ? { color: settings.device_color }
+            : {}
+        : settings?.device_color !== undefined
+          ? { color: settings.device_color }
+          : device?.color !== undefined
+            ? { color: device.color }
+            : {}),
     }
-  }, [device, deviceId, encrypted, settings, status])
+  }, [device, deviceId, encrypted, isShared, settings, status])
 
   const deviceName = deviceRecord?.name ?? deviceId
-  const deviceColor = resolveDeviceColor(deviceId, settings?.device_color ?? device?.color ?? null)
+  const deviceColor = resolveDeviceColor(
+    deviceId,
+    isShared ? (device?.color ?? settings?.device_color ?? null) : (settings?.device_color ?? device?.color ?? null)
+  )
+  const effectiveTab: DeviceTab = isShared && tab === "logs" ? "overview" : tab
 
   // Enrich synthetic device record with live `Device/info` metadata once loaded.
   useEffect(() => {
@@ -721,19 +739,34 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               />
             ) : (
               <h1 className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  title={deviceName}
-                  disabled={!online || isUnpaired}
-                  onClick={() => {
-                    cancelNameEditRef.current = false
-                    setEditingName(deviceName)
-                  }}
-                  className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground underline-offset-4 hover:underline disabled:no-underline"
-                >
-                  {deviceName}
-                </button>
+                {isShared ? (
+                  <span
+                    title={deviceName}
+                    className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground"
+                  >
+                    {deviceName}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    title={deviceName}
+                    disabled={!online || isUnpaired}
+                    onClick={() => {
+                      cancelNameEditRef.current = false
+                      setEditingName(deviceName)
+                    }}
+                    className="min-w-0 truncate text-left font-heading text-2xl font-semibold tracking-tight text-foreground underline-offset-4 hover:underline disabled:no-underline"
+                  >
+                    {deviceName}
+                  </button>
+                )}
               </h1>
+            )}
+            {isShared && (
+              <Badge variant="secondary" className="shrink-0 gap-1 text-xs font-medium">
+                <UsersIcon className="size-3" />
+                {t("devices.sharedBy", { owner: sharedOwner })}
+              </Badge>
             )}
             {encrypted && (
               <button
@@ -809,7 +842,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
         </div>
       ) : (
         <Tabs
-          value={tab}
+          value={effectiveTab}
           onValueChange={(next) => {
             bridge.haptic("selection")
             setTab(resolveDeviceTab(next))
@@ -822,7 +855,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             <TabsTrigger value="terminals">{t("devices.tabTerminals")}</TabsTrigger>
             <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
             <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>
-            <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>
+            {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
           </TabsList>
 
           {/* 1. Overview: Agents + Persistent Projects + Recent Conversations */}
@@ -833,6 +866,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               online={online}
               state={deviceAgents}
               agents={agents}
+              readOnly={isShared}
               loading={!status && !deviceAgents.entries && !agentsError}
               error={agentsError}
               refreshing={refreshingAll || info.loading}
@@ -1080,17 +1114,19 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                   <XIcon className="size-3.5" />
                 </Button>
               )}
-              <DropdownSelect
-                value={sortMode}
-                disabled={!online || !tunnelManager || !effectiveDevice}
-                label={t("device.sortMode")}
-                options={[
-                  { value: "recent", label: t("device.sortRecent") },
-                  { value: "manual", label: t("device.sortManual") },
-                ]}
-                onChange={(v) => changeSortMode(v === "manual" ? "manual" : "recent")}
-                align="end"
-              />
+              {!isShared && (
+                <DropdownSelect
+                  value={sortMode}
+                  disabled={!online || !tunnelManager || !effectiveDevice}
+                  label={t("device.sortMode")}
+                  options={[
+                    { value: "recent", label: t("device.sortRecent") },
+                    { value: "manual", label: t("device.sortManual") },
+                  ]}
+                  onChange={(v) => changeSortMode(v === "manual" ? "manual" : "recent")}
+                  align="end"
+                />
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -1248,13 +1284,16 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               device={effectiveDevice}
               online={online}
               encrypted={encrypted}
+              privateOnly={isShared}
             />
           </TabsContent>
 
           {/* 6. Logs */}
-          <TabsContent value="logs" className="mt-6 flex min-w-0 max-w-full flex-col">
-            <DeviceLogsPanel tunnelManager={tunnelManager} device={effectiveDevice} online={online} />
-          </TabsContent>
+          {!isShared && (
+            <TabsContent value="logs" className="mt-6 flex min-w-0 max-w-full flex-col">
+              <DeviceLogsPanel tunnelManager={tunnelManager} device={effectiveDevice} online={online} />
+            </TabsContent>
+          )}
         </Tabs>
       )}
 

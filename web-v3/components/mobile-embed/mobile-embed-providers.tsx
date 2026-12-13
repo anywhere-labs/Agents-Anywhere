@@ -372,6 +372,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         setDeviceMap((prev) => {
           const existing = prev[deviceId]
           const nextRecord: DeviceRecord = {
+            ...existing,
             id: deviceId,
             name: existing?.name || deviceId,
             platform: existing?.platform ?? "macos",

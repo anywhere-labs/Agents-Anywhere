@@ -1,0 +1,491 @@
+package dev.agentsanywhere.v3.core.composer
+
+import dev.agentsanywhere.v3.core.AAJson
+import dev.agentsanywhere.v3.core.aap.AapCommand
+import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.aap.AapQueuedMessage
+import dev.agentsanywhere.v3.core.aap.AapSelection
+import dev.agentsanywhere.v3.core.aap.AapSelectionOption
+import dev.agentsanywhere.v3.core.aap.AapSession
+import dev.agentsanywhere.v3.core.asArr
+import dev.agentsanywhere.v3.core.asObj
+import dev.agentsanywhere.v3.core.bool
+import dev.agentsanywhere.v3.core.str
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+
+/**
+ * Pure JVM logic for the v3 Composer:
+ * - Selection partitioning (model / thought / permission mode / overflow) & clean model names
+ * - Responsive chip layout solver (fold Permission icon before folding Model)
+ * - `/` slash command matcher + `@` file mention token extraction
+ * - Queued message recall back into composer preserving both text and attachments (`6a2e873cd`)
+ * - Markdown & pretty-JSON session context export
+ */
+
+enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Boolean = false) {
+    READ("Eye"),
+    PLAN("FileText"),
+    ASK("Lock"),
+    AUTO("ShieldCheck"),
+    ALL("ShieldAlert", isElevatedWarning = true);
+
+    companion object {
+        private val allRegex = Regex("""bypass|full|yolo|danger|never|turbo""", RegexOption.IGNORE_CASE)
+        private val planRegex = Regex("""plan""", RegexOption.IGNORE_CASE)
+        private val readRegex = Regex("""read|review""", RegexOption.IGNORE_CASE)
+        private val autoRegex = Regex("""accept|auto|edit|write|agent""", RegexOption.IGNORE_CASE)
+
+        fun resolve(value: String): ComposerModeLevel = when {
+            allRegex.containsMatchIn(value) -> ALL
+            planRegex.containsMatchIn(value) -> PLAN
+            readRegex.containsMatchIn(value) -> READ
+            autoRegex.containsMatchIn(value) -> AUTO
+            else -> ASK
+        }
+    }
+}
+
+data class ComposerSelectionPartition(
+    val all: List<AapSelection>,
+    val model: AapSelection?,
+    val thought: AapSelection?,
+    val mode: AapSelection?,
+    val rest: List<AapSelection>,
+) {
+    val hasModelSheetContent: Boolean get() = model != null || thought != null || rest.isNotEmpty()
+
+    val activeModeLevel: ComposerModeLevel?
+        get() = mode?.let { ComposerModeLevel.resolve(currentStringValue(it)) }
+
+    val navModelPillLabel: String?
+        get() {
+            val m = model ?: return null
+            val optLabel = currentOption(m)?.label.orEmpty()
+            if (optLabel.isNotEmpty()) return cleanModelName(optLabel)
+            val raw = currentStringValue(m)
+            return raw.takeIf { it.isNotEmpty() }?.let(::cleanModelName)
+        }
+
+    fun composerModelParts(
+        agentLabel: String = "Agent",
+        defaultModelLabel: String = "默认模型",
+    ): Pair<String, String?>? {
+        if (!hasModelSheetContent) return null
+        val modelText = if (model != null) {
+            val optLabel = currentOption(model)?.label.orEmpty()
+            if (optLabel.isNotEmpty()) {
+                cleanModelName(optLabel)
+            } else {
+                val raw = currentStringValue(model)
+                if (raw.isEmpty()) defaultModelLabel else cleanModelName(raw)
+            }
+        } else {
+            agentLabel
+        }
+        val thoughtText = thought?.let { t ->
+            currentOption(t)?.takeIf { it.value != "default" && it.label.isNotEmpty() }?.label
+        }
+        return modelText to thoughtText
+    }
+
+    companion object {
+        private val thoughtIdRegex = Regex("""^(effort|reasoning_effort|thought_level)$""")
+        private val onRegex = Regex("""^(true|on|enabled?)$""", RegexOption.IGNORE_CASE)
+        private val offRegex = Regex("""^(false|off|disabled?)$""", RegexOption.IGNORE_CASE)
+        private val modelSuffixRegex = Regex("""\s*\((recommended|latest)\)\s*$""", RegexOption.IGNORE_CASE)
+
+        fun partition(selections: List<AapSelection>): ComposerSelectionPartition {
+            val nonEmpty = selections.filter { sel ->
+                if (sel.kind == "toggle") true
+                else !sel.options.isNullOrEmpty() || currentStringValue(sel).isNotEmpty() || !sel.values.isNullOrEmpty()
+            }
+            val mode = nonEmpty.firstOrNull(::isPermissionSelection)
+                ?: nonEmpty.firstOrNull { isModeSelection(it) && it.placement != "overflow" }
+            val model = nonEmpty.firstOrNull { it.id != mode?.id && isModelSelection(it) }
+            val thought = nonEmpty.firstOrNull { it.id != mode?.id && it.id != model?.id && isThoughtSelection(it) }
+            val used = setOfNotNull(mode?.id, model?.id, thought?.id)
+            val rawRest = nonEmpty.filterNot { it.id in used }
+            val rest = rawRest.filterNot(::isBooleanToggle) + rawRest.filter(::isBooleanToggle)
+            return ComposerSelectionPartition(nonEmpty, model, thought, mode, rest)
+        }
+
+        fun isPermissionSelection(sel: AapSelection): Boolean =
+            sel.kind != "toggle" && (sel.role == "permission" || (sel.role.isEmpty() && sel.id == "permission"))
+
+        fun isModeSelection(sel: AapSelection): Boolean =
+            sel.kind != "toggle" && (sel.role == "mode" || sel.role == "permission" || (sel.role.isEmpty() && (sel.id == "mode" || sel.id == "permission")))
+
+        fun isModelSelection(sel: AapSelection): Boolean =
+            sel.role == "model" || (sel.role.isEmpty() && sel.id == "model")
+
+        fun isThoughtSelection(sel: AapSelection): Boolean =
+            sel.role in setOf("thought_level", "effort", "reasoning") ||
+                (sel.role.isEmpty() && thoughtIdRegex.matches(sel.id))
+
+        fun isBooleanToggle(sel: AapSelection): Boolean =
+            sel.kind == "toggle" || switchPair(sel) != null
+
+        fun switchPair(sel: AapSelection): Pair<String, String>? {
+            val opts = sel.options ?: return null
+            if (opts.size != 2) return null
+            val onOpt = opts.firstOrNull { onRegex.matches(it.value) || onRegex.matches(it.label) }
+            val offOpt = opts.firstOrNull { offRegex.matches(it.value) || offRegex.matches(it.label) }
+            return if (onOpt != null && offOpt != null && onOpt.value != offOpt.value) onOpt.value to offOpt.value else null
+        }
+
+        fun currentStringValue(sel: AapSelection): String =
+            sel.stringValue ?: sel.values?.firstOrNull().orEmpty()
+
+        fun currentOption(sel: AapSelection): AapSelectionOption? {
+            val cur = currentStringValue(sel)
+            return sel.options?.firstOrNull { it.value == cur }
+        }
+
+        fun cleanModelName(raw: String): String = modelSuffixRegex.replace(raw, "")
+
+        fun displayLabel(sel: AapSelection): String {
+            val optLabel = currentOption(sel)?.label.orEmpty()
+            if (optLabel.isNotEmpty()) return optLabel
+            val raw = currentStringValue(sel)
+            return raw.ifEmpty { sel.label }
+        }
+
+        fun groupedOptions(sel: AapSelection): List<Pair<String?, List<AapSelectionOption>>> {
+            val out = mutableListOf<Pair<String?, MutableList<AapSelectionOption>>>()
+            for (opt in sel.options.orEmpty()) {
+                val last = out.lastOrNull()
+                if (last != null && last.first == opt.group) {
+                    last.second.add(opt)
+                } else {
+                    out.add(opt.group to mutableListOf(opt))
+                }
+            }
+            return out
+        }
+    }
+}
+
+object ComposerSelectionDiff {
+    fun withPicks(selections: List<AapSelection>, picks: Map<String, JsonElement>): List<AapSelection> =
+        selections.map { sel ->
+            val picked = picks[sel.id] ?: return@map sel
+            when (sel.kind) {
+                "multi" -> {
+                    val arr = picked.asArr ?: return@map sel
+                    val allowed = sel.options.orEmpty().map { it.value }.toSet()
+                    val filtered = arr.mapNotNull { it.str }.filter { it in allowed }
+                    sel.copy(values = filtered, value = JsonPrimitive(filtered.joinToString(",")))
+                }
+                "toggle" -> {
+                    val b = picked.bool ?: when (picked.str) {
+                        "true" -> true
+                        "false" -> false
+                        else -> null
+                    }
+                    if (b != null) sel.copy(value = JsonPrimitive(b)) else sel
+                }
+                else -> {
+                    val s = picked.str
+                    if (s != null && sel.options.orEmpty().any { it.value == s }) sel.copy(value = JsonPrimitive(s)) else sel
+                }
+            }
+        }
+
+    fun changedPicks(
+        baseline: List<AapSelection>,
+        shown: List<AapSelection>,
+        explicitPicks: Map<String, JsonElement>? = null,
+    ): Map<String, JsonElement> {
+        val out = LinkedHashMap<String, JsonElement>()
+        for (sel in shown) {
+            val was = baseline.firstOrNull { it.id == sel.id }
+            val explicit = explicitPicks?.containsKey(sel.id) == true
+            when (sel.kind) {
+                "multi" -> {
+                    val prev = was?.let { it.values ?: it.stringValue?.let(::listOf) ?: emptyList() }
+                    val next = sel.values ?: sel.stringValue?.let(::listOf) ?: emptyList()
+                    if (explicit || prev == null || prev != next) {
+                        out[sel.id] = JsonArray(next.map(::JsonPrimitive))
+                    }
+                }
+                "toggle" -> {
+                    val prev = was?.boolValue
+                    val next = sel.boolValue ?: false
+                    if (explicit || was == null || prev != next) {
+                        out[sel.id] = JsonPrimitive(next)
+                    }
+                }
+                else -> {
+                    val prev = was?.let { ComposerSelectionPartition.currentStringValue(it) }
+                    val next = ComposerSelectionPartition.currentStringValue(sel)
+                    if ((explicit || was == null || prev != next) && next.isNotEmpty()) {
+                        out[sel.id] = JsonPrimitive(next)
+                    }
+                }
+            }
+        }
+        return out
+    }
+}
+
+data class ComposerChipLayoutResult(
+    val compactModel: Boolean,
+    val compactMode: Boolean,
+)
+
+object ComposerChipLayoutSolver {
+    fun resolve(
+        availableWidth: Double,
+        hasModel: Boolean,
+        modelFullWidth: Double,
+        hasMode: Boolean,
+        modeFullWidth: Double,
+        iconWidth: Double = 32.0,
+        alwaysCompactMode: Boolean = false,
+    ): ComposerChipLayoutResult {
+        if (availableWidth <= 0.0) {
+            return ComposerChipLayoutResult(compactModel = false, compactMode = alwaysCompactMode && hasMode)
+        }
+        val mFull = if (hasModel) modelFullWidth else 0.0
+        val pFull = if (hasMode) modeFullWidth else 0.0
+        val pIcon = if (hasMode) minOf(iconWidth, if (pFull > 0.0) pFull else iconWidth) else 0.0
+
+        if (!alwaysCompactMode && mFull + pFull <= availableWidth) {
+            return ComposerChipLayoutResult(compactModel = false, compactMode = false)
+        }
+        if (hasMode && mFull + pIcon <= availableWidth) {
+            return ComposerChipLayoutResult(compactModel = false, compactMode = true)
+        }
+        if (!hasMode && mFull <= availableWidth) {
+            return ComposerChipLayoutResult(compactModel = false, compactMode = false)
+        }
+        return ComposerChipLayoutResult(compactModel = hasModel, compactMode = hasMode)
+    }
+}
+
+data class ParsedSlashSubmission(
+    val command: AapCommand,
+    val args: String?,
+)
+
+object SlashCommandMatcher {
+    private val activeRegex = Regex("""^/([A-Za-z][A-Za-z0-9_:.-]*)?$""")
+
+    fun activeQuery(text: String): String? =
+        if (text.startsWith("/") && activeRegex.matches(text)) text.drop(1) else null
+
+    fun filter(commands: List<AapCommand>, query: String): List<AapCommand> {
+        val q = query.trim().lowercase()
+        val enabled = commands.filter { it.disabled != true }
+        if (q.isEmpty()) return enabled
+        val prefixHits = enabled.filter { cmd ->
+            cmd.name.lowercase().startsWith(q) || cmd.title?.lowercase()?.startsWith(q) == true
+        }
+        val prefixIds = prefixHits.map { it.id }.toSet()
+        val containsHits = enabled.filter { cmd ->
+            cmd.id !in prefixIds && (
+                cmd.name.lowercase().contains(q) ||
+                    cmd.title?.lowercase()?.contains(q) == true ||
+                    cmd.description?.lowercase()?.contains(q) == true
+                )
+        }
+        return prefixHits + containsHits
+    }
+
+    fun parseSubmission(text: String, commands: List<AapCommand>): ParsedSlashSubmission? {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("/")) return null
+        val body = trimmed.drop(1)
+        if (body.isEmpty()) return null
+        val wsIdx = body.indexOfFirst { it.isWhitespace() }
+        val namePart = if (wsIdx >= 0) body.substring(0, wsIdx) else body
+        val argsPart = if (wsIdx >= 0) body.substring(wsIdx).trim().ifEmpty { null } else null
+        val lower = namePart.lowercase()
+        val matched = commands.firstOrNull {
+            it.disabled != true && (it.name.lowercase() == lower || it.id.lowercase() == lower)
+        } ?: return null
+        return ParsedSlashSubmission(command = matched, args = argsPart)
+    }
+}
+
+/** Extracts an active `@file` mention query right before the caret (aligned with `#1038` `@` mentions). */
+data class ActiveMentionMatch(
+    val startIndex: Int,
+    val endIndex: Int,
+    val query: String,
+)
+
+object FileMentionMatcher {
+    fun activeMention(text: String, cursor: Int = text.length): ActiveMentionMatch? {
+        val safeCursor = cursor.coerceIn(0, text.length)
+        var i = safeCursor - 1
+        while (i >= 0) {
+            val ch = text[i]
+            if (ch == '@') {
+                val boundaryOk = i == 0 || text[i - 1].isWhitespace() || text[i - 1] in "([{"
+                if (!boundaryOk) return null
+                val query = text.substring(i + 1, safeCursor)
+                if (query.any { it.isWhitespace() }) return null
+                return ActiveMentionMatch(startIndex = i, endIndex = safeCursor, query = query)
+            }
+            if (ch.isWhitespace()) return null
+            i -= 1
+        }
+        return null
+    }
+}
+
+/** Lossless recall payload when pulling a queued message back into the native composer for editing (`6a2e873cd`). */
+data class RecalledQueuedDraft(
+    val text: String,
+    val attachmentParts: List<AapContentPart>,
+)
+
+object QueuedMessageRecall {
+    fun extractDraft(queued: AapQueuedMessage): RecalledQueuedDraft {
+        val textChunks = mutableListOf<String>()
+        val attachments = mutableListOf<AapContentPart>()
+        queued.command?.let { cmd ->
+            val line = if (!cmd.args.isNullOrBlank()) "/${cmd.name} ${cmd.args}" else "/${cmd.name}"
+            textChunks.add(line)
+        }
+        for (part in queued.parts) {
+            when (part.type) {
+                "text" -> part.text?.takeIf { it.isNotEmpty() }?.let { textChunks.add(it) }
+                "attachment", "file_ref", "snippet" -> attachments.add(part)
+            }
+        }
+        return RecalledQueuedDraft(
+            text = textChunks.joinToString("\n"),
+            attachmentParts = attachments,
+        )
+    }
+
+    fun previewText(queued: AapQueuedMessage): String {
+        val text = queued.parts.firstOrNull { it.type == "text" && !it.text.isNullOrBlank() }?.text?.trim()
+        if (!text.isNullOrEmpty()) return text
+        queued.command?.let { return "/${it.name}" }
+        val attCount = queued.parts.count { it.type == "attachment" || it.type == "file_ref" }
+        return if (attCount > 0) "已附带 $attCount 个附件" else "排队消息"
+    }
+
+    fun attachmentCount(queued: AapQueuedMessage): Int =
+        queued.parts.count { it.type == "attachment" || it.type == "file_ref" }
+}
+
+data class SessionExportArtifact(
+    val fileName: String,
+    val content: String,
+    val estimatedTokens: Int,
+    val turnCount: Int,
+)
+
+object SessionExportBuilder {
+    private val unsafeFilenameRegex = Regex("""[\\/:*?"<>|\s]+""")
+
+    fun safeFileStem(title: String?, sessionId: String): String {
+        val base = title?.trim()?.ifEmpty { null } ?: sessionId
+        val sanitized = unsafeFilenameRegex.replace(base, "_").take(64).trim('_')
+        return sanitized.ifEmpty { "conversation" }
+    }
+
+    fun buildContextMarkdown(
+        snapshot: JsonElement?,
+        session: AapSession?,
+        deviceName: String?,
+        includeMetadata: Boolean = true,
+        includeToolSummary: Boolean = true,
+    ): SessionExportArtifact {
+        val title = session?.title ?: snapshot.asObj?.get("session").asObj?.get("title").str ?: "对话上下文"
+        val sessionId = session?.id ?: snapshot.asObj?.get("session").asObj?.get("id").str ?: "session"
+        val agentName = session?.agent?.title ?: session?.agent?.id
+        val cwd = session?.cwd ?: snapshot.asObj?.get("session").asObj?.get("cwd").str
+
+        val lines = mutableListOf("# $title")
+        if (includeMetadata) {
+            lines.add("")
+            if (!agentName.isNullOrEmpty()) lines.add("- Agent: `$agentName`")
+            if (!deviceName.isNullOrEmpty()) lines.add("- 设备: $deviceName")
+            if (!cwd.isNullOrEmpty()) lines.add("- 工作目录: `$cwd`")
+            lines.add("- 对话 ID: `$sessionId`")
+        }
+
+        val turns = snapshot.asObj?.get("turns").asArr.orEmpty()
+        var extractedTurns = 0
+        for (turn in turns) {
+            val items = turn.asObj?.get("items").asArr ?: continue
+            val sections = mutableListOf<String>()
+            for (item in items) {
+                val obj = item.asObj ?: continue
+                when (obj["kind"].str ?: obj["type"].str.orEmpty()) {
+                    "user_message", "user" -> {
+                        val txt = extractTextParts(obj)
+                        if (txt.isNotEmpty()) sections.add("## User\n\n$txt")
+                    }
+                    "assistant_message", "assistant", "message" -> {
+                        val role = obj["role"].str?.lowercase()
+                        val heading = if (role == "user") "## User" else "## Assistant"
+                        val txt = extractTextParts(obj)
+                        if (txt.isNotEmpty()) sections.add("$heading\n\n$txt")
+                    }
+                    "tool_call", "tool" -> if (includeToolSummary) {
+                        val name = obj["name"].str ?: obj["title"].str ?: "tool"
+                        val status = obj["status"].str.orEmpty()
+                        val summary = obj["summary"].str
+                        val line = buildString {
+                            append("> Tool `").append(name).append('`')
+                            if (status.isNotEmpty()) append(" (").append(status).append(')')
+                            if (!summary.isNullOrEmpty()) append(": ").append(summary)
+                        }
+                        sections.add(line)
+                    }
+                }
+            }
+            if (sections.isNotEmpty()) {
+                extractedTurns += 1
+                lines.add("")
+                lines.addAll(sections)
+            }
+        }
+        val markdown = lines.joinToString("\n") + "\n"
+        val stem = safeFileStem(title, sessionId)
+        return SessionExportArtifact(
+            fileName = "$stem-context.md",
+            content = markdown,
+            estimatedTokens = maxOf(1, markdown.length / 4),
+            turnCount = extractedTurns,
+        )
+    }
+
+    fun buildPrettyJson(snapshot: JsonElement?, session: AapSession?): SessionExportArtifact? {
+        val stem = safeFileStem(session?.title, session?.id ?: "session")
+        val elem = snapshot ?: session?.let { AAJson.encodeToJsonElement(it) } ?: return null
+        val text = AAJson.encodeToString(JsonElement.serializer(), elem)
+        val turns = snapshot.asObj?.get("turns").asArr?.size ?: session?.turnCount ?: 0
+        return SessionExportArtifact(
+            fileName = "$stem.json",
+            content = text,
+            estimatedTokens = maxOf(1, text.length / 4),
+            turnCount = turns,
+        )
+    }
+
+    private fun extractTextParts(obj: Map<String, JsonElement>): String {
+        obj["text"].str?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val parts = obj["parts"].asArr ?: obj["content"].asArr ?: return ""
+        val chunks = mutableListOf<String>()
+        for (part in parts) {
+            val pObj = part.asObj ?: continue
+            when (pObj["type"].str.orEmpty()) {
+                "text" -> pObj["text"].str?.takeIf { it.isNotEmpty() }?.let(chunks::add)
+                "file_ref" -> pObj["path"].str?.let { chunks.add("[File: $it]") }
+                "attachment" -> (pObj["name"].str ?: pObj["path"].str)?.let { chunks.add("[Attachment: $it]") }
+                else -> pObj["text"].str?.takeIf { it.isNotEmpty() }?.let(chunks::add)
+            }
+        }
+        return chunks.joinToString("\n\n").trim()
+    }
+}
