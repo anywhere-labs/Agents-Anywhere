@@ -15,7 +15,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-- 网页端「添加设备 › Agents Anywhere Desktop」新增一键唤起本机桌面端登录（Deep Link）：点击「打开本机桌面端并登录」即可通过 `dev.agentsanywhere.desktop.v3://` 唤起本机离线桌面端，并在网页端点击「批准登录」双向确认后完成账号登录与上线引导（若本机已登录其他账号会先提示确认切换）。
+- 网页端「添加设备 › Agents Anywhere Desktop」新增一键唤起本机桌面端登录（Deep Link）：点击「打开本机桌面端并登录」即可通过 `dev.agentsanywhere.desktop.v3://` 唤起本机离线桌面端，并在网页端点击「批准登录」双向确认后完成账号登录与上线引导（若本机已登录其他账号会先提示确认切换）。（[#1058](https://github.com/anywhere-labs/Agents-Anywhere/pull/1058)）
 - 桌面端升级为标准跨平台应用图标实现：macOS 改用 Apple Icon Composer `.icon` 源码由 `actool` 编译输出原生 `Assets.car`（支持 macOS 26+ 液态玻璃与深浅色/着色外观）及标准回退 `icon.icns`，并在正式打包版不再用静态 PNG 覆盖程序坞原生图标；Windows（多尺寸 `icon.ico`）与 Linux（`icon.png`）移除原有的 macOS 留白缩放，改用满幅连续圆角图标，解决 Windows 任务栏、桌面与窗口标题栏图标偏小的问题。（[#1056](https://github.com/anywhere-labs/Agents-Anywhere/pull/1056)）
 - 修复桌面端点击系统通知（macOS / Windows）有时只将窗口拉到前台却不跳转到对应对话的问题：保留活跃通知实例防止被回收丢弃点击回调、避免内嵌预览帧加载错误重置深链就绪状态，并在跳转时自动收起已打开的弹窗浮层。（[#1055](https://github.com/anywhere-labs/Agents-Anywhere/pull/1055)）
 - 将「设备设置 › 外部控制」拆分为独立的「允许本机外部工具」与「允许云端外部工具」两个开关（命令行对应 `aa-connector mcp local on|off` 与 `aa-connector mcp cloud on|off`）：端到端加密模式下可单独开启本机外部工具，云端外部工具开关明确置灰关闭并提示原因；同步修复开关切换后回读校验、本地接入配置陈旧状态以及隧道刷新干扰保存反馈的问题。（[#1053](https://github.com/anywhere-labs/Agents-Anywhere/pull/1053)）
