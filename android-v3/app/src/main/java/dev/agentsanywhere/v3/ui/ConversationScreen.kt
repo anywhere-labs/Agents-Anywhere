@@ -633,9 +633,11 @@ fun ConversationPanelSheet(
         visible = visible,
         onDismiss = { state.closePanelSheet() },
         allowsLarge = true,
+        allowsMedium = true,
         opaqueCanvas = true,
         showGrabberHeader = false,
-        initialLarge = true,
+        initialLarge = state.panelSheetPrefersLarge,
+        onDetentChanged = { state.updatePanelSheetPrefersLarge(it) },
     ) {
         val current = panel ?: return@AASheet
         val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }

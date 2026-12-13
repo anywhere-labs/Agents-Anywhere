@@ -1100,7 +1100,7 @@ fun DeviceFilePickerSheet(
     onPickFile: (path: String, filename: String, sizeBytes: Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
+    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
         val c = AA.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current

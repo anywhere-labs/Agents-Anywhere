@@ -107,6 +107,7 @@ class AASheetPortalEntry(
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
+    onDetentChanged: ((Boolean) -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var visible by mutableStateOf(visible)
@@ -116,6 +117,7 @@ class AASheetPortalEntry(
     var opaqueCanvas by mutableStateOf(opaqueCanvas)
     var showGrabberHeader by mutableStateOf(showGrabberHeader)
     var initialLarge by mutableStateOf(initialLarge)
+    var onDetentChanged by mutableStateOf(onDetentChanged)
     var content by mutableStateOf(content)
 }
 
@@ -150,6 +152,7 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
                     opaqueCanvas = entry.opaqueCanvas,
                     showGrabberHeader = entry.showGrabberHeader,
                     initialLarge = entry.initialLarge,
+                    onDetentChanged = entry.onDetentChanged,
                     onHidden = { portal.remove(entry.id) },
                     content = entry.content,
                 )
@@ -174,6 +177,7 @@ fun AASheet(
     showGrabberHeader: Boolean = true,
     initialLarge: Boolean = false,
     allowsMedium: Boolean = !initialLarge,
+    onDetentChanged: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val portal = LocalSheetPortal.current
@@ -188,6 +192,7 @@ fun AASheet(
                 opaqueCanvas = opaqueCanvas,
                 showGrabberHeader = showGrabberHeader,
                 initialLarge = initialLarge,
+                onDetentChanged = onDetentChanged,
                 content = content,
             )
         }
@@ -199,6 +204,7 @@ fun AASheet(
             entry.opaqueCanvas = opaqueCanvas
             entry.showGrabberHeader = showGrabberHeader
             entry.initialLarge = initialLarge
+            entry.onDetentChanged = onDetentChanged
             entry.content = content
             if (visible) portal.add(entry)
         }
@@ -215,6 +221,7 @@ fun AASheet(
         opaqueCanvas = opaqueCanvas,
         showGrabberHeader = showGrabberHeader,
         initialLarge = initialLarge,
+        onDetentChanged = onDetentChanged,
         onHidden = {},
         content = content,
     )
@@ -229,6 +236,7 @@ private fun AASheetOverlay(
     opaqueCanvas: Boolean,
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
+    onDetentChanged: ((Boolean) -> Unit)?,
     onHidden: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -341,7 +349,14 @@ private fun AASheetOverlay(
                 else -> listOf(0f, medium).minBy { abs(it - projected) }
             }
             scope.launch {
-                if (target == 0f) { onDismiss() } else height.animateTo(target, spec, -velocity)
+                if (target == 0f) {
+                    onDismiss()
+                } else {
+                    if (effectiveAllowsMedium && allowsLarge) {
+                        onDetentChanged?.invoke(abs(target - large) < abs(target - medium))
+                    }
+                    height.animateTo(target, spec, -velocity)
+                }
             }
         }
         val drag = rememberDraggableState { delta ->
@@ -470,8 +485,8 @@ private fun AASheetOverlay(
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(20.dp)
+                            .width(140.dp)
+                            .height(26.dp)
                             .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {

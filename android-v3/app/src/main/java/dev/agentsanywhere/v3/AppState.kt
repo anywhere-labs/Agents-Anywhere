@@ -350,6 +350,7 @@ class AppState(
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
     var sasPairingSheet by mutableStateOf<SasPairingUiState?>(null)
     var sessionDetailsOpen by mutableStateOf(false)
+    var panelSheetPrefersLarge by mutableStateOf(prefs.getBoolean("panel_sheet_prefers_large", false))
     var exportContextOpen by mutableStateOf(false)
     var renameSessionPrompt by mutableStateOf<Triple<String, String, String>?>(null) // (deviceId, sessionId, currentTitle)
     var pinnedLiveUpdateKey by mutableStateOf<String?>(null)
@@ -651,6 +652,12 @@ class AppState(
             serviceCurrentlyRunning = LiveKeepAliveService.isActive,
             timedOutBySystem = keepAliveTimedOut,
         )
+    }
+
+    fun updatePanelSheetPrefersLarge(large: Boolean) {
+        if (panelSheetPrefersLarge == large) return
+        panelSheetPrefersLarge = large
+        prefs.edit().putBoolean("panel_sheet_prefers_large", large).apply()
     }
 
     fun updateBackgroundKeepAliveEnabled(enabled: Boolean) {
