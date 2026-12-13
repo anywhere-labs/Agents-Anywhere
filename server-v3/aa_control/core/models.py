@@ -117,6 +117,7 @@ class PresenceReport(BaseModel):
     mode_hint: DeviceMode
     sent_at: str
     color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
+    clear_color: bool = False
     summary: NormalDeviceSummary | None = None
     projects: list[PresenceProjectDigest] | None = None
     sessions: list[PresenceSessionDigest] | None = None
@@ -740,6 +741,8 @@ class DeviceRouterTokenResponse(BaseModel):
     device_id: str
     principal: str
     tokens: list[RouterTokenEntry]
+    device_name: str | None = None
+    device_color: str | None = None
 
 
 # ---------------------------------------------------------------------------

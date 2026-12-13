@@ -52,8 +52,9 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
+import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
-import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import type { SignInMethod } from "@/lib/types/v3"
@@ -121,8 +122,39 @@ function NewConversationInner() {
     const candidates = [pickedDevice, lastOnline, devices.find((d) => d.presence === "online")?.id, devices[0]?.id]
     return candidates.find((id) => id && devices.some((d) => d.id === id)) ?? null
   }, [devices, last?.deviceId, pickedDevice])
-  const { device, tunnelDevice, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
+  const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const runtimes = useMemo(() => info.status?.runtimes ?? [], [info.status?.runtimes])
+
+  // Follow live agent runtime enable/disable changes on the selected online device so /new stays up to date.
+  const canWatchSelectedAgents = Boolean(
+    tunnelManager &&
+      tunnelDevice &&
+      tunnelDevice.presence === "online" &&
+      (!encrypted || Boolean(trust) || (deviceId ? isLocalDevice(deviceId) : false))
+  )
+  useEffect(() => {
+    if (!canWatchSelectedAgents || !tunnelManager || !tunnelDevice) return
+    const abort = new AbortController()
+    const byId = new Map<string, AgentsListResponseAgentInfo>()
+    void (async () => {
+      try {
+        for await (const ev of tunnelManager.watchAgents(tunnelDevice, abort.signal)) {
+          if (abort.signal.aborted) return
+          if (ev.type === "snapshot") {
+            byId.clear()
+            for (const a of ev.agents ?? []) byId.set(a.agent_id, a)
+            deviceInfoCache.syncAgentInfos(tunnelManager, tunnelDevice.id, Array.from(byId.values()))
+          } else if (ev.agent) {
+            byId.set(ev.agent.agent_id, ev.agent)
+            deviceInfoCache.syncAgentInfos(tunnelManager, tunnelDevice.id, Array.from(byId.values()))
+          }
+        }
+      } catch {
+        // Older Connector without Agents/watch keeps the cached runtime list.
+      }
+    })()
+    return () => abort.abort()
+  }, [canWatchSelectedAgents, tunnelDevice, tunnelManager])
 
   // Agent: user pick for current link, else ?agent=, else the last one used on this device, else the device's first.
   const [pickedAgentState, setPickedAgentState] = useState<{ key: string; device: string | null; agent: string } | null>(null)

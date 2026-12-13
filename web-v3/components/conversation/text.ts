@@ -66,7 +66,26 @@ export function exitCodeOf(v: unknown): number | undefined {
   return undefined
 }
 
-type Input = { command?: unknown; path?: unknown; file_path?: unknown; pattern?: unknown; query?: unknown; url?: unknown; line?: unknown; offset?: unknown; limit?: unknown; cwd?: unknown }
+type Input = {
+  command?: unknown
+  path?: unknown
+  Path?: unknown
+  file_path?: unknown
+  filePath?: unknown
+  absolute_path?: unknown
+  AbsolutePath?: unknown
+  image_path?: unknown
+  local_image_path?: unknown
+  target_file?: unknown
+  TargetFile?: unknown
+  pattern?: unknown
+  query?: unknown
+  url?: unknown
+  line?: unknown
+  offset?: unknown
+  limit?: unknown
+  cwd?: unknown
+}
 const inputOf = (t: ToolPart) => (t.input ?? {}) as Input
 
 export function commandOf(t: ToolPart): string | undefined {
@@ -103,7 +122,29 @@ export function argumentsText(t: ToolPart, title = ''): string {
 
 export function fileOf(t: ToolPart): string | undefined {
   const i = inputOf(t)
-  return t.diffs?.[0]?.path ?? t.locations?.[0]?.path ?? (typeof i.path === 'string' ? i.path : typeof i.file_path === 'string' ? i.file_path : undefined)
+  const fromInput =
+    typeof i.path === 'string' && i.path.trim()
+      ? i.path
+      : typeof i.file_path === 'string' && i.file_path.trim()
+        ? i.file_path
+        : typeof i.Path === 'string' && i.Path.trim()
+          ? i.Path
+          : typeof i.filePath === 'string' && i.filePath.trim()
+            ? i.filePath
+            : typeof i.absolute_path === 'string' && i.absolute_path.trim()
+              ? i.absolute_path
+              : typeof i.AbsolutePath === 'string' && i.AbsolutePath.trim()
+                ? i.AbsolutePath
+                : typeof i.image_path === 'string' && i.image_path.trim()
+                  ? i.image_path
+                  : typeof i.local_image_path === 'string' && i.local_image_path.trim()
+                    ? i.local_image_path
+                    : typeof i.target_file === 'string' && i.target_file.trim()
+                      ? i.target_file
+                      : typeof i.TargetFile === 'string' && i.TargetFile.trim()
+                        ? i.TargetFile
+                        : undefined
+  return t.diffs?.[0]?.path ?? t.locations?.[0]?.path ?? fromInput
 }
 
 /** The first line a read covered, from its input or location. */

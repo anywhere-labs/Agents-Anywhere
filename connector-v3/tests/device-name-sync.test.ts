@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { LocalRouter, Mesh } from "meshcall";
+import { LocalRouter, Mesh, Router } from "meshcall";
 
 import {
   isPlaceholderDeviceName,
@@ -220,4 +220,151 @@ test("ConnectorHost.goOnline replaces default 'This Computer' placeholder with O
   assert.deepEqual(recorded.registerNames, [expectedSystemName]);
   assert.equal(host.stateDb.getSettings().deviceName, null);
   assert.equal(host.getStatus().device_name, expectedSystemName);
+});
+
+test("ConnectorHost reconciles server-side offline rename and syncs Device/update_settings appearance to cloud", { timeout: 30_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-devname-bidir-");
+  const cloudRouter = new LocalRouter();
+  await cloudRouter.start();
+  t.after(() => cloudRouter.stop());
+
+  let serverName = "Initial Mac";
+  let serverColor: string | null = "blue";
+  const patchPayloads: Array<Record<string, unknown>> = [];
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : {};
+
+    if (method === "POST" && url.endsWith("/devices/register")) {
+      serverName = String(body.name ?? serverName);
+      serverColor = typeof body.color === "string" ? body.color : null;
+      return new Response(
+        JSON.stringify({
+          device: {
+            id: body.device_id,
+            name: serverName,
+            color: serverColor,
+            platform: body.platform,
+            connector_version: body.connector_version,
+            mode_hint: body.mode_hint,
+          },
+          device_secret: "devsec_bidir_123",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (method === "POST" && url.endsWith("/devices/router-token")) {
+      return new Response(
+        JSON.stringify({
+          device_id: body.device_id,
+          principal: "device",
+          device_name: serverName,
+          device_color: serverColor,
+          tokens: [
+            {
+              router_id: "r1",
+              router_url: cloudRouter.url,
+              token: "mt_unused",
+              token_id: "tok-1",
+              expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    if (method === "PATCH" && url.includes("/devices/")) {
+      patchPayloads.push(body);
+      if (typeof body.name === "string") serverName = body.name;
+      if (body.clear_color === true) serverColor = null;
+      else if (typeof body.color === "string") serverColor = body.color;
+      return new Response(
+        JSON.stringify({
+          device: { id: url.split("/").pop(), name: serverName, color: serverColor },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    skipLock: true,
+    enablePresence: false,
+    fetchImpl,
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+    hubOptions: { tickIntervalMs: 0 },
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop();
+  });
+
+  seedLoggedInProfile(host);
+  host.stateDb.updateSettings({ deviceName: "Initial Mac", deviceColor: "blue" });
+  await host.goOnline({ mode: "encrypted" });
+  assert.equal(host.getStatus().device_name, "Initial Mac");
+  assert.equal(host.getStatus().device_color, "blue");
+
+  // 1. Offline remote rename + color clear on control plane must NOT be clobbered on goOnline().
+  await host.goOffline();
+  serverName = "Remote Renamed Mac";
+  serverColor = null;
+  patchPayloads.length = 0;
+
+  await host.goOnline({});
+  assert.equal(patchPayloads.length, 1);
+  assert.equal("name" in patchPayloads[0]!, false, "must not push stale local name over remote rename");
+  assert.equal("color" in patchPayloads[0]!, false, "must not push stale local color over remote clear");
+  assert.equal(host.getStatus().device_name, "Remote Renamed Mac");
+  assert.equal(host.getStatus().device_color, null);
+  assert.equal(host.getActiveProfile()?.deviceName, "Remote Renamed Mac");
+
+  // 2. DeviceAdmin/rename must update locally without bouncing a redundant PATCH back to server.
+  patchPayloads.length = 0;
+  await host.renameDevice("Control Plane Renamed");
+  await host.setDeviceColor("emerald");
+  assert.equal(patchPayloads.length, 0, "DeviceAdmin/rename & setDeviceColor must not bounce PATCH");
+  assert.equal(host.getStatus().device_name, "Control Plane Renamed");
+  assert.equal(host.getStatus().device_color, "emerald");
+  assert.equal(host.getActiveProfile()?.deviceName, "Control Plane Renamed");
+
+  // 3. Device/update_settings via local Mesh must immediately sync name and cleared color to control plane.
+  const localClient = await Mesh.connect(new Router(host.localRouter.url), {
+    token: host.ready.admin_token,
+    retry: false,
+  });
+  t.after(() => localClient.close().catch(() => undefined));
+  const localDeviceId = host.getStatus().device_id!;
+  assert.ok(localDeviceId);
+
+  await localClient.unary(
+    "aa.v3.Device",
+    "update_settings",
+    { device_name: "Mobile Renamed Mac", device_color: null },
+    { instance: localDeviceId },
+  );
+
+  // Wait briefly for background #syncAppearanceToCloud flush.
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline && (serverName !== "Mobile Renamed Mac" || serverColor !== null)) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(serverName, "Mobile Renamed Mac");
+  assert.equal(serverColor, null);
+  assert.ok(
+    patchPayloads.some((p) => p.name === "Mobile Renamed Mac" && p.clear_color === true),
+    `expected PATCH with name & clear_color, got ${JSON.stringify(patchPayloads)}`,
+  );
+  assert.deepEqual(host.stateDb.getPendingCloudAppearanceSync(), { name: false, color: false });
 });

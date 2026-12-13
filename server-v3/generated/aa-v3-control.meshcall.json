@@ -2563,6 +2563,11 @@
                   "default": null,
                   "title": "Color"
                 },
+                "clear_color": {
+                  "default": false,
+                  "title": "Clear Color",
+                  "type": "boolean"
+                },
                 "summary": {
                   "anyOf": [
                     {

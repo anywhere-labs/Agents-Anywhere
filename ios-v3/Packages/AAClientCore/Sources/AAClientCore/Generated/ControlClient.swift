@@ -688,18 +688,20 @@ public struct PresenceReport: Codable, Sendable, Hashable {
     public var modeHint: String
     public var sentAt: String
     public var color: String?
+    public var clearColor: Bool?
     public var summary: NormalDeviceSummary?
     public var projects: [PresenceProjectDigest]?
     public var sessions: [PresenceSessionDigest]?
     public var e2ePublicKeyHint: String?
 
-    public init(deviceID: String, platform: String, connectorVersion: String, modeHint: String, sentAt: String, color: String? = nil, summary: NormalDeviceSummary? = nil, projects: [PresenceProjectDigest]? = nil, sessions: [PresenceSessionDigest]? = nil, e2ePublicKeyHint: String? = nil) {
+    public init(deviceID: String, platform: String, connectorVersion: String, modeHint: String, sentAt: String, color: String? = nil, clearColor: Bool? = nil, summary: NormalDeviceSummary? = nil, projects: [PresenceProjectDigest]? = nil, sessions: [PresenceSessionDigest]? = nil, e2ePublicKeyHint: String? = nil) {
         self.deviceID = deviceID
         self.platform = platform
         self.connectorVersion = connectorVersion
         self.modeHint = modeHint
         self.sentAt = sentAt
         self.color = color
+        self.clearColor = clearColor
         self.summary = summary
         self.projects = projects
         self.sessions = sessions
@@ -713,6 +715,7 @@ public struct PresenceReport: Codable, Sendable, Hashable {
         case modeHint = "mode_hint"
         case sentAt = "sent_at"
         case color
+        case clearColor = "clear_color"
         case summary
         case projects
         case sessions

@@ -37,14 +37,25 @@ describe("Desktop sidebar translucency helper and seam CSS discipline", () => {
 
   it("removes outer sidebar-container border when translucent and paints a single inset hairline inside sidebar-inner", () => {
     const css = readFileSync(path.join(root, "app/globals.css"), "utf8")
-    // 10% / 20% / 30% transparency => 90% / 80% / 70% surface opacity in both light and dark themes
+    // macOS under-window vibrancy tiers: Subtle (55%) / Balanced (32%) / Airy (12%) surface tint
     expect(css).toContain('html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"]')
-    expect(css).toContain("rgb(250 250 250 / 90%)")
-    expect(css).toContain("rgb(250 250 250 / 80%)")
-    expect(css).toContain("rgb(250 250 250 / 70%)")
-    expect(css).toContain("rgb(0 0 0 / 90%)")
-    expect(css).toContain("rgb(0 0 0 / 80%)")
-    expect(css).toContain("rgb(0 0 0 / 70%)")
+    expect(css).toContain("rgb(250 250 250 / 55%)")
+    expect(css).toContain("rgb(250 250 250 / 32%)")
+    expect(css).toContain("rgb(250 250 250 / 12%)")
+    expect(css).toContain("rgb(0 0 0 / 55%)")
+    expect(css).toContain("rgb(0 0 0 / 32%)")
+    expect(css).toContain("rgb(0 0 0 / 12%)")
+    // Windows 11 Mica carries its own DWM mask: Subtle (40%) / Balanced (18%) / Airy (pure transparent Mica)
+    expect(css).toContain(
+      'html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"]'
+    )
+    expect(css).toContain("rgb(250 250 250 / 40%)")
+    expect(css).toContain("rgb(250 250 250 / 18%)")
+    expect(css).toContain("rgb(0 0 0 / 40%)")
+    expect(css).toContain("rgb(0 0 0 / 18%)")
+    expect(css).toMatch(
+      /html\.dark\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-translucency="30"\]\s*\{\s*--sidebar:\s*transparent;\s*\}/
+    )
     // Single seam hairline invariant: strip outer container border-right so no 1px gap or doubled divider appears
     expect(css).toMatch(
       /html\[data-desktop-sidebar-translucent="true"\]\s+\[data-slot="sidebar-container"\]\[data-side="left"\]\s*\{\s*border-right-width:\s*0;\s*\}/

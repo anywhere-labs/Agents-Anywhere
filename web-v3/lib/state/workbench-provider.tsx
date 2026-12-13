@@ -69,6 +69,10 @@ import {
   deviceInfoCache,
   invalidateDriveQuota,
 } from "@/lib/workbench/device-info"
+import {
+  classifyDeviceUpsertTransition,
+  reconcileDeviceColorPreferences,
+} from "@/lib/workbench/device-sync"
 import { isPlaceholderDeviceName } from "@/lib/workbench/device-name"
 import {
   explicitProjectCwdSet,
@@ -362,6 +366,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useIsomorphicLayoutEffect(() => {
     devicesRef.current = devices
   }, [devices])
+  const cloudDevicesRef = useRef<DeviceRecord[]>([])
+  useIsomorphicLayoutEffect(() => {
+    cloudDevicesRef.current = cloudDevices
+  }, [cloudDevices])
+  const preferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES)
+  useIsomorphicLayoutEffect(() => {
+    preferencesRef.current = preferences
+  }, [preferences])
+  const connectEncryptedDeviceRef = useRef<((deviceId: string, forceReconnect: boolean) => Promise<void>) | null>(null)
+  const refreshDeviceProjectsRef = useRef<((deviceId?: string) => Promise<void>) | null>(null)
   const deviceProjectsMapRef = useRef<Record<string, ProjectRecordView[]>>({})
   useIsomorphicLayoutEffect(() => {
     deviceProjectsMapRef.current = deviceProjectsMap
@@ -1018,20 +1032,125 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // Refresh user profile (including upstream OIDC avatar) & live entitlements on mount and when returning to the tab.
       await refreshAccountProfile(true)
       if (abort.signal.aborted) return
+      const syncDeviceTrustHintsAndAppearance = (list: readonly DeviceRecord[]) => {
+        let trustsNext: Record<string, ClientDeviceTrustRecord> | null = null
+        for (const dev of list) {
+          deviceInfoCache.patchAppearance(tunnels, dev.id, {
+            name: dev.name,
+            ...(dev.color !== undefined ? { color: dev.color } : {}),
+          })
+          const trust = deviceTrustsRef.current[dev.id]
+          if (trust && dev.name && trust.device_name_hint !== dev.name) {
+            const updatedTrust: ClientDeviceTrustRecord = { ...trust, device_name_hint: dev.name }
+            if (!trustsNext) trustsNext = { ...deviceTrustsRef.current }
+            trustsNext[dev.id] = updatedTrust
+            void vault.saveDeviceTrust(acct.accountId, updatedTrust).catch(() => undefined)
+          }
+        }
+        if (trustsNext) {
+          deviceTrustsRef.current = trustsNext
+          setDeviceTrusts(trustsNext)
+        }
+        const nextColors = reconcileDeviceColorPreferences(preferencesRef.current.deviceColors, list)
+        if (nextColors) {
+          void vault
+            .updatePreferences({ deviceColors: nextColors })
+            .then((updated) => {
+              preferencesRef.current = updated
+              setPreferences(updated)
+            })
+            .catch(() => undefined)
+        }
+      }
+
+      const applyDeviceTransitionEffects = (
+        prevDev: DeviceRecord | undefined,
+        nextDev: DeviceRecord,
+        opts?: { skipNormalRefresh?: boolean }
+      ) => {
+        const isLocal = nextDev.id === localConnRef.current?.deviceId
+        const hasTrust = Boolean(deviceTrustsRef.current[nextDev.id])
+        const transition = classifyDeviceUpsertTransition(prevDev, nextDev, {
+          isLocal,
+          hasTrust,
+          isActivatedEncrypted: activatedEncryptedRef.current.has(nextDev.id),
+        })
+
+        if (isLocal && transition.appearanceChanged) {
+          void refreshDesktopState()
+        }
+
+        if (transition.wentOffline) {
+          void tunnels.closeDevice(nextDev.id)
+          updateEncryptedMeshState(nextDev.id, null)
+          const localE2eeSet = new Set(Object.keys(deviceTrustsRef.current))
+          setMergeState((prev) =>
+            applySessionMergeEvent(
+              prev,
+              { source: "client_tunnel", result: { device_id: nextDev.id, status: "offline" } },
+              localE2eeSet
+            )
+          )
+        }
+
+        if (transition.switchedToEncryptedUnpaired) {
+          void tunnels.closeDevice(nextDev.id)
+          deviceInfoCache.clear(tunnels, nextDev.id)
+          setMergeState((prev) => removeDeviceSessions(prev, nextDev.id))
+          setDeviceProjectsMap((prev) => {
+            if (!(nextDev.id in prev)) return prev
+            const copy = { ...prev }
+            delete copy[nextDev.id]
+            return copy
+          })
+          void vault.deleteDeviceSessionCache(acct.accountId, nextDev.id)
+        }
+
+        if (transition.switchedToNormal) {
+          void tunnels.closeDevice(nextDev.id)
+          updateEncryptedMeshState(nextDev.id, null)
+        }
+
+        if (transition.shouldAutoReconnectEncrypted) {
+          if (deviceInfoCache.get(tunnels, nextDev.id).error) {
+            deviceInfoCache.clear(tunnels, nextDev.id)
+          }
+          void connectEncryptedDeviceRef.current?.(nextDev.id, true)
+        }
+
+        if (transition.shouldRefreshNormalOnline && !opts?.skipNormalRefresh) {
+          if (deviceInfoCache.get(tunnels, nextDev.id).error) {
+            deviceInfoCache.clear(tunnels, nextDev.id)
+          }
+          void refreshSessionsInternal(
+            acct.accountId,
+            control,
+            tunnels,
+            [nextDev],
+            deviceTrustsRef.current,
+            abort.signal
+          )
+          void refreshDeviceProjectsRef.current?.(nextDev.id)
+        }
+      }
+
       const onVisibilityChange = () => {
         if (typeof document !== "undefined" && document.visibilityState === "visible") {
           emitNetworkWake()
           void refreshAccountProfile(false)
+          void refreshDeviceProjectsRef.current?.()
         }
       }
       const onOnline = () => {
         emitNetworkWake()
         void refreshAccountProfile(false)
+        void refreshDeviceProjectsRef.current?.()
       }
       const onPageShow = (ev: PageTransitionEvent) => {
         if (ev.persisted) {
           emitNetworkWake()
           void refreshAccountProfile(false)
+          void refreshDeviceProjectsRef.current?.()
         }
       }
       if (typeof document !== "undefined") {
@@ -1062,16 +1181,26 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             setMeshReconnectAttempt(0)
             setMeshError(null)
             if (ev.type === "snapshot") {
+              const prevCloudMap = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
               const prevIds = prevCloudDeviceIdsRef.current
               const nextCloudIds = new Set(ev.devices.map((d) => d.id))
               prevCloudDeviceIdsRef.current = nextCloudIds
               for (const oldId of prevIds) {
                 if (!nextCloudIds.has(oldId) && oldId !== localConnRef.current?.deviceId) {
                   void tunnels.closeDevice(oldId)
+                  deviceInfoCache.clear(tunnels, oldId)
+                  updateEncryptedMeshState(oldId, null)
                 }
               }
+              cloudDevicesRef.current = ev.devices
               setCloudDevices(ev.devices)
               setDevicesLoaded(true)
+              syncDeviceTrustHintsAndAppearance(ev.devices)
+              if (prevCloudMap.size > 0) {
+                for (const dev of ev.devices) {
+                  applyDeviceTransitionEffects(prevCloudMap.get(dev.id), dev, { skipNormalRefresh: true })
+                }
+              }
               const combined = localConnRef.current
                 ? [
                     ...devicesRef.current.filter((d) => d.is_local),
@@ -1105,19 +1234,27 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 )
               }
             } else if (ev.type === "upsert") {
+              const prevDev = cloudDevicesRef.current.find((d) => d.id === ev.device.id)
               prevCloudDeviceIdsRef.current.add(ev.device.id)
               setCloudDevices((prev) => {
                 const idx = prev.findIndex((d) => d.id === ev.device.id)
-                if (idx < 0) return [...prev, ev.device]
-                const next = prev.slice()
-                next[idx] = ev.device
+                const next = idx < 0 ? [...prev, ev.device] : prev.map((d, i) => (i === idx ? ev.device : d))
+                cloudDevicesRef.current = next
                 return next
               })
+              syncDeviceTrustHintsAndAppearance([ev.device])
+              applyDeviceTransitionEffects(prevDev, ev.device)
             } else if (ev.type === "remove") {
               prevCloudDeviceIdsRef.current.delete(ev.device_id)
-              setCloudDevices((prev) => prev.filter((d) => d.id !== ev.device_id))
+              setCloudDevices((prev) => {
+                const next = prev.filter((d) => d.id !== ev.device_id)
+                cloudDevicesRef.current = next
+                return next
+              })
               if (ev.device_id !== localConnRef.current?.deviceId) {
                 void tunnels.closeDevice(ev.device_id)
+                deviceInfoCache.clear(tunnels, ev.device_id)
+                updateEncryptedMeshState(ev.device_id, null)
                 setMergeState((prev) => removeDeviceSessions(prev, ev.device_id))
                 setDeviceProjectsMap((prev) => {
                   if (!(ev.device_id in prev)) return prev
@@ -1239,6 +1376,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       projectsRefreshRef.current.delete(key)
     }
   }, [])
+  useIsomorphicLayoutEffect(() => {
+    refreshDeviceProjectsRef.current = refreshDeviceProjects
+  }, [refreshDeviceProjects])
 
   // Follow every reachable non-encrypted device and every user-activated paired encrypted device:
   // encrypted devices stay disconnected until the user clicks into them (opening their dedicated Mesh on demand).
@@ -1333,9 +1473,75 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           if (outcome === "woken") attempt = 0
         }
       })()
+
+      // Live device settings, project mutations, and paired-client stream (`aa.v3.Device/watch`).
+      void (async () => {
+        const HEALTHY_DEVICE_WATCH_RESET_MS = 10_000
+        let attempt = 0
+        while (!abort.signal.aborted) {
+          const streamStartedAt = Date.now()
+          try {
+            for await (const ev of tunnelManager.watchDevice(dev, abort.signal)) {
+              if (abort.signal.aborted) return
+              if (Date.now() - streamStartedAt >= HEALTHY_DEVICE_WATCH_RESET_MS) {
+                attempt = 0
+              }
+              if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
+                setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: ev.projects! }))
+              }
+              if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
+                const info = ev.info
+                deviceInfoCache.patchFromDeviceInfo(tunnelManager, dev.id, info, dev.mode_hint)
+                if (ev.type === "settings_updated") {
+                  const nextName = info.device_name?.trim() || undefined
+                  const nextColor = info.device_color ?? info.settings.device_color ?? null
+                  setCloudDevices((prev) => {
+                    let changed = false
+                    const next = prev.map((d) => {
+                      if (d.id !== dev.id) return d
+                      if ((!nextName || d.name === nextName) && (d.color ?? null) === nextColor) return d
+                      changed = true
+                      return { ...d, ...(nextName ? { name: nextName } : {}), color: nextColor }
+                    })
+                    if (changed) cloudDevicesRef.current = next
+                    return changed ? next : prev
+                  })
+                  if (tunnelManager.isLocalDevice(dev.id)) {
+                    void refreshDesktopState()
+                  }
+                }
+              }
+              if (ev.type === "paired_clients_updated") {
+                deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
+              }
+            }
+          } catch (err) {
+            if (
+              err instanceof SessionExpiredError ||
+              (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
+              isMethodNotFound(err) ||
+              (err instanceof PairingError &&
+                (err.code === "tunnel_revoked" || err.code === "e2e_not_paired" || err.code === "e2e_required_locally"))
+            ) {
+              return
+            }
+          }
+          if (abort.signal.aborted) return
+          if (Date.now() - streamStartedAt >= HEALTHY_DEVICE_WATCH_RESET_MS) {
+            attempt = 0
+          }
+          attempt++
+          const outcome = await sleepAbortableWithWake(
+            jitteredBackoffMs(attempt, 1000, 30_000),
+            abort.signal
+          )
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
+        }
+      })()
     }
     return () => abort.abort()
-  }, [tunnelManager, watchedDevicesKey, refreshDeviceProjects])
+  }, [tunnelManager, watchedDevicesKey, refreshDesktopState, refreshDeviceProjects])
 
   const refreshDevices = useCallback(async () => {
     await refreshDesktopState()
@@ -1474,6 +1680,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     },
     [updateEncryptedMeshState]
   )
+  useIsomorphicLayoutEffect(() => {
+    connectEncryptedDeviceRef.current = connectEncryptedDeviceInternal
+  }, [connectEncryptedDeviceInternal])
 
   const activateEncryptedDevice = useCallback(
     async (deviceId: string) => {
@@ -1998,8 +2207,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         else delete nextMap[deviceId]
         void updatePreferences({ deviceColors: nextMap })
       }
-      setCloudDevices((prev) =>
-        prev.map((d) =>
+      setCloudDevices((prev) => {
+        const next = prev.map((d) =>
           d.id === deviceId
             ? {
                 ...d,
@@ -2008,7 +2217,28 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               }
             : d
         )
-      )
+        cloudDevicesRef.current = next
+        return next
+      })
+      if (tunnels) {
+        deviceInfoCache.patchAppearance(tunnels, deviceId, {
+          ...(cleanedName ? { name: cleanedName } : {}),
+          ...(nextColor !== undefined ? { color: nextColor } : {}),
+        })
+      }
+      if (cleanedName) {
+        const existingTrust = deviceTrustsRef.current[deviceId]
+        const acctId = activeAccountRef.current?.accountId
+        if (existingTrust && existingTrust.device_name_hint !== cleanedName) {
+          const updatedTrust: ClientDeviceTrustRecord = { ...existingTrust, device_name_hint: cleanedName }
+          const nextTrusts = { ...deviceTrustsRef.current, [deviceId]: updatedTrust }
+          deviceTrustsRef.current = nextTrusts
+          setDeviceTrusts(nextTrusts)
+          if (acctId) {
+            void vault.saveDeviceTrust(acctId, updatedTrust).catch(() => undefined)
+          }
+        }
+      }
 
       let persistedToDevice = false
       const canUseTunnel = Boolean(
