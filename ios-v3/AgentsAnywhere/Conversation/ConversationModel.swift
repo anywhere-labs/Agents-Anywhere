@@ -900,7 +900,7 @@ final class ConversationModel {
         }
 
         do {
-            var parts: [AAPContentPart] = []
+            var attachmentParts: [AAPContentPart] = []
             if !pendingAttachments.isEmpty {
                 let localFiles = pendingAttachments.filter { $0.localData != nil }
                 if !localFiles.isEmpty {
@@ -910,9 +910,9 @@ final class ConversationModel {
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):
-                        parts.append(.fileRef(path: path, label: att.filename))
+                        attachmentParts.append(.fileRef(path: path, label: att.filename))
                     case .uploadedAttachment(let path, let mediaType, let sizeBytes):
-                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
+                        attachmentParts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
@@ -921,14 +921,12 @@ final class ConversationModel {
                             sessionID: sessionID,
                             cwd: session?.cwd
                         )
-                        parts.append(uploaded.toAAPContentPart())
+                        attachmentParts.append(uploaded.toAAPContentPart())
                     }
                 }
                 isUploadingAttachment = false
             }
-            if !compiledPrompt.isEmpty {
-                parts.append(.text(compiledPrompt))
-            }
+            let parts = ComposerMessageParts.build(text: compiledPrompt, attachments: attachmentParts)
 
             let effectiveDelivery: String
             if delivery == "auto" && isStreaming {

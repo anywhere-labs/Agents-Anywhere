@@ -262,4 +262,27 @@ struct ComposerLogicTests {
             #expect(tiers[i].count > tiers[i + 1].count)
         }
     }
+
+    @Test("ComposerMessageParts places text before attachments and file refs")
+    func composerMessagePartsOrder() {
+        let fileRef: AAPContentPart = .fileRef(path: "/repo/README.md", label: "README.md", startLine: nil, endLine: nil)
+        let attachment: AAPContentPart = .attachment(
+            path: "/Users/dev/.agents-anywhere/attachments/img.png",
+            mediaType: "image/png",
+            name: "img.png",
+            sizeBytes: 2048
+        )
+
+        let combined = ComposerMessageParts.build(text: "请帮我看看这张图", attachments: [fileRef, attachment])
+        #expect(combined == [.text("请帮我看看这张图"), fileRef, attachment])
+
+        let attachmentsOnly = ComposerMessageParts.build(text: "", attachments: [attachment])
+        #expect(attachmentsOnly == [attachment])
+
+        let textOnly = ComposerMessageParts.build(text: "Hello", attachments: [])
+        #expect(textOnly == [.text("Hello")])
+
+        let empty = ComposerMessageParts.build(text: "", attachments: [])
+        #expect(empty.isEmpty)
+    }
 }

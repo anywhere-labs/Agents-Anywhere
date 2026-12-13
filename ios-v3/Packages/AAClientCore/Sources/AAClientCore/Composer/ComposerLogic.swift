@@ -23,6 +23,27 @@ public enum ComposerPlaceholderPolicy {
     }
 }
 
+// MARK: - Outgoing Message Parts Ordering
+
+public enum ComposerMessageParts {
+    /// Builds outgoing AAP content parts in canonical cross-client order (Web / Desktop / Android / iOS):
+    /// compiled prompt text first (when non-empty), followed by attachment / file_ref parts.
+    /// Keeping text before attachments prevents Codex `thread.preview` from starting with
+    /// attachment paths such as `@/Users/.../.agents-anywhere/attachments/...`.
+    public static func build(
+        text: String,
+        attachments: [AAPContentPart]
+    ) -> [AAPContentPart] {
+        var parts: [AAPContentPart] = []
+        parts.reserveCapacity((text.isEmpty ? 0 : 1) + attachments.count)
+        if !text.isEmpty {
+            parts.append(.text(text))
+        }
+        parts.append(contentsOf: attachments)
+        return parts
+    }
+}
+
 // MARK: - Selection Partitioning & Permission Mode Levels
 
 public enum ComposerModeLevel: String, Sendable, Hashable {

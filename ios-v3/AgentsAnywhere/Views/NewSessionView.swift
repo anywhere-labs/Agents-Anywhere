@@ -585,16 +585,16 @@ final class NewSessionController {
 
         do {
             let targetCwd = directoryChoice.rpcCwd
-            var parts: [AAPContentPart] = []
+            var attachmentParts: [AAPContentPart] = []
 
             if !pendingAttachments.isEmpty {
                 let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):
-                        parts.append(.fileRef(path: path, label: att.filename))
+                        attachmentParts.append(.fileRef(path: path, label: att.filename))
                     case .uploadedAttachment(let path, let mediaType, let sizeBytes):
-                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
+                        attachmentParts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
@@ -603,13 +603,11 @@ final class NewSessionController {
                             sessionID: nil,
                             cwd: targetCwd
                         )
-                        parts.append(uploaded.toAAPContentPart())
+                        attachmentParts.append(uploaded.toAAPContentPart())
                     }
                 }
             }
-            if !compiledPrompt.isEmpty {
-                parts.append(.text(compiledPrompt))
-            }
+            let parts = ComposerMessageParts.build(text: compiledPrompt, attachments: attachmentParts)
 
             let effectiveConfig = ComposerSelectionDiff.changedPicks(
                 baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
