@@ -24,6 +24,7 @@ import { SESSION_EXPIRED_FLAG, SessionExpiredError } from "@/lib/auth/session"
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import { clearAttachmentPreviews } from "@/lib/attachments/previews"
 import { threadMemory } from "@/components/conversation/virtual"
+import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
 import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
@@ -340,6 +341,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
   }, [localConnDeviceId, desktopStatusDeviceName, localDeviceColor, localConnectorVersion, localMode, localE2ePublicKey])
 
+  const hasLocalStatus = Boolean(desktopState?.status)
   const devices = useMemo<DeviceRecord[]>(() => {
     if (!localDevice) return cloudDevices
     const merged: DeviceRecord[] = []
@@ -349,7 +351,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         ? {
             ...cloudMatch,
             name: localDevice.name || cloudMatch.name,
-            color: localDevice.color ?? cloudMatch.color ?? null,
+            color: hasLocalStatus ? localDevice.color : (cloudMatch.color ?? null),
             presence: "online",
             mode_hint: localDevice.mode_hint,
             is_local: true,
@@ -360,7 +362,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (dev.id !== localDevice.id) merged.push(dev)
     }
     return merged
-  }, [cloudDevices, localDevice])
+  }, [cloudDevices, hasLocalStatus, localDevice])
 
   const devicesRef = useRef<DeviceRecord[]>([])
   useIsomorphicLayoutEffect(() => {
@@ -1478,6 +1480,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       void (async () => {
         const HEALTHY_DEVICE_WATCH_RESET_MS = 10_000
         let attempt = 0
+        let sawFirstSnapshot = false
         while (!abort.signal.aborted) {
           const streamStartedAt = Date.now()
           try {
@@ -1511,7 +1514,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   }
                 }
               }
-              if (ev.type === "paired_clients_updated") {
+              if (ev.type === "snapshot") {
+                if (sawFirstSnapshot) {
+                  deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
+                }
+                sawFirstSnapshot = true
+              } else if (ev.type === "paired_clients_updated") {
                 deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
               }
             }
@@ -1528,6 +1536,53 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           }
           if (abort.signal.aborted) return
           if (Date.now() - streamStartedAt >= HEALTHY_DEVICE_WATCH_RESET_MS) {
+            attempt = 0
+          }
+          attempt++
+          const outcome = await sleepAbortableWithWake(
+            jitteredBackoffMs(attempt, 1000, 30_000),
+            abort.signal
+          )
+          if (outcome === "aborted") return
+          if (outcome === "woken") attempt = 0
+        }
+      })()
+
+      // Live agent runtime & scratch_dirs stream (`aa.v3.Agents/watch`) so sidebar, /new, and device views stay in sync.
+      void (async () => {
+        const HEALTHY_AGENTS_WATCH_RESET_MS = 10_000
+        let attempt = 0
+        while (!abort.signal.aborted) {
+          const streamStartedAt = Date.now()
+          const byId = new Map<string, AgentsListResponseAgentInfo>()
+          try {
+            for await (const ev of tunnelManager.watchAgents(dev, abort.signal)) {
+              if (abort.signal.aborted) return
+              if (Date.now() - streamStartedAt >= HEALTHY_AGENTS_WATCH_RESET_MS) {
+                attempt = 0
+              }
+              if (ev.type === "snapshot") {
+                byId.clear()
+                for (const a of ev.agents ?? []) byId.set(a.agent_id, a)
+                deviceInfoCache.syncAgentInfos(tunnelManager, dev.id, Array.from(byId.values()))
+              } else if (ev.agent) {
+                byId.set(ev.agent.agent_id, ev.agent)
+                deviceInfoCache.syncAgentInfos(tunnelManager, dev.id, Array.from(byId.values()))
+              }
+            }
+          } catch (err) {
+            if (
+              err instanceof SessionExpiredError ||
+              (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
+              isMethodNotFound(err) ||
+              (err instanceof PairingError &&
+                (err.code === "tunnel_revoked" || err.code === "e2e_not_paired" || err.code === "e2e_required_locally"))
+            ) {
+              return
+            }
+          }
+          if (abort.signal.aborted) return
+          if (Date.now() - streamStartedAt >= HEALTHY_AGENTS_WATCH_RESET_MS) {
             attempt = 0
           }
           attempt++

@@ -19,7 +19,7 @@ import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 
 function parseDeviceSection(raw?: string): DeviceSection | null {
-  if (raw === "general" || raw === "encryption" || raw === "permissions") return raw
+  if (raw === "general" || raw === "encryption" || raw === "permissions" || raw === "hidden") return raw
   return null
 }
 

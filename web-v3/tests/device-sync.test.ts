@@ -236,5 +236,9 @@ describe("device-sync helpers", () => {
     const afterAgents = deviceInfoCache.get(fakeManager, "dev-1")
     expect(afterAgents.status?.runtimes).toEqual([{ id: "codex", name: "Codex", usage: true }])
     expect(afterAgents.status?.agent_scratch_dirs?.codex).toEqual(["/tmp/codex"])
+
+    // Clearing color to null on patchAppearance must clear settings.device_color to null cleanly.
+    deviceInfoCache.patchAppearance(fakeManager, "dev-1", { color: null })
+    expect(deviceInfoCache.get(fakeManager, "dev-1").settings?.device_color).toBeNull()
   })
 })
