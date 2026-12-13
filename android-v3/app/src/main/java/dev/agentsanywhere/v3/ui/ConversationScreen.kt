@@ -605,8 +605,10 @@ fun ConversationScreen(
                             onCompactContext = { state.compactActiveContext() },
                             state = state,
                             deviceId = deviceId,
+                            sessionId = sessionId,
                             agentId = session?.agent?.id,
                             cwd = session?.cwd,
+                            draftKey = "conv:$deviceId:$sessionId",
                         )
                     }
                 }

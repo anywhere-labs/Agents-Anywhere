@@ -689,7 +689,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun removeProviderAsync(agentId: String, providerId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RemoveProviderResponse> =
         rpc.future { removeProvider(agentId, providerId, options) }
 
-    /** Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache. */
+    /** Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read. */
     public suspend fun subscriptionUsage(agentId: String, refresh: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): SubscriptionUsageResponse =
         rpc.unary(SERVICE_NAME, "subscription_usage", AgentsServiceSubscriptionUsageRequest(agentId = agentId, refresh = refresh), serializer<AgentsServiceSubscriptionUsageRequest>(), serializer<SubscriptionUsageResponse>(), options.withInstance(boundInstance).withIdempotent(true))
 

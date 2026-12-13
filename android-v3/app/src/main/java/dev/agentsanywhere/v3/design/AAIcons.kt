@@ -773,6 +773,10 @@ object AAIcons {
             P("M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", fill = false, stroke = true),
             P("M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", fill = false, stroke = true),
         )),
+        "AtSign" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z", fill = false, stroke = true),
+            P("M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8", fill = false, stroke = true),
+        )),
         "Zap" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z", fill = false, stroke = true),
         )),

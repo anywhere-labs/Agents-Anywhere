@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,23 +61,25 @@ import dev.agentsanywhere.v3.core.merge.ResolvedSidebarProject
 import dev.agentsanywhere.v3.core.merge.SessionTimeBucket
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.FrostedSource
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalFrostedSource
+import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
+import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.frostedSource
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
@@ -87,10 +90,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Exact 8-color semantic device palette matching Web / Desktop / iOS (`NotificationDeviceColor`). */
-fun semanticDeviceColor(deviceId: String?, customColor: String?): Color {
+/** Exact 16-color semantic device palette matching Web / Desktop / iOS (`NotificationDeviceColor`, PR #1061). */
+@Composable
+fun semanticDeviceColor(deviceId: String?, customColor: String?, dark: Boolean = LocalDark.current): Color {
     val resolved = NotificationDeviceColor.resolve(deviceId, customColor)
-    return if (resolved != null) Color(resolved.argb) else Color(0xFF199E70)
+    return if (resolved != null) Color(resolved.uiArgb(dark)) else Color(0xFF199E70)
 }
 
 /**
@@ -160,7 +164,12 @@ fun Sidebar(state: AppState) {
         selectionFill = c.sidebarSelectionFill,
         isElevatedGrey = false,
     )
-    val frosted = remember { FrostedSource() }
+    val sidebarBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+    val bottomBarBackdrop = rememberLayerBackdrop()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topHeaderHeight = statusTop + 56.dp
+    val bottomBarHeight = navBottom + 72.dp
     val haptics = LocalHapticFeedback.current
 
     var drillDeviceId by remember { mutableStateOf<String?>(null) }
@@ -319,22 +328,28 @@ fun Sidebar(state: AppState) {
 
     BoxWithConstraints(Modifier.fillMaxSize().background(surface.background).clipToBounds()) {
         val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        // Record BOTH panes on an opaque `surface.background` canvas so `TopEdge`, `BottomEdge`, and
+        // bottom Liquid Glass controls refract & blur scrolled sidebar rows edge-to-edge without any seam.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .let { if (sidebarBackdrop != null) it.layerBackdrop(sidebarBackdrop) else it }
+                .background(surface.background),
+        ) {
         // ── Pane 1: Home Workbench Pane (slides full-width `-paneWidthPx`, 1:1 Web `-translate-x-1/2` & iOS `SidebarDrillTrack`) ──
         if (drillProgress < 0.995f) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .frostedSource(frosted)
                     .graphicsLayer {
                         translationX = -paneWidthPx * drillProgress
                         alpha = 1f - 0.15f * drillProgress
-                    }
-                    .windowInsetsPadding(WindowInsets.statusBars),
+                    },
                 contentPadding = PaddingValues(
                     start = 10.dp,
                     end = 10.dp,
-                    top = 52.dp,
-                    bottom = AAMetrics.sidebarListBottomPadding + 32.dp,
+                    top = topHeaderHeight,
+                    bottom = bottomBarHeight + 24.dp,
                 ),
             ) {
                 // 1. Top Primary Group: `+ 新对话` 42dp outlined capsule + `云盘` 40dp capsule row
@@ -437,8 +452,8 @@ fun Sidebar(state: AppState) {
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (isEnc) {
-                                        state.activateEncryptedDevice(device.id)
                                         drillDeviceId = device.id
+                                        state.openDevice(device.id, closeDrawer = false)
                                     } else {
                                         state.openDevice(device.id)
                                     }
@@ -817,13 +832,12 @@ fun Sidebar(state: AppState) {
                     .graphicsLayer {
                         translationX = paneWidthPx * (1f - drillProgress)
                         alpha = 0.85f + 0.15f * drillProgress
-                    }
-                    .windowInsetsPadding(WindowInsets.statusBars),
+                    },
                 contentPadding = PaddingValues(
                     start = 10.dp,
                     end = 10.dp,
-                    top = 52.dp,
-                    bottom = AAMetrics.sidebarListBottomPadding + 32.dp,
+                    top = topHeaderHeight,
+                    bottom = bottomBarHeight + 24.dp,
                 ),
             ) {
                 item(key = "enc_back") {
@@ -854,7 +868,12 @@ fun Sidebar(state: AppState) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            DeviceStatusDotWithLock(dev, isPaired, state.isDeviceDowngraded(dev))
+                            DeviceStatusDotWithLock(
+                                dev,
+                                isPaired,
+                                state.isDeviceDowngraded(dev),
+                                ringColorOverride = if (devActive) surface.selectionFill else surface.background,
+                            )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 AAText(state.resolveDeviceName(dev.id), font = AAFonts.body, weight = 500, color = c.label, maxLines = 1)
                                 AAText(
@@ -1134,59 +1153,69 @@ fun Sidebar(state: AppState) {
                 }
             }
         }
+        } // end recorded backdrop Box
 
-        // Top floating Caveat Wordmark stays pinned cleanly across BOTH Pane 1 & Pane 2 with Web-aligned ease-out scrim.
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(webEasedScrimRamp(surface.background, maxAlpha = 1.0f, power = 1.85f))
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp)
-                .height(44.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            AAWordmark(fontSize = 24f)
-        }
-
-        // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` with Web-aligned soft bottom scrim.
-        CompositionLocalProvider(LocalFrostedSource provides frosted) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(webEasedScrimRamp(surface.background, maxAlpha = 1.0f, power = 2.1f, fromBottom = true)),
-            ) {
-                Row(
+        CompositionLocalProvider(LocalWebBackdrop provides sidebarBackdrop) {
+            // Top progressive blur + floating Caveat Wordmark pinned cleanly across BOTH Pane 1 & Pane 2
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                TopEdge(
+                    start = topHeaderHeight + 10.dp,
+                    tintColor = surface.background,
+                )
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(start = 16.dp, end = 16.dp, top = 4.dp)
+                        .height(44.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    GlassButton(
-                        title = "新对话",
-                        symbol = "SquarePen",
-                        prominent = true,
-                        height = 48.dp,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.openNewConversation(deviceId = drillDeviceId)
-                        },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Box(
+                    AAWordmark(fontSize = 24f)
+                }
+            }
+
+            // Bottom progressive blur + floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                BottomEdge(
+                    height = bottomBarHeight + 6.dp,
+                    tintColor = surface.background,
+                    exportTo = bottomBarBackdrop,
+                )
+                OnGlass(bottomBarBackdrop) {
+                    Row(
                         Modifier
-                            .size(48.dp)
-                            .pressable(Press.Scale, label = "账号与设置") {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.drawerOpen = false
-                                state.settingsOpen = true
-                            }
-                            .glass(CircleShape),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AccountAvatar(signedInUser?.label ?: "?", size = 38.dp)
+                        GlassButton(
+                            title = "新对话",
+                            symbol = "SquarePen",
+                            prominent = true,
+                            height = 48.dp,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.openNewConversation(deviceId = drillDeviceId)
+                            },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .pressable(Press.Scale, label = "账号与设置") {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.drawerOpen = false
+                                    state.settingsOpen = true
+                                }
+                                .glass(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AccountAvatar(signedInUser?.label ?: "?", size = 38.dp)
+                        }
                     }
                 }
             }
@@ -1303,26 +1332,56 @@ private fun SidebarCapsuleRow(
     }
 }
 
+/** 1:1 Android counterpart to iOS `DeviceStatusIconView` (`DevicePalette.swift:88-142`). */
 @Composable
-private fun DeviceStatusDotWithLock(
+internal fun DeviceStatusDotWithLock(
     device: ListDevicesResponseDeviceRecord,
     isPaired: Boolean,
     isDowngraded: Boolean,
+    compactLeading: Boolean = false,
+    ringColorOverride: Color? = null,
 ) {
     val c = AA.colors
+    val surface = LocalSidebarSurface.current
+    val ringColor = ringColorOverride ?: surface?.background ?: c.background
     val online = device.presence == "online"
-    val dotColor = if (online) semanticDeviceColor(device.id, device.color) else c.tertiaryLabel
-    val isEncrypted = device.modeHint == "encrypted" || isPaired
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-        if (isDowngraded) {
-            AASymbol("ShieldAlert", size = 13.dp, tint = c.red)
-        } else if (isEncrypted) {
-            AASymbol(
-                if (isPaired) "Lock" else "LockOpen",
-                size = 13.dp,
-                tint = if (isPaired) c.green else c.orange,
-            )
+    val isEncrypted = device.modeHint == "encrypted"
+    val swatchColor = semanticDeviceColor(device.id, device.color)
+    val isDotVariant = !online || isDowngraded || !isEncrypted
+
+    Box(
+        Modifier.size(width = if (compactLeading && isDotVariant) 8.dp else 16.dp, height = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            !online -> {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(c.secondaryLabel.copy(alpha = 0.42f)))
+            }
+            isDowngraded -> {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(c.orange))
+            }
+            isEncrypted && !isPaired -> {
+                AASymbol("Lock", size = 14.dp, tint = c.label)
+            }
+            isEncrypted && isPaired -> {
+                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                    AASymbol("LockOpen", size = 14.dp, tint = c.label)
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(ringColor)
+                            .padding(1.25.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor),
+                    )
+                }
+            }
+            else -> {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(swatchColor))
+            }
         }
     }
 }
@@ -1361,7 +1420,12 @@ private fun SidebarDeviceRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DeviceStatusDotWithLock(device, isPaired, isDowngraded)
+        DeviceStatusDotWithLock(
+            device,
+            isPaired,
+            isDowngraded,
+            ringColorOverride = if (selected) surface.selectionFill else surface.background,
+        )
         AAText(
             displayName,
             font = AAFonts.callout,

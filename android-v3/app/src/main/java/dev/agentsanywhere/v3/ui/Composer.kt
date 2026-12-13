@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -56,8 +57,18 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -68,9 +79,12 @@ import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapUsageSummary
+import dev.agentsanywhere.v3.core.composer.CompilePromptContext
+import dev.agentsanywhere.v3.core.composer.ComposerMention
+import dev.agentsanywhere.v3.core.composer.ComposerMentions
 import dev.agentsanywhere.v3.core.composer.ComposerModeLevel
+import dev.agentsanywhere.v3.core.composer.ComposerSegment
 import dev.agentsanywhere.v3.core.composer.ComposerSelectionPartition
-import dev.agentsanywhere.v3.core.composer.FileMentionMatcher
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SlashCommandMatcher
 import dev.agentsanywhere.v3.design.AA
@@ -134,31 +148,64 @@ fun Composer(
     onCompactContext: () -> Unit,
     state: AppState? = null,
     deviceId: String? = null,
+    sessionId: String? = null,
     agentId: String? = null,
     cwd: String? = null,
+    draftKey: String? = null,
     placeholder: String = "询问 Agents…",
     disabledPlaceholder: String = "设备离线",
     modifier: Modifier = Modifier,
 ) {
     val c = AA.colors
     val dark = LocalDark.current
+    val ctx = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val cardBackdrop = rememberLayerBackdrop()
 
-    var text by remember { mutableStateOf("") }
+    val draftPrefs = remember(ctx) { ctx.getSharedPreferences("aa.v3.drafts", Context.MODE_PRIVATE) }
+    val initialDraft = remember(draftKey) {
+        if (draftKey.isNullOrBlank()) null
+        else {
+            val raw = draftPrefs.getString(draftKey, "").orEmpty()
+            if (raw.isEmpty()) null else ComposerMentions.tokenTextFromSegments(ComposerMentions.decodeComposerDraft(raw))
+        }
+    }
+    var textValue by remember(draftKey) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialDraft?.text.orEmpty(),
+                selection = TextRange(initialDraft?.caret ?: 0),
+            ),
+        )
+    }
+    var mentions by remember(draftKey) { mutableStateOf(initialDraft?.mentions.orEmpty()) }
     var attachments by remember { mutableStateOf<List<LocalDraftAttachment>>(emptyList()) }
     var focused by remember { mutableStateOf(false) }
     var slashMenuForced by remember { mutableStateOf(false) }
     var optionsSheetOpen by remember { mutableStateOf(false) }
     var deviceFilePickerOpen by remember { mutableStateOf(false) }
+    var mentionSheetOpen by remember { mutableStateOf(false) }
     var previewAttachment by remember { mutableStateOf<LocalDraftAttachment?>(null) }
-    var mentionCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var standalonePlusAnchor by remember { mutableStateOf(Rect.Zero) }
     var expandedPlusAnchor by remember { mutableStateOf(Rect.Zero) }
     var contextRingAnchor by remember { mutableStateOf(Rect.Zero) }
     var sendActionAnchor by remember { mutableStateOf(Rect.Zero) }
+
+    // Persist structured draft (plain-text & v1 mention envelope compatible) per conversation/new-session.
+    LaunchedEffect(draftKey, textValue.text, mentions) {
+        if (draftKey.isNullOrBlank()) return@LaunchedEffect
+        delay(220L)
+        val encoded = ComposerMentions.encodeComposerDraft(
+            ComposerMentions.segmentsFromTokenText(textValue.text, mentions),
+        )
+        if (encoded.isEmpty()) {
+            draftPrefs.edit().remove(draftKey).apply()
+        } else {
+            draftPrefs.edit().putString(draftKey, encoded).apply()
+        }
+    }
 
     // Stage newly picked photos/files as draft chips so user can type alongside them before sending
     LaunchedEffect(pickedAttachments) {
@@ -171,7 +218,8 @@ fun Composer(
     // Lossless recall of queued message (text + attachments) back into Composer (`6a2e873cd`)
     LaunchedEffect(recalledDraft) {
         val recalled = recalledDraft ?: return@LaunchedEffect
-        text = if (text.isBlank()) recalled.text else "$text\n${recalled.text}"
+        val combinedText = if (textValue.text.isBlank()) recalled.text else "${textValue.text}\n${recalled.text}"
+        textValue = TextFieldValue(combinedText, selection = TextRange(combinedText.length))
         val restoredAtts = recalled.attachmentParts.map { part ->
             LocalDraftAttachment(
                 filename = part.name ?: part.label ?: part.path?.substringAfterLast('/') ?: "附件",
@@ -186,8 +234,11 @@ fun Composer(
         onConsumeRecalledDraft()
     }
 
+    val currentSegments = remember(textValue.text, mentions) {
+        ComposerMentions.segmentsFromTokenText(textValue.text, mentions)
+    }
     val partition = remember(selections) { ComposerSelectionPartition.partition(selections) }
-    val expanded = focused || text.isNotEmpty() || attachments.isNotEmpty()
+    val expanded = focused || textValue.text.isNotEmpty() || mentions.isNotEmpty() || attachments.isNotEmpty()
     val morphSpring = iosSpring<Float>(response = AAMotion.composerExpand.response, dampingRatio = AAMotion.composerExpand.dampingRatio)
     val morphDpSpring = iosSpring<Dp>(response = AAMotion.composerExpand.response, dampingRatio = AAMotion.composerExpand.dampingRatio)
 
@@ -195,17 +246,20 @@ fun Composer(
     val toolbarHeight by animateDpAsState(if (expanded) 44.dp else 0.dp, morphDpSpring, label = "toolbarHeight")
     val standalonePlusWidth by animateDpAsState(if (expanded) 0.dp else 57.dp, morphDpSpring, label = "plusWidth")
 
-    val canAttemptSend = text.isNotBlank() || attachments.isNotEmpty()
+    val canAttemptSend = ComposerMentions.hasComposerContent(currentSegments) || attachments.isNotEmpty()
     val canSendWhileStreaming = !disabled && (canQueue || canSteer)
     val showSendButton = !running || ((canAttemptSend || sending || uploading) && canSendWhileStreaming)
     val showStopButton = running && !showSendButton
     val canExecuteSend = !disabled && canAttemptSend && !sending && !uploading
     val canReferenceDeviceFile = state != null && !deviceId.isNullOrBlank() && !disabled
 
-    val activeSlashCommands = remember(expanded, text, commands, slashMenuForced) {
-        if (!expanded || commands.isEmpty()) emptyList()
+    val plainTextForSlash = remember(currentSegments, mentions) {
+        if (mentions.isNotEmpty()) "" else ComposerMentions.segmentsToPlainText(currentSegments)
+    }
+    val activeSlashCommands = remember(expanded, plainTextForSlash, mentions, commands, slashMenuForced) {
+        if (!expanded || commands.isEmpty() || mentions.isNotEmpty()) emptyList()
         else {
-            val q = SlashCommandMatcher.activeQuery(text)
+            val q = SlashCommandMatcher.activeQuery(plainTextForSlash)
             when {
                 q != null -> SlashCommandMatcher.filter(commands, q)
                 slashMenuForced -> SlashCommandMatcher.filter(commands, "")
@@ -214,17 +268,27 @@ fun Composer(
         }
     }
 
-    val activeMention = remember(expanded, text) {
-        if (!expanded) null else FileMentionMatcher.activeMention(text)
+    val activeAtTrigger = remember(expanded, textValue.text, textValue.selection, state) {
+        if (!expanded || state == null) null
+        else ComposerMentions.detectAtTriggerInTokenText(textValue.text, textValue.selection.start)
     }
-    LaunchedEffect(activeMention?.query) {
-        val m = activeMention
-        if (m == null) {
-            mentionCandidates = emptyList()
-        } else {
-            delay(140L)
-            mentionCandidates = onSearchWorkspaceFiles(m.query)
-        }
+
+    fun applyInsertedMention(mention: ComposerMention, fromTrigger: Boolean) {
+        val next = ComposerMentions.insertMentionAtTrigger(
+            currentText = textValue.text,
+            currentMentions = mentions,
+            trigger = if (fromTrigger) activeAtTrigger else null,
+            fallbackCaret = textValue.selection.start,
+            mention = mention,
+        )
+        mentions = next.mentions
+        textValue = TextFieldValue(next.text, selection = TextRange(next.caret))
+    }
+
+    fun removeMentionAt(index: Int) {
+        val next = ComposerMentions.removeMentionAtIndex(textValue.text, mentions, index)
+        mentions = next.mentions
+        textValue = TextFieldValue(next.text, selection = TextRange(next.caret))
     }
 
     val contextFraction = remember(usage) {
@@ -234,22 +298,43 @@ fun Composer(
     }
     val softChipFill = if (dark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.045f)
 
+    val mentionPillBg = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val mentionVisualTransformation = remember(mentions, mentionPillBg, c.label) {
+        MentionTokenVisualTransformation(
+            mentions = mentions,
+            pillBackground = mentionPillBg,
+            pillForeground = c.label,
+        )
+    }
+
     fun submit(delivery: String) {
         if (!canExecuteSend) return
-        val slash = SlashCommandMatcher.parseSubmission(text, commands)
-        if (slash != null && slash.command.execution == "action" && attachments.isEmpty()) {
-            text = ""
-            slashMenuForced = false
-            onExecuteSlashCommand(slash.command, slash.args)
-            return
+        if (mentions.isEmpty()) {
+            val slash = SlashCommandMatcher.parseSubmission(textValue.text, commands)
+            if (slash != null && slash.command.execution == "action" && attachments.isEmpty()) {
+                textValue = TextFieldValue("")
+                slashMenuForced = false
+                if (!draftKey.isNullOrBlank()) draftPrefs.edit().remove(draftKey).apply()
+                onExecuteSlashCommand(slash.command, slash.args)
+                return
+            }
         }
-        val outText = text
+        val compiledText = ComposerMentions.compileComposerPrompt(
+            segments = currentSegments,
+            context = CompilePromptContext(
+                currentDeviceId = deviceId,
+                isOrchesAssistant = false,
+                locale = "zh-CN",
+            ),
+        )
         val outAtts = attachments
-        text = ""
+        textValue = TextFieldValue("")
+        mentions = emptyList()
         attachments = emptyList()
         slashMenuForced = false
+        if (!draftKey.isNullOrBlank()) draftPrefs.edit().remove(draftKey).apply()
         focusManager.clearFocus()
-        onSend(outText, outAtts, delivery)
+        onSend(compiledText, outAtts, delivery)
     }
 
     fun openInsertMenu(anchor: Rect) {
@@ -258,6 +343,14 @@ fun Composer(
             MenuItem("照片图库", "Images") { onPickPhotos() },
             MenuItem("本地文件", "File") { onPickFiles() },
         )
+        if (state != null) {
+            items.add(
+                MenuItem("引用资源", "AtSign") {
+                    focusManager.clearFocus()
+                    mentionSheetOpen = true
+                },
+            )
+        }
         if (canReferenceDeviceFile) {
             items.add(
                 MenuItem("引用设备文件", "Folder") {
@@ -269,11 +362,11 @@ fun Composer(
         if (commands.any { it.disabled != true }) {
             items.add(
                 MenuItem("斜杠命令", "Terminal", divider = true) {
-                    val trimmed = text.trim()
-                    if (trimmed.isEmpty()) {
+                    val trimmed = textValue.text.trim()
+                    if (trimmed.isEmpty() && mentions.isEmpty()) {
                         slashMenuForced = false
-                        text = "/"
-                    } else if (!trimmed.startsWith("/")) {
+                        textValue = TextFieldValue("/", selection = TextRange(1))
+                    } else if (!trimmed.startsWith("/") && mentions.isEmpty()) {
                         slashMenuForced = true
                     }
                 },
@@ -361,10 +454,11 @@ fun Composer(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 slashMenuForced = false
                                 if (cmd.execution == "action") {
-                                    text = ""
+                                    textValue = TextFieldValue("")
                                     onExecuteSlashCommand(cmd, null)
                                 } else {
-                                    text = "/${cmd.name} "
+                                    val filled = "/${cmd.name} "
+                                    textValue = TextFieldValue(filled, selection = TextRange(filled.length))
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
@@ -387,42 +481,22 @@ fun Composer(
             }
         }
 
-        // Floating `@` File Mention Popover (`#1038`)
+        // Floating `@` Resource Mention Popover (5 kinds: session / project / agent / device / file)
         AnimatedVisibility(
-            visible = activeMention != null && mentionCandidates.isNotEmpty(),
+            visible = activeAtTrigger != null && state != null,
             enter = fadeIn(AAMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
             exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { it / 3 },
         ) {
-            val m = activeMention
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 180.dp)
-                    .glass(continuousRect(22.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-            ) {
-                for (path in mentionCandidates.take(8)) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .pressable(Press.Dim) {
-                                if (m != null) {
-                                    text = text.substring(0, m.startIndex) + text.substring(m.endIndex)
-                                    attachments = attachments + LocalDraftAttachment(
-                                        filename = path.substringAfterLast('/'),
-                                        workspacePath = path,
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AASymbol("FileCode", size = 15.dp, tint = c.controlSecondaryLabel)
-                        AAText(path, font = AAFonts.footnote, color = c.label, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
-                    }
-                }
+            val trigger = activeAtTrigger
+            if (trigger != null && state != null) {
+                DockedMentionPopover(
+                    state = state,
+                    query = trigger.query,
+                    activeDeviceId = deviceId,
+                    activeCwd = cwd,
+                    currentSessionId = sessionId,
+                    onPick = { picked -> applyInsertedMention(picked, fromTrigger = true) },
+                )
             }
         }
 
@@ -486,11 +560,37 @@ fun Composer(
                         }
                     }
 
-                    // Row 1: Persistent Editor (exact `ChatControlMetrics` insets: 18dp top / 12dp w/atts / 22dp bottom)
+                    // Interactive `@` Mention Pill Strip (synced 1:1 with inline atomic tokens in the text field)
+                    if (expanded && mentions.isNotEmpty()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = if (attachments.isNotEmpty()) 6.dp else 11.dp,
+                                    bottom = 2.dp,
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            mentions.forEachIndexed { idx, mention ->
+                                ComposerMentionPillChip(
+                                    mention = mention,
+                                    onRemove = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        removeMentionAt(idx)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 1: Persistent Editor (exact `ChatControlMetrics` insets: 18dp top / 12dp w/chips / 22dp bottom)
                     val topPad by animateDpAsState(
                         targetValue = when {
                             !expanded -> 13.dp
-                            attachments.isNotEmpty() -> 12.dp
+                            attachments.isNotEmpty() || mentions.isNotEmpty() -> 12.dp
                             else -> 18.dp
                         },
                         morphDpSpring,
@@ -514,7 +614,7 @@ fun Composer(
                             .heightIn(min = 22.dp, max = 140.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (text.isEmpty()) {
+                        if (textValue.text.isEmpty() && mentions.isEmpty()) {
                             val activePlaceholder = if (disabled) disabledPlaceholder else placeholder
                             AAText(
                                 text = activePlaceholder,
@@ -524,14 +624,31 @@ fun Composer(
                             )
                         }
                         BasicTextField(
-                            value = text,
-                            onValueChange = {
-                                text = it
+                            value = textValue,
+                            onValueChange = { incoming ->
+                                val (sanitizedText, nextMentions) = ComposerMentions.reconcileTokenEdit(
+                                    oldText = textValue.text,
+                                    oldMentions = mentions,
+                                    newText = incoming.text,
+                                )
+                                mentions = nextMentions
+                                textValue = if (sanitizedText == incoming.text) {
+                                    incoming
+                                } else {
+                                    incoming.copy(
+                                        text = sanitizedText,
+                                        selection = TextRange(
+                                            incoming.selection.start.coerceIn(0, sanitizedText.length),
+                                            incoming.selection.end.coerceIn(0, sanitizedText.length),
+                                        ),
+                                    )
+                                }
                                 if (slashMenuForced) slashMenuForced = false
                             },
                             enabled = !disabled,
                             textStyle = AAFonts.body.style(color = c.label),
                             cursorBrush = SolidColor(c.label),
+                            visualTransformation = mentionVisualTransformation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged {
@@ -863,6 +980,19 @@ fun Composer(
         )
     }
 
+    // Native `@` Resource Mention Picker Sheet (`+ -> 引用资源`)
+    if (state != null) {
+        MentionPickerSheet(
+            visible = mentionSheetOpen,
+            state = state,
+            activeDeviceId = deviceId,
+            activeCwd = cwd,
+            currentSessionId = sessionId,
+            onPick = { picked -> applyInsertedMention(picked, fromTrigger = false) },
+            onDismiss = { mentionSheetOpen = false },
+        )
+    }
+
     // 1:1 Draft Attachment Preview Sheet
     DraftAttachmentPreviewSheet(
         attachment = previewAttachment,
@@ -1012,5 +1142,68 @@ private fun ContextRingButton(
                 style = Stroke(stroke, cap = StrokeCap.Round),
             )
         }
+    }
+}
+
+/**
+ * Renders atomic `\uFFFC` mention sentinels inside `BasicTextField` as highlighted inline `@label` spans
+ * with monotonic offset mapping so cursor never traps inside a pill and a single Backspace deletes the pill.
+ */
+private class MentionTokenVisualTransformation(
+    private val mentions: List<ComposerMention>,
+    private val pillBackground: Color,
+    private val pillForeground: Color,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val src = text.text
+        if (src.indexOf(ComposerMentions.MENTION_TOKEN) < 0) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+        val origToTrans = IntArray(src.length + 1)
+        val transToOrigList = ArrayList<Int>(src.length + mentions.size * 12 + 1)
+        var mIdx = 0
+
+        val transformed = buildAnnotatedString {
+            for (i in src.indices) {
+                origToTrans[i] = length
+                val ch = src[i]
+                if (ch == ComposerMentions.MENTION_TOKEN) {
+                    val label = mentions.getOrNull(mIdx)?.label ?: "引用"
+                    val pillText = "@$label"
+                    mIdx++
+                    val startPos = length
+                    pushStyle(
+                        SpanStyle(
+                            background = pillBackground,
+                            color = pillForeground,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
+                    append(pillText)
+                    pop()
+                    val half = pillText.length / 2
+                    for (offsetInPill in pillText.indices) {
+                        transToOrigList.add(if (offsetInPill < half) i else i + 1)
+                    }
+                    if (length == startPos) {
+                        transToOrigList.add(i)
+                    }
+                } else {
+                    append(ch)
+                    transToOrigList.add(i)
+                }
+            }
+            origToTrans[src.length] = length
+            transToOrigList.add(src.length)
+        }
+
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int =
+                origToTrans[offset.coerceIn(0, src.length)]
+
+            override fun transformedToOriginal(offset: Int): Int =
+                transToOrigList[offset.coerceIn(0, transToOrigList.lastIndex)]
+        }
+        return TransformedText(transformed, mapping)
     }
 }

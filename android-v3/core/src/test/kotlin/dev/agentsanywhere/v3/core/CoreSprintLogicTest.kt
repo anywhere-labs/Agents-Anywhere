@@ -415,12 +415,24 @@ class CoreSprintLogicTest {
         )
         assertEquals("s2", chosen?.sessionId)
 
-        // Notification icon spec strips agent on encrypted devices & hashes deterministically
+        // Notification icon spec strips agent on encrypted devices & hashes deterministically (16 colors, hash locked to first 8)
+        assertEquals(16, NotificationDeviceColor.paletteOrder.size)
+        assertEquals(8, NotificationDeviceColor.defaultHashPalette.size)
+        for (i in 0 until 64) {
+            val hashed = NotificationDeviceColor.resolve("dev-hash-$i", null)
+            assertTrue(hashed in NotificationDeviceColor.defaultHashPalette)
+        }
         val color1 = NotificationDeviceColor.resolve("dev-alpha", null)
         val color2 = NotificationDeviceColor.resolve("dev-alpha", null)
         assertNotNull(color1)
         assertEquals(color1, color2)
         assertEquals(NotificationDeviceColor.ROSE, NotificationDeviceColor.resolve("dev-alpha", "rose"))
+        assertEquals(NotificationDeviceColor.TEAL, NotificationDeviceColor.resolve("dev-alpha", "teal"))
+        assertEquals(0xFF0D9488.toInt(), NotificationDeviceColor.TEAL.uiArgb(dark = false))
+        assertEquals(0xFF2DD4BF.toInt(), NotificationDeviceColor.TEAL.uiArgb(dark = true))
+        assertEquals(0xFF14B8A6.toInt(), NotificationDeviceColor.TEAL.argb)
+        assertEquals(NotificationDeviceColor.YELLOW, NotificationDeviceColor.resolve("dev-alpha", "yellow"))
+        assertEquals(0xFFFACC15.toInt(), NotificationDeviceColor.YELLOW.uiArgb(dark = true))
 
         val encIcon = assertNotNull(
             NotificationIconSpec.fromPushExtras(

@@ -383,8 +383,10 @@ fun NewSessionScreen(
             onCompactContext = {},
             state = state,
             deviceId = selectedDeviceId.takeIf { it.isNotBlank() && isDeviceAccessible },
+            sessionId = null,
             agentId = selectedAgentId.takeIf { it.isNotBlank() },
             cwd = directoryChoice.rpcCwd,
+            draftKey = "new_session",
         )
     }
 
@@ -749,24 +751,12 @@ private fun WebCapsuleChip(
 
 @Composable
 private fun DeviceStatusBadge(device: ListDevicesResponseDeviceRecord, isPaired: Boolean) {
-    val c = AA.colors
-    val online = device.presence == "online"
-    val encrypted = device.modeHint == "encrypted"
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(
-            Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (online) semanticDeviceColor(device.id, device.color) else c.tertiaryLabel),
-        )
-        if (encrypted) {
-            AASymbol(
-                if (isPaired) "Lock" else "LockOpen",
-                size = 12.dp,
-                tint = if (isPaired) c.green else c.orange,
-            )
-        }
-    }
+    DeviceStatusDotWithLock(
+        device = device,
+        isPaired = isPaired,
+        isDowngraded = false,
+        compactLeading = true,
+    )
 }
 
 @Composable

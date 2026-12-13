@@ -46,6 +46,8 @@ public data class DeviceInfo(
     @SerialName("connector_version") val connectorVersion: String,
     val mode: String?,
     @SerialName("allow_mcp") val allowMcp: Boolean,
+    @SerialName("allow_local_mcp") val allowLocalMcp: Boolean? = null,
+    @SerialName("allow_cloud_mcp") val allowCloudMcp: Boolean? = null,
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
 )
@@ -481,6 +483,8 @@ public data class DeviceWatchEventDeviceInfo(
     @SerialName("connector_version") val connectorVersion: String,
     val mode: String?,
     @SerialName("allow_mcp") val allowMcp: Boolean,
+    @SerialName("allow_local_mcp") val allowLocalMcp: Boolean? = null,
+    @SerialName("allow_cloud_mcp") val allowCloudMcp: Boolean? = null,
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
 )

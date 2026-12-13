@@ -285,10 +285,12 @@ class MobileEmbedAssets(
         private val PRECONNECT_ROOT_REGEX =
             Regex("""<link\s+rel=["']preconnect["']\s+href=["']/["'][^>]*>""", RegexOption.IGNORE_CASE)
 
-        // Single-copy HarmonyOS Sans SC CJK TTFs shared with native Compose (Latin falls back to system Roboto).
+        // Single-copy `Inter` (SIL OFL Latin variable) + `HarmonyOS Sans SC` (CJK-only) TTFs shared with native Compose.
         private const val HARMONY_FONT_CSS =
-            "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap;}" +
+            "@font-face{font-family:'AA Inter';src:url('/fonts/Inter_Variable.ttf') format('truetype');font-weight:100 900;font-style:normal;font-display:swap;}" +
+                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap;}" +
                 "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Medium.ttf') format('truetype');font-weight:500 600;font-style:normal;font-display:swap;}" +
-                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap;}"
+                "@font-face{font-family:'HarmonyOS Sans SC';src:url('/fonts/HarmonyOS_SansSC_CJK_Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap;}" +
+                "html[data-mobile-embed=\"true\"]{--font-sans:\"HarmonyOS Sans SC\",\"AA Inter\",Roboto,sans-serif;--font-display:\"HarmonyOS Sans SC\",\"AA Inter\",Roboto,sans-serif;}"
     }
 }

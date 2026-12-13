@@ -93,6 +93,9 @@ import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
+import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
+import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
+import dev.agentsanywhere.v3.core.sync.UsageFreshness
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -100,6 +103,7 @@ import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.LiveUpdateManager
+import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.MethodNotFoundException
@@ -268,10 +272,15 @@ class AppState(
     private val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
+    private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         private set
-    var cache: LocalCache = LocalCache(FileCacheStore(app, auth.accountScopeKey()))
+    var cache: LocalCache = LocalCache(accountCacheStore)
         private set
+    private val detachedUsageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var subscriptionUsageStore: SubscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
+        private set
+    private var subscriptionUsageObserverJob: Job? = null
 
     val control = ControlPlaneClient(auth)
     var tunnelPool: DeviceTunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
@@ -295,6 +304,7 @@ class AppState(
     var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); private set
     var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); private set
     var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); private set
+    var subscriptionUsageRevision by mutableIntStateOf(0); private set
     var trustStoreRevision by mutableIntStateOf(0); private set
     var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
@@ -420,6 +430,7 @@ class AppState(
         )
 
     init {
+        observeSubscriptionUsageStore()
         wireDeviceFileReader()
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
@@ -504,11 +515,14 @@ class AppState(
                 cancelAllDeviceWatchers()
                 mainDispatcher?.cancelAllStreams()
                 sheetDispatcher?.cancelAllStreams()
+                accountCacheStore = FileCacheStore(app, accountScope)
                 trustStore = TrustStore(secureStore, accountScope)
-                cache = LocalCache(FileCacheStore(app, accountScope)).also { it.purgeLegacySnapshots() }
+                cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
                 tunnelPool = DeviceTunnelPool(control, trustStore, identityStore)
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(auth, tunnelPool)
+                subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
+                observeSubscriptionUsageStore()
                 deviceInfoById = emptyMap()
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
@@ -2019,17 +2033,16 @@ class AppState(
         }
     }
 
-    fun openDevice(deviceId: String, tab: String? = null) {
+    fun openDevice(deviceId: String, tab: String? = null, closeDrawer: Boolean = true) {
         activeMenu = null
-        drawerOpen = false
+        if (closeDrawer) drawerOpen = false
         stopConversationWatch(clearState = true)
         val device = devices.firstOrNull { it.id == deviceId }
-        if (device != null && device.modeHint == "encrypted" && !isDevicePaired(deviceId)) {
-            sasPairingSheet = SasPairingUiState.Ready(deviceId, resolveDeviceName(deviceId))
-            return
+        val isEncrypted = (device?.modeHint == "encrypted") || tunnelPool.requiresE2ee(deviceId)
+        val paired = if (isEncrypted) isDevicePaired(deviceId) else null
+        if (paired != false) {
+            activateEncryptedDevice(deviceId)
         }
-        activateEncryptedDevice(deviceId)
-        val isEncrypted = tunnelPool.requiresE2ee(deviceId)
         destination = PrimaryDestination.Device(deviceId, tab)
         webPool.main.navigate(
             BridgeRoute(
@@ -2037,7 +2050,7 @@ class AppState(
                 deviceId = deviceId,
                 tab = tab,
                 encrypted = isEncrypted,
-                paired = if (isEncrypted) isDevicePaired(deviceId) else null,
+                paired = paired,
                 me = auth.currentUser?.label,
                 userId = auth.currentUser?.id,
                 devices = devicesJsonForBridge(),
@@ -2852,8 +2865,44 @@ class AppState(
         refresh: Boolean = false,
     ): dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse =
         tunnelPool.withAgentsClient(deviceId) {
-            it.subscriptionUsage(agentId = agentId, refresh = if (refresh) true else null)
+            it.subscriptionUsage(
+                agentId = agentId,
+                refresh = if (refresh) true else null,
+                options = CallOptions.DEFAULT.withTimeoutMs(SubscriptionUsageStore.USAGE_RPC_TIMEOUT_MS),
+            )
         }
+
+    private fun createSubscriptionUsageStore(store: dev.agentsanywhere.v3.core.cache.CacheStore): SubscriptionUsageStore =
+        SubscriptionUsageStore(
+            scope = detachedUsageScope,
+            cacheStore = store,
+            fetcher = { deviceId, agentId, refresh ->
+                val res = fetchSubscriptionUsage(deviceId, agentId, refresh)
+                scope.launch { recordAgentUsageSupport(deviceId, agentId, res.supported) }
+                res
+            },
+        )
+
+    private fun observeSubscriptionUsageStore() {
+        subscriptionUsageObserverJob?.cancel()
+        val store = subscriptionUsageStore
+        subscriptionUsageObserverJob = scope.launch {
+            store.version.collect {
+                subscriptionUsageRevision++
+            }
+        }
+    }
+
+    fun subscriptionUsageEntry(deviceId: String?, agentId: String?): SubscriptionUsageEntry {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = subscriptionUsageRevision
+        return subscriptionUsageStore.get(deviceId, agentId)
+    }
+
+    fun loadSubscriptionUsage(deviceId: String, agentId: String, force: Boolean = false) {
+        if (debugDemoActive) return
+        subscriptionUsageStore.load(deviceId, agentId, force = force)
+    }
 
     suspend fun loadAgentsForDevice(deviceId: String): List<AapAgentDescriptor> =
         tunnelPool.withAapAgents(deviceId) { it.getAgents() }
@@ -3134,6 +3183,17 @@ class AppState(
         dispatcher: BridgeTransportDispatcher,
         msg: WebToNativeMessage,
     ) {
+        if (msg is WebToNativeMessage.RpcUnary &&
+            msg.service == "aa.v3.Agents" &&
+            msg.method in USAGE_INVALIDATING_AGENT_METHODS
+        ) {
+            val agentId = (msg.payload as? JsonObject)?.get("agent_id")?.let { (it as? JsonPrimitive)?.content }
+            if (!agentId.isNullOrBlank()) {
+                subscriptionUsageStore.invalidate(msg.deviceId, agentId)
+            } else {
+                subscriptionUsageStore.invalidateDevice(msg.deviceId)
+            }
+        }
         if (dispatcher.handle(msg)) return
 
         when (msg) {
@@ -3831,5 +3891,14 @@ class AppState(
         private const val FOREGROUND_RESYNC_THRESHOLD_MS = 5_000L
         private const val SYNC_SETTLE_CLEAR_DELAY_MS = 50L
         private const val BACKGROUND_IDLE_CLOSE_DELAY_MS = 30_000L
+        private val USAGE_INVALIDATING_AGENT_METHODS = setOf(
+            "set_provider",
+            "remove_provider",
+            "sign_out",
+            "save_provider",
+            "use_official_login",
+            "set_active_provider",
+            "update_settings",
+        )
     }
 }

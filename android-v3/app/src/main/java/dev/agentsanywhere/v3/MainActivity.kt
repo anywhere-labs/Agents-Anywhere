@@ -54,7 +54,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val dark = debugOptions.darkOverride ?: isSystemInDarkTheme()
+            val sysDark = isSystemInDarkTheme()
+            val dark = debugOptions.darkOverride ?: when (appInstance.state.appearance) {
+                "dark" -> true
+                "light" -> false
+                else -> sysDark
+            }
             LaunchedEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)

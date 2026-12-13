@@ -101,40 +101,74 @@ import kotlinx.coroutines.delay
  *   with blur, `1.75` without blur), eliminating both dead opaque shelves and OLED Mach banding.
  */
 @Composable
-fun TopEdge(start: androidx.compose.ui.unit.Dp, exportTo: com.kyant.backdrop.backdrops.LayerBackdrop? = null) {
-    val c = AA.colors
+fun TopEdge(
+    start: androidx.compose.ui.unit.Dp,
+    exportTo: com.kyant.backdrop.backdrops.LayerBackdrop? = null,
+    tintColor: Color = AA.colors.toolbarEdgeTint,
+) {
+    ProgressiveEdge(height = start, fromBottom = false, tintColor = tintColor, exportTo = exportTo)
+}
+
+/** Progressive bottom-edge mirror of [TopEdge] for floating bottom bars (e.g. Sidebar bottom Liquid Glass controls). */
+@Composable
+fun BottomEdge(
+    height: androidx.compose.ui.unit.Dp,
+    exportTo: com.kyant.backdrop.backdrops.LayerBackdrop? = null,
+    tintColor: Color = AA.colors.toolbarEdgeTint,
+) {
+    ProgressiveEdge(height = height, fromBottom = true, tintColor = tintColor, exportTo = exportTo)
+}
+
+@Composable
+private fun ProgressiveEdge(
+    height: androidx.compose.ui.unit.Dp,
+    fromBottom: Boolean,
+    tintColor: Color,
+    exportTo: com.kyant.backdrop.backdrops.LayerBackdrop?,
+) {
     val web = LocalWebBackdrop.current
     if (web == null) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(start)
-                .background(webEasedScrimRamp(c.toolbarEdgeTint, maxAlpha = 1.0f, power = 1.75f)),
+                .height(height)
+                .background(webEasedScrimRamp(tintColor, maxAlpha = 1.0f, power = 1.75f, fromBottom = fromBottom)),
         )
         return
     }
     val frost = dev.agentsanywhere.v3.design.LocalGlassFrost.current
     // Gaussian kernel uses `exp(-k^2 * 4.5)` -> sigma = radius / 3.
-    // `~20.2dp` at default frost (up to `26dp`) gives `σ ≈ 6.7–8.7dp` at `y = 0`, tapering smoothly to `0` at `y = h`.
+    // `~20.2dp` at default frost (up to `26dp`) gives `σ ≈ 6.7–8.7dp` at the outer edge, tapering smoothly to `0`.
     val maxRadius = 26.dp * (0.55f + 0.45f * frost)
-    val scrim = webEasedScrimRamp(c.toolbarEdgeTint, maxAlpha = 1.0f, power = 1.95f)
-    Box(Modifier.fillMaxWidth().height(start)) {
+    val scrim = webEasedScrimRamp(tintColor, maxAlpha = 1.0f, power = 1.95f, fromBottom = fromBottom)
+    val dirFlag = if (fromBottom) 1f else 0f
+    Box(Modifier.fillMaxWidth().height(height)) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             Box(Modifier.fillMaxSize().drawBackdrop(web, shape = { androidx.compose.ui.graphics.RectangleShape }, effects = {
                 val w = size.width; val h = size.height; val r = maxRadius.toPx()
-                runtimeShaderEffect("aa-vblur-h", VARIABLE_BLUR, "content") { setFloatUniform("size", w, h); setFloatUniform("maxRadius", r); setFloatUniform("dir", 1f, 0f) }
-                runtimeShaderEffect("aa-vblur-v", VARIABLE_BLUR, "content") { setFloatUniform("size", w, h); setFloatUniform("maxRadius", r); setFloatUniform("dir", 0f, 1f) }
+                runtimeShaderEffect("aa-vblur-h", VARIABLE_BLUR, "content") {
+                    setFloatUniform("size", w, h)
+                    setFloatUniform("maxRadius", r)
+                    setFloatUniform("dir", 1f, 0f)
+                    setFloatUniform("fromBottom", dirFlag)
+                }
+                runtimeShaderEffect("aa-vblur-v", VARIABLE_BLUR, "content") {
+                    setFloatUniform("size", w, h)
+                    setFloatUniform("maxRadius", r)
+                    setFloatUniform("dir", 0f, 1f)
+                    setFloatUniform("fromBottom", dirFlag)
+                }
             }, highlight = null, shadow = null, exportedBackdrop = exportTo,
                 onDrawSurface = { drawRect(scrim) }))
         } else {
-            // Android 12 fallback: cumulative smoothstep blur layers anchored flush to y=0.
+            // Android 12 fallback: cumulative smoothstep blur layers anchored flush to the outer edge.
             listOf(maxRadius * 0.28f to 1.0f, maxRadius * 0.56f to 0.74f, maxRadius to 0.52f).forEach { (radius, reach) ->
                 Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            drawRect(quinticMaskRamp(Color.Black, reach), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+                            drawRect(quinticMaskRamp(Color.Black, reach, fromBottom), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
                         }
                         .drawBackdrop(web, shape = { androidx.compose.ui.graphics.RectangleShape }, effects = { blur(radius.toPx()) },
                             highlight = null, shadow = null),
@@ -170,11 +204,12 @@ internal fun webEasedScrimRamp(
 }
 
 /** Quintic smootherstep (`6u^5 - 15u^4 + 10u^3`) alpha mask for Android 12 fallback layers. */
-private fun quinticMaskRamp(color: Color, reach: Float): Brush {
+private fun quinticMaskRamp(color: Color, reach: Float, fromBottom: Boolean = false): Brush {
     val steps = 24
     val stops = (0..steps).map { i ->
         val pos = i / steps.toFloat()
-        val u = (pos / reach).coerceIn(0f, 1f)
+        val dist = if (fromBottom) 1f - pos else pos
+        val u = (dist / reach).coerceIn(0f, 1f)
         val eased = u * u * u * (u * (u * 6f - 15f) + 10f)
         pos to color.copy(alpha = (1f - eased).coerceIn(0f, 1f))
     }
@@ -183,18 +218,21 @@ private fun quinticMaskRamp(color: Color, reach: Float): Brush {
 
 /**
  * Separable variable-radius Gaussian along `dir` distributed continuously across the full height
- * `[0, size.y]`: `r(y) = maxRadius * pow(1 - y / size.y, 1.85)`.
- * - At bottom (`x = 0`): `r = 0` and `dr/dx = 0` (C1 smooth entry, zero horizontal seam).
- * - Across the entire band up to `y = 0` (including status bar): blur grows smoothly and continuously
- *   without any flat plateau, melting underlying scrolled text cleanly into ambient mist at the top edge.
+ * `[0, size.y]`: `r(y) = maxRadius * pow(x, 1.85)` where `x` is `1 - y/h` (top) or `y/h` (bottom).
+ * - At inner boundary (`x = 0`): `r = 0` and `dr/dx = 0` (C1 smooth entry, zero horizontal seam).
+ * - Across the entire band up to the screen edge (including status bar): blur grows smoothly and continuously
+ *   without any flat plateau, melting underlying scrolled text cleanly into ambient mist.
  */
 private const val VARIABLE_BLUR = """
 uniform shader content;
 uniform float2 size;
 uniform float maxRadius;
 uniform float2 dir;
+uniform float fromBottom;
 half4 main(float2 p) {
-    float x = clamp(1.0 - p.y / size.y, 0.0, 1.0);
+    float x = fromBottom > 0.5
+        ? clamp(p.y / size.y, 0.0, 1.0)
+        : clamp(1.0 - p.y / size.y, 0.0, 1.0);
     if (x <= 0.002) return content.eval(p);
     float r = maxRadius * pow(x, 1.85);
     if (r < 0.4) return content.eval(p);
