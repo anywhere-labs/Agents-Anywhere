@@ -1554,7 +1554,7 @@ private struct SidebarSessionCapsuleRow: View {
             Label("复制对话 ID", systemImage: "doc.on.doc")
         }
         Button(role: .destructive, action: onDelete) {
-            Label("删除对话", systemImage: "trash")
+            Label("隐藏对话", systemImage: "eye.slash")
         }
     }
 }

@@ -809,7 +809,7 @@ final class AppModel {
         do {
             let sessionsClient = try await tunnels.aapSessions(for: deviceID)
             let (sessions, _) = try await sessionsClient.getSessions(summaryOnly: true)
-            let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
+            let items = sessions.filter { !$0.isHidden }.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
@@ -881,8 +881,8 @@ final class AppModel {
     }
 
     func deleteSession(deviceID: String, sessionID: String) async throws {
-        let sessions = try await tunnels.aapSessions(for: deviceID)
-        try await sessions.delete(sessionID: sessionID)
+        let client = try await tunnels.deviceClient(for: deviceID)
+        _ = try await client.setSessionArchived(sessionID: sessionID, archived: true)
         mergedSessions.removeAll { $0.deviceID == deviceID && $0.id == sessionID }
         if destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
             destination = .newSession(deviceID: deviceID)
@@ -1137,7 +1137,9 @@ final class AppModel {
                     let slice = result.value.map { payload in
                         DeviceSessionSlice(
                             projects: payload.projects ?? [],
-                            sessions: (payload.sessions ?? []).map { MergedSessionItem(summary: $0) }
+                            sessions: (payload.sessions ?? [])
+                                .filter { !($0.hidden ?? false) && !($0.archived ?? false) }
+                                .map { MergedSessionItem(summary: $0) }
                         )
                     }
                     merger.apply(
@@ -1173,7 +1175,7 @@ final class AppModel {
         do {
             let sessionsClient = try await tunnels.aapSessions(for: deviceID)
             let (sessions, _) = try await sessionsClient.getSessions(summaryOnly: true)
-            let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
+            let items = sessions.filter { !$0.isHidden }.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
