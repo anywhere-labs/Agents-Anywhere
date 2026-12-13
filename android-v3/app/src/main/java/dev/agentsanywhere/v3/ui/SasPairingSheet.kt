@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.AppState
@@ -20,6 +23,7 @@ import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -27,7 +31,6 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
 
 /**
  * 1:1 Android counterpart to iOS `SASPairingView.swift`:
@@ -148,8 +151,10 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .glass(continuousRect(22.dp))
-                                    .padding(vertical = 16.dp, horizontal = 16.dp),
+                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .background(c.sheetCard)
+                                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .padding(vertical = 18.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AAText(

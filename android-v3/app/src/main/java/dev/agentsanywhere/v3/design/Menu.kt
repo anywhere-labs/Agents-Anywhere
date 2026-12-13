@@ -91,11 +91,15 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
                     scaleX = 0.6f + 0.4f * p; scaleY = 0.6f + 0.4f * p
                     transformOrigin = TransformOrigin(if (menu.alignEnd) 1f else 0f, if (opensUp) 1f else 0f)
                 }
-                .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Sheet)
+                .glass(continuousRect(AAMetrics.menuCornerRadius), GlassKind.Regular)
                 .verticalScroll(rememberScrollState()),
         ) {
-            for (item in menu.items) {
-                if (item.divider) Box(Modifier.fillMaxWidth().height(8.dp).background(AA.colors.separator.copy(alpha = 0.12f)))
+            menu.items.forEachIndexed { idx, item ->
+                if (item.divider) {
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(AA.colors.separator.copy(alpha = 0.22f)))
+                } else if (idx > 0) {
+                    Box(Modifier.fillMaxWidth().height(0.5.dp).background(AA.colors.separator.copy(alpha = 0.55f)))
+                }
                 val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
                 val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
                 Row(
@@ -104,9 +108,9 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
                         .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AAText(item.title, Modifier.weight(1f), font = AAFonts.body, color = color, maxLines = 1)
+                    AAText(item.title, Modifier.weight(1f), font = AAFonts.callout, color = color, maxLines = 1)
                     Spacer(Modifier.width(12.dp))
-                    item.symbol?.let { AASymbol(it, size = AAMetrics.menuIcon, tint = color) }
+                    item.symbol?.let { AASymbol(it, size = 17.dp, tint = color) }
                 }
             }
         }

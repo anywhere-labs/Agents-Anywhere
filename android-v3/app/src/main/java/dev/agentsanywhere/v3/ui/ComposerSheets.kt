@@ -68,6 +68,7 @@ import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASwitch
@@ -201,11 +202,11 @@ fun ModelAndThinkingSheet(
             is OptionsSubpage.MultiList -> page.selection.label
         }
 
-        // Inline sheet header with back button when inside subpage
+        // Inline sheet header with 44.dp Liquid Glass back & close buttons (1:1 iOS `ModelAndThinkingSheet`)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
@@ -213,7 +214,6 @@ fun ModelAndThinkingSheet(
                     GlassCircleButton(
                         symbol = "ChevronLeft",
                         label = "返回",
-                        size = 38.dp,
                         iconSize = 18.dp,
                         onClick = { subpage = OptionsSubpage.Root },
                     )
@@ -231,8 +231,7 @@ fun ModelAndThinkingSheet(
                 GlassCircleButton(
                     symbol = "X",
                     label = "关闭",
-                    size = 38.dp,
-                    iconSize = 16.dp,
+                    iconSize = 18.dp,
                     onClick = onDismiss,
                 )
             }
@@ -255,7 +254,7 @@ fun ModelAndThinkingSheet(
                 Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 when (page) {
@@ -286,7 +285,7 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(20.dp))
+                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard),
                                 ) {
                                     var rowCount = 0
@@ -341,9 +340,9 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(20.dp))
+                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(
@@ -401,6 +400,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     if (usageExpanded) {
+                                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                                         SubscriptionUsageBody(
                                             usageResponse = subscriptionUsage,
                                             usageError = usageError,
@@ -418,7 +418,7 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(20.dp))
+                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard)
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -883,9 +883,9 @@ private fun WebAlignedEffortSlider(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
 
-    val trackHeight = 24.dp
-    val thumbHeight = 20.dp
-    val thumbWidth = 28.dp
+    val trackHeight = 26.dp
+    val thumbHeight = 22.dp
+    val thumbWidth = 30.dp
     val inset = (trackHeight - thumbHeight) / 2
     val edge = thumbWidth / 2 + inset
 
@@ -983,7 +983,7 @@ private fun WebAlignedEffortSlider(
                             ),
                     )
                 }
-                // Concentric capsule thumb
+                // Concentric capsule thumb (1:1 iOS `round12_01`: solid dark `#1F1F21` inside white track in dark mode)
                 Box(
                     Modifier
                         .align(Alignment.CenterStart)
@@ -991,7 +991,7 @@ private fun WebAlignedEffortSlider(
                         .shadow(2.dp, RoundedCornerShape(50))
                         .size(width = thumbWidth, height = thumbHeight)
                         .clip(RoundedCornerShape(50))
-                        .background(if (dark) c.groupedFill else c.background),
+                        .background(if (dark) Color(0xFF1F1F21) else Color.White),
                 )
             }
         }

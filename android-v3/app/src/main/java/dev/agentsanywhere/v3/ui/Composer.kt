@@ -58,6 +58,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -370,7 +371,14 @@ fun Composer(
                     ) {
                         AAText("/${cmd.name}", font = AAFonts.subheadline, weight = 600, color = c.label, mono = true)
                         (cmd.description ?: cmd.title)?.let { desc ->
-                            AAText(desc, font = AAFonts.footnote, color = c.controlSecondaryLabel, maxLines = 1, modifier = Modifier.weight(1f))
+                            AAText(
+                                desc,
+                                font = AAFonts.footnote,
+                                color = c.controlSecondaryLabel,
+                                align = TextAlign.End,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -436,10 +444,10 @@ fun Composer(
                             .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
                                 openInsertMenu(standalonePlusAnchor)
                             }
-                            .glass(CircleShape, GlassKind.Button),
+                            .glass(CircleShape, GlassKind.Regular),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))
+                        AASymbol("Plus", size = 19.dp, tint = c.label.copy(alpha = 0.90f))
                     }
                 }
             }

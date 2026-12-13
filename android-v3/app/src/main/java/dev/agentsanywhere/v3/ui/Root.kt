@@ -46,6 +46,8 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AASheetPortalHost
+import dev.agentsanywhere.v3.design.AASheetPortalState
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.AAWordmark
@@ -56,6 +58,7 @@ import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalGlassFrost
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalOverlayCount
+import dev.agentsanywhere.v3.design.LocalSheetPortal
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
@@ -91,6 +94,7 @@ fun Root(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val overlays = remember { OverlayCount() }
+    val sheetPortal = remember { AASheetPortalState() }
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
@@ -134,6 +138,7 @@ fun Root(
             LocalGlassFrost provides app.glass.frost,
             LocalWebBackdrop provides null,
             LocalOverlayCount provides overlays,
+            LocalSheetPortal provides sheetPortal,
         ) {
             Box(Modifier.fillMaxSize().background(AA.colors.background)) {
                 if (state.authState !is AuthState.SignedIn) {
@@ -305,6 +310,9 @@ fun Root(
                         )
                     }
                 }
+
+                // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
+                AASheetPortalHost(sheetPortal)
 
                 // Native Liquid Glass anchored popover menu (`AAMenuHost`) + WebView overlays + Undo Toast
                 AAMenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })

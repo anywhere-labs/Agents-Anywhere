@@ -248,7 +248,7 @@ fun ConversationScreen(
                                         isRunning -> "正在处理任务"
                                         else -> null
                                     }
-                                    val sub = listOfNotNull(device?.name ?: deviceId, statusText).joinToString(" · ")
+                                    val sub = listOfNotNull(agentLabel, device?.name ?: deviceId, statusText).joinToString(" · ")
                                     AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                 }
                             }

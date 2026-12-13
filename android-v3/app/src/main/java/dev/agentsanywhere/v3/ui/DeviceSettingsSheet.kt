@@ -42,6 +42,7 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -50,7 +51,7 @@ import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 
@@ -112,21 +113,20 @@ fun DeviceSettingsSheet(
             activeSection = null
         }
 
-        // Top Bar: Back + Title + Close
+        // Top Bar: 1:1 iOS Large Title (`34sp` Bold) on root `设备设置`, inline Back + Title + Close on subpages.
         if (activeSection == null) {
-            SheetHeader(title = "设备设置") { state.closeDeviceSettingsSheet() }
+            SheetLargeTitleHeader(title = "设备设置") { state.closeDeviceSettingsSheet() }
         } else {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(66.dp)
-                    .padding(horizontal = 14.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                GlassCircleButton(symbol = "ChevronLeft", label = "返回") { activeSection = null }
+                GlassCircleButton(symbol = "ChevronLeft", label = "返回", iconSize = 18.dp) { activeSection = null }
                 AAText(activeSection!!.title, font = AAFonts.headline, color = c.label, maxLines = 1)
-                GlassCircleButton(symbol = "X", label = "关闭") { state.closeDeviceSettingsSheet() }
+                GlassCircleButton(symbol = "X", label = "关闭", iconSize = 18.dp) { state.closeDeviceSettingsSheet() }
             }
         }
 
@@ -180,7 +180,7 @@ fun DeviceSettingsSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousRect(22.dp))
+                                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                 .background(c.sheetCard),
                         ) {
                             visibleSections.forEachIndexed { idx, sec ->
@@ -188,7 +188,7 @@ fun DeviceSettingsSheet(
                                     Box(
                                         Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 52.dp)
+                                            .padding(start = 56.dp)
                                             .height(0.5.dp)
                                             .background(c.separator),
                                     )
@@ -197,9 +197,9 @@ fun DeviceSettingsSheet(
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .height(52.dp)
+                                        .height(54.dp)
                                         .pressable(Press.Dim) { activeSection = sec }
-                                        .padding(horizontal = 16.dp),
+                                        .padding(horizontal = 18.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
@@ -241,7 +241,7 @@ fun DeviceSettingsSheet(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(continuousRect(22.dp))
+                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                     .background(c.sheetCard)
                                     .padding(vertical = 32.dp, horizontal = 20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -256,7 +256,7 @@ fun DeviceSettingsSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(22.dp))
+                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard),
                                 ) {
                                     hiddenItems.hiddenProjects.forEachIndexed { idx, entry ->
@@ -300,7 +300,7 @@ fun DeviceSettingsSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(22.dp))
+                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard),
                                 ) {
                                     hiddenItems.hiddenSessions.forEachIndexed { idx, entry ->

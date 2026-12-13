@@ -117,7 +117,7 @@ fun TopEdge(start: androidx.compose.ui.unit.Dp, exportTo: com.kyant.backdrop.bac
             }, highlight = null, shadow = null, exportedBackdrop = exportTo,
                 // The veil is drawn as this backdrop's surface, so the exported result (what the toolbar buttons
                 // sample) already has it.
-                onDrawSurface = { drawRect(easedRamp(c.toolbarEdgeTint, AAMetrics.topEdgeVeil, easeOut = true)) }))
+                onDrawSurface = { drawRect(headerVeilRamp(c.toolbarEdgeTint, 0.96f)) }))
         } else {
             // Android 12: no runtime shaders. Fixed-radius layers, each faded in by an eased ramp over the whole band
             // (bigger radius ramps in later), so the strength still rises smoothly towards the top.
@@ -133,9 +133,30 @@ fun TopEdge(start: androidx.compose.ui.unit.Dp, exportTo: com.kyant.backdrop.bac
                             highlight = null, shadow = null),
                 )
             }
-            Box(Modifier.fillMaxSize().background(easedRamp(c.toolbarEdgeTint, AAMetrics.topEdgeVeil, easeOut = true)))
+            Box(Modifier.fillMaxSize().background(headerVeilRamp(c.toolbarEdgeTint, 0.96f)))
         }
     }
+}
+
+/**
+ * Smooth iOS 26 header veil: holds crisp legibility behind the status bar & title (`0..0.56`),
+ * then dissolves smoothly to transparent across the soft scroll-under skirt (`0.56..1.0`).
+ */
+private fun headerVeilRamp(color: Color, maxAlpha: Float): Brush {
+    val steps = 24
+    val plateau = 0.54f
+    val stops = (0..steps).map { i ->
+        val t = i / steps.toFloat()
+        val a = if (t <= plateau) {
+            maxAlpha
+        } else {
+            val u = ((t - plateau) / (1f - plateau)).coerceIn(0f, 1f)
+            val smooth = 1f - u * u * (3f - 2f * u)
+            maxAlpha * smooth
+        }
+        t to color.copy(alpha = color.alpha * a)
+    }
+    return Brush.verticalGradient(*stops.toTypedArray())
 }
 
 /**

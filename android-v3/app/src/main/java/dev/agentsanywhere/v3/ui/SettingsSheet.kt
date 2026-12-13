@@ -69,6 +69,7 @@ import dev.agentsanywhere.v3.design.AADarkColors
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AALightColors
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -82,6 +83,7 @@ import dev.agentsanywhere.v3.design.GlassSettings
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.launch
@@ -160,40 +162,40 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         BackHandler(enabled = stack.size > 1) { pop() }
 
-        // Inline Sheet Navigation Bar (`[<]` + centered title + `[×]`)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
-                if (stack.size > 1) {
+        // 1:1 iOS `AccountSettingsSheet`: Large Title (`34sp` Bold) on root `设置`, inline nav bar on subpages.
+        if (currentPage == SettingsPage.Root) {
+            SheetLargeTitleHeader(title = currentPage.title, onClose = { state.settingsOpen = false })
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterStart) {
                     GlassCircleButton(
                         symbol = "ChevronLeft",
                         label = "返回",
-                        size = 38.dp,
                         iconSize = 18.dp,
                         onClick = { pop() },
                     )
                 }
-            }
-            AAText(
-                currentPage.title,
-                font = AAFonts.headline,
-                color = c.label,
-                align = TextAlign.Center,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterEnd) {
-                GlassCircleButton(
-                    symbol = "X",
-                    label = "关闭",
-                    size = 38.dp,
-                    iconSize = 16.dp,
-                    onClick = { state.settingsOpen = false },
+                AAText(
+                    currentPage.title,
+                    font = AAFonts.headline,
+                    color = c.label,
+                    align = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
                 )
+                Box(Modifier.width(44.dp), contentAlignment = Alignment.CenterEnd) {
+                    GlassCircleButton(
+                        symbol = "X",
+                        label = "关闭",
+                        iconSize = 18.dp,
+                        onClick = { state.settingsOpen = false },
+                    )
+                }
             }
         }
 
@@ -347,7 +349,7 @@ private fun SettingsRootPage(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         // Standalone Account Hero Card
@@ -363,16 +365,16 @@ private fun SettingsRootPage(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(20.dp))
+                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .pressable(Press.Dim) { onNavigate(SettingsPage.Account) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                AccountAvatar(signedIn.user.label, size = 52.dp)
+                AccountAvatar(signedIn.user.label, size = 54.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    AAText(signedIn.user.label, font = AAFonts.title3, weight = 600, color = c.label, maxLines = 1)
+                    AAText(signedIn.user.label, font = AAFonts.title3, weight = 700, color = c.label, maxLines = 1)
                     signedIn.user.email?.takeIf { it.isNotBlank() }?.let { email ->
                         AAText(email, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
                     }
@@ -385,7 +387,7 @@ private fun SettingsRootPage(
 
             // Group 1: 账号与云端
             SettingsSection(title = "账号与云端") {
-                SettingsNavRow("模型凭据", "SlidersHorizontal", onClick = { onNavigate(SettingsPage.Providers) })
+                SettingsNavRow("模型凭据", "Layers", onClick = { onNavigate(SettingsPage.Providers) })
                 SettingsDivider(hairline)
                 SettingsNavRow("云端服务", "Cloud", value = driveQuotaSummary, onClick = { onNavigate(SettingsPage.Drive) })
                 SettingsDivider(hairline)
@@ -403,7 +405,7 @@ private fun SettingsRootPage(
             SettingsDivider(hairline)
             SettingsNavRow(
                 "高级",
-                "Settings",
+                "Wrench",
                 value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
@@ -753,9 +755,9 @@ private fun SettingsGeneralPage(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         SettingsSection(title = "显示与外观") {
-            SettingsNavRow("显示与亮度", "Settings2", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
+            SettingsNavRow("显示与亮度", "SunMoon", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
             SettingsDivider(hairline)
-            SettingsNavRow("聊天字体大小", "SlidersHorizontal", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
+            SettingsNavRow("聊天字体大小", "ALargeSmall", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
         }
 
         SettingsSection(title = "对话与工作台") {
@@ -1301,17 +1303,18 @@ private fun SettingsSection(
     content: @Composable () -> Unit,
 ) {
     val c = AA.colors
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AAText(
             title,
-            font = AAFonts.footnote,
+            font = AAFonts.subheadline,
+            weight = 500,
             color = c.secondaryLabel,
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(20.dp))
+                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
             content()
@@ -1331,12 +1334,12 @@ private fun SettingsNavRow(
         Modifier
             .fillMaxWidth()
             .pressable(Press.Dim, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-            AASymbol(symbol, size = 18.dp, tint = c.secondaryLabel)
+        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
+            AASymbol(symbol, size = 19.dp, tint = c.secondaryLabel)
         }
         AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
         if (!value.isNullOrBlank()) {
@@ -1352,7 +1355,7 @@ private fun SettingsValueRow(title: String, value: String, mono: Boolean = false
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1363,7 +1366,7 @@ private fun SettingsValueRow(title: String, value: String, mono: Boolean = false
 }
 
 @Composable
-private fun SettingsDivider(color: Color, indent: androidx.compose.ui.unit.Dp = 50.dp) {
+private fun SettingsDivider(color: Color, indent: androidx.compose.ui.unit.Dp = 56.dp) {
     Box(Modifier.fillMaxWidth().padding(start = indent).height(0.5.dp).background(color))
 }
 

@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,6 +66,7 @@ import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.FrostedSource
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalFrostedSource
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
@@ -242,24 +244,10 @@ fun Sidebar(state: AppState) {
                 contentPadding = PaddingValues(
                     start = 10.dp,
                     end = 10.dp,
-                    top = 4.dp,
-                    bottom = AAMetrics.sidebarListBottomPadding + 28.dp,
+                    top = 52.dp,
+                    bottom = AAMetrics.sidebarListBottomPadding + 32.dp,
                 ),
             ) {
-                // Header wordmark (`ChatSidebarHeaderView`: 44dp minHeight, 24sp Caveat)
-                item(key = "wordmark") {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        AAWordmark(fontSize = 24f)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-
                 // 1. Top Primary Group: `+ 新对话` 42dp outlined capsule + `云盘` 40dp capsule row
                 item(key = "top_actions") {
                     val isNewSelected = state.destination is PrimaryDestination.NewSession
@@ -270,7 +258,7 @@ fun Sidebar(state: AppState) {
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(if (isNewSelected) c.sidebarSelectionFill else Color.Transparent)
-                                .border(1.dp, c.separator.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.openNewConversation()
@@ -279,8 +267,8 @@ fun Sidebar(state: AppState) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            AASymbol("Plus", size = 18.dp, tint = c.label)
-                            AAText("新对话", font = AAFonts.body, weight = 500, color = c.label)
+                            AASymbol("Plus", size = 17.dp, tint = c.label)
+                            AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
                         }
                         SidebarCapsuleRow(
                             title = "云盘",
@@ -300,6 +288,18 @@ fun Sidebar(state: AppState) {
                         title = "工作设备",
                         expanded = devicesExpanded,
                         onToggle = { devicesExpanded = !devicesExpanded },
+                        trailing = {
+                            Box(
+                                Modifier
+                                    .size(28.dp)
+                                    .pressable(Press.Dim, label = "添加工作设备") {
+                                        state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                            }
+                        },
                     )
                 }
                 if (devicesExpanded) {
@@ -370,6 +370,10 @@ fun Sidebar(state: AppState) {
                                     showDeviceDot = true,
                                     onToggle = {
                                         collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                    },
+                                    onNewSession = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                     },
                                     onLongClick = { anchor ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -545,6 +549,10 @@ fun Sidebar(state: AppState) {
                                     showDeviceDot = hasDuplicateName,
                                     onToggle = {
                                         collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
+                                    },
+                                    onNewSession = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                     },
                                     onLongClick = { anchor ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -761,6 +769,10 @@ fun Sidebar(state: AppState) {
                                     deviceColor = dev.color,
                                     showDeviceDot = false,
                                     onToggle = {},
+                                    onNewSession = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                    },
                                     onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
                                 )
                             }
@@ -790,38 +802,74 @@ fun Sidebar(state: AppState) {
             }
         }
 
-        // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` (1:1 `SidebarView.swift:1161`)
+        // Top floating Caveat Wordmark with soft vertical fade mask (1:1 iOS `round5_04_sidebar_both_soft_edges_dark`)
+        if (drillProgress < 0.99f) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = 1f - drillProgress }
+                    .background(
+                        Brush.verticalGradient(
+                            0f to c.background,
+                            0.72f to c.background.copy(alpha = 0.92f),
+                            1f to Color.Transparent,
+                        ),
+                    )
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
+                    .height(44.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                AAWordmark(fontSize = 24f)
+            }
+        }
+
+        // Bottom frosted floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]` with soft bottom fade (1:1 `SidebarView.swift:1161`)
         CompositionLocalProvider(LocalFrostedSource provides frosted) {
-            Row(
+            Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.35f to c.background.copy(alpha = 0.85f),
+                            1f to c.background,
+                        ),
+                    ),
             ) {
-                GlassButton(
-                    title = "新对话",
-                    symbol = "SquarePen",
-                    prominent = true,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state.openNewConversation(deviceId = drillDeviceId)
-                    },
-                )
-                Spacer(Modifier.weight(1f))
-                Box(
+                Row(
                     Modifier
-                        .size(44.dp)
-                        .pressable(Press.Scale, label = "账号与设置") {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.drawerOpen = false
-                            state.settingsOpen = true
-                        }
-                        .glass(CircleShape),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AccountAvatar(signedInUser?.label ?: "?", size = 36.dp)
+                    GlassButton(
+                        title = "新对话",
+                        symbol = "SquarePen",
+                        prominent = true,
+                        height = 48.dp,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            state.openNewConversation(deviceId = drillDeviceId)
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .pressable(Press.Scale, label = "账号与设置") {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.drawerOpen = false
+                                state.settingsOpen = true
+                            }
+                            .glass(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AccountAvatar(signedInUser?.label ?: "?", size = 38.dp)
+                    }
                 }
             }
         }
@@ -868,30 +916,40 @@ private fun SidebarCollapsibleHeader(
 ) {
     val c = AA.colors
     val rot by animateFloatAsState(if (expanded) 0f else -90f, iosSpring(0.24f, 1.0f), label = "secChevron")
+    // 1:1 iOS `SidebarCollapsibleSectionHeader`: title (+ optional filter ellipsis) on left,
+    // action button (+ / CheckCheck) and collapse chevron `⌄` on the TRAILING RIGHT.
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 6.dp, top = 14.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 16.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            Modifier
+        AAText(
+            title,
+            font = AAFonts.subheadline,
+            weight = 500,
+            color = c.secondaryLabel,
+            modifier = Modifier
                 .pressable(Press.Dim, onClick = onToggle)
                 .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            AASymbol(
-                "ChevronDown",
-                size = 12.dp,
-                tint = c.tertiaryLabel,
-                modifier = Modifier.graphicsLayer { rotationZ = rot },
-            )
-            AAText(title, font = AAFonts.footnote, weight = 500, color = c.secondaryLabel)
-        }
+        )
         leadingAccessory?.invoke()
         Spacer(Modifier.weight(1f))
         trailing?.invoke()
+        Box(
+            Modifier
+                .size(28.dp)
+                .pressable(Press.Dim, label = if (expanded) "收起$title" else "展开$title", onClick = onToggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            AASymbol(
+                "ChevronDown",
+                size = 13.dp,
+                tint = c.secondaryLabel,
+                modifier = Modifier.graphicsLayer { rotationZ = rot },
+            )
+        }
     }
 }
 
@@ -915,10 +973,10 @@ private fun SidebarCapsuleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AASymbol(symbol, size = 18.dp, tint = if (muted) c.secondaryLabel else c.label)
+        AASymbol(symbol, size = 17.dp, tint = if (muted) c.secondaryLabel else c.label)
         AAText(
             title,
-            font = AAFonts.body,
+            font = AAFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (muted) c.secondaryLabel else c.label,
             maxLines = 1,
@@ -985,7 +1043,7 @@ private fun SidebarDeviceRow(
         DeviceStatusDotWithLock(device, isPaired, isDowngraded)
         AAText(
             device.name,
-            font = AAFonts.body,
+            font = AAFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (online) c.label else c.secondaryLabel,
             maxLines = 1,
@@ -1005,6 +1063,7 @@ private fun SidebarProjectRow(
     deviceColor: String?,
     showDeviceDot: Boolean,
     onToggle: () -> Unit,
+    onNewSession: () -> Unit,
     onLongClick: (Rect) -> Unit,
 ) {
     val c = AA.colors
@@ -1021,13 +1080,13 @@ private fun SidebarProjectRow(
                 onClick = onToggle,
                 onLongClick = { onLongClick(rowBounds) },
             )
-            .padding(horizontal = 12.dp),
+            .padding(start = 12.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Folder icon with optional bottom-right 6dp device color badge (1:1 `SidebarView.swift:713`)
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            AASymbol(if (collapsed) "Folder" else "FolderOpen", size = 17.dp, tint = c.secondaryLabel)
+            AASymbol(if (collapsed) "Folder" else "FolderOpen", size = 16.dp, tint = c.secondaryLabel)
             if (showDeviceDot) {
                 Box(
                     Modifier
@@ -1041,9 +1100,17 @@ private fun SidebarProjectRow(
                 )
             }
         }
-        AAText(project.name, font = AAFonts.body, weight = 500, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
-        if (project.hasRunning) {
+        AAText(project.name, font = AAFonts.callout, weight = 400, color = c.secondaryLabel, maxLines = 1, modifier = Modifier.weight(1f))
+        if (collapsed && project.hasRunning) {
             AASpinner(13.dp, color = c.secondaryLabel)
+        }
+        Box(
+            Modifier
+                .size(28.dp)
+                .pressable(Press.Dim, label = "在${project.name}新建对话", onClick = onNewSession),
+            contentAlignment = Alignment.Center,
+        ) {
+            AASymbol("SquarePen", size = 15.dp, tint = c.secondaryLabel)
         }
     }
 }
@@ -1061,6 +1128,7 @@ private fun SidebarSessionRow(
     onMenu: (Rect) -> Unit,
 ) {
     val c = AA.colors
+    val dark = LocalDark.current
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     var ellipsisBounds by remember { mutableStateOf(Rect.Zero) }
     val isActiveState = session.state in setOf("running", "waiting", "waiting_interaction", "error", "disconnected") || session.unread
@@ -1082,9 +1150,9 @@ private fun SidebarSessionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // 1:1 iOS `SessionAgentBadgedIcon`: 18dp agent icon + optional 6dp bottom-right device color badge
+        // 1:1 iOS `SessionAgentBadgedIcon`: 17dp agent icon + optional 6dp bottom-right device color badge
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            AgentIcon(session.agent, size = 18.dp, tint = c.secondaryLabel)
+            AgentIcon(session.agent, size = 17.dp, tint = c.secondaryLabel)
             if (showDeviceDot) {
                 Box(
                     Modifier
@@ -1101,7 +1169,7 @@ private fun SidebarSessionRow(
 
         AAText(
             session.title.ifBlank { "未命名对话" },
-            font = AAFonts.body,
+            font = AAFonts.callout,
             weight = if (selected || session.unread) 500 else 400,
             color = c.label,
             maxLines = 1,
@@ -1111,12 +1179,22 @@ private fun SidebarSessionRow(
         if (isActiveState) {
             when {
                 session.state == "running" -> AASpinner(14.dp, color = c.secondaryLabel)
-                session.state == "waiting" || session.state == "waiting_interaction" ->
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(c.orange))
+                session.state == "waiting" || session.state == "waiting_interaction" -> {
+                    val pillBg = if (dark) Color(0xFF0A2E2A) else Color(0xFFE6F7F5)
+                    val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        AAText("待回应", font = AAFonts.caption, weight = 500, color = pillFg, maxLines = 1)
+                    }
+                }
                 session.state == "error" || session.state == "disconnected" ->
                     AASymbol("CircleAlert", size = 14.dp, tint = c.red)
                 session.unread ->
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(c.label))
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(c.green))
             }
         } else if (!selected && showAge) {
             val rel = formatShortAgo(session.updatedAt)

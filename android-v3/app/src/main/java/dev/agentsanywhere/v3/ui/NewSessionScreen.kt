@@ -50,7 +50,6 @@ import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
-import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
@@ -63,7 +62,6 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
-import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.Press
@@ -271,7 +269,6 @@ fun NewSessionScreen(
     val isDevicesBootstrapping = !state.devicesLoaded && state.devices.isEmpty() && state.devicesError == null
     val isLoadingAgents = selectedDeviceId in loadingDevices && inventories[selectedDeviceId] == null
     val noDevices = state.devicesLoaded && state.devices.isEmpty()
-    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
 
     fun submitCreate(text: String, attachments: List<LocalDraftAttachment>) {
         if (!canCreate) return
@@ -340,7 +337,7 @@ fun NewSessionScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars),
         ) {
-            // 1:1 iOS NewSession Top Bar: [☰] + Caveat Wordmark + Trailing Account Avatar
+            // 1:1 iOS NewSession Top Bar (`round12_01`): [☰] + Caveat Wordmark (clean, no extra avatar clutter)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -357,18 +354,6 @@ fun NewSessionScreen(
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     AAWordmark()
-                }
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .pressable(Press.Scale, label = "账号与设置") {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.settingsOpen = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AccountAvatar(signedInUser?.label ?: "?", size = 32.dp)
                 }
             }
 
@@ -1129,7 +1114,7 @@ private fun PickerGroupCard(header: String? = null, content: @Composable () -> U
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(22.dp))
+                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                 .background(AA.colors.sheetCard)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {

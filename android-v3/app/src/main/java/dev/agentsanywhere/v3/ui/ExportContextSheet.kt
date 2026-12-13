@@ -28,6 +28,7 @@ import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AASwitch
@@ -84,9 +85,9 @@ fun ExportContextSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(22.dp))
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
@@ -129,10 +130,10 @@ fun ExportContextSheet(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = 180.dp)
-                        .clip(continuousRect(22.dp))
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
                         .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
+                        .padding(16.dp),
                 ) {
                     AAText(artifact.content, font = AAFonts.caption, color = c.label, mono = true)
                 }
@@ -144,9 +145,9 @@ fun ExportContextSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(22.dp))
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
                 ) {
                     ExportActionRow("交接给新对话", "SquarePen") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

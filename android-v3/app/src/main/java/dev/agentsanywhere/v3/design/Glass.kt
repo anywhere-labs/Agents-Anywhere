@@ -266,7 +266,19 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 
     val blurLayer = if (nativeBlur) rememberGraphicsLayer() else null
     var origin by remember { mutableStateOf(Offset.Zero) }
+    val lightShadow = if (!dark && kind != GlassKind.Sheet) {
+        Modifier.shadow(
+            elevation = 3.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = 0.08f),
+            spotColor = Color.Black.copy(alpha = 0.10f),
+        )
+    } else {
+        Modifier
+    }
     return this
+        .then(lightShadow)
         .then(if (nativeBlur) Modifier.onGloballyPositioned { origin = it.positionInRoot() } else Modifier)
         .drawBehind {
             val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
@@ -399,7 +411,7 @@ fun GlassButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides content.copy(alpha = if (enabled) 1f else 0.4f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(AAMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
-                symbol?.let { AASymbol(it) }
+                symbol?.let { AASymbol(it, size = 18.dp) }
                 title?.let { AAText(it, font = font, maxLines = 1) }
             }
         }
@@ -420,28 +432,39 @@ fun GlassCircleButton(symbol: String, label: String, size: Dp = AAMetrics.toolba
     ) { AASymbol(symbol, size = iconSize) }
 }
 
-/** One glass surface and press spring for adjacent toolbar actions, as in iOS ToolbarItemGroup. */
+/** One glass surface and press spring for adjacent toolbar actions, matching iOS 26 `ToolbarItemGroup` pill geometry. */
 @Composable
 fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val progress by animateFloatAsState(if (pressed) 1f else 0f, AAMotion.liquidPress, label = "toolbarGroupPress")
     Row(
-        Modifier.graphicsLayer { liquidScale(progress) }
-            .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f),
+        Modifier
+            .height(AAMetrics.toolbarButtonDiameter)
+            .graphicsLayer { liquidScale(progress) }
+            .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f)
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(interaction) }
 }
 
 /** A separate accessible hit target inside a shared glass toolbar, without its own rim or background. */
 @Composable
-fun GlassToolbarAction(symbol: String, label: String, interaction: MutableInteractionSource,
-                       modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun GlassToolbarAction(
+    symbol: String,
+    label: String,
+    interaction: MutableInteractionSource,
+    iconSize: Dp = 19.dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Box(
-        modifier.size(AAMetrics.toolbarButtonDiameter)
+        modifier
+            .size(width = 46.dp, height = AAMetrics.toolbarButtonDiameter)
             .pressable(Press.None, label = label, interaction = interaction, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { AASymbol(symbol, size = AAMetrics.toolbarIcon) }
+    ) { AASymbol(symbol, size = iconSize) }
 }
 
 /** A glass capsule label (到底部, toasts). */

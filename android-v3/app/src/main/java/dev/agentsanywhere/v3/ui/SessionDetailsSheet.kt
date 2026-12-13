@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -138,9 +139,9 @@ private fun DetailGroupCard(header: String? = null, content: @Composable () -> U
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(22.dp))
+                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                 .background(AA.colors.sheetCard)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             content()

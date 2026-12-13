@@ -301,6 +301,27 @@ object AAIcons {
             P("M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z", fill = false, stroke = true),
             P("M16 7.5a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0Z", fill = true, stroke = true),
         )),
+        "Layers" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z", fill = false, stroke = true),
+            P("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12", fill = false, stroke = true),
+            P("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17", fill = false, stroke = true),
+        )),
+        "ALargeSmall" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("m15 16 2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16", fill = false, stroke = true),
+            P("M15.697 14h5.606", fill = false, stroke = true),
+            P("m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16", fill = false, stroke = true),
+            P("M3.304 13h6.392", fill = false, stroke = true),
+        )),
+        "SunMoon" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M12 2v2", fill = false, stroke = true),
+            P("M14.837 16.385a6 6 0 1 1-7.223-7.222c.624-.147.97.66.715 1.248a4 4 0 0 0 5.26 5.259c.589-.255 1.396.09 1.248.715", fill = false, stroke = true),
+            P("M16 12a4 4 0 0 0-4-4", fill = false, stroke = true),
+            P("m19 5-1.256 1.256", fill = false, stroke = true),
+            P("M20 12h2", fill = false, stroke = true),
+        )),
+        "Wrench" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z", fill = false, stroke = true),
+        )),
         "Link" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", fill = false, stroke = true),
             P("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71", fill = false, stroke = true),
@@ -759,6 +780,10 @@ object AAIcons {
         "slider.horizontal.2" to "Settings2",
         "sliders.horizontal" to "SlidersHorizontal",
         "tuningfork" to "GitFork",
+        "layers" to "Layers",
+        "wrench" to "Wrench",
+        "circle.lefthalf.filled" to "SunMoon",
+        "textformat.size" to "ALargeSmall",
         "xmark" to "X",
         "xmark.circle" to "CircleX",
         "xmark.circle.fill" to "CircleX",
