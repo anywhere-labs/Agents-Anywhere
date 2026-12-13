@@ -15,6 +15,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复桌面端点击系统通知（macOS / Windows）有时只将窗口拉到前台却不跳转到对应对话的问题：保留活跃通知实例防止被回收丢弃点击回调、避免内嵌预览帧加载错误重置深链就绪状态，并在跳转时自动收起已打开的弹窗浮层。（[#1055](https://github.com/anywhere-labs/Agents-Anywhere/pull/1055)）
 - 将「设备设置 › 外部控制」拆分为独立的「允许本机外部工具」与「允许云端外部工具」两个开关（命令行对应 `aa-connector mcp local on|off` 与 `aa-connector mcp cloud on|off`）：端到端加密模式下可单独开启本机外部工具，云端外部工具开关明确置灰关闭并提示原因；同步修复开关切换后回读校验、本地接入配置陈旧状态以及隧道刷新干扰保存反馈的问题。（[#1053](https://github.com/anywhere-labs/Agents-Anywhere/pull/1053)）
 - 修复运行中插话（Steer）发送较长用户消息时不会自动折叠的问题：插话消息现与普通用户消息一致，超出高度或行数时自动折叠并提供「展开全文 / 收起」按钮及悬停复制操作。
 - 对话中 AI 读取图片文件（如 PNG、JPEG、WebP、GIF、SVG 等）时，展开对应「读取」步骤即可直接内联预览图片（按需加载、透明背景网格切换、分辨率显示、SVG 支持一键切换源码），点击图片支持全屏大图灯箱（移动端调用原生大图查看器）或直接打开所在文件。（[#1047](https://github.com/anywhere-labs/Agents-Anywhere/pull/1047)）
