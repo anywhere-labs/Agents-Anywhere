@@ -605,6 +605,7 @@ export const en = {
   "settings.signpost.deviceTitle": "Device Settings · {name}",
   "settings.signpost.devicesFallbackTitle": "Device Settings",
   "settings.signpost.openDeviceSettings": "Open Device Settings",
+  "settings.openThisDeviceSettings": "Device settings",
   "settings.signpost.openDeviceEncryption": "Open Remote & Encryption",
   "settings.signpost.openDevicePermissions": "Open External Control",
   "settings.signpost.statusEncrypted": "End-to-End Encryption",
