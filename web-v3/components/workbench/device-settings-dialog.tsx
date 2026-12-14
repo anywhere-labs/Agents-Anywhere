@@ -153,7 +153,7 @@ export function DeviceSettingsDialog({
     refreshDesktopState,
     refreshDevices,
   } = useWorkbench()
-  const [prefs] = useLocalPrefs(activeAccount?.accountId)
+  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
   const tempContext = useTemporarySessionContext(deviceIdsForTemp)
@@ -749,11 +749,15 @@ export function DeviceSettingsDialog({
                           onChange={(val) =>
                             void call(async () => {
                               if (!tunnelManager || !device) return
+                              const nextSortMode = val === "manual" ? "manual" : "recent"
                               onSettings(
                                 await tunnelManager.updateDeviceSettings(device, {
-                                  sort_mode: val === "manual" ? "manual" : "recent",
+                                  sort_mode: nextSortMode,
                                 })
                               )
+                              if (nextSortMode === "recent" && (prefs.projectOrder?.length ?? 0) > 0) {
+                                setPrefs({ projectOrder: [] })
+                              }
                               void refreshDeviceProjects(device.id)
                             }, t("common.saved"))
                           }

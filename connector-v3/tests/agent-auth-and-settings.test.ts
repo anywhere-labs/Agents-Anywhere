@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { LocalRouter, Mesh, MeshCallError } from "meshcall";
 
-import { AGENT_CATALOG, findCatalogAgent, scanAgents } from "../src/runtime/agents/agent-catalog.js";
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
 import { readAgentAuthStatus, runAgentSignOut } from "../src/runtime/agents/agent-auth.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -543,4 +543,148 @@ test("AgentsService subscription_usage runs detached past caller cancel, dedupli
   });
   await preLogoutFetch;
   assert.equal(cacheDb.getSubscriptionUsage("claude"), null, "pre-logout in-flight fetch must not repopulate cache.db");
+});
+
+test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v1 pin and reports missing launcher", async (t) => {
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy");
+  assert.ok(codebuddy, "codebuddy must be registered in AGENT_CATALOG");
+  assert.equal(codebuddy.protocol, "acp");
+  assert.deepEqual(codebuddy.programs, ["codebuddy", "codebuddy-code", "cbc"]);
+  assert.deepEqual(codebuddy.serverPrograms, ["codebuddy-acp-server"]);
+  assert.equal(codebuddy.acpPreferredVersion, 1);
+  assert.deepEqual(codebuddy.login, []);
+  assert.deepEqual(codebuddy.scratchDirs, ["~/.codebuddy"]);
+
+  // Companion binary placed right next to `codebuddy` wins over PATH.
+  const binDir = makeTempDir(t, "aa-codebuddy-bin-");
+  const cliPath = path.join(binDir, "codebuddy");
+  const acpServerPath = path.join(binDir, "codebuddy-acp-server");
+  writeFileSync(cliPath, "#!/bin/sh\necho 2.191.1\n");
+  chmodSync(cliPath, 0o755);
+  writeFileSync(acpServerPath, "#!/bin/sh\necho 0.2.0-beta.16\n");
+  chmodSync(acpServerPath, 0o755);
+
+  const launch = resolveAgentLaunchSpec({
+    agentId: "codebuddy",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    installed: true,
+    program: cliPath,
+    platform: "macos",
+    env: { PATH: "" },
+  });
+  assert.equal(launch.ok, true);
+  assert.equal(launch.spec.command, acpServerPath);
+  assert.deepEqual(launch.spec.args, []);
+  assert.equal(launch.spec.acpPreferredVersion, 1);
+
+  // Explicit command override replaces the companion launcher directly.
+  const customLaunch = resolveAgentLaunchSpec({
+    agentId: "codebuddy",
+    catalog: AGENT_CATALOG,
+    config: {
+      agentId: "codebuddy",
+      enabled: true,
+      command: "/custom/codebuddy-acp-server",
+      args: ["--acp-version", "v1"],
+      env: {},
+      providerId: null,
+      gateway: null,
+      scratchDirs: null,
+      autoTitle: null,
+      agyAppDataDir: null,
+      proxy: null,
+      updatedAt: new Date().toISOString(),
+    },
+    custom: null,
+    installed: true,
+    program: cliPath,
+    platform: "macos",
+    env: { PATH: "" },
+  });
+  assert.equal(customLaunch.ok, true);
+  assert.equal(customLaunch.spec.command, "/custom/codebuddy-acp-server");
+  assert.deepEqual(customLaunch.spec.args, ["--acp-version", "v1"]);
+
+  // scanAgents flags `missing: "codebuddy-acp-server"` when only `codebuddy` is installed without companion binary.
+  const soloDir = makeTempDir(t, "aa-codebuddy-solo-");
+  const soloCli = path.join(soloDir, "codebuddy");
+  writeFileSync(soloCli, "#!/bin/sh\necho 2.191.1\n");
+  chmodSync(soloCli, 0o755);
+  const cacheDb = new CacheDb(makeTempDir(t, "aa-codebuddy-cache-"));
+  t.after(() => cacheDb.close());
+  const scanned = await scanAgents({
+    catalog: [codebuddy],
+    customAgents: [],
+    cacheDb,
+    forceRefresh: true,
+    platform: "macos",
+    env: { PATH: soloDir, HOME: soloDir },
+  });
+  assert.equal(scanned.length, 1);
+  assert.equal(scanned[0]?.installed, true);
+  assert.equal(scanned[0]?.version, "2.191.1");
+  assert.equal(scanned[0]?.missing, "codebuddy-acp-server");
+});
+
+test("readAgentAuthStatus inspects CodeBuddy env credentials and ACP auth/status", async () => {
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy")!;
+
+  const envApiKey = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: { CODEBUDDY_API_KEY: "ck_test_123" },
+    probeCodeBuddyAuthStatus: async () => {
+      throw new Error("should not spawn server when env key is set");
+    },
+  });
+  assert.equal(envApiKey.status, "authenticated");
+  assert.equal(envApiKey.account_label, "API Key");
+  assert.equal(envApiKey.auth_method, "api_key");
+  assert.equal(envApiKey.can_sign_in, true);
+
+  const envToken = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: { CODEBUDDY_AUTH_TOKEN: "tok_test_123" },
+    probeCodeBuddyAuthStatus: async () => {
+      throw new Error("should not spawn server when env token is set");
+    },
+  });
+  assert.equal(envToken.status, "authenticated");
+  assert.equal(envToken.account_label, "OAuth Token");
+  assert.equal(envToken.auth_method, "auth_token");
+
+  const acpAuthed = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: {},
+    probeCodeBuddyAuthStatus: async () => ({
+      state: "authenticated",
+      accounts: [{ name: "Alice", email: "alice@example.com", type: "internal", active: true }],
+    }),
+  });
+  assert.equal(acpAuthed.status, "authenticated");
+  assert.equal(acpAuthed.account_label, "alice@example.com");
+  assert.equal(acpAuthed.auth_method, "internal");
+  assert.equal(acpAuthed.can_sign_in, true);
+
+  const acpSignedOut = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: {},
+    probeCodeBuddyAuthStatus: async () => ({ state: "unauthenticated" }),
+  });
+  assert.equal(acpSignedOut.status, "unauthenticated");
+  assert.equal(acpSignedOut.account_label, null);
+  assert.equal(acpSignedOut.can_sign_in, true);
 });

@@ -278,6 +278,34 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
   assert.equal(qoderCheck.latest_version, "1.1.111");
   assert.equal(qoderCheck.update_method, "native");
 
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy")!;
+  const codebuddyNpmWinPlan = resolveAgentUpdatePlan({
+    agent: codebuddy,
+    program: "C:\\Users\\me\\AppData\\Roaming\\npm\\codebuddy.cmd",
+    platform: "windows",
+    availableMethods: [{ id: "npm", command: "npm install -g @tencent-ai/codebuddy-code", available: true }],
+    realpathFn: (p) => p,
+    readTextFn: () => "@ECHO off\r\nnode \"%~dp0\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy\" %*\r\n",
+  });
+  assert.equal(codebuddyNpmWinPlan?.method, "npm");
+  assert.equal(codebuddyNpmWinPlan?.command, "npm.cmd install -g '@tencent-ai/codebuddy-code@latest'");
+
+  const codebuddyCheck = await checkAgentUpdate({
+    agent: codebuddy,
+    agentId: "codebuddy",
+    installedVersion: "2.190.0",
+    program: "/Users/me/.nvm/versions/node/v22/bin/codebuddy",
+    availableMethods: [{ id: "npm", command: "npm install -g @tencent-ai/codebuddy-code", available: true }],
+    platform: "macos",
+    realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy",
+    fetchImpl: async () => new Response(JSON.stringify({ version: "2.191.1" }), { status: 200 }),
+  });
+  assert.equal(codebuddyCheck.supported, true);
+  assert.equal(codebuddyCheck.status, "update_available");
+  assert.equal(codebuddyCheck.current_version, "2.190.0");
+  assert.equal(codebuddyCheck.latest_version, "2.191.1");
+  assert.equal(codebuddyCheck.update_method, "npm");
+
   // Antigravity staged swap test
   const agy = findCatalogAgent(AGENT_CATALOG, "antigravity")!;
   const tmpBinDir = makeTempDir("aa-agy-swap-");

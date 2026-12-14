@@ -551,6 +551,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "kilo code",
       "goose",
       "qoder",
+      "codebuddy",
       "github copilot",
       "amp",
       "auggie",
@@ -559,7 +560,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",
@@ -623,6 +624,12 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                   "Auto-detects `qodercli` (`qodercli --acp`) with official script or npm (`@qoder-ai/qodercli`) installation, account sign-in, and one-click updates.",
               },
               {
+                id: "codebuddy",
+                name: "CodeBuddy",
+                summary:
+                  "Connects via `codebuddy-acp-server` with one-click npm (`@tencent-ai/codebuddy-code`) installation, terminal sign-in, and updates.",
+              },
+              {
                 id: "copilot",
                 name: "GitHub Copilot",
                 summary:
@@ -658,7 +665,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Built-in examples",
-                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, GitHub Copilot, Pi, Amp, Auggie",
+                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Pi, Amp, Auggie",
                 "Claude Code, Codex, DeepSeek Harness, WorkBuddy",
               ],
               [

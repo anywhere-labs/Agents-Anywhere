@@ -65,6 +65,10 @@ export interface WorkbenchLocalPrefs {
   recentSectionOpen?: boolean
   unassignedSectionOpen?: boolean
   expandedProjects?: string[]
+  /** Cross-device manual ordering of regular sidebar project keys (`${deviceId}:${cwd}`). */
+  projectOrder?: string[]
+  /** Cross-device manual ordering of pinned sidebar project keys (`${deviceId}:${cwd}`). */
+  pinnedProjectOrder?: string[]
 }
 
 const DEFAULTS: WorkbenchLocalPrefs = {
@@ -79,6 +83,8 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   recentSectionOpen: true,
   unassignedSectionOpen: true,
   expandedProjects: [],
+  projectOrder: [],
+  pinnedProjectOrder: [],
 }
 
 const listeners = new Set<() => void>()

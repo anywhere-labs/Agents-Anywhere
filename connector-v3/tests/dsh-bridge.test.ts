@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { AapError, cap, type AapHandler, type AgentDescriptor } from "@anywhere-labs/aap";
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMeshServices } from "@anywhere-labs/aap/meshcall";
-import { LocalRouter, Mesh, Router, findRouterBinary } from "meshcall";
+import { LocalRouter, Mesh, Router, findRouterBinary, method, service, z } from "meshcall";
 
 import { resolveSpawnCommand } from "../src/common/executable.js";
 import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
@@ -1240,4 +1240,171 @@ test("probeDshBridgeInstallation validates proof files, rejects stale launchers,
   const deadEndpointProbe = await probeDshBridgeInstallation({ home });
   assert.equal(deadEndpointProbe.path, undefined);
   assert.equal(deadEndpointProbe.reason, "missing_proof");
+});
+
+test("DshAgentAdapter gracefully falls back on legacy DSH lacking get_commands/get_slots/watch_slots without premature EOF", { timeout: 30_000 }, async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-legacy-slots-"));
+  const instanceId = "legacy-dsh-instance";
+  const serverKey = generateApiKey("server");
+  const clientKey = generateApiKey("client");
+  const authPath = path.join(home, "router-auth.json");
+  const endpointsDir = path.join(home, "endpoints");
+  await mkdir(endpointsDir, { recursive: true });
+  await writeFile(
+    authPath,
+    JSON.stringify({
+      api_keys: [
+        {
+          id: serverKey.id,
+          key_hash: serverKey.keyHash,
+          roles: ["server"],
+          register: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+          instance_ids: [instanceId],
+        },
+        {
+          id: clientKey.id,
+          key_hash: clientKey.keyHash,
+          roles: ["client"],
+          call: [`${AAP_MESHCALL_AGENTS_SERVICE}/*`, `${AAP_MESHCALL_SESSIONS_SERVICE}/*`, "meshcall.router.v1.Registry/*"],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  // Legacy AAP Sessions service omitting `get_commands`, `get_slots`, and `watch_slots`
+  // (reproducing dsh-agent-bridge v1.1.0 returning `Unknown method aap.v1.Sessions.watch_slots`).
+  const legacySession = {
+    id: "s1",
+    agent: { id: "dsh", title: "DSH" },
+    cwd: home,
+    title: "Legacy DSH Session",
+    status: "idle",
+    created_at: "2026-12-10T00:00:00Z",
+    updated_at: "2026-12-10T00:00:00Z",
+    turn_count: 1,
+    capabilities: {
+      send: cap(true, true),
+      queue: cap(true, true),
+      steer: cap(true, true),
+      interrupt: cap(true, true),
+      rename: cap(true, true),
+      delete: cap(true, true),
+      fork: cap(false, false),
+      interact: cap(true, true),
+      delete_session: cap(true, true),
+      rename_session: cap(true, true),
+      fork_session: cap(false, false),
+      rewind: cap(false, false),
+      run_command: cap(true, true),
+      set_selections: cap(true, true),
+      subagents: cap(true, true),
+      slots: cap(true, true),
+      input_text: cap(true, true),
+      input_image: cap(false, false),
+      input_audio: cap(false, false),
+      input_file: cap(false, false),
+      input_file_host_path: cap(false, false),
+    },
+    selections: [],
+    commands: [
+      { id: "compact", name: "compact", title: "Compact", description: "Compact context", execution: "immediate" },
+    ],
+  };
+  const legacySlots = [
+    { id: "sub1", kind: "timeline", role: "subagent", title: "Subagent", status: "completed", updated_at: "2026-12-10T00:00:00Z" },
+    { id: "plan", kind: "document", role: "plan", title: "Plan", status: "ready", updated_at: "2026-12-10T00:00:00Z" },
+  ];
+
+  @service(AAP_MESHCALL_SESSIONS_SERVICE, { description: "Legacy AAP sessions test double", targeted: true })
+  class LegacySessionsService {
+    @method({ description: "Get session", request: z.object({ session_id: z.string() }), response: z.any() })
+    async get_session() {
+      return { session: legacySession };
+    }
+
+    @method({ description: "Get snapshot", request: z.object({ session_id: z.string(), max_turns: z.number().optional() }), response: z.any() })
+    async get_snapshot() {
+      return {
+        session: legacySession,
+        load: { state: "ready" },
+        epoch: "ep_1",
+        turns: [],
+        has_more: false,
+        queued: [],
+        interactions: [],
+        slots: legacySlots,
+      };
+    }
+  }
+
+  let router: LocalRouter | undefined;
+  let serverMesh: Mesh | undefined;
+  let runningServer: Awaited<ReturnType<Mesh["startServing"]>> | undefined;
+  let adapter: DshAgentAdapter | undefined;
+  t.after(async () => {
+    await adapter?.close().catch(() => undefined);
+    await runningServer?.close({ drain: false }).catch(() => undefined);
+    await serverMesh?.close().catch(() => undefined);
+    await router?.stop().catch(() => undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  router = await LocalRouter.start({
+    host: "127.0.0.1",
+    port: 0,
+    authFile: authPath,
+    binaryPath: findRouterBinary(),
+  });
+  const [agentsSvc] = createAapMeshServices(minimalAapHandler("dsh"));
+  serverMesh = new Mesh(new Router(router.url), { token: serverKey.token, peerId: instanceId });
+  serverMesh.mount(agentsSvc, new LegacySessionsService(), { instanceId });
+  runningServer = await serverMesh.startServing();
+
+  await writeFile(
+    path.join(endpointsDir, `${instanceId}.json`),
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: router.url,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: clientKey.token,
+    }),
+  );
+
+  adapter = await DshAgentAdapter.connect({ home });
+
+  const { commands } = await adapter.getCommands({ session_id: "s1" }, {});
+  assert.deepEqual(commands.map((c) => c.id), ["compact"]);
+
+  const { slots } = await adapter.getSlots({ session_id: "s1", kinds: ["document"] }, {});
+  assert.deepEqual(slots.map((s) => s.id), ["plan"]);
+
+  const ac = new AbortController();
+  const iter = adapter
+    .watchSlots({ session_id: "s1", kinds: ["document"] }, { signal: ac.signal })
+    [Symbol.asyncIterator]();
+
+  const first = await iter.next();
+  assert.equal(first.done, false);
+  assert.equal(first.value.type, "slots_snapshot");
+  assert.deepEqual(first.value.slots.map((s) => s.id), ["plan"]);
+
+  // Stream MUST remain open (no premature EOF that triggers web reconnect spinner loop).
+  const secondPromise = iter.next();
+  const raced = await Promise.race([
+    secondPromise.then((res) => ({ kind: "settled" as const, res })),
+    new Promise<{ kind: "still_open" }>((resolve) => {
+      const timer = setTimeout(() => resolve({ kind: "still_open" }), 60);
+      timer.unref?.();
+    }),
+  ]);
+  assert.equal(raced.kind, "still_open", "watchSlots fallback must stay open until caller aborts");
+
+  ac.abort();
+  const afterAbort = await secondPromise;
+  assert.equal(afterAbort.done, true);
 });

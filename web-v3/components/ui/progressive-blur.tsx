@@ -1,169 +1,350 @@
 "use client"
 
-// Cumulative smoothstep progressive blur backdrop + ultra-soft eased `oklab` scrim.
+// Dual-scale soft-edge progressive blur + S-curve sRGB scrim, calibrated to iOS 27.2
+// `scrollEdgeEffectStyle(.soft)` optical measurements.
 //
-// Optical design:
-// 1. Every blur layer spans the FULL container height (`128px` top / `112px` bottom) anchored flush
-//    to the edge, so Gaussian `backdrop-filter: blur(r)` kernels never clip against narrow strip
-//    boundaries (a primary cause of horizontal refraction seams).
-// 2. Layers use geometric blur decay (`5.5px -> 0.25px`) with C1-smooth cubic smoothstep masks
-//    starting directly from the edge (`startPct` smoothly staggered from 0%) and ending between
-//    52% and 100%, eliminating both flat-plateau kinks and inner fade-in edges.
-// 3. The `oklab` background scrim uses a 12-stop high-order ease-out curve (`power = 2.65`)
-//    whose first and second derivatives approach 0 at `100%`, eliminating Mach banding on OLED
-//    dark surfaces and crisp light surfaces alike.
+// Optical & GPU architecture:
+// 1. Geometry follows `H_edge = H_safe + H_bar + 40px` (`92px` top for a 52px bar, `96px` bottom
+//    for the floating composer dock), staying flat across the safe-area inset and smoothly easing
+//    over `u = clamp((y - H_safe) / (H_bar + 40), 0, 1)` with `C(u) = cos²(π·u / 2)` so first
+//    derivatives are 0 at both endpoints (no crease at the safe-area edge, no Mach band at the tail).
+// 2. Top blur uses ONLY TWO constant-radius `backdrop-filter` layers instead of 10 serial layers
+//    (cutting compositor frame-buffer readback barriers by 5×):
+//    - Layer 1 (`core`, `blur(2.5px)`): softly rounds high-frequency glyph edges right behind the
+//      bar (`m_core(u) = clamp(1.05 * C(u)^0.90, 0, 1)`), leaving text crisp in the skirt (`u > 0.55`).
+//    - Layer 2 (`halo`, `blur(30px)`): engages SkiaRenderer / CoreAnimation downsampled blur pyramid
+//      fast paths for wide ambient color bloom (`w_halo(u) = w_max * C(u)^1.15`, Light 0.66 / Dark 0.52).
+// 3. Top scrim blends `var(--background)` in standard sRGB with zero chroma shift:
+//    - Blur on: translucent S-curve peak (`45%, γ=0.86` Light; `56%, γ=0.90` Dark) preserving ambient
+//      pastel color bleed instead of an opaque fog shelf.
+//    - Blur off (preference disabled or unfocused Desktop window): higher-legibility S-curve
+//      (`88%, γ=1.10` Light; `92%, γ=1.10` Dark) so header controls stay readable over sharp scrolled text.
+// 4. Bottom dock keeps zero `backdrop-filter` layers (avoiding per-frame readback invalidation during
+//    live streaming output) and uses the same zero-slope S-curve sRGB scrim (`88%` Light / `92%` Dark).
 import type * as React from "react"
 
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { cn } from "@/lib/utils"
 
 export type ProgressiveBlurDirection = "top" | "bottom"
+export type SoftEdgeLayerRole = "core" | "halo"
+
+export type SoftEdgeLayerStyle = React.CSSProperties & {
+  WebkitBackdropFilter?: string
+  WebkitMaskImage?: string
+  [customProp: `--${string}`]: string | undefined
+}
 
 export interface ProgressiveBlurLayer {
   key: string
-  style: React.CSSProperties & {
-    WebkitBackdropFilter?: string
-    WebkitMaskImage?: string
+  role: SoftEdgeLayerRole
+  style: SoftEdgeLayerStyle
+}
+
+export const SOFT_EDGE_SKIRT_PX = 40
+export const DEFAULT_TOP_BAR_HEIGHT_PX = 52
+export const DEFAULT_BOTTOM_BAR_HEIGHT_PX = 56
+export const TOP_SOFT_EDGE_FADE_PX = DEFAULT_TOP_BAR_HEIGHT_PX + SOFT_EDGE_SKIRT_PX
+export const BOTTOM_SOFT_EDGE_FADE_PX = DEFAULT_BOTTOM_BAR_HEIGHT_PX + SOFT_EDGE_SKIRT_PX
+
+export const SOFT_EDGE_CORE_BLUR_PX = 2.5
+export const SOFT_EDGE_HALO_BLUR_PX = 30
+export const SOFT_EDGE_HALO_MAX_WEIGHT = {
+  light: 0.66,
+  dark: 0.52,
+} as const
+
+export const SOFT_EDGE_TOP_SCRIM_BLUR_ON = {
+  light: { maxOpacityPct: 45, gamma: 0.86 },
+  dark: { maxOpacityPct: 56, gamma: 0.9 },
+} as const
+
+export const SOFT_EDGE_TOP_SCRIM_BLUR_OFF = {
+  light: { maxOpacityPct: 88, gamma: 1.1 },
+  dark: { maxOpacityPct: 92, gamma: 1.1 },
+} as const
+
+export const SOFT_EDGE_BOTTOM_SCRIM = {
+  light: { maxOpacityPct: 88, gamma: 1.15 },
+  dark: { maxOpacityPct: 92, gamma: 1.15 },
+} as const
+
+const DEFAULT_GRADIENT_STEPS = 15
+const TOP_SAFE_AREA_INSET = "env(safe-area-inset-top, 0px)"
+const BOTTOM_SAFE_AREA_INSET = "env(safe-area-inset-bottom, 0px)"
+
+/**
+ * S-curve cosine basis `C(u) = cos²(π·u / 2)` with zero first derivative at u = 0 and u = 1.
+ */
+export function softEdgeCosine(u: number): number {
+  if (u <= 0) return 1
+  if (u >= 1) return 0
+  const c = Math.cos((Math.PI * u) / 2)
+  return c * c
+}
+
+/** Core stroke-softening mask `clamp(1.05 * C(u)^0.90, 0, 1)` for the 2.5px blur layer. */
+export function softEdgeCoreMaskAlpha(u: number): number {
+  const c = softEdgeCosine(u)
+  if (c <= 0) return 0
+  return Math.min(1, Math.max(0, 1.05 * Math.pow(c, 0.9)))
+}
+
+/** Ambient color-bloom mask `w_max * C(u)^1.15` for the 30px downsampled-pyramid blur layer. */
+export function softEdgeHaloMaskAlpha(u: number, maxWeight: number): number {
+  const c = softEdgeCosine(u)
+  if (c <= 0) return 0
+  return Math.min(1, Math.max(0, maxWeight * Math.pow(c, 1.15)))
+}
+
+/** S-curve sRGB scrim opacity percentage `maxOpacityPct * C(u)^gamma`. */
+export function softEdgeScrimOpacityPct(u: number, maxOpacityPct: number, gamma: number): number {
+  const c = softEdgeCosine(u)
+  if (c <= 0) return 0
+  return Math.min(100, Math.max(0, maxOpacityPct * Math.pow(c, gamma)))
+}
+
+function formatStopPosition(
+  u: number,
+  fadeHeightPx?: number,
+  safeAreaInset?: string,
+): string {
+  if (u >= 1) return "100%"
+  if (safeAreaInset && fadeHeightPx !== undefined) {
+    if (u <= 0) return safeAreaInset
+    return `calc(${safeAreaInset} + ${(u * fadeHeightPx).toFixed(1)}px)`
   }
+  if (u <= 0) return "0%"
+  return `${(u * 100).toFixed(1)}%`
 }
 
-export interface ProgressiveBlurConfig {
-  height: number
-  layerCount: number
-  maxBlur: number
-  minBlur?: number
-  /** Controls how gently each layer's smoothstep feather tail eases to 0. */
-  overlap: number
-  gamma: number
+function formatMaskColor(alpha: number): string {
+  if (alpha >= 0.9995) return "black"
+  if (alpha <= 0.0005) return "transparent"
+  return `rgb(0 0 0 / ${alpha.toFixed(3)})`
+}
+
+function formatScrimColor(opacityPct: number): string {
+  if (opacityPct <= 0.05) return "transparent"
+  return `color-mix(in srgb, var(--background) ${opacityPct.toFixed(1)}%, transparent)`
+}
+
+/**
+ * Generates a 16-stop vertical alpha mask gradient, holding flat across `safeAreaInset` when provided.
+ */
+export function buildSoftEdgeMaskGradient({
+  direction,
+  alphaAt,
+  fadeHeightPx,
+  safeAreaInset,
+  steps = DEFAULT_GRADIENT_STEPS,
+}: {
   direction: ProgressiveBlurDirection
-}
-
-/**
- * Generates an 8-stop C1-smooth smoothstep alpha mask from `startPct` (opacity 1) to `endPct` (opacity 0).
- */
-function buildSmoothstepMask(
-  gradientDir: "to bottom" | "to top",
-  startPct: number,
-  endPct: number,
-): string {
-  const span = Math.max(8, endPct - startPct)
-  const samples = [0, 0.14, 0.28, 0.43, 0.57, 0.72, 0.86, 1]
-  const stops = samples.map((u) => {
-    const pct = startPct + span * u
-    // Quintic smootherstep (6u^5 - 15u^4 + 10u^3): zero 1st AND 2nd derivative at both endpoints!
-    const eased = u * u * u * (u * (u * 6 - 15) + 10)
-    const alpha = 1 - eased
-    const color =
-      alpha >= 0.999
-        ? "black"
-        : alpha <= 0.001
-          ? "transparent"
-          : `rgb(0 0 0 / ${alpha.toFixed(3)})`
-    return `${color} ${pct.toFixed(1)}%`
-  })
-  const prefix = startPct > 0.1 ? "black 0%, " : ""
-  return `linear-gradient(${gradientDir}, ${prefix}${stops.join(", ")})`
-}
-
-/**
- * Generates an ultra-soft 12-stop ease-out `oklab` background scrim whose slope reaches 0 well before 100%.
- */
-export function buildEasedScrimGradient(
-  direction: ProgressiveBlurDirection,
-  maxOpacityPct: number,
-  power = 2.65,
-): string {
+  alphaAt: (u: number) => number
+  fadeHeightPx?: number
+  safeAreaInset?: string
+  steps?: number
+}): string {
+  const safeSteps = Math.max(2, Math.round(steps))
   const gradientDir = direction === "top" ? "to bottom" : "to top"
-  const positions = [0, 8, 16, 25, 34, 44, 54, 64, 74, 83, 92, 100]
-  const stops = positions.map((pos) => {
-    const t = pos / 100
-    const pct = maxOpacityPct * Math.pow(1 - t, power)
-    if (pct <= 0.12) return `transparent ${pos}%`
-    return `color-mix(in oklab, var(--background) ${pct.toFixed(1)}%, transparent) ${pos}%`
-  })
+  const stops: string[] = []
+
+  if (safeAreaInset && fadeHeightPx !== undefined) {
+    stops.push(`${formatMaskColor(alphaAt(0))} 0px`)
+  }
+
+  for (let i = 0; i <= safeSteps; i += 1) {
+    const u = i / safeSteps
+    const color = i === safeSteps ? "transparent" : formatMaskColor(alphaAt(u))
+    const pos = formatStopPosition(u, fadeHeightPx, safeAreaInset)
+    stops.push(`${color} ${pos}`)
+  }
+
   return `linear-gradient(${gradientDir}, ${stops.join(", ")})`
 }
 
-export function buildProgressiveBlurLayers({
-  height,
-  layerCount,
-  maxBlur,
-  minBlur = 0.25,
-  overlap,
-  gamma,
+/**
+ * Generates a 16-stop S-curve sRGB scrim gradient blending `var(--background)` to transparent.
+ */
+export function buildSoftEdgeScrimGradient({
   direction,
-}: ProgressiveBlurConfig): ProgressiveBlurLayer[] {
-  const safeCount = Math.max(1, layerCount)
+  maxOpacityPct,
+  gamma,
+  fadeHeightPx,
+  safeAreaInset,
+  steps = DEFAULT_GRADIENT_STEPS,
+}: {
+  direction: ProgressiveBlurDirection
+  maxOpacityPct: number
+  gamma: number
+  fadeHeightPx?: number
+  safeAreaInset?: string
+  steps?: number
+}): string {
+  const safeSteps = Math.max(2, Math.round(steps))
   const gradientDir = direction === "top" ? "to bottom" : "to top"
-  // Wide feather span ensures every layer fades over 60-90% of its extent instead of a tight band.
-  const featherRatio = Math.min(0.95, Math.max(0.65, (overlap * 5.2) / Math.max(1, height)))
+  const stops: string[] = []
 
-  const layers: ProgressiveBlurLayer[] = []
-  for (let index = 0; index < safeCount; index += 1) {
-    const t = safeCount === 1 ? 0 : index / (safeCount - 1)
-    const floorBlur = Math.max(0.2, minBlur)
-    const blur =
-      maxBlur <= floorBlur
-        ? maxBlur
-        : floorBlur * Math.pow(maxBlur / floorBlur, Math.pow(1 - t, Math.max(0.5, gamma / 1.85)))
-    if (blur < 0.05) continue
-
-    // Spread falloff endpoints generously from 52% down to 100% so there is never a concentrated cliff.
-    const endPct = safeCount === 1 ? 100 : 52 + 48 * Math.pow(t, 0.95)
-    // Strongest layers begin easing right from 0% so blur decays continuously from the very first pixel.
-    const startPct = Math.max(0, endPct * (1 - featherRatio) * t)
-    const mask = buildSmoothstepMask(gradientDir, startPct, endPct)
-    const blurValue = `blur(${blur.toFixed(2)}px)`
-
-    layers.push({
-      key: `${direction}-${index}-${Math.round(endPct)}-${blur.toFixed(2)}`,
-      style: {
-        ...(direction === "top" ? { top: "0px" } : { bottom: "0px" }),
-        height: `${height}px`,
-        backdropFilter: blurValue,
-        WebkitBackdropFilter: blurValue,
-        maskImage: mask,
-        WebkitMaskImage: mask,
-      },
-    })
+  if (safeAreaInset && fadeHeightPx !== undefined) {
+    stops.push(`${formatScrimColor(softEdgeScrimOpacityPct(0, maxOpacityPct, gamma))} 0px`)
   }
-  return layers
-}
 
-const TOP_HEIGHT = 128
+  for (let i = 0; i <= safeSteps; i += 1) {
+    const u = i / safeSteps
+    const color =
+      i === safeSteps
+        ? "transparent"
+        : formatScrimColor(softEdgeScrimOpacityPct(u, maxOpacityPct, gamma))
+    const pos = formatStopPosition(u, fadeHeightPx, safeAreaInset)
+    stops.push(`${color} ${pos}`)
+  }
 
-// 10 cumulative layers sum in quadrature to ~9.2px right at y=0, melting seamlessly to 0px over 128px.
-const TOP_HEADER_LAYERS = buildProgressiveBlurLayers({
-  height: TOP_HEIGHT,
-  layerCount: 10,
-  maxBlur: 5.5,
-  minBlur: 0.25,
-  overlap: 20,
-  gamma: 1.9,
-  direction: "top",
-})
-
-// Bottom dock deliberately uses an opacity-only eased scrim (zero GPU backdrop-filter layers) to avoid heavy
-// compositor overdraw over streaming and scrolling conversation content.
-
-// Ultra-soft 12-stop `oklab` scrim (power=2.65) dissolves invisibly into the canvas without a dark shelf.
-const TOP_SCRIM_STYLE: React.CSSProperties = {
-  background: buildEasedScrimGradient("top", 86, 2.65),
-}
-
-// Slightly higher top edge opacity when top blur is turned off so scrolled text stays cleanly separated behind controls.
-const TOP_SCRIM_ONLY_STYLE: React.CSSProperties = {
-  background: buildEasedScrimGradient("top", 94, 2.35),
-}
-
-const BOTTOM_SCRIM_STYLE: React.CSSProperties = {
-  background: buildEasedScrimGradient("bottom", 90, 2.45),
+  return `linear-gradient(${gradientDir}, ${stops.join(", ")})`
 }
 
 /**
- * Feathered progressive blur + subtle semantic background fade placed behind an overlay header (`direction="top"`),
- * or a lightweight opacity-only scrim behind a floating bottom composer dock (`direction="bottom"`).
- * When the top-bar blur preference is disabled (or `blur={false}`), `direction="top"` renders only the opacity scrim.
+ * Builds the 2-layer dual-scale soft-edge backdrop blur stack:
+ * 1. `core` (`blur(2.5px)`): stroke softening with `clamp(1.05 * C(u)^0.90, 0, 1)`.
+ * 2. `halo` (`blur(30px)`): wide ambient glow with `w_max * C(u)^1.15` (Light 0.66 / Dark 0.52).
+ */
+export function buildSoftEdgeBlurLayers({
+  direction = "top",
+  fadeHeightPx = direction === "top" ? TOP_SOFT_EDGE_FADE_PX : BOTTOM_SOFT_EDGE_FADE_PX,
+  safeAreaInset = direction === "top" ? TOP_SAFE_AREA_INSET : BOTTOM_SAFE_AREA_INSET,
+  coreBlurPx = SOFT_EDGE_CORE_BLUR_PX,
+  haloBlurPx = SOFT_EDGE_HALO_BLUR_PX,
+  haloMaxWeight = SOFT_EDGE_HALO_MAX_WEIGHT,
+}: {
+  direction?: ProgressiveBlurDirection
+  fadeHeightPx?: number
+  safeAreaInset?: string
+  coreBlurPx?: number
+  haloBlurPx?: number
+  haloMaxWeight?: { light: number; dark: number }
+} = {}): ProgressiveBlurLayer[] {
+  const coreBlur = `blur(${coreBlurPx}px)`
+  const haloBlur = `blur(${haloBlurPx}px)`
+
+  const coreMask = buildSoftEdgeMaskGradient({
+    direction,
+    alphaAt: softEdgeCoreMaskAlpha,
+    fadeHeightPx,
+    safeAreaInset,
+  })
+
+  const haloMaskLight = buildSoftEdgeMaskGradient({
+    direction,
+    alphaAt: (u) => softEdgeHaloMaskAlpha(u, haloMaxWeight.light),
+    fadeHeightPx,
+    safeAreaInset,
+  })
+
+  const haloMaskDark = buildSoftEdgeMaskGradient({
+    direction,
+    alphaAt: (u) => softEdgeHaloMaskAlpha(u, haloMaxWeight.dark),
+    fadeHeightPx,
+    safeAreaInset,
+  })
+
+  return [
+    {
+      key: `${direction}-core-${fadeHeightPx}`,
+      role: "core",
+      style: {
+        backdropFilter: coreBlur,
+        WebkitBackdropFilter: coreBlur,
+        maskImage: coreMask,
+        WebkitMaskImage: coreMask,
+      },
+    },
+    {
+      key: `${direction}-halo-${fadeHeightPx}`,
+      role: "halo",
+      style: {
+        backdropFilter: haloBlur,
+        WebkitBackdropFilter: haloBlur,
+        "--soft-edge-halo-mask-light": haloMaskLight,
+        "--soft-edge-halo-mask-dark": haloMaskDark,
+        maskImage: "var(--soft-edge-halo-mask, var(--soft-edge-halo-mask-light))",
+        WebkitMaskImage: "var(--soft-edge-halo-mask, var(--soft-edge-halo-mask-light))",
+      },
+    },
+  ]
+}
+
+function buildThemedScrimStyle({
+  direction,
+  fadeHeightPx,
+  safeAreaInset,
+  light,
+  dark,
+}: {
+  direction: ProgressiveBlurDirection
+  fadeHeightPx: number
+  safeAreaInset: string
+  light: { maxOpacityPct: number; gamma: number }
+  dark: { maxOpacityPct: number; gamma: number }
+}): SoftEdgeLayerStyle {
+  const lightScrim = buildSoftEdgeScrimGradient({
+    direction,
+    maxOpacityPct: light.maxOpacityPct,
+    gamma: light.gamma,
+    fadeHeightPx,
+    safeAreaInset,
+  })
+  const darkScrim = buildSoftEdgeScrimGradient({
+    direction,
+    maxOpacityPct: dark.maxOpacityPct,
+    gamma: dark.gamma,
+    fadeHeightPx,
+    safeAreaInset,
+  })
+
+  return {
+    "--soft-edge-scrim-light": lightScrim,
+    "--soft-edge-scrim-dark": darkScrim,
+    background: "var(--soft-edge-scrim, var(--soft-edge-scrim-light))",
+  }
+}
+
+const TOP_HEADER_LAYERS = buildSoftEdgeBlurLayers({
+  direction: "top",
+  fadeHeightPx: TOP_SOFT_EDGE_FADE_PX,
+  safeAreaInset: TOP_SAFE_AREA_INSET,
+})
+
+const TOP_SCRIM_STYLE = buildThemedScrimStyle({
+  direction: "top",
+  fadeHeightPx: TOP_SOFT_EDGE_FADE_PX,
+  safeAreaInset: TOP_SAFE_AREA_INSET,
+  light: SOFT_EDGE_TOP_SCRIM_BLUR_ON.light,
+  dark: SOFT_EDGE_TOP_SCRIM_BLUR_ON.dark,
+})
+
+const TOP_SCRIM_ONLY_STYLE = buildThemedScrimStyle({
+  direction: "top",
+  fadeHeightPx: TOP_SOFT_EDGE_FADE_PX,
+  safeAreaInset: TOP_SAFE_AREA_INSET,
+  light: SOFT_EDGE_TOP_SCRIM_BLUR_OFF.light,
+  dark: SOFT_EDGE_TOP_SCRIM_BLUR_OFF.dark,
+})
+
+// Bottom dock deliberately renders zero GPU backdrop-filter layers to avoid per-frame readbacks
+// over live streaming conversation output, using the same zero-slope S-curve sRGB scrim instead.
+const BOTTOM_SCRIM_STYLE = buildThemedScrimStyle({
+  direction: "bottom",
+  fadeHeightPx: BOTTOM_SOFT_EDGE_FADE_PX,
+  safeAreaInset: BOTTOM_SAFE_AREA_INSET,
+  light: SOFT_EDGE_BOTTOM_SCRIM.light,
+  dark: SOFT_EDGE_BOTTOM_SCRIM.dark,
+})
+
+/**
+ * Dual-scale iOS 27.2 `.soft` progressive blur + S-curve sRGB scrim behind an overlay header
+ * (`direction="top"`), or a zero-blur S-curve scrim behind a floating bottom composer dock
+ * (`direction="bottom"`).
+ * When the top-bar blur preference is disabled (or `blur={false}`), `direction="top"` renders
+ * a higher-opacity S-curve scrim only so header controls stay readable over scrolled content.
  */
 export function ProgressiveBlur({
   direction = "top",
@@ -184,7 +365,10 @@ export function ProgressiveBlur({
         ? TOP_SCRIM_STYLE
         : TOP_SCRIM_ONLY_STYLE
       : BOTTOM_SCRIM_STYLE
-  const heightClass = direction === "top" ? "h-[128px]" : "h-[112px]"
+  const heightClass =
+    direction === "top"
+      ? "h-[calc(env(safe-area-inset-top,0px)+92px)]"
+      : "h-[calc(env(safe-area-inset-bottom,0px)+96px)]"
 
   return (
     <div
@@ -200,9 +384,14 @@ export function ProgressiveBlur({
       )}
     >
       {layers?.map((layer) => (
-        <div key={layer.key} className="absolute inset-x-0" style={layer.style} />
+        <div
+          key={layer.key}
+          data-soft-edge-layer={layer.role}
+          className="absolute inset-0"
+          style={layer.style}
+        />
       ))}
-      <div className="absolute inset-0" style={scrimStyle} />
+      <div data-soft-edge-layer="scrim" className="absolute inset-0" style={scrimStyle} />
     </div>
   )
 }

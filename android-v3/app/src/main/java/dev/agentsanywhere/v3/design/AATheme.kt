@@ -246,6 +246,7 @@ fun resolveAgentIconName(agent: String): String {
         compact == "antigravity" || compact == "agy" || id.startsWith("antigravity") -> "AgentAntigravity"
         compact == "amp" -> "AgentAmp"
         compact == "auggie" -> "AgentAuggie"
+        compact == "codebuddy" || compact == "codebuddycode" || compact == "cbc" || id.startsWith("codebuddy") -> "AgentCodebuddy"
         compact == "copilot" || compact == "githubcopilot" -> "AgentCopilot"
         compact == "cursor" -> "AgentCursor"
         compact == "devin" -> "AgentDevin"
@@ -272,6 +273,7 @@ fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
     if (!fallback.isNullOrBlank()) return fallback.trim()
     return when (agent.trim().lowercase()) {
         "claude", "claude-code", "claudecode" -> "Claude Code"
+        "codebuddy", "codebuddy-code", "codebuddycode", "cbc" -> "CodeBuddy"
         "codex" -> "Codex"
         "antigravity", "agy" -> "Antigravity"
         "dsh", "deepseek", "deepseek-harness", "deepseekharness" -> "DeepSeek Harness"

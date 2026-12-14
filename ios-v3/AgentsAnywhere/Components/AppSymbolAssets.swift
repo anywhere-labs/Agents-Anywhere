@@ -155,6 +155,7 @@ enum AppSymbolAssets {
         "antigravity": "aa-AgentAntigravity",
         "auggie": "aa-AgentAuggie",
         "claude": "aa-AgentClaudeCode",
+        "codebuddy": "aa-AgentCodebuddy",
         "codex": "aa-AgentCodex",
         "copilot": "aa-AgentCopilot",
         "cursor": "aa-AgentCursor",

@@ -111,7 +111,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
     <MobileProvidersScope>
       <main
         data-embed-view="providers"
-        className="aa-mobile-embed-settings mx-auto min-h-full w-full max-w-2xl min-w-0 px-4 pt-3 pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]"
+        className="aa-mobile-embed-settings mx-auto min-h-full w-full max-w-2xl min-w-0 px-4 pt-[calc(var(--aa-inset-top,0px)+0.75rem)] pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]"
       >
         {isSyncPin ? (
           <SettingsSyncPinSection onClose={() => bridge.navOpenPanel({ tab: "pop" })} />

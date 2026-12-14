@@ -137,6 +137,7 @@ import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/li
 import {
   computeDropEdge,
   isLeavingDragContainer,
+  reorderVisibleKeys,
   resolveDropTargetIndex,
   type DropTarget,
 } from "@/lib/workbench/drag-reorder"
@@ -293,6 +294,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     isLocalDevice,
     sessions,
     preferences,
+    updatePreferences,
     switchAccount,
     signOutAccount,
     signOutAllAccounts,
@@ -341,6 +343,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const [showAllRecent, setShowAllRecent] = useState(false)
   const [showAllProjects, setShowAllProjects] = useState(false)
   const [dragState, setDragState] = useState<
+    | { kind: "device"; deviceId: string }
     | { kind: "project"; deviceId: string; projectKey: string; projectId?: string; cwd: string; name: string }
     | { kind: "session"; deviceId: string; projectKey: string; sessionId: string }
     | null
@@ -589,8 +592,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         filter: sidebarFilter,
         excludedDeviceIds,
         tempContext,
+        projectOrder: prefs.projectOrder,
+        pinnedProjectOrder: prefs.pinnedProjectOrder,
       }),
-    [deviceProjectsMap, deviceSortModes, devices, excludedDeviceIds, pins, sessions, sidebarFilter, tempContext]
+    [
+      deviceProjectsMap,
+      deviceSortModes,
+      devices,
+      excludedDeviceIds,
+      pins,
+      prefs.pinnedProjectOrder,
+      prefs.projectOrder,
+      sessions,
+      sidebarFilter,
+      tempContext,
+    ]
   )
 
   const visibleSessions = useMemo(
@@ -714,6 +730,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
   }
 
+  const moveDevice = (fromIndex: number, toIndex: number) => {
+    const nextOrder = reorderVisibleKeys(
+      preferences.deviceOrder,
+      devices.map((d) => d.id),
+      fromIndex,
+      toIndex
+    )
+    if (!nextOrder) return
+    void updatePreferences({ deviceOrder: nextOrder })
+  }
+
   const moveProject = async (
     deviceId: string,
     list: readonly { id?: string; cwd: string; name: string; pinned?: boolean }[],
@@ -742,6 +769,60 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  const moveProjectInSection = async (
+    sectionList: readonly CrossDeviceProjectGroup[],
+    fromIndex: number,
+    toIndex: number,
+    opts?: { crossDevice?: boolean }
+  ) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= sectionList.length ||
+      toIndex >= sectionList.length
+    ) {
+      return
+    }
+    const target = sectionList[fromIndex]!
+    const targetPinned = Boolean(target.pinned)
+    if (Boolean(sectionList[toIndex]?.pinned) !== targetPinned) return
+    const partition = sectionList.filter((item) => Boolean(item.pinned) === targetPinned)
+    const partFrom = partition.findIndex((item) => item.key === target.key)
+    const partTo = partition.findIndex((item) => item.key === sectionList[toIndex]!.key)
+    if (partFrom < 0 || partTo < 0 || partFrom === partTo) return
+
+    const hasMultipleDevices = new Set(partition.map((g) => g.deviceId)).size > 1
+    const savedOrder = targetPinned ? prefs.pinnedProjectOrder : prefs.projectOrder
+    const shouldPersistCrossDevice =
+      (Boolean(opts?.crossDevice) && hasMultipleDevices) || (savedOrder?.length ?? 0) > 0
+
+    if (shouldPersistCrossDevice) {
+      const nextOrder = reorderVisibleKeys(
+        savedOrder,
+        partition.map((g) => g.key),
+        partFrom,
+        partTo
+      )
+      if (nextOrder) {
+        setPrefs(targetPinned ? { pinnedProjectOrder: nextOrder } : { projectOrder: nextOrder })
+      }
+    }
+
+    if (!target.deviceOnline || isSharedDeviceId(target.deviceId)) return
+    const nextPartition = [...partition]
+    const [moved] = nextPartition.splice(partFrom, 1)
+    if (!moved) return
+    nextPartition.splice(partTo, 0, moved)
+
+    const prevSameDev = partition.filter((g) => g.deviceId === target.deviceId)
+    const nextSameDev = nextPartition.filter((g) => g.deviceId === target.deviceId)
+    const prevSameIdx = prevSameDev.findIndex((g) => g.key === target.key)
+    const nextSameIdx = nextSameDev.findIndex((g) => g.key === target.key)
+    if (prevSameIdx < 0 || nextSameIdx < 0 || prevSameIdx === nextSameIdx) return
+    await moveProject(target.deviceId, prevSameDev, prevSameIdx, nextSameIdx)
   }
 
   const moveSession = async (deviceId: string, list: SessionSummary[], fromIndex: number, toIndex: number) => {
@@ -1177,10 +1258,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       )
     }
 
-    const sameDeviceProjects = sectionList.filter((g) => g.deviceId === project.deviceId)
-    const sameDeviceIndex = sameDeviceProjects.findIndex((g) => g.key === project.key)
-    const samePartitionProjects = sameDeviceProjects.filter((g) => Boolean(g.pinned) === Boolean(project.pinned))
+    const sectionPartition = sectionList.filter((g) => Boolean(g.pinned) === Boolean(project.pinned))
+    const sectionPartitionIndex = sectionPartition.findIndex((g) => g.key === project.key)
+    const samePartitionProjects = sectionPartition.filter((g) => g.deviceId === project.deviceId)
     const samePartitionIndex = samePartitionProjects.findIndex((g) => g.key === project.key)
+    const isCrossDeviceSection =
+      !opts?.hideDeviceName && new Set(sectionPartition.map((g) => g.deviceId)).size > 1
+    const reorderPool = isCrossDeviceSection ? sectionPartition : samePartitionProjects
+    const reorderIndex = isCrossDeviceSection ? sectionPartitionIndex : samePartitionIndex
+    const canReorderProject = isCrossDeviceSection
+      ? reorderPool.length > 1
+      : project.deviceOnline && !isSharedDeviceId(project.deviceId) && reorderPool.length > 1
     const projDropKey = `proj:${project.key}`
     const projDropEdge = dropTarget?.key === projDropKey ? dropTarget.edge : null
     const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === project.key
@@ -1204,9 +1292,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       // would then all show their hover actions whenever the pointer is anywhere in the project.
       <li
         key={project.key}
-        draggable={!isMobile && project.deviceOnline && !isSharedDeviceId(project.deviceId)}
+        draggable={!isMobile && canReorderProject}
         onDragStart={(e) => {
-          if (!project.deviceOnline || isSharedDeviceId(project.deviceId)) return
+          if (!canReorderProject) return
           setDragState({
             kind: "project",
             deviceId: project.deviceId,
@@ -1218,16 +1306,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           e.dataTransfer.effectAllowed = "move"
         }}
         onDragOver={(e) => {
-          if (dragState?.kind !== "project" || dragState.deviceId !== project.deviceId) return
-          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
-          if (fromIdx < 0 || samePartitionIndex < 0) {
+          if (dragState?.kind !== "project") return
+          if (!isCrossDeviceSection && dragState.deviceId !== project.deviceId) return
+          const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
+          if (fromIdx < 0 || reorderIndex < 0) {
             setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
             return
           }
           e.preventDefault()
           e.dataTransfer.dropEffect = "move"
           const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
-          if (resolveDropTargetIndex(fromIdx, samePartitionIndex, edge) === null) {
+          if (resolveDropTargetIndex(fromIdx, reorderIndex, edge) === null) {
             setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
             return
           }
@@ -1240,16 +1329,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
         }}
         onDrop={(e) => {
-          if (dragState?.kind !== "project" || dragState.deviceId !== project.deviceId) return
-          const fromIdx = samePartitionProjects.findIndex((g) => g.key === dragState.projectKey)
+          if (dragState?.kind !== "project") return
+          if (!isCrossDeviceSection && dragState.deviceId !== project.deviceId) return
+          const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
           const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
-          const targetIdx = resolveDropTargetIndex(fromIdx, samePartitionIndex, edge)
+          const targetIdx = resolveDropTargetIndex(fromIdx, reorderIndex, edge)
           e.preventDefault()
           e.stopPropagation()
           setDragState(null)
           setDropTarget(null)
           if (targetIdx !== null) {
-            void moveProject(project.deviceId, samePartitionProjects, fromIdx, targetIdx)
+            void moveProjectInSection(reorderPool, fromIdx, targetIdx, { crossDevice: isCrossDeviceSection })
           }
         }}
         onDragEnd={() => {
@@ -1304,23 +1394,27 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         }
                       })(),
                   },
-                  ...(project.deviceOnline && !isSharedDeviceId(project.deviceId) && sameDeviceProjects.length > 1
+                  ...(canReorderProject
                     ? [
                         {
                           id: "move-up",
                           label: t("projects.moveUp"),
                           icon: "arrow-up" as const,
-                          disabled: sameDeviceIndex <= 0,
+                          disabled: reorderIndex <= 0,
                           onSelect: () =>
-                            void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1),
+                            void moveProjectInSection(reorderPool, reorderIndex, reorderIndex - 1, {
+                              crossDevice: isCrossDeviceSection,
+                            }),
                         },
                         {
                           id: "move-down",
                           label: t("projects.moveDown"),
                           icon: "arrow-down" as const,
-                          disabled: sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1,
+                          disabled: reorderIndex < 0 || reorderIndex >= reorderPool.length - 1,
                           onSelect: () =>
-                            void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1),
+                            void moveProjectInSection(reorderPool, reorderIndex, reorderIndex + 1, {
+                              crossDevice: isCrossDeviceSection,
+                            }),
                         },
                       ]
                     : []),
@@ -1447,21 +1541,25 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     {project.pinned ? <PinOffIcon /> : <PinIcon />}
                     {project.pinned ? t("projects.unpin") : t("projects.pin")}
                   </DropdownMenuItem>
-                  {project.deviceOnline && !isSharedDeviceId(project.deviceId) && sameDeviceProjects.length > 1 && (
+                  {canReorderProject && (
                     <>
                       <DropdownMenuItem
-                        disabled={sameDeviceIndex <= 0}
+                        disabled={reorderIndex <= 0}
                         onClick={() =>
-                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex - 1)
+                          void moveProjectInSection(reorderPool, reorderIndex, reorderIndex - 1, {
+                            crossDevice: isCrossDeviceSection,
+                          })
                         }
                       >
                         <ArrowUpIcon />
                         {t("projects.moveUp")}
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={sameDeviceIndex < 0 || sameDeviceIndex >= sameDeviceProjects.length - 1}
+                        disabled={reorderIndex < 0 || reorderIndex >= reorderPool.length - 1}
                         onClick={() =>
-                          void moveProject(project.deviceId, sameDeviceProjects, sameDeviceIndex, sameDeviceIndex + 1)
+                          void moveProjectInSection(reorderPool, reorderIndex, reorderIndex + 1, {
+                            crossDevice: isCrossDeviceSection,
+                          })
                         }
                       >
                         <ArrowDownIcon />
@@ -1653,11 +1751,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   )
 
   const flatDeviceRows = (onPick: (dev: DeviceRecord) => void, drillIn: boolean) =>
-    devices.map((dev) => {
+    devices.map((dev, devIndex) => {
       const href = deviceHref(dev.id)
       const unpaired = isUnpairedRemote(dev)
       const online = dev.presence === "online"
       const isolated = isIsolatedDrill(dev)
+      const devDropKey = `dev:${dev.id}`
+      const devDropEdge = dropTarget?.key === devDropKey ? dropTarget.edge : null
+      const isDraggingDevice = dragState?.kind === "device" && dragState.deviceId === dev.id
+      const canReorderDevices = !isMobile && devices.length > 1
       const openDevicePage = () => {
         if (drillIn) {
           openDeviceDrill(dev.id, href)
@@ -1676,6 +1778,54 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       return (
         <SidebarMenuItem
           key={dev.id}
+          draggable={canReorderDevices}
+          onDragStart={(e) => {
+            if (!canReorderDevices) return
+            e.stopPropagation()
+            setDragState({ kind: "device", deviceId: dev.id })
+            e.dataTransfer.effectAllowed = "move"
+          }}
+          onDragOver={(e) => {
+            if (dragState?.kind !== "device") return
+            const fromIdx = devices.findIndex((d) => d.id === dragState.deviceId)
+            if (fromIdx < 0) {
+              setDropTarget((prev) => (prev?.key === devDropKey ? null : prev))
+              return
+            }
+            e.preventDefault()
+            e.stopPropagation()
+            e.dataTransfer.dropEffect = "move"
+            const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+            if (resolveDropTargetIndex(fromIdx, devIndex, edge) === null) {
+              setDropTarget((prev) => (prev?.key === devDropKey ? null : prev))
+              return
+            }
+            setDropTarget((prev) =>
+              prev && prev.key === devDropKey && prev.edge === edge ? prev : { key: devDropKey, edge }
+            )
+          }}
+          onDragLeave={(e) => {
+            if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+            setDropTarget((prev) => (prev?.key === devDropKey ? null : prev))
+          }}
+          onDrop={(e) => {
+            if (dragState?.kind !== "device") return
+            const fromIdx = devices.findIndex((d) => d.id === dragState.deviceId)
+            const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+            const targetIdx = resolveDropTargetIndex(fromIdx, devIndex, edge)
+            e.preventDefault()
+            e.stopPropagation()
+            setDragState(null)
+            setDropTarget(null)
+            if (targetIdx !== null) {
+              moveDevice(fromIdx, targetIdx)
+            }
+          }}
+          onDragEnd={() => {
+            setDragState(null)
+            setDropTarget(null)
+          }}
+          className={cn(isDraggingDevice && "opacity-45 transition-opacity motion-reduce:transition-none")}
           onContextMenu={(e) =>
             openContextMenu(e, [
               {
@@ -1692,6 +1842,25 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     onSelect: startDeviceConversation,
                   }
                 : null,
+              ...(devices.length > 1
+                ? [
+                    { type: "separator" as const },
+                    {
+                      id: "move-up",
+                      label: t("projects.moveUp"),
+                      icon: "arrow-up" as const,
+                      disabled: devIndex <= 0,
+                      onSelect: () => moveDevice(devIndex, devIndex - 1),
+                    },
+                    {
+                      id: "move-down",
+                      label: t("projects.moveDown"),
+                      icon: "arrow-down" as const,
+                      disabled: devIndex >= devices.length - 1,
+                      onSelect: () => moveDevice(devIndex, devIndex + 1),
+                    },
+                  ]
+                : []),
               { type: "separator" },
               {
                 id: "copy-id",
@@ -1702,6 +1871,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             ])
           }
         >
+          <DropInsertionLine edge={devDropEdge} placement="compact" surface="sidebar" />
           <SidebarMenuButton
             isActive={pathname === href}
             onClick={() => onPick(dev)}
@@ -1741,6 +1911,22 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   <SquarePenIcon />
                   {t("wb.newConversation")}
                 </DropdownMenuItem>
+              )}
+              {devices.length > 1 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem disabled={devIndex <= 0} onClick={() => moveDevice(devIndex, devIndex - 1)}>
+                    <ArrowUpIcon />
+                    {t("projects.moveUp")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={devIndex >= devices.length - 1}
+                    onClick={() => moveDevice(devIndex, devIndex + 1)}
+                  >
+                    <ArrowDownIcon />
+                    {t("projects.moveDown")}
+                  </DropdownMenuItem>
+                </>
               )}
               <DropdownMenuSeparator />
               <DropdownMenuItem

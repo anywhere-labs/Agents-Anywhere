@@ -1027,9 +1027,13 @@ final class PrewarmedSettingsWebHost {
             let insertionAnchor = vc.snapshotOverlay ?? overlayView
             vc.view.insertSubview(wv, belowSubview: insertionAnchor)
         }
-        let targetY = vc.restoredScrollOffsetY ?? -wv.scrollView.adjustedContentInset.top
-        wv.scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
         vc.setContentScrollView(wv.scrollView, for: .top)
+        let topInset = wv.scrollView.adjustedContentInset.top
+        let targetY = vc.restoredScrollOffsetY ?? -topInset
+        wv.scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+        if vc.restoredScrollOffsetY == nil, topInset > 0 {
+            vc.markInitialTopScrollAligned()
+        }
         pushTheme(traitCollection: vc.traitCollection, bottomInset: Double(vc.view.safeAreaInsets.bottom))
         pushRoute(route)
         if vc.snapshotOverlay != nil {
@@ -1076,6 +1080,20 @@ final class PrewarmedSettingsWebHost {
             wv.underPageBackgroundColor = Self.webCanvasBackgroundColor
         }
         pushTheme(traitCollection: traitCollection, bottomInset: bottomInset)
+    }
+
+    /// Re-aligns initial top scroll offset once UIKit finishes computing the navigation bar's
+    /// `adjustedContentInset.top` after `viewWillAppear` (`attach`), preventing the first section
+    /// header from starting tucked underneath the Liquid Glass bar.
+    func alignInitialTopScrollIfNeeded(for vc: PrewarmedSettingsSectionViewController) -> Bool {
+        guard presenterVC === vc, let wv = auxHost.webView else { return false }
+        let topInset = wv.scrollView.adjustedContentInset.top
+        guard topInset > 0 else { return false }
+        let currentY = wv.scrollView.contentOffset.y
+        if currentY >= -1 && currentY <= 1 {
+            wv.scrollView.setContentOffset(CGPoint(x: 0, y: -topInset), animated: false)
+        }
+        return true
     }
 
     func syncRoute(_ route: BridgeRoute) {
@@ -1388,6 +1406,7 @@ final class PrewarmedSettingsSectionViewController: UIViewController {
     private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private(set) var snapshotOverlay: UIView?
     private(set) var restoredScrollOffsetY: CGFloat?
+    private var didAlignInitialTopScroll = false
     private var pendingSnapshotClearWorkItem: DispatchWorkItem?
 
     init(host: PrewarmedSettingsWebHost, route: BridgeRoute) {
@@ -1451,7 +1470,14 @@ final class PrewarmedSettingsSectionViewController: UIViewController {
         super.viewDidLayoutSubviews()
         if host.isOwned(by: self) {
             host.updateTheme(traitCollection: traitCollection, bottomInset: Double(view.safeAreaInsets.bottom))
+            if restoredScrollOffsetY == nil, !didAlignInitialTopScroll, host.alignInitialTopScrollIfNeeded(for: self) {
+                didAlignInitialTopScroll = true
+            }
         }
+    }
+
+    func markInitialTopScrollAligned() {
+        didAlignInitialTopScroll = true
     }
 
     override func viewDidDisappear(_ animated: Bool) {
