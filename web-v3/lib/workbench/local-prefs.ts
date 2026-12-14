@@ -21,13 +21,18 @@ export interface LastStart {
   configByDeviceAgent?: Record<string, Record<string, SelectionValue>>
 }
 
+export const DEFAULT_CHAT_DETAIL = "normal" as const
+export const DEFAULT_SUBAGENT_DETAIL = "verbose" as const
+
 export interface WorkbenchLocalPrefs {
   pins: string[]
   lastStart: LastStart | null
   /** The conversation side panel: whether it is open, which tabs it holds, and the active tab's id. */
   panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
-  /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded. */
+  /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded (defaults to `"normal"`). */
   detail?: "minimal" | "compact" | "normal" | "verbose"
+  /** Side panel subagent 展开程度: how much of a subagent's steps starts unfolded in the right panel (defaults to `"verbose"`). */
+  subagentDetail?: "minimal" | "compact" | "normal" | "verbose"
   /** Default Enter behavior while a turn is running: queue after current turn (default) or steer immediately. */
   sendWhileRunning?: "queue" | "steer"
   /** Progressive frosted blur behind top overlay headers (defaults to true; false renders opacity gradient only). */

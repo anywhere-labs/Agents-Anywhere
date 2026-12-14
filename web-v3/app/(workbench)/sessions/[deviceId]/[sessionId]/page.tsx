@@ -107,7 +107,7 @@ import {
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
-import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL, toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
   addFileTab,
@@ -2421,7 +2421,7 @@ export default function SessionWorkspacePage() {
         cwd={cwd}
         control={control}
         threadEnv={threadEnv}
-        detail={prefs.detail ?? "normal"}
+        detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}
         tabs={panelTabs}
         activeId={panelActiveId}
         onActivate={handleActivatePanelTab}
@@ -2629,7 +2629,7 @@ export default function SessionWorkspacePage() {
                                 : t("common.loading")}
                           </p>
                         ) : (
-                          <ConnectedThread store={store} detail={prefs.detail ?? "normal"} />
+                          <ConnectedThread store={store} detail={prefs.detail ?? DEFAULT_CHAT_DETAIL} />
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
