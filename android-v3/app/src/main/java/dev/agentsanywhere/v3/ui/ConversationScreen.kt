@@ -89,7 +89,6 @@ import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
@@ -127,7 +126,6 @@ fun ConversationScreen(
     val config = LocalConfiguration.current
     val bridge = state.webPool.main
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-    val topBarBackdrop = rememberLayerBackdrop()
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
@@ -243,10 +241,12 @@ fun ConversationScreen(
             )
 
             // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner
+            // Floating Liquid Glass buttons sample `LocalWebBackdrop` (`backdrop`) directly so scrolled
+            // text, code blocks, and images refract crisply through the toolbar capsules without double-scrimming.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader)
                 Column(Modifier.fillMaxWidth()) {
-                    OnGlass(topBarBackdrop) {
+                    run {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -439,10 +439,6 @@ fun ConversationScreen(
                             Modifier
                                 .claimTouches()
                                 .glass(RoundedCornerShape(50))
-                                .background(
-                                    c.glassTint.copy(alpha = if (dark) 0.56f else 0.68f),
-                                    RoundedCornerShape(50),
-                                )
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {

@@ -491,6 +491,7 @@ fun Composer(
                     .fillMaxWidth()
                     .heightIn(max = 200.dp)
                     .glass(continuousRect(22.dp))
+                    .clip(continuousRect(22.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
             ) {

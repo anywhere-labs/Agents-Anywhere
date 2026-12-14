@@ -81,14 +81,20 @@ import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassSettings
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalGlassFrost
+import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -748,7 +754,8 @@ private fun SettingsGeneralPage(
         !glass.supported -> "仅实色"
         !glass.enabled -> "已关闭"
         glass.powerSave && !glass.ignorePowerSaver -> "省电暂停"
-        else -> "已开启 · ${(glass.frost * 100).roundToInt()}%"
+        glass.isDefaultFrost -> "已开启 · 默认"
+        else -> "已开启 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)"
     }
     val fontSizeLabel = when (state.chatFontSize) {
         "small" -> "偏小 · 88%"
@@ -882,37 +889,71 @@ private fun SettingsLiquidGlassPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Live visual preview of glass vs solid chrome
+        // Real live optical Liquid Glass preview (uses live AGSL LayerBackdrop + .glass(), mirroring iOS 27's DBSLiquidGlassPreviewView)
         SettingsSection(title = "效果预览") {
+            val previewBackdrop = rememberLayerBackdrop()
+            val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(116.dp)
-                    .background(
-                        if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8),
-                    )
-                    .padding(16.dp),
+                    .height(156.dp)
+                    .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)),
             ) {
-                // Background mock conversation lines
-                Column(
-                    Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Sample colorful + text conversation backdrop recorded into `previewBackdrop`
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
+                        .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .align(Alignment.End)
-                            .size(width = 140.dp, height = 16.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (dark) Color(0xFF222226) else Color(0xFFE5E5EA)),
-                    )
-                    Box(Modifier.fillMaxWidth(0.86f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.28f)))
-                    Box(Modifier.fillMaxWidth(0.64f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.22f)))
-                    Box(Modifier.fillMaxWidth(0.75f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.18f)))
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (dark) Color(0xFF28282E) else Color(0xFFE4E4EA))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                AAText("检查折射边缘与背景文字清晰度", font = AAFonts.caption, color = c.label, maxLines = 1)
+                            }
+                        }
+                        AAText(
+                            "half4 main(float2 coord) { return refractLiquidGlass(coord); }",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            mono = true,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        // Vibrant color blocks + crisp code label rising right behind the floating glass pills
+                        Box(Modifier.fillMaxWidth().height(60.dp)) {
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (swatch in listOf(Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE))) {
+                                    Box(Modifier.weight(1f).fillMaxSize().clip(continuousRect(11.dp)).background(swatch))
+                                }
+                            }
+                            AAText(
+                                "Liquid Glass Optical Refraction · 0% Clear → 50% Default → 100% Tinted",
+                                font = AAFonts.caption2,
+                                weight = 600,
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                            )
+                        }
+                    }
                 }
 
                 // Optional soft-edge top fade preview reflecting 「柔和边缘效果」 live
                 if (glass.softEdge) {
-                    val edgeBg = if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8)
+                    val edgeBg = if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
@@ -928,49 +969,63 @@ private fun SettingsLiquidGlassPage(
                     )
                 }
 
-                // Foreground floating glass pill preview responding live to toggle & frost level
-                val pillBg = if (effectiveOn) {
-                    val alpha = 0.35f + 0.50f * glass.frost
-                    (if (dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)).copy(alpha = alpha)
-                } else {
-                    c.glassTintOpaque
-                }
-                val rim = if (dark) Color.White.copy(alpha = if (effectiveOn) 0.24f else 0.12f) else Color.Black.copy(alpha = 0.10f)
-                Row(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(pillBg)
-                        .border(0.75.dp, rim, RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                // Real floating Liquid Glass controls refracting and blurring the live preview backdrop
+                CompositionLocalProvider(
+                    LocalGlassMode provides previewMode,
+                    LocalGlassFrost provides glass.frost,
+                    LocalWebBackdrop provides (if (effectiveOn) previewBackdrop else null),
                 ) {
-                    AASymbol("Sparkles", size = 16.dp, tint = c.label)
-                    AAText(
-                        if (effectiveOn) "液态玻璃 · 模糊 ${(glass.frost * 100).roundToInt()}%" else "实色质感表面",
-                        font = AAFonts.subheadline,
-                        weight = 500,
-                        color = c.label,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
+                    Row(
                         Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(c.primaryControlBackground),
-                        contentAlignment = Alignment.Center,
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        AASymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .glass(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AASymbol("Plus", size = 18.dp, tint = c.label)
+                        }
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .glass(RoundedCornerShape(50))
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AASymbol("Sparkles", size = 16.dp, tint = c.label)
+                            AAText(
+                                if (effectiveOn) "液态玻璃 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
+                                font = AAFonts.subheadline,
+                                weight = 500,
+                                color = c.label,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c.primaryControlBackground),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AASymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Master switch + Frost slider
-        SettingsSection(title = "材质与模糊") {
+        // Master switch + iOS-27-aligned Tint Amount slider
+        SettingsSection(title = "外观与色调") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsToggleRow(
                     title = "液态玻璃效果",
@@ -992,7 +1047,7 @@ private fun SettingsLiquidGlassPage(
                     subtitle = if (glass.softEdge) {
                         "顶栏与侧栏边缘启用渐变模糊与柔和淡出"
                     } else {
-                        "已关闭边缘渐变模糊，保持清晰边界并减少 GPU 采样"
+                        "关闭后保持清晰边界，滚动时更省电"
                     },
                     checked = glass.softEdge,
                     enabled = true,
@@ -1004,16 +1059,56 @@ private fun SettingsLiquidGlassPage(
                 if (glass.supported && glass.enabled) {
                     Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AAText("模糊程度", font = AAFonts.body, color = c.label)
-                            AAText("${(glass.frost * 100).roundToInt()}%", font = AAFonts.subheadline, color = c.secondaryLabel, mono = true)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AAText("色调值", font = AAFonts.body, color = c.label)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AAText(
+                                    "${glass.frostDescription()} · ${(glass.frost * 100).roundToInt()}%",
+                                    font = AAFonts.subheadline,
+                                    color = c.secondaryLabel,
+                                    mono = true,
+                                )
+                                if (!glass.isDefaultFrost) {
+                                    AAText(
+                                        "恢复默认",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
+                                            .pressable(Press.Dim) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                                glass.resetFrost()
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                         }
-                        AASlider(value = glass.frost, onValueChange = { glass.updateFrost(it) })
+                        AASlider(
+                            value = glass.frost,
+                            defaultTick = GlassSettings.DEFAULT_FROST,
+                            onValueChange = { glass.updateFrost(it) },
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AAText("通透", font = AAFonts.caption2, color = c.secondaryLabel)
-                            AAText("均衡", font = AAFonts.caption2, color = c.secondaryLabel)
-                            AAText("磨砂", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("透明", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("默认", font = AAFonts.caption2, color = if (glass.isDefaultFrost) c.label else c.secondaryLabel)
+                            AAText("色调", font = AAFonts.caption2, color = c.secondaryLabel)
                         }
+                        AAText(
+                            "「透明」更通透，「色调」可增加不透明度，提升内容与控制项的对比度。",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -1025,7 +1120,7 @@ private fun SettingsLiquidGlassPage(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SettingsToggleRow(
                         title = "面板和菜单的玻璃",
-                        subtitle = "关闭可降低 GPU 采样开销；顶栏与输入框仍保留液态玻璃",
+                        subtitle = "关闭后弹窗与菜单改用实色背景，更省电；顶栏与输入框保持不变",
                         checked = glass.sheetGlass,
                         enabled = true,
                         onCheckedChange = {
@@ -1693,13 +1788,16 @@ private fun AASlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    defaultTick: Float? = null,
 ) {
     val c = AA.colors
+    val haptics = LocalHapticFeedback.current
     val currentOnChange by rememberUpdatedState(onValueChange)
     val clamped = value.coerceIn(0f, 1f)
     val density = LocalDensity.current
     val thumbSize = 24.dp
     val thumbPx = with(density) { thumbSize.toPx() }
+    var snappedToTick by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth().height(32.dp),
@@ -1709,7 +1807,19 @@ private fun AASlider(
         val travelPx = (totalPx - thumbPx).coerceAtLeast(1f)
 
         fun updateFromX(x: Float) {
-            currentOnChange(((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f))
+            val raw = ((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
+            val tick = defaultTick
+            val finalVal = if (tick != null && kotlin.math.abs(raw - tick) < 0.028f) {
+                if (!snappedToTick) {
+                    snappedToTick = true
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
+                tick
+            } else {
+                snappedToTick = false
+                raw
+            }
+            currentOnChange(finalVal)
         }
 
         Box(
@@ -1734,6 +1844,17 @@ private fun AASlider(
                     .clip(RoundedCornerShape(50))
                     .background(c.label),
             )
+            // iOS 27 center detent tick mark (`_showExtraSliderTick`)
+            if (defaultTick != null) {
+                val tickX = (defaultTick.coerceIn(0f, 1f) * travelPx + thumbPx / 2f - with(density) { 1.dp.toPx() }).roundToInt()
+                Box(
+                    Modifier
+                        .offset { IntOffset(tickX, 0) }
+                        .size(width = 2.dp, height = 10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (LocalDark.current) Color.White.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.26f)),
+                )
+            }
             Box(
                 Modifier
                     .offset { IntOffset((clamped * travelPx).roundToInt(), 0) }

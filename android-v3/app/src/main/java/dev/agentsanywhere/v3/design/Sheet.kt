@@ -59,7 +59,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -139,6 +138,65 @@ class AASheetPortalState {
 }
 
 val LocalSheetPortal = staticCompositionLocalOf<AASheetPortalState?> { null }
+
+/**
+ * Root-level portal for floating Liquid Glass modal alerts (`NativeConfirmDialog`, `NativePromptDialog`,
+ * `NativeRenameDialog`, `NativeE2eeActionDialog`, `PasteShareInviteDialog`), keeping every dialog
+ * strictly outside `rootOverlayBackdrop` (zero cyclic RenderNode self-sampling and never clipped to
+ * narrow containers such as the 312dp split Sidebar).
+ */
+class AAModalPortalEntry(
+    val id: Long,
+    content: @Composable () -> Unit,
+) {
+    var content by mutableStateOf(content)
+}
+
+class AAModalPortalState {
+    internal val entries = mutableStateListOf<AAModalPortalEntry>()
+    private var nextId = 1L
+
+    fun nextEntryId(): Long = nextId++
+
+    fun add(entry: AAModalPortalEntry) {
+        if (entries.none { it.id == entry.id }) entries.add(entry)
+    }
+
+    fun remove(id: Long) {
+        entries.removeAll { it.id == id }
+    }
+}
+
+val LocalModalPortal = staticCompositionLocalOf<AAModalPortalState?> { null }
+
+@Composable
+fun AAModalPortal(content: @Composable () -> Unit) {
+    val portal = LocalModalPortal.current
+    if (portal != null) {
+        val entry = remember(portal) { AAModalPortalEntry(portal.nextEntryId(), content) }
+        SideEffect {
+            entry.content = content
+            portal.add(entry)
+        }
+        DisposableEffect(portal, entry.id) {
+            onDispose { portal.remove(entry.id) }
+        }
+        return
+    }
+    content()
+}
+
+@Composable
+fun AAModalPortalHost(portal: AAModalPortalState) {
+    if (portal.entries.isEmpty()) return
+    Box(Modifier.fillMaxSize()) {
+        for (entry in portal.entries) {
+            key(entry.id) {
+                entry.content()
+            }
+        }
+    }
+}
 
 @Composable
 fun AASheetPortalHost(portal: AASheetPortalState) {
@@ -308,12 +366,12 @@ private fun AASheetOverlay(
                         scaleY = s
                         alpha = p
                     }
-                    .shadow(
-                        elevation = if (dark) 24.dp else 20.dp,
+                    .iosDropShadow(
                         shape = cardShape,
-                        clip = false,
-                        ambientColor = Color.Black.copy(alpha = if (dark) 0.45f else 0.16f),
-                        spotColor = Color.Black.copy(alpha = if (dark) 0.55f else 0.20f),
+                        radius = if (dark) 26.dp else 24.dp,
+                        offsetY = 10.dp,
+                        color = Color.Black.copy(alpha = if (dark) 0.44f else 0.18f),
+                        punchOutInterior = false,
                     )
                     .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, cardShape)
                     .border(0.75.dp, rimColor, cardShape)
@@ -427,18 +485,12 @@ private fun AASheetOverlay(
                 .offset { IntOffset(0, (maxOf(0f, minOpenHeight - height.value)).roundToInt()) }
                 .fillMaxWidth()
                 .height(panelHDp)
-                .then(
-                    if (!dark) {
-                        Modifier.shadow(
-                            elevation = 16.dp,
-                            shape = shape,
-                            clip = false,
-                            ambientColor = Color.Black.copy(alpha = 0.12f),
-                            spotColor = Color.Black.copy(alpha = 0.14f),
-                        )
-                    } else {
-                        Modifier
-                    },
+                .iosDropShadow(
+                    shape = shape,
+                    radius = if (dark) 20.dp else 18.dp,
+                    offsetY = (-3).dp,
+                    color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
+                    punchOutInterior = false,
                 )
                 // 1:1 iOS `AppSheetPresentation.swift`: ALWAYS pure monochrome canvas (`#000000` / `#FFFFFF`) at both medium and large detents.
                 .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, shape)

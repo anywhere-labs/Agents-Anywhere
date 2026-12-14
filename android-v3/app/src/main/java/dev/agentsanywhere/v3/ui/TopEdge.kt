@@ -153,7 +153,7 @@ private fun ProgressiveEdge(
             Modifier
                 .fillMaxWidth()
                 .height(height)
-                .background(webEasedScrimRamp(tintColor, maxAlpha = 1.0f, power = 1.75f, fromBottom = fromBottom)),
+                .background(webEasedScrimRamp(tintColor, maxAlpha = 0.90f, power = 1.95f, fromBottom = fromBottom)),
         )
         return
     }
@@ -161,7 +161,7 @@ private fun ProgressiveEdge(
     // Gaussian kernel uses `exp(-k^2 * 4.5)` -> sigma = radius / 3.
     // `~20.2dp` at default frost (up to `26dp`) gives `σ ≈ 6.7–8.7dp` at the outer edge, tapering smoothly to `0`.
     val maxRadius = 26.dp * (0.55f + 0.45f * frost)
-    val scrim = webEasedScrimRamp(tintColor, maxAlpha = 1.0f, power = 1.95f, fromBottom = fromBottom)
+    val scrim = webEasedScrimRamp(tintColor, maxAlpha = 0.88f, power = 2.15f, fromBottom = fromBottom)
     val dirFlag = if (fromBottom) 1f else 0f
     Box(Modifier.fillMaxWidth().height(height)) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {

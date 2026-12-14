@@ -3,7 +3,6 @@ package dev.agentsanywhere.v3.design
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -19,18 +18,17 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -54,8 +52,9 @@ data class MenuItem(
 class MenuRequest(val items: List<MenuItem>, val anchor: Rect, val alignEnd: Boolean = false)
 
 /**
- * iOS context menu / `Menu` popover: rounded glass card (22 dp corners, 250 dp wide), 44 dp rows, symbols on the
- * right, group separators, scaling in from the anchor. Tapping outside or Back closes it.
+ * iOS 27 Liquid Glass context menu / `UIMenu` popover: rounded Liquid Glass card (`22.dp` continuous corners,
+ * `266.dp` wide), `44.dp` rows, symbols on the right, group separators, scaling in from the anchor with
+ * live backdrop bevel refraction and calibrated modal elevation shadow. Tapping outside or Back closes it.
  */
 @Composable
 fun AAMenuHost(
@@ -76,27 +75,39 @@ fun AAMenuHost(
         }
     }
     val menu = current ?: return
-    RegisterOverlay()
+    RegisterGlassOverlay()
     BackHandler { onDismiss() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
+        val dark = LocalDark.current
         val screenW = with(density) { maxWidth.toPx() }
         val screenH = with(density) { maxHeight.toPx() }
         val menuWidthDp = maxOf(AAMetrics.menuWidth, 266.dp)
         val width = with(density) { menuWidthDp.toPx() }
         val rowH = with(density) { AAMetrics.menuRowHeight.toPx() }
-        val height = (menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 8.dp.toPx() })
+        val height = (menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 7.dp.toPx() })
             .coerceAtMost(screenH * 0.72f)
         val margin = with(density) { 12.dp.toPx() }
         val x = (if (menu.alignEnd) menu.anchor.right - width else menu.anchor.left).coerceIn(margin, screenW - width - margin)
         val below = menu.anchor.bottom + with(density) { 8.dp.toPx() }
         val opensUp = below + height > screenH - margin * 3
         val y = if (opensUp) (menu.anchor.top - height - with(density) { 8.dp.toPx() }).coerceAtLeast(margin) else below
-        Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { onDismiss() }
-            .graphicsLayer { alpha = appear.value }.background(AA.colors.sheetScrim.copy(alpha = AA_MENU_DIM)))
-        val dark = LocalDark.current
+
+        // Subtle iOS UIMenu dismiss veil so underlying colors & rows remain bright through the Liquid Glass popover.
+        val menuScrim = Color.Black.copy(alpha = if (dark) 0.16f else 0.05f)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clickable(remember { MutableInteractionSource() }, null) { onDismiss() }
+                .graphicsLayer { alpha = appear.value.coerceIn(0f, 1f) }
+                .background(menuScrim),
+        )
+
         val menuShape = continuousRect(AAMetrics.menuCornerRadius)
-        val menuRim = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        val hairlineColor = if (dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.085f)
+        val groupBandColor = if (dark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.048f)
+        val rowHighlightColor = if (dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.06f)
+
         Column(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
@@ -105,54 +116,48 @@ fun AAMenuHost(
                 .graphicsLayer {
                     val p = appear.value
                     alpha = p.coerceIn(0f, 1f)
-                    scaleX = 0.6f + 0.4f * p; scaleY = 0.6f + 0.4f * p
+                    scaleX = 0.6f + 0.4f * p
+                    scaleY = 0.6f + 0.4f * p
                     transformOrigin = TransformOrigin(if (menu.alignEnd) 1f else 0f, if (opensUp) 1f else 0f)
                 }
-                .shadow(
-                    elevation = if (dark) 20.dp else 16.dp,
-                    shape = menuShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = if (dark) 0.50f else 0.14f),
-                    spotColor = Color.Black.copy(alpha = if (dark) 0.55f else 0.18f),
-                )
-                // Pure monochrome context menu surface (`#000000` in dark / `#FFFFFF` in light) aligned with `AASheet`.
-                .background(AA.colors.sheetBackgroundOpaque, menuShape)
-                .border(0.75.dp, menuRim, menuShape)
+                .glass(menuShape, GlassKind.Sheet)
                 .clip(menuShape)
                 .verticalScroll(rememberScrollState()),
         ) {
             menu.items.forEachIndexed { idx, item ->
-                if (item.divider) {
-                    Box(
+                key(idx, item.title) {
+                    if (item.divider) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .background(groupBandColor),
+                        )
+                    } else if (idx > 0) {
+                        AAHairline(color = hairlineColor)
+                    }
+                    val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
+                    val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
+                    var rowPressed by remember { mutableStateOf(false) }
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
-                            .background(if (dark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.04f)),
-                    )
-                } else if (idx > 0) {
-                    AAHairline()
-                }
-                val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
-                val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
-                Row(
-                    Modifier.fillMaxWidth().height(AAMetrics.menuRowHeight)
-                        .pressable(Press.None, enabled = item.enabled) {
-                            if (dismissOnAction) onDismiss()
-                            item.action()
-                        }
-                        .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AAText(item.title, Modifier.weight(1f), font = AAFonts.callout, color = color, maxLines = 1)
-                    Spacer(Modifier.width(12.dp))
-                    item.symbol?.let { AASymbol(it, size = 17.dp, tint = color) }
+                            .height(AAMetrics.menuRowHeight)
+                            .background(if (rowPressed && item.enabled) rowHighlightColor else Color.Transparent)
+                            .observeImmediatePress(item.enabled) { rowPressed = it }
+                            .pressable(Press.None, enabled = item.enabled) {
+                                if (dismissOnAction) onDismiss()
+                                item.action()
+                            }
+                            .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AAText(item.title, Modifier.weight(1f), font = AAFonts.callout, color = color, maxLines = 1)
+                        Spacer(Modifier.width(12.dp))
+                        item.symbol?.let { AASymbol(it, size = 17.dp, tint = color) }
+                    }
                 }
             }
         }
     }
 }
-
-private const val AA_MENU_DIM = 0.35f
-
-@Suppress("unused")
-private fun Modifier.menuPadding() = padding(0.dp)

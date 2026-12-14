@@ -42,10 +42,14 @@ import dev.agentsanywhere.v3.DeviceSettingsRequest
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.auth.AuthState
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAModalPortalHost
+import dev.agentsanywhere.v3.design.AAModalPortalState
 import dev.agentsanywhere.v3.design.AASheetPortalHost
 import dev.agentsanywhere.v3.design.AASheetPortalState
 import dev.agentsanywhere.v3.design.AASymbol
@@ -54,11 +58,16 @@ import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.GlassMode
+import dev.agentsanywhere.v3.design.GlassOverlayCount
 import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalGlassFrost
 import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalGlassOverlayCount
 import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
+import dev.agentsanywhere.v3.design.LocalModalPortal
+import dev.agentsanywhere.v3.design.LocalNestedGlass
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSheetPortal
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
@@ -101,7 +110,10 @@ fun Root(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val overlays = remember { OverlayCount() }
+    val glassOverlays = remember { GlassOverlayCount() }
     val sheetPortal = remember { AASheetPortalState() }
+    val modalPortal = remember { AAModalPortalState() }
+    val rootOverlayBackdrop = rememberLayerBackdrop()
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
@@ -139,6 +151,11 @@ fun Root(
         ingestPickedUris(uris)
     }
 
+    val recordRootForOverlays = app.glass.mode == GlassMode.Blur &&
+        app.glass.sheetGlass &&
+        glassOverlays.value > 0
+    val activeOverlayBackdrop = if (recordRootForOverlays) rootOverlayBackdrop else null
+
     AATheme(dark) {
         CompositionLocalProvider(
             LocalGlassMode provides app.glass.mode,
@@ -146,9 +163,20 @@ fun Root(
             LocalGlassSoftEdge provides app.glass.softEdge,
             LocalWebBackdrop provides null,
             LocalOverlayCount provides overlays,
+            LocalGlassOverlayCount provides glassOverlays,
             LocalSheetPortal provides sheetPortal,
+            LocalModalPortal provides modalPortal,
         ) {
             Box(Modifier.fillMaxSize().background(AA.colors.background)) {
+                // Record the underlying workspace & sheets into `rootOverlayBackdrop` ONLY while at least one
+                // translucent Liquid Glass alert, context menu, or toast (`glassOverlays.value > 0`) is visible.
+                // Floating modals/menus render strictly OUTSIDE this Box so no cyclic RenderNode loop can form.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .let { if (recordRootForOverlays) it.layerBackdrop(rootOverlayBackdrop) else it }
+                        .background(AA.colors.background),
+                ) {
                 if (state.authState !is AuthState.SignedIn) {
                     SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
                 } else {
@@ -230,10 +258,6 @@ fun Root(
                                                 Modifier
                                                     .claimTouches()
                                                     .glass(RoundedCornerShape(50))
-                                                    .background(
-                                                        c.glassTint.copy(alpha = if (dark) 0.58f else 0.72f),
-                                                        RoundedCornerShape(50),
-                                                    )
                                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -386,12 +410,20 @@ fun Root(
                     }
                 }
 
-                // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
-                AASheetPortalHost(sheetPortal)
+                    // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
+                    AASheetPortalHost(sheetPortal)
+                }
 
-                // Native Liquid Glass anchored popover menu (`AAMenuHost`) + WebView overlays + Undo Toast
-                AAMenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
-                NativeOverlaysHost(state)
+                // Native Liquid Glass modal alerts (`AAModalPortalHost`), anchored popover menus (`AAMenuHost`),
+                // WebView overlays & floating Undo Toast — provided with `activeOverlayBackdrop` for live refraction.
+                CompositionLocalProvider(
+                    LocalWebBackdrop provides activeOverlayBackdrop,
+                    LocalNestedGlass provides false,
+                ) {
+                    AAModalPortalHost(modalPortal)
+                    AAMenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
+                    NativeOverlaysHost(state)
+                }
             }
         }
     }

@@ -79,7 +79,6 @@ import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
@@ -166,7 +165,6 @@ fun Sidebar(state: AppState) {
         isElevatedGrey = false,
     )
     val sidebarBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-    val bottomBarBackdrop = rememberLayerBackdrop()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topHeaderHeight = statusTop + 56.dp
@@ -1331,44 +1329,41 @@ fun Sidebar(state: AppState) {
                 BottomEdge(
                     height = bottomBarHeight + 6.dp,
                     tintColor = surface.background,
-                    exportTo = bottomBarBackdrop,
                 )
-                OnGlass(bottomBarBackdrop) {
-                    Row(
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassButton(
+                        title = "新对话",
+                        symbol = "SquarePen",
+                        prominent = true,
+                        height = 48.dp,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            state.openNewConversation(deviceId = drillDeviceId)
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
                         Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlassButton(
-                            title = "新对话",
-                            symbol = "SquarePen",
-                            prominent = true,
-                            height = 48.dp,
-                            onClick = {
+                            .size(48.dp)
+                            .pressable(Press.Scale, label = "账号与设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.openNewConversation(deviceId = drillDeviceId)
-                            },
+                                state.drawerOpen = false
+                                state.settingsOpen = true
+                            }
+                            .glass(CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AccountAvatar(
+                            name = signedInUser?.label ?: "?",
+                            size = 38.dp,
+                            avatarUrl = state.currentUserAvatarUrl,
                         )
-                        Spacer(Modifier.weight(1f))
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .pressable(Press.Scale, label = "账号与设置") {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.drawerOpen = false
-                                    state.settingsOpen = true
-                                }
-                                .glass(CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AccountAvatar(
-                                name = signedInUser?.label ?: "?",
-                                size = 38.dp,
-                                avatarUrl = state.currentUserAvatarUrl,
-                            )
-                        }
                     }
                 }
             }
