@@ -44,12 +44,15 @@ export interface SignInTarget {
   programName?: string | null
 }
 
-function formatTerminalLoginCommand(target: SignInTarget, methodName: string): string | null {
+function formatTerminalLoginCommand(target: SignInTarget, method: SignInMethod): string | null {
   if (target.loginCommandHint?.trim()) return target.loginCommandHint.trim()
-  const raw = methodName.trim()
-  if (!raw || raw === target.name) return null
   const progRaw = (target.programName ?? target.id).trim()
   const progBase = progRaw.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.(exe|cmd|bat)$/i, "") || target.id
+  const raw = method.name.trim()
+  if (!raw || raw === target.name) {
+    // Agents with interactive launch login (empty `login: []`, e.g. codebuddy / qwen / pi) run the program directly.
+    return method.id === "aa:program" ? progBase : null
+  }
   if (raw === progBase || raw.startsWith(`${progBase} `)) return raw
   return `${progBase} ${raw}`
 }
@@ -512,12 +515,22 @@ function SignInBody({
                 <Card>
                   {methods.map((method) => {
                     const isTerminal = method.kind === "terminal"
-                    const cmdText = isTerminal ? formatTerminalLoginCommand(target, method.name) : null
+                    const cmdText = isTerminal ? formatTerminalLoginCommand(target, method) : null
                     const rowLabel = isTerminal ? t("agentSignIn.cliRowTitle") : method.name
+                    const interactiveSlash =
+                      isTerminal && method.id === "aa:program" && method.name.trim() === target.name
+                        ? target.id === "pi"
+                          ? "/login"
+                          : target.id === "qwen"
+                            ? "/auth"
+                            : null
+                        : null
                     const rowHint = isTerminal
-                      ? cmdText
-                        ? t("agentSignIn.cliRowHintWithCmd", { command: cmdText })
-                        : t("agentSignIn.cliRowHintGeneric")
+                      ? cmdText && interactiveSlash
+                        ? t("agentSignIn.cliRowHintInteractiveSlash", { command: cmdText, slash: interactiveSlash })
+                        : cmdText
+                          ? t("agentSignIn.cliRowHintWithCmd", { command: cmdText })
+                          : t("agentSignIn.cliRowHintGeneric")
                       : method.description
                     return (
                       <Row key={method.id} label={rowLabel} hint={rowHint}>

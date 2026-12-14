@@ -152,7 +152,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
     native: "agy",
-    login: ["acp", "--login"],
+    login: ["login"],
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -191,6 +191,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     adapter: "@openma/pi-acp",
     // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
     args: ["--quiet-startup"],
+    login: [],
     scratchDirs: ["~/.pi"],
     install: [
       script("curl -fsSL https://pi.dev/install.sh | sh"),
@@ -205,6 +206,8 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["amp"],
     adapter: "amp-acp",
+    login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/.amp"],
     install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
   },
@@ -227,6 +230,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["copilot"],
     args: ["--acp"],
+    login: ["login"],
     scratchDirs: ["~/.copilot"],
     install: [
       script("curl -fsSL https://gh.io/copilot-install | bash"),
@@ -272,6 +276,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["qwen"],
     args: ["--acp"],
+    login: [],
     scratchDirs: ["~/.qwen"],
     install: [
       script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),

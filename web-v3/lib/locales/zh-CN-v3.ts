@@ -1209,6 +1209,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "agentSignIn.sectionCli": "命令行登录",
   "agentSignIn.cliRowTitle": "使用官方命令行登录",
   "agentSignIn.cliRowHintWithCmd": "打开内置终端执行 {command} 登录你的官方账号",
+  "agentSignIn.cliRowHintInteractiveSlash": "打开内置终端运行 {command}，进入后输入 {slash} 完成登录",
   "agentSignIn.cliRowHintGeneric": "打开内置终端或按引导完成官方账号登录",
   "agentSignIn.openTerminalLogin": "打开终端登录",
   "agentSignIn.sectionCredentials": "模型凭据管理",

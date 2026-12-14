@@ -1207,6 +1207,7 @@ export const enV3 = {
   "agentSignIn.sectionCli": "Command-line sign-in",
   "agentSignIn.cliRowTitle": "Sign in with official CLI",
   "agentSignIn.cliRowHintWithCmd": "Open the built-in terminal and run {command} to sign in to your official account",
+  "agentSignIn.cliRowHintInteractiveSlash": "Open the built-in terminal to launch {command}, then run {slash} to sign in",
   "agentSignIn.cliRowHintGeneric": "Open the built-in terminal or follow the prompt to sign in",
   "agentSignIn.openTerminalLogin": "Open terminal to sign in",
   "agentSignIn.sectionCredentials": "Model credentials",

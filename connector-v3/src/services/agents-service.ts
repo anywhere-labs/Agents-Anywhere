@@ -5,6 +5,7 @@ import { AapError } from "@anywhere-labs/aap";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
+import { resolveSpawnCommand } from "../common/executable.js";
 import {
   DEFAULT_PROXY_CONFIG,
   applyAgentProxyEnv,
@@ -27,6 +28,7 @@ import {
   baseArgsForAgent,
   clearBadExecutableCache,
   findCatalogAgent,
+  findProgram,
   installMethods,
   verifyInstalledAgentBinary,
   type AgentInstallMethod,
@@ -56,6 +58,7 @@ import {
   type RunAgentSignOutOptions,
 } from "../runtime/agents/agent-auth.js";
 import {
+  MANAGED_TOOLS_CATALOG_FOLDERS,
   parseCatalogNpmCommand,
   runManagedNpmInstall,
   type ManagedNpmInstallResult,
@@ -1659,8 +1662,15 @@ export class AgentsService {
         const program =
           this.stateDb.getAgentConfig(agent_id)?.command ??
           scan.find((e) => e.agent_id === agent_id)?.program ??
+          findProgram(catalogAgent.programs, {
+            folders: [...(catalogAgent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS],
+          }) ??
           catalogAgent.programs[0] ??
           agent_id;
+        const resolved = resolveSpawnCommand(program, [...catalogAgent.login]);
+        if (!resolved.windowsVerbatimArguments) {
+          return { status: "terminal" as const, terminal: { command: resolved.file, args: resolved.args } };
+        }
         return { status: "terminal" as const, terminal: { command: program, args: [...catalogAgent.login] } };
       }
       if (!method_id) throw invalid("method_id is required", "method_required");

@@ -334,4 +334,41 @@ test("AgentsService routes npm installs and managed_npm updates through managedN
   assert.equal(updateRes.state, "succeeded");
   assert.equal(managedCalls.length, 2);
   assert.equal(managedCalls[1]?.packageSpec, "@openai/codex@latest");
+
+  // Terminal sign_in resolves the managed-installed binary path and verified login args.
+  const signInRes = await svc.sign_in("codex", "aa:program", undefined, fakeCtx());
+  assert.equal(signInRes.status, "terminal");
+  assert.equal(signInRes.terminal?.command, installedPath);
+  assert.deepEqual(signInRes.terminal?.args, ["login"]);
+});
+
+test("AGENT_CATALOG defines verified CLI login commands for every built-in CLI agent", () => {
+  const expected: Record<string, readonly string[] | undefined> = {
+    claude: ["auth", "login"],
+    codex: ["login"],
+    antigravity: ["login"],
+    dsh: undefined,
+    workbuddy: undefined,
+    pi: [],
+    amp: ["login"],
+    auggie: ["auth", "login"],
+    copilot: ["login"],
+    cursor: ["login"],
+    opencode: ["auth", "login"],
+    qwen: [],
+    kimi: ["login"],
+    minimax: ["login"],
+    goose: ["configure"],
+    kilo: ["auth", "login"],
+    qoder: ["login"],
+    codebuddy: [],
+  };
+  assert.deepEqual(
+    AGENT_CATALOG.map((a) => a.id).sort(),
+    Object.keys(expected).sort(),
+    "update expected login audit table whenever a built-in agent is added",
+  );
+  for (const agent of AGENT_CATALOG) {
+    assert.deepEqual(agent.login, expected[agent.id], `verified login args mismatch for ${agent.id}`);
+  }
 });
