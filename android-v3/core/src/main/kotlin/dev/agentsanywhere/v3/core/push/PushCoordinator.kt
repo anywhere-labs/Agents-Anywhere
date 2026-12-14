@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.core.push
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.PushConfigResponse
+import dev.agentsanywhere.v3.core.auth.PushPreferencesResponse
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,6 +99,8 @@ interface PushTokenRegistrar {
     suspend fun fetchReadyzPushConfig(): PushConfigResponse? = null
     suspend fun putPushToken(clientId: String, token: String, label: String?)
     suspend fun deletePushToken(clientId: String)
+    suspend fun fetchPushPreferences(): PushPreferencesResponse? = null
+    suspend fun updatePushPreferences(notifySharedActivity: Boolean): PushPreferencesResponse? = null
 }
 
 class AuthSessionPushRegistrar(private val auth: AuthSession) : PushTokenRegistrar {
@@ -128,6 +131,30 @@ class AuthSessionPushRegistrar(private val auth: AuthSession) : PushTokenRegistr
             if (!err.isUnauthorized) throw err
             val refreshed = auth.validAccessToken(forceRefresh = true)
             http.deleteMobilePushToken(refreshed, clientId = clientId)
+        }
+    }
+
+    override suspend fun fetchPushPreferences(): PushPreferencesResponse? {
+        val http = auth.httpClient()
+        val access = auth.validAccessToken(forceRefresh = false)
+        return try {
+            http.getPushPreferences(access)
+        } catch (err: ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            val refreshed = auth.validAccessToken(forceRefresh = true)
+            http.getPushPreferences(refreshed)
+        }
+    }
+
+    override suspend fun updatePushPreferences(notifySharedActivity: Boolean): PushPreferencesResponse? {
+        val http = auth.httpClient()
+        val access = auth.validAccessToken(forceRefresh = false)
+        return try {
+            http.putPushPreferences(access, notifySharedActivity = notifySharedActivity)
+        } catch (err: ControlHttpException) {
+            if (!err.isUnauthorized) throw err
+            val refreshed = auth.validAccessToken(forceRefresh = true)
+            http.putPushPreferences(refreshed, notifySharedActivity = notifySharedActivity)
         }
     }
 }
@@ -280,6 +307,12 @@ class PushCoordinator(
         unregisterLocked(clientId)
         _state.value
     }
+
+    suspend fun fetchPreferences(): PushPreferencesResponse? =
+        registrar.fetchPushPreferences()
+
+    suspend fun updatePreferences(notifySharedActivity: Boolean): PushPreferencesResponse? =
+        registrar.updatePushPreferences(notifySharedActivity)
 
     private suspend fun unregisterLocked(clientId: String) {
         try {

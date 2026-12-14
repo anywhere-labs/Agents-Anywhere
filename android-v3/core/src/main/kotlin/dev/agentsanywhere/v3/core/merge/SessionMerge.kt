@@ -44,6 +44,9 @@ data class MergedSessionSummary(
     val archived: Boolean = false,
     val hidden: Boolean = false,
     @SerialName("sort_key") val sortKey: String? = null,
+    @SerialName("last_actor_role") val lastActorRole: String? = null,
+    @SerialName("last_actor_user_id") val lastActorUserId: String? = null,
+    @SerialName("last_interrupted_at") val lastInterruptedAt: String? = null,
     @SerialName("updated_at") val updatedAt: String,
 ) {
     /** True when explicitly hidden by user (`archived`) or internally suppressed (`hidden`). */
@@ -145,6 +148,9 @@ object SessionMerge {
             archived = session.isArchived,
             hidden = session.isHidden,
             sortKey = session.sortKey,
+            lastActorRole = session.lastActorRole,
+            lastActorUserId = session.lastActorUserId,
+            lastInterruptedAt = session.lastInterruptedAt,
             updatedAt = session.updatedAt,
         )
     }

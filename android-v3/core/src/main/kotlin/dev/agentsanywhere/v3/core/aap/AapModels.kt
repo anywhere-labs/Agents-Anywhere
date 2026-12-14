@@ -171,6 +171,13 @@ data class AapSession(
     val isHidden: Boolean get() = ext?.get("aa/hidden").bool ?: false
     val sortKey: String? get() = ext?.get("aa/sort_key").str
     val isUnread: Boolean get() = ext?.get("aa/unread").bool ?: false
+    val lastActorRole: String?
+        get() = ext?.get("aa/last_actor_role").str?.trim()?.lowercase()
+            ?.takeIf { it == "owner" || it == "collaborator" }
+    val lastActorUserId: String?
+        get() = ext?.get("aa/last_actor_user_id").str?.trim()?.takeIf { it.isNotEmpty() }
+    val lastInterruptedAt: String?
+        get() = ext?.get("aa/last_interrupted_at").str?.trim()?.takeIf { it.isNotEmpty() }
 
     fun capabilityAvailable(key: String): Boolean = capabilities[key]?.isAvailable == true
 }

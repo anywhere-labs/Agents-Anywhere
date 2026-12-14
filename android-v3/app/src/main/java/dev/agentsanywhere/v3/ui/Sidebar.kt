@@ -555,6 +555,7 @@ fun Sidebar(state: AppState) {
                                         session = s,
                                         indented = true,
                                         showAge = false,
+                                        unreadVisible = state.isSessionUnreadVisible(s),
                                         selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                         onClick = { state.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -584,6 +585,7 @@ fun Sidebar(state: AppState) {
                                 deviceColor = state.devices.firstOrNull { it.id == s.deviceId }?.color,
                                 showDeviceDot = true,
                                 showAge = false,
+                                unreadVisible = state.isSessionUnreadVisible(s),
                                 selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                 onClick = { state.openConversation(s.deviceId, s.id) },
                                 onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -756,6 +758,7 @@ fun Sidebar(state: AppState) {
                                         session = s,
                                         indented = true,
                                         showAge = true,
+                                        unreadVisible = state.isSessionUnreadVisible(s),
                                         selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                         onClick = { state.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -792,7 +795,7 @@ fun Sidebar(state: AppState) {
 
                 // 5. `最近` Section (day-bucketed temporary sessions + `全部标为已读` + relative time + expand more)
                 if (homeSections.recentTemporary.isNotEmpty()) {
-                    val hasUnread = homeSections.recentTemporary.any { it.unread }
+                    val hasUnread = homeSections.recentTemporary.any { state.isSessionUnreadVisible(it) }
                     item(key = "sec_recent") {
                         SidebarCollapsibleHeader(
                             title = "最近",
@@ -840,6 +843,7 @@ fun Sidebar(state: AppState) {
                                     deviceColor = state.devices.firstOrNull { it.id == s.deviceId }?.color,
                                     showDeviceDot = true,
                                     showAge = true,
+                                    unreadVisible = state.isSessionUnreadVisible(s),
                                     selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                     onClick = { state.openConversation(s.deviceId, s.id) },
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -1129,6 +1133,7 @@ fun Sidebar(state: AppState) {
                                             session = s,
                                             indented = true,
                                             showAge = false,
+                                            unreadVisible = state.isSessionUnreadVisible(s),
                                             selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                             onClick = { state.openConversation(s.deviceId, s.id) },
                                             onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -1156,6 +1161,7 @@ fun Sidebar(state: AppState) {
                                     session = s,
                                     indented = false,
                                     showAge = false,
+                                    unreadVisible = state.isSessionUnreadVisible(s),
                                     selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                     onClick = { state.openConversation(s.deviceId, s.id) },
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -1214,6 +1220,7 @@ fun Sidebar(state: AppState) {
                                             session = s,
                                             indented = true,
                                             showAge = true,
+                                            unreadVisible = state.isSessionUnreadVisible(s),
                                             selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                             onClick = { state.openConversation(s.deviceId, s.id) },
                                             onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -1273,6 +1280,7 @@ fun Sidebar(state: AppState) {
                                         session = s,
                                         indented = false,
                                         showAge = true,
+                                        unreadVisible = state.isSessionUnreadVisible(s),
                                         selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
                                         onClick = { state.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
@@ -1692,6 +1700,7 @@ private fun SidebarSessionRow(
     deviceColor: String? = null,
     showDeviceDot: Boolean = false,
     showAge: Boolean = false,
+    unreadVisible: Boolean = session.unread,
     selected: Boolean,
     onClick: () -> Unit,
     onMenu: (Rect) -> Unit,
@@ -1701,7 +1710,7 @@ private fun SidebarSessionRow(
     val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     var ellipsisBounds by remember { mutableStateOf(Rect.Zero) }
-    val isActiveState = session.state in setOf("running", "waiting", "waiting_interaction", "error", "disconnected") || session.unread
+    val isActiveState = session.state in setOf("running", "waiting", "waiting_interaction", "error", "disconnected") || unreadVisible
 
     Row(
         Modifier
@@ -1740,7 +1749,7 @@ private fun SidebarSessionRow(
         AAText(
             session.title.ifBlank { "未命名对话" },
             font = AAFonts.callout,
-            weight = if (selected || session.unread) 500 else 400,
+            weight = if (selected || unreadVisible) 500 else 400,
             color = c.label,
             maxLines = 1,
             modifier = Modifier.weight(1f),
@@ -1763,7 +1772,7 @@ private fun SidebarSessionRow(
                 }
                 session.state == "error" || session.state == "disconnected" ->
                     AASymbol("CircleAlert", size = 14.dp, tint = c.red)
-                session.unread ->
+                unreadVisible ->
                     Box(Modifier.size(7.dp).clip(CircleShape).background(c.green))
             }
         } else if (!selected && showAge) {

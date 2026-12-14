@@ -15,6 +15,7 @@ import dev.agentsanywhere.v3.MainActivity
 import dev.agentsanywhere.v3.R
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdatePrivacy
+import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.NotificationIconSpec
 import dev.agentsanywhere.v3.core.push.SessionLiveUpdateContext
 import dev.agentsanywhere.v3.core.push.SessionLiveUpdateState
@@ -120,6 +121,107 @@ class LiveUpdateManager(private val context: Context) {
             manager?.cancel(NOTIFICATION_ID)
         }
     }
+
+    /**
+     * Posts a one-shot local notification (approval / completion / error) on `aa_alerts` or
+     * `aa_activity`, strictly redacted via [LiveUpdatePrivacy.buildSanitized] for E2EE devices.
+     */
+    fun notifySessionEvent(
+        deviceId: String,
+        deviceName: String,
+        deviceColor: String?,
+        sessionId: String,
+        agentId: String?,
+        agentName: String?,
+        encrypted: Boolean,
+        kind: LocalSessionNotificationKind,
+        rawTitle: String?,
+    ) {
+        if (!hasNotificationPermission()) return
+        val phase = when (kind) {
+            LocalSessionNotificationKind.APPROVAL -> LiveUpdatePhase.WAITING_APPROVAL
+            LocalSessionNotificationKind.COMPLETE -> LiveUpdatePhase.COMPLETED
+            LocalSessionNotificationKind.ERROR -> LiveUpdatePhase.ERROR
+        }
+        val (ctx, sanitized) = LiveUpdatePrivacy.buildSanitized(
+            deviceId = deviceId,
+            deviceName = deviceName,
+            deviceColor = deviceColor,
+            sessionId = sessionId,
+            agentId = agentId,
+            agentName = agentName,
+            encrypted = encrypted,
+            phase = phase,
+            rawTitle = rawTitle,
+            rawDetail = null,
+            todoDone = 0,
+            todoTotal = 0,
+            updatedAtEpoch = System.currentTimeMillis() / 1000.0,
+        )
+        val channelId = when (kind) {
+            LocalSessionNotificationKind.APPROVAL,
+            LocalSessionNotificationKind.ERROR -> NotificationChannels.CHANNEL_ALERTS
+            LocalSessionNotificationKind.COMPLETE -> NotificationChannels.CHANNEL_ACTIVITY
+        }
+        val notifId = eventNotificationId(deviceId, sessionId)
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("aa_device_id", ctx.deviceId)
+            ctx.sessionId?.let { putExtra("aa_session_id", it) }
+            putExtra("aa_encrypted", ctx.encrypted)
+            putExtra("aa_event_type", phase.wire)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            notifId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val statusLabel = when (kind) {
+            LocalSessionNotificationKind.APPROVAL -> "等待审批"
+            LocalSessionNotificationKind.COMPLETE -> "已完成"
+            LocalSessionNotificationKind.ERROR -> "遇到异常"
+        }
+        val largeIcon = NotificationIconBitmapRenderer.render(
+            NotificationIconSpec(
+                agent = ctx.agentId,
+                agentName = ctx.agentName,
+                deviceId = ctx.deviceId,
+                deviceColor = ctx.deviceColor,
+            ),
+        )
+        val built = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
+            .setLargeIcon(largeIcon)
+            .setContentTitle(sanitized.title)
+            .setContentText(sanitized.detail ?: statusLabel)
+            .setSubText("${ctx.deviceName} · $statusLabel")
+            .setContentIntent(pending)
+            .setAutoCancel(true)
+            .setCategory(
+                if (kind == LocalSessionNotificationKind.APPROVAL) {
+                    NotificationCompat.CATEGORY_MESSAGE
+                } else {
+                    NotificationCompat.CATEGORY_STATUS
+                },
+            )
+            .setPriority(
+                if (kind == LocalSessionNotificationKind.COMPLETE) {
+                    NotificationCompat.PRIORITY_DEFAULT
+                } else {
+                    NotificationCompat.PRIORITY_HIGH
+                },
+            )
+            .build()
+        manager?.notify(notifId, built)
+    }
+
+    fun cancelSessionEvent(deviceId: String, sessionId: String) {
+        manager?.cancel(eventNotificationId(deviceId, sessionId))
+    }
+
+    private fun eventNotificationId(deviceId: String, sessionId: String): Int =
+        EVENT_NOTIFICATION_ID_BASE + (("$deviceId::$sessionId").hashCode() and 0x7fff)
 
     /**
      * Returns the notification to attach to [LiveKeepAliveService.startForeground] on the exact same
@@ -229,5 +331,6 @@ class LiveUpdateManager(private val context: Context) {
     companion object {
         const val CHANNEL_LIVE_UPDATES = "aa_live_updates"
         const val NOTIFICATION_ID = 3001
+        private const val EVENT_NOTIFICATION_ID_BASE = 3100
     }
 }
