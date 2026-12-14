@@ -1,17 +1,18 @@
 "use client"
 
 // Settings › Account & Cloud › Model Gateway:
-//   Unified Model Gateway view with a compact local Magpie engine status bar,
-//   2-column Profile card grid (Tokens Anywhere with balance & top-up + custom multi-protocol Profiles),
-//   in-panel subpage editor (no stacked modal), simplified Sync to Devices dialog
-//   (with automatic fallback to legacy apply matrix on pre-Magpie Connectors),
-//   and a read-only disclosure for any user-owned local Magpie providers.
+//   Unified Model Gateway view backed by AA's first-party native direct Agent Config engine
+//   (zero local proxy daemon, zero port conflicts; automatic fallback to legacy `beta.7` bindings):
+//   - 2-column Profile card grid (Tokens Anywhere with live USD balance & top-up + custom multi-protocol Profiles)
+//   - Dead localhost proxy detection banner with 1-click restore cleanup
+//   - In-panel subpage editor (no stacked modal)
+//   - Cross-device × multi-agent Apply matrix with vendor/model filtering & official-auth protection
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import {
+  AlertTriangleIcon,
   ArrowRightIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
   CloudIcon,
   CloudOffIcon,
   ExternalLinkIcon,
@@ -36,15 +37,18 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ModelGatewayApplyDialog } from "@/components/workbench/model-gateway-apply-dialog"
-import { ModelGatewaySyncDialog } from "@/components/workbench/model-gateway-sync-dialog"
 import {
   ModelProfileEditor,
   type ModelProfileEditorActionHandle,
   type ModelProfileEditorBarState,
 } from "@/components/workbench/model-profile-editor"
 import { Group } from "@/components/workbench/settings-parts"
-import { useDevicesProviderBindings } from "@/components/workbench/use-device-bindings"
-import { useDeviceMagpie } from "@/components/workbench/use-device-magpie"
+import {
+  useDevicesProviderBindings,
+  type DeviceBindingEntryView,
+  type ProfileBindingOverview,
+} from "@/components/workbench/use-device-bindings"
+import { useDeviceAgentConfigs } from "@/components/workbench/use-device-configs"
 import {
   formatTokensUsdBalance,
   launchTokensAuthorize,
@@ -62,16 +66,10 @@ import {
   TOKENS_PROFILE_ID,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
-import {
-  buildAaMagpieProviderId,
-  magpieProtocolToProviderFormat,
-} from "@/lib/providers/magpie"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-
-const MAGPIE_REPO_URL = "https://github.com/yetone/magpie"
 
 export type ProviderEditorMode = null | { kind: "new-custom" } | { kind: "edit"; profileId: string }
 
@@ -134,29 +132,86 @@ export function AccountProvidersSettings({
     },
     [onEditorModeChange]
   )
-  const [syncingProfileId, setSyncingProfileId] = useState<string | null>(null)
-  const [legacyApplyingProfileId, setLegacyApplyingProfileId] = useState<string | null>(null)
+  const [applyingProfileId, setApplyingProfileId] = useState<string | null>(null)
   const [tokensConnectOpen, setTokensConnectOpen] = useState(false)
-  const [engineActionBusy, setEngineActionBusy] = useState<"install" | "start" | "stop" | null>(null)
+  const [cleaningProxies, setCleaningProxies] = useState(false)
   const balanceFetchedKeyRef = useRef<string | null>(null)
 
   const localMachineId =
     desktopState?.status?.device_id ?? desktopState?.localConnection?.deviceId ?? null
 
-  const magpie = useDeviceMagpie({
+  const deviceConfigs = useDeviceAgentConfigs({
     devices,
     tunnelManager,
-    profiles: modelProfiles,
     enabled: providersHydrated,
     preferredDeviceId: localMachineId,
   })
 
-  const { overviewByProfileId, refresh: refreshBindings } = useDevicesProviderBindings({
-    devices,
-    tunnelManager,
-    profiles: modelProfiles,
-    enabled: providersHydrated && !magpie.hasAnyMagpieDevice,
-  })
+  // Automatic `beta.7` fallback for older Connectors that predate `list_agent_configs`.
+  const { overviewByProfileId: legacyOverviewByProfileId, refresh: refreshLegacyBindings } =
+    useDevicesProviderBindings({
+      devices,
+      tunnelManager,
+      profiles: modelProfiles,
+      enabled: providersHydrated && deviceConfigs.allOnlineAreLegacy,
+    })
+
+  // Synthesize unified ProfileBindingOverview from native agent-config inspections (plus any legacy fallback).
+  const overviewByProfileId = useMemo<Record<string, ProfileBindingOverview>>(() => {
+    if (!deviceConfigs.hasAnyNativeConfigDevice) {
+      return legacyOverviewByProfileId
+    }
+    const grouped = new Map<string, DeviceBindingEntryView[]>()
+    for (const snap of deviceConfigs.snapshots) {
+      if (!snap.supported) continue
+      for (const cfg of snap.configs) {
+        if (cfg.mode !== "aa_profile" || !cfg.active_profile_id) continue
+        const list = grouped.get(cfg.active_profile_id) ?? []
+        list.push({
+          deviceId: snap.device.id,
+          deviceName: snap.device.name,
+          agentId: cfg.agent_id,
+          binding: {
+            agent_id: cfg.agent_id,
+            local_provider_id: `aa:${cfg.active_profile_id}`,
+            source_provider_id: cfg.active_profile_id,
+            source_format: cfg.active_format ?? cfg.default_format ?? "openai-completions",
+            applied_hash: "",
+            applied_summary: {
+              name: cfg.active_profile_name ?? cfg.active_profile_id,
+              base_url: cfg.base_url ?? "",
+              key_fingerprint: cfg.key_fingerprint ?? "",
+              format: cfg.active_format ?? cfg.default_format ?? "openai-completions",
+              models: cfg.models.map((m) => m.id),
+            },
+            applied_at: "",
+            is_current: true,
+          },
+          agentState: null,
+          drift: null,
+        })
+        grouped.set(cfg.active_profile_id, list)
+      }
+    }
+    const out: Record<string, ProfileBindingOverview> = {}
+    for (const profile of modelProfiles) {
+      const entries = grouped.get(profile.id) ?? []
+      const deviceSet = new Set(entries.map((e) => e.deviceId))
+      out[profile.id] = {
+        boundDevicesCount: deviceSet.size,
+        boundAgentsCount: entries.length,
+        outdatedCount: 0,
+        activeOnlineCount: entries.length,
+        entries,
+      }
+    }
+    return out
+  }, [
+    deviceConfigs.hasAnyNativeConfigDevice,
+    deviceConfigs.snapshots,
+    legacyOverviewByProfileId,
+    modelProfiles,
+  ])
 
   // Lazily fetch Tokens Anywhere balance once when Model Gateway opens with an active connection.
   useEffect(() => {
@@ -217,26 +272,10 @@ export function AccountProvidersSettings({
     return modelProfiles.find((p) => p.id === editorMode.profileId) ?? null
   }, [editorMode, modelProfiles])
 
-  const syncingProfile = useMemo<ModelProviderProfile | null>(() => {
-    if (!syncingProfileId) return null
-    return modelProfiles.find((p) => p.id === syncingProfileId) ?? null
-  }, [modelProfiles, syncingProfileId])
-
-  const legacyApplyingProfile = useMemo<ModelProviderProfile | null>(() => {
-    if (!legacyApplyingProfileId) return null
-    return modelProfiles.find((p) => p.id === legacyApplyingProfileId) ?? null
-  }, [legacyApplyingProfileId, modelProfiles])
-
-  const openSyncForProfile = useCallback(
-    (profileId: string) => {
-      if (magpie.allOnlineAreLegacy) {
-        setLegacyApplyingProfileId(profileId)
-      } else {
-        setSyncingProfileId(profileId)
-      }
-    },
-    [magpie.allOnlineAreLegacy]
-  )
+  const applyingProfile = useMemo<ModelProviderProfile | null>(() => {
+    if (!applyingProfileId) return null
+    return modelProfiles.find((p) => p.id === applyingProfileId) ?? null
+  }, [applyingProfileId, modelProfiles])
 
   const accountProviderById = useMemo(
     () => new Map(accountProviders.map((p) => [p.id, p])),
@@ -247,31 +286,20 @@ export function AccountProvidersSettings({
     async (profile: ModelProviderProfile, revertOnlineAgents: boolean) => {
       let revertedCount = 0
       if (revertOnlineAgents && tunnelManager) {
-        if (magpie.hasAnyMagpieDevice) {
-          const targetProviderId = buildAaMagpieProviderId(profile.id)
+        if (deviceConfigs.hasAnyNativeConfigDevice) {
           await Promise.allSettled(
-            magpie.snapshots.map(async (snap) => {
-              if (!snap.supported) return
-              const agentsRes = await tunnelManager.magpieListAgents(snap.device).catch(() => null)
-              if (agentsRes) {
-                for (const agent of agentsRes.agents) {
-                  if (agent.wired && agent.active_provider_id === targetProviderId) {
-                    await tunnelManager
-                      .magpieSetAgentModel(snap.device, agent.agent_id, null, true)
-                      .then(() => {
-                        revertedCount += 1
-                      })
-                      .catch(() => undefined)
-                  }
-                }
-              }
-              await tunnelManager
-                .magpieRemoveProvider(snap.device, targetProviderId)
-                .catch(() => undefined)
+            deviceConfigs.snapshots.flatMap((snap) => {
+              if (!snap.supported) return []
+              return snap.configs
+                .filter((cfg) => cfg.mode === "aa_profile" && cfg.active_profile_id === profile.id)
+                .map(async (cfg) => {
+                  await tunnelManager.restoreAgentConfig(snap.device, cfg.agent_id, true)
+                  revertedCount += 1
+                })
             })
           )
         } else {
-          const overview = overviewByProfileId[profile.id]
+          const overview = legacyOverviewByProfileId[profile.id]
           const activeEntries = (overview?.entries ?? []).filter((e) => e.binding.is_current)
           const deviceById = new Map(devices.map((d) => [d.id, d]))
           await Promise.allSettled(
@@ -290,8 +318,8 @@ export function AccountProvidersSettings({
       } else {
         await deleteAccountProvider(profile.id)
       }
-      magpie.refresh()
-      refreshBindings()
+      deviceConfigs.refresh()
+      refreshLegacyBindings()
       toast.success(
         revertedCount > 0
           ? t("providers.editorRemovedAndReverted", { count: revertedCount })
@@ -300,15 +328,47 @@ export function AccountProvidersSettings({
     },
     [
       deleteAccountProvider,
+      deviceConfigs,
       devices,
       disconnectTokens,
-      magpie,
-      overviewByProfileId,
-      refreshBindings,
+      legacyOverviewByProfileId,
+      refreshLegacyBindings,
       t,
       tunnelManager,
     ]
   )
+
+  const handleRestoreAllProxies = useCallback(async () => {
+    if (!tunnelManager || cleaningProxies) return
+    const targets = deviceConfigs.snapshots.flatMap((snap) =>
+      snap.supported
+        ? snap.configs
+            .filter((cfg) => cfg.mode === "external_proxy" && cfg.supports_model_config)
+            .map((cfg) => ({ device: snap.device, agentId: cfg.agent_id }))
+        : []
+    )
+    if (targets.length === 0) return
+    setCleaningProxies(true)
+    let ok = 0
+    let fail = 0
+    await Promise.allSettled(
+      targets.map(async ({ device, agentId }) => {
+        try {
+          await tunnelManager.restoreAgentConfig(device, agentId, true)
+          ok += 1
+        } catch {
+          fail += 1
+        }
+      })
+    )
+    setCleaningProxies(false)
+    deviceConfigs.refresh()
+    if (fail === 0 && ok > 0) {
+      toast.success(t("gateway.proxyRestoreDone", { count: ok }))
+    } else if (ok > 0 || fail > 0) {
+      toast.error(t("providers.applyPartial", { ok, fail }))
+    }
+  }, [cleaningProxies, deviceConfigs, t, tunnelManager])
 
   const handleRefreshAll = useCallback(async () => {
     await Promise.allSettled([
@@ -316,35 +376,9 @@ export function AccountProvidersSettings({
       tokensProfile ? refreshTokens() : Promise.resolve(),
       tokensProfile ? refreshTokensBalance() : Promise.resolve(),
     ])
-    magpie.refresh()
-    refreshBindings()
-  }, [magpie, refreshBindings, refreshTokens, refreshTokensBalance, syncProvidersNow, tokensProfile])
-
-  const handleEngineAction = useCallback(
-    async (action: "install" | "start" | "stop") => {
-      const target = magpie.primarySnapshot?.device
-      if (!target || !tunnelManager || engineActionBusy) return
-      setEngineActionBusy(action)
-      try {
-        if (action === "install") {
-          await tunnelManager.magpieInstall(target)
-          toast.success(t("gateway.engineInstalledToast"))
-        } else if (action === "start") {
-          await tunnelManager.magpieStart(target)
-          toast.success(t("gateway.engineStartedToast"))
-        } else {
-          await tunnelManager.magpieStop(target)
-          toast.success(t("gateway.engineStoppedToast"))
-        }
-        magpie.refresh()
-      } catch (err) {
-        toast.error(inspectRpcError(err).message)
-      } finally {
-        setEngineActionBusy(null)
-      }
-    },
-    [engineActionBusy, magpie, t, tunnelManager]
-  )
+    deviceConfigs.refresh()
+    refreshLegacyBindings()
+  }, [deviceConfigs, refreshLegacyBindings, refreshTokens, refreshTokensBalance, syncProvidersNow, tokensProfile])
 
   const syncStatusBadge = !activeAccount ? (
     <Badge variant="secondary" className="gap-1 font-normal text-muted-foreground">
@@ -368,7 +402,7 @@ export function AccountProvidersSettings({
     </Badge>
   )
 
-  // In-panel Subpage Editor (`← Model Credentials / {Profile Name}`)
+  // In-panel Subpage Editor (`← Model Gateway / {Profile Name}`)
   if (editorMode !== null && (editorMode.kind === "new-custom" || editingProfile !== null)) {
     return (
       <>
@@ -388,51 +422,36 @@ export function AccountProvidersSettings({
             if (!saved) return null
             const asProfile = localAccountProviderToProfile(saved)
             updateEditorMode({ kind: "edit", profileId: saved.id }, { title: saved.name, replace: true })
-            magpie.refresh()
-            refreshBindings()
+            deviceConfigs.refresh()
+            refreshLegacyBindings()
             return asProfile
           }}
           onSaveTokensOverrides={async (overrides) => {
             await saveTokensOverrides(overrides)
-            magpie.refresh()
-            refreshBindings()
+            deviceConfigs.refresh()
+            refreshLegacyBindings()
           }}
           onOpenTokensConnect={() => void handleStartTokensConnect()}
           onRefreshTokens={async () => {
             await refreshTokens()
-            magpie.refresh()
-            refreshBindings()
+            deviceConfigs.refresh()
+            refreshLegacyBindings()
           }}
-          onApply={(p) => openSyncForProfile(p.id)}
+          onApply={(p) => setApplyingProfileId(p.id)}
           onRemove={handleRemoveProfile}
         />
 
-        <ModelGatewaySyncDialog
-          key={syncingProfile ? syncingProfile.id : "sync-closed"}
-          profile={syncingProfile}
-          devices={devices}
-          preferredDeviceId={localMachineId}
-          snapshotsByDeviceId={magpie.snapshotsByDeviceId}
-          loadingSnapshots={magpie.loading}
-          tunnelManager={tunnelManager}
-          onClose={() => setSyncingProfileId(null)}
-          onSynced={() => {
-            magpie.refresh()
-            refreshBindings()
-          }}
-          onOpenLegacyApply={() => {
-            if (syncingProfile) setLegacyApplyingProfileId(syncingProfile.id)
-          }}
-        />
-
         <ModelGatewayApplyDialog
-          key={legacyApplyingProfile ? legacyApplyingProfile.id : "legacy-closed"}
-          profile={legacyApplyingProfile}
+          key={applyingProfile ? applyingProfile.id : "apply-closed"}
+          profile={applyingProfile}
           devices={devices}
           preferredDeviceId={localMachineId}
           tunnelManager={tunnelManager}
-          onClose={() => setLegacyApplyingProfileId(null)}
-          onApplied={refreshBindings}
+          onClose={() => setApplyingProfileId(null)}
+          onApplied={() => {
+            deviceConfigs.refresh()
+            refreshLegacyBindings()
+          }}
         />
 
         <TokensConnectDialog
@@ -445,9 +464,14 @@ export function AccountProvidersSettings({
   }
 
   const onlineDevicesCount = devices.filter((d) => !isSharedDevice(d) && d.presence === "online").length
-  const primaryStatus = magpie.primarySnapshot?.supported ? magpie.primarySnapshot.status : null
-  const primaryDevice = magpie.primarySnapshot?.device ?? null
-  const [poweredBefore, poweredAfter = ""] = t("gateway.poweredBy", { name: "__NAME__" }).split("__NAME__")
+  const restorableProxyCount = deviceConfigs.snapshots.reduce(
+    (sum, snap) =>
+      sum +
+      (snap.supported
+        ? snap.configs.filter((cfg) => cfg.mode === "external_proxy" && cfg.supports_model_config).length
+        : 0),
+    0
+  )
 
   return (
     <div className="flex flex-col gap-5">
@@ -499,7 +523,7 @@ export function AccountProvidersSettings({
         </div>
       )}
 
-      {/* Unified Model Credentials Profile Grid */}
+      {/* Unified Model Gateway Profile Grid */}
       <Group
         title={t("providers.poolTitle")}
         description={
@@ -587,107 +611,34 @@ export function AccountProvidersSettings({
           </div>
         )}
 
-        {/* Quiet 1-line Local Model Gateway Engine Status Strip */}
-        {primaryDevice && primaryStatus && (
+        {/* Dead localhost proxy recovery banner (e.g. leftover local proxy config) */}
+        {deviceConfigs.proxyWarningCount > 0 && (
           <div
-            data-slot="gateway-engine-strip"
-            className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-card px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+            role="status"
+            data-slot="providers-proxy-warning"
+            className="flex flex-col gap-2 rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  primaryStatus.running
-                    ? "bg-success"
-                    : primaryStatus.installing
-                      ? "animate-pulse bg-warning"
-                      : "bg-muted-foreground/45"
-                )}
-                aria-hidden="true"
-              />
-              <span className="min-w-0 truncate text-foreground">
-                <span className="font-medium">{t("gateway.engineLabel")}</span>
-                <span className="mx-1.5 text-muted-foreground">·</span>
-                <span className="text-muted-foreground">
-                  {primaryStatus.installing
-                    ? primaryStatus.install_progress?.percent != null
-                      ? t("gateway.engineInstallingProgress", {
-                          percent: primaryStatus.install_progress.percent,
-                        })
-                      : t("gateway.engineInstalling")
-                    : primaryStatus.running
-                      ? primaryStatus.ownership === "attached"
-                        ? t("gateway.engineRunningAttached")
-                        : t("gateway.engineRunningManaged")
-                      : primaryStatus.installed
-                        ? t("gateway.engineStopped")
-                        : t("gateway.engineNotInstalled")}
-                </span>
+            <span className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+              <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
+              <span className="leading-relaxed">
+                {t("gateway.proxyWarningBanner", { count: deviceConfigs.proxyWarningCount })}
               </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {!primaryStatus.installed ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={engineActionBusy !== null || primaryStatus.installing}
-                  onClick={() => void handleEngineAction("install")}
-                >
-                  {(engineActionBusy === "install" || primaryStatus.installing) && (
-                    <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
-                  )}
-                  {t("gateway.engineInstallAction")}
-                </Button>
-              ) : (
-                <>
-                  {primaryStatus.update_available && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={engineActionBusy !== null || primaryStatus.installing}
-                      onClick={() => void handleEngineAction("install")}
-                    >
-                      {engineActionBusy === "install" && (
-                        <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
-                      )}
-                      {t("gateway.engineUpdateAction")}
-                    </Button>
-                  )}
-                  {primaryStatus.running ? (
-                    primaryStatus.ownership === "managed" && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        className="-ml-2 text-muted-foreground hover:text-foreground sm:ml-0"
-                        disabled={engineActionBusy !== null}
-                        onClick={() => void handleEngineAction("stop")}
-                      >
-                        {engineActionBusy === "stop" && (
-                          <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
-                        )}
-                        {t("gateway.engineStopAction")}
-                      </Button>
-                    )
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={engineActionBusy !== null}
-                      onClick={() => void handleEngineAction("start")}
-                    >
-                      {engineActionBusy === "start" && (
-                        <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
-                      )}
-                      {t("gateway.engineStartAction")}
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
+            </span>
+            {restorableProxyCount > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="w-fit shrink-0"
+                disabled={cleaningProxies}
+                onClick={() => void handleRestoreAllProxies()}
+              >
+                {cleaningProxies && (
+                  <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
+                )}
+                {t("gateway.proxyRestoreAllAction")}
+              </Button>
+            )}
           </div>
         )}
 
@@ -782,13 +733,17 @@ export function AccountProvidersSettings({
               const eps = activeEndpoints(profile)
               const host = profileHostSummary(profile)
               const enabledModelsCount = profile.models.filter((m) => m.enabled !== false).length
-              const magpieOverview = magpie.syncOverviewByProfileId[profile.id]
-              const legacyOverview = overviewByProfileId[profile.id]
-              const outdatedCount = magpie.hasAnyMagpieDevice
-                ? (magpieOverview?.outdatedDevicesCount ?? 0)
+              const nativeApplied = deviceConfigs.appliedDevicesCountByProfileId[profile.id]
+              const legacyOverview = legacyOverviewByProfileId[profile.id]
+              const outdatedCount = deviceConfigs.hasAnyNativeConfigDevice
+                ? 0
                 : (legacyOverview?.outdatedCount ?? 0)
-              const boundDevicesCount = legacyOverview?.boundDevicesCount ?? 0
-              const boundAgentsCount = legacyOverview?.boundAgentsCount ?? 0
+              const boundDevicesCount = deviceConfigs.hasAnyNativeConfigDevice
+                ? (nativeApplied?.devicesCount ?? 0)
+                : (legacyOverview?.boundDevicesCount ?? 0)
+              const boundAgentsCount = deviceConfigs.hasAnyNativeConfigDevice
+                ? (nativeApplied?.agentsCount ?? 0)
+                : (legacyOverview?.boundAgentsCount ?? 0)
               const rawLocal = accountProviderById.get(profile.id)
               const pendingSync = Boolean(
                 activeAccount &&
@@ -806,20 +761,8 @@ export function AccountProvidersSettings({
                     }`
                   : t("providers.cardModelsUnset")
 
-              const appliedSummary = magpie.hasAnyMagpieDevice
-                ? (magpieOverview?.syncedDevicesCount ?? 0) === 0
-                  ? t("gateway.cardNotSynced")
-                  : (magpieOverview?.outdatedDevicesCount ?? 0) > 0
-                    ? t("gateway.cardSyncedNeedsUpdate", {
-                        synced: magpieOverview!.syncedDevicesCount,
-                        outdated: magpieOverview!.outdatedDevicesCount,
-                      })
-                    : magpieOverview!.syncedDevicesCount === 1
-                      ? t("gateway.cardSyncedSingle")
-                      : t("gateway.cardSyncedDevices", {
-                          count: magpieOverview!.syncedDevicesCount,
-                        })
-                : boundAgentsCount === 0
+              const appliedSummary =
+                boundAgentsCount === 0
                   ? t("providers.cardNotApplied")
                   : boundDevicesCount === 1
                     ? t("providers.cardAppliedSingleDevice", { agents: boundAgentsCount })
@@ -858,9 +801,7 @@ export function AccountProvidersSettings({
                             variant="warning"
                             className="h-5 shrink-0 px-2 text-[11px] font-normal tabular-nums"
                           >
-                            {magpie.hasAnyMagpieDevice
-                              ? t("gateway.cardNeedsUpdateDevices", { count: outdatedCount })
-                              : t("providers.cardNeedsUpdate", { count: outdatedCount })}
+                            {t("providers.cardNeedsUpdate", { count: outdatedCount })}
                           </Badge>
                         ) : profile.kind === "tokens-anywhere" ? (
                           <Badge
@@ -930,14 +871,16 @@ export function AccountProvidersSettings({
                     </div>
                   </div>
 
-                  {/* Card Footer: Strictly 2 actions (Edit & Sync to Devices) */}
+                  {/* Card Footer: Strictly 2 actions (Edit & Apply) */}
                   <div className="mt-4 flex items-center gap-2 border-t border-border/70 pt-3">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       className="flex-1"
-                      onClick={() => updateEditorMode({ kind: "edit", profileId: profile.id }, { title: profile.name })}
+                      onClick={() =>
+                        updateEditorMode({ kind: "edit", profileId: profile.id }, { title: profile.name })
+                      }
                     >
                       {t("providers.cardEdit")}
                     </Button>
@@ -947,7 +890,7 @@ export function AccountProvidersSettings({
                       size="sm"
                       className="flex-1"
                       disabled={onlineDevicesCount === 0}
-                      onClick={() => openSyncForProfile(profile.id)}
+                      onClick={() => setApplyingProfileId(profile.id)}
                     >
                       {t("providers.cardApply")}
                     </Button>
@@ -958,105 +901,21 @@ export function AccountProvidersSettings({
           </div>
         )}
 
-        {/* Read-only disclosure for existing user-owned local Magpie providers */}
-        {magpie.localUserMagpieProviders.length > 0 && (
-          <details
-            data-slot="local-magpie-providers"
-            className="group rounded-2xl border border-border/70 bg-card/60 px-4 py-3 text-xs"
-          >
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground [&::-webkit-details-marker]:hidden">
-              <span className="flex items-center gap-1.5">
-                <ChevronRightIcon
-                  className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-90"
-                  aria-hidden="true"
-                />
-                <span>
-                  {t("gateway.localMagpieProvidersTitle", {
-                    count: magpie.localUserMagpieProviders.length,
-                  })}
-                </span>
-              </span>
-              <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
-                {t("gateway.localMagpieBadge")}
-              </Badge>
-            </summary>
-            <p className="mt-2 leading-relaxed text-muted-foreground">
-              {t("gateway.localMagpieProvidersDesc")}
-            </p>
-            <ul className="mt-2.5 divide-y divide-border/60 rounded-xl border border-border/60 bg-background/50">
-              {magpie.localUserMagpieProviders.map((prov) => (
-                <li
-                  key={prov.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="truncate font-medium text-foreground">{prov.name}</span>
-                    {prov.models.length > 0 && (
-                      <span className="ml-1.5 text-muted-foreground tabular-nums">
-                        · {t("providers.cardModelsCount", { count: prov.models.length })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {prov.protocols.map((proto) => (
-                      <span
-                        key={proto}
-                        className="rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-secondary-foreground"
-                      >
-                        {formatShortLabel(magpieProtocolToProviderFormat(proto))}
-                      </span>
-                    ))}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-
-        {magpie.hasAnyMagpieDevice && (
-          <p className="px-1 text-xs text-muted-foreground">
-            {poweredBefore}
-            <a
-              href={MAGPIE_REPO_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-2 hover:text-foreground"
-            >
-              Magpie
-            </a>
-            {poweredAfter}
-          </p>
-        )}
+        <p className="px-1 text-xs text-muted-foreground">{t("gateway.nativeDirectFooter")}</p>
       </Group>
 
-      {/* Simplified Sync to Devices Dialog (Magpie) */}
-      <ModelGatewaySyncDialog
-        key={syncingProfile ? syncingProfile.id : "sync-closed"}
-        profile={syncingProfile}
-        devices={devices}
-        preferredDeviceId={localMachineId}
-        snapshotsByDeviceId={magpie.snapshotsByDeviceId}
-        loadingSnapshots={magpie.loading}
-        tunnelManager={tunnelManager}
-        onClose={() => setSyncingProfileId(null)}
-        onSynced={() => {
-          magpie.refresh()
-          refreshBindings()
-        }}
-        onOpenLegacyApply={() => {
-          if (syncingProfile) setLegacyApplyingProfileId(syncingProfile.id)
-        }}
-      />
-
-      {/* Legacy Apply to Devices Matrix Dialog (fallback for pre-Magpie Connectors) */}
+      {/* Unified Apply to Devices & Agents Matrix Dialog (Native + beta.7 fallback) */}
       <ModelGatewayApplyDialog
-        key={legacyApplyingProfile ? legacyApplyingProfile.id : "legacy-closed"}
-        profile={legacyApplyingProfile}
+        key={applyingProfile ? applyingProfile.id : "apply-closed"}
+        profile={applyingProfile}
         devices={devices}
         preferredDeviceId={localMachineId}
         tunnelManager={tunnelManager}
-        onClose={() => setLegacyApplyingProfileId(null)}
-        onApplied={refreshBindings}
+        onClose={() => setApplyingProfileId(null)}
+        onApplied={() => {
+          deviceConfigs.refresh()
+          refreshLegacyBindings()
+        }}
       />
 
       <TokensConnectDialog

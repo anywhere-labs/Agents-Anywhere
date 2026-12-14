@@ -97,8 +97,8 @@ import {
   type ProbeTool,
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import type { AgentConfigEngine } from "../agent-config/index.js";
 import type { CcSwitchStore } from "./cc-switch.js";
-import type { MagpieGatewayManager } from "../magpie/index.js";
 import {
   DEFAULT_HUB_STREAM_THROTTLE_MS,
   StreamEventCoalescer,
@@ -283,8 +283,8 @@ export interface MultiAgentAapHubOptions {
   dataDir?: string;
   logStore?: LogStore;
   catalog?: readonly CatalogAgent[];
+  agentConfig?: AgentConfigEngine;
   ccSwitch?: CcSwitchStore;
-  magpie?: MagpieGatewayManager;
   /** How agents are started (tests inject an adapter over in-memory streams). */
   handlerFactory?: AgentHandlerFactory;
   probeBinary?: ProbeBinary;
@@ -384,8 +384,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly dataDir: string;
   private readonly logStore: LogStore | undefined;
   private readonly catalog: readonly CatalogAgent[];
+  private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
-  private readonly magpie: MagpieGatewayManager | undefined;
   private readonly factory: AgentHandlerFactory;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
@@ -436,8 +436,8 @@ export class MultiAgentAapHub implements AapHandler {
     this.dataDir = options.dataDir ? normalizeProjectCwd(options.dataDir) : path.dirname(options.stateDb.dbPath);
     this.logStore = options.logStore;
     this.catalog = options.catalog ?? AGENT_CATALOG;
+    this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
-    this.magpie = options.magpie;
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
@@ -770,10 +770,8 @@ export class MultiAgentAapHub implements AapHandler {
     const scan = await this.scan(false).catch(() => this.lastScan ?? []);
     const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
     const scanEntry = scan.find((e) => e.agent_id === agentId);
-    const legacyEnv = this.ccSwitch?.activeLaunchEnv(agentId);
-    const magpieEnv = this.magpie?.activeLaunchEnv(agentId);
     const providerEnv =
-      legacyEnv || magpieEnv ? { ...(legacyEnv ?? {}), ...(magpieEnv ?? {}) } : undefined;
+      this.agentConfig?.activeLaunchEnv(agentId) ?? this.ccSwitch?.activeLaunchEnv(agentId);
     return resolveAgentLaunchSpec({
       agentId,
       catalog: this.catalog,
@@ -1468,7 +1466,10 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private managedModelPrefix(agentId: string): string | undefined {
-    return this.ccSwitch?.activeManagedModelPrefix(agentId);
+    return (
+      this.agentConfig?.activeManagedModelPrefix(agentId) ??
+      this.ccSwitch?.activeManagedModelPrefix(agentId)
+    );
   }
 
   private isRememberedSelectionCompatible(

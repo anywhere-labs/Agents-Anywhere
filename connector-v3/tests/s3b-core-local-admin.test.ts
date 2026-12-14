@@ -252,7 +252,7 @@ class FakeController implements LocalAdminController {
       url: this.status.allow_local_mcp ? this.status.mcp_url : null,
       token: this.status.allow_local_mcp ? this.localMcpToken : null,
       data_dir: this.status.data_dir,
-      stdio_command: "aa-connector",
+      stdio_command: "anywhere-cli",
       stdio_args: ["mcp", "serve"],
       stdio_env: {},
     };

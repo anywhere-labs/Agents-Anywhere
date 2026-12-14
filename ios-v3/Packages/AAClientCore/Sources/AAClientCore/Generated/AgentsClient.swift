@@ -1561,6 +1561,739 @@ public struct RemoveProviderResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentsServiceListAgentConfigsRequest: Codable, Sendable, Hashable {
+    public var agentIds: [String]?
+
+    public init(agentIds: [String]? = nil) {
+        self.agentIds = agentIds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentIds = "agent_ids"
+    }
+}
+
+public struct ListAgentConfigsResponseAgentConfigInspection: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var supportsModelConfig: Bool
+    public var canInspect: Bool
+    public var installed: Bool?
+    public var mode: String
+    public var supportedFormats: [String]
+    public var defaultFormat: String?
+    public var supportsMultiModel: Bool
+    public var requiresModel: Bool
+    public var configPaths: [String]
+    public var activeProfileID: String?
+    public var activeProfileName: String?
+    public var activeFormat: String?
+    public var baseURL: String?
+    public var hasKey: Bool
+    public var keyFingerprint: String?
+    public var defaultModel: String?
+    public var models: [AgentConfigModelSpec]
+    public var hasBackup: Bool
+    public var backupCreatedAt: String?
+    public var proxyURL: String?
+    public var warning: String?
+
+    public init(agentID: String, supportsModelConfig: Bool, canInspect: Bool, installed: Bool? = nil, mode: String, supportedFormats: [String], defaultFormat: String? = nil, supportsMultiModel: Bool, requiresModel: Bool, configPaths: [String], activeProfileID: String? = nil, activeProfileName: String? = nil, activeFormat: String? = nil, baseURL: String? = nil, hasKey: Bool, keyFingerprint: String? = nil, defaultModel: String? = nil, models: [AgentConfigModelSpec], hasBackup: Bool, backupCreatedAt: String? = nil, proxyURL: String? = nil, warning: String? = nil) {
+        self.agentID = agentID
+        self.supportsModelConfig = supportsModelConfig
+        self.canInspect = canInspect
+        self.installed = installed
+        self.mode = mode
+        self.supportedFormats = supportedFormats
+        self.defaultFormat = defaultFormat
+        self.supportsMultiModel = supportsMultiModel
+        self.requiresModel = requiresModel
+        self.configPaths = configPaths
+        self.activeProfileID = activeProfileID
+        self.activeProfileName = activeProfileName
+        self.activeFormat = activeFormat
+        self.baseURL = baseURL
+        self.hasKey = hasKey
+        self.keyFingerprint = keyFingerprint
+        self.defaultModel = defaultModel
+        self.models = models
+        self.hasBackup = hasBackup
+        self.backupCreatedAt = backupCreatedAt
+        self.proxyURL = proxyURL
+        self.warning = warning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case supportsModelConfig = "supports_model_config"
+        case canInspect = "can_inspect"
+        case installed
+        case mode
+        case supportedFormats = "supported_formats"
+        case defaultFormat = "default_format"
+        case supportsMultiModel = "supports_multi_model"
+        case requiresModel = "requires_model"
+        case configPaths = "config_paths"
+        case activeProfileID = "active_profile_id"
+        case activeProfileName = "active_profile_name"
+        case activeFormat = "active_format"
+        case baseURL = "base_url"
+        case hasKey = "has_key"
+        case keyFingerprint = "key_fingerprint"
+        case defaultModel = "default_model"
+        case models
+        case hasBackup = "has_backup"
+        case backupCreatedAt = "backup_created_at"
+        case proxyURL = "proxy_url"
+        case warning
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(supportsModelConfig, forKey: .supportsModelConfig)
+        try container.encode(canInspect, forKey: .canInspect)
+        try container.encodeIfPresent(installed, forKey: .installed)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(supportedFormats, forKey: .supportedFormats)
+        try container.encode(defaultFormat, forKey: .defaultFormat)
+        try container.encode(supportsMultiModel, forKey: .supportsMultiModel)
+        try container.encode(requiresModel, forKey: .requiresModel)
+        try container.encode(configPaths, forKey: .configPaths)
+        try container.encode(activeProfileID, forKey: .activeProfileID)
+        try container.encode(activeProfileName, forKey: .activeProfileName)
+        try container.encode(activeFormat, forKey: .activeFormat)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(hasKey, forKey: .hasKey)
+        try container.encode(keyFingerprint, forKey: .keyFingerprint)
+        try container.encode(defaultModel, forKey: .defaultModel)
+        try container.encode(models, forKey: .models)
+        try container.encode(hasBackup, forKey: .hasBackup)
+        try container.encode(backupCreatedAt, forKey: .backupCreatedAt)
+        try container.encode(proxyURL, forKey: .proxyURL)
+        try container.encode(warning, forKey: .warning)
+    }
+}
+
+public struct AgentConfigModelSpec: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String?
+    public var reasoning: String?
+    public var format: String?
+
+    public init(id: String, name: String? = nil, reasoning: String? = nil, format: String? = nil) {
+        self.id = id
+        self.name = name
+        self.reasoning = reasoning
+        self.format = format
+    }
+}
+
+public struct ListAgentConfigsResponse: Codable, Sendable, Hashable {
+    public var configs: [ListAgentConfigsResponseAgentConfigInspection]
+
+    public init(configs: [ListAgentConfigsResponseAgentConfigInspection]) {
+        self.configs = configs
+    }
+}
+
+public struct AgentsServiceInspectAgentConfigRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+
+    public init(agentID: String) {
+        self.agentID = agentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+    }
+}
+
+public struct AgentConfigInspection: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var supportsModelConfig: Bool
+    public var canInspect: Bool
+    public var installed: Bool?
+    public var mode: String
+    public var supportedFormats: [String]
+    public var defaultFormat: String?
+    public var supportsMultiModel: Bool
+    public var requiresModel: Bool
+    public var configPaths: [String]
+    public var activeProfileID: String?
+    public var activeProfileName: String?
+    public var activeFormat: String?
+    public var baseURL: String?
+    public var hasKey: Bool
+    public var keyFingerprint: String?
+    public var defaultModel: String?
+    public var models: [AgentConfigModelSpec]
+    public var hasBackup: Bool
+    public var backupCreatedAt: String?
+    public var proxyURL: String?
+    public var warning: String?
+
+    public init(agentID: String, supportsModelConfig: Bool, canInspect: Bool, installed: Bool? = nil, mode: String, supportedFormats: [String], defaultFormat: String? = nil, supportsMultiModel: Bool, requiresModel: Bool, configPaths: [String], activeProfileID: String? = nil, activeProfileName: String? = nil, activeFormat: String? = nil, baseURL: String? = nil, hasKey: Bool, keyFingerprint: String? = nil, defaultModel: String? = nil, models: [AgentConfigModelSpec], hasBackup: Bool, backupCreatedAt: String? = nil, proxyURL: String? = nil, warning: String? = nil) {
+        self.agentID = agentID
+        self.supportsModelConfig = supportsModelConfig
+        self.canInspect = canInspect
+        self.installed = installed
+        self.mode = mode
+        self.supportedFormats = supportedFormats
+        self.defaultFormat = defaultFormat
+        self.supportsMultiModel = supportsMultiModel
+        self.requiresModel = requiresModel
+        self.configPaths = configPaths
+        self.activeProfileID = activeProfileID
+        self.activeProfileName = activeProfileName
+        self.activeFormat = activeFormat
+        self.baseURL = baseURL
+        self.hasKey = hasKey
+        self.keyFingerprint = keyFingerprint
+        self.defaultModel = defaultModel
+        self.models = models
+        self.hasBackup = hasBackup
+        self.backupCreatedAt = backupCreatedAt
+        self.proxyURL = proxyURL
+        self.warning = warning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case supportsModelConfig = "supports_model_config"
+        case canInspect = "can_inspect"
+        case installed
+        case mode
+        case supportedFormats = "supported_formats"
+        case defaultFormat = "default_format"
+        case supportsMultiModel = "supports_multi_model"
+        case requiresModel = "requires_model"
+        case configPaths = "config_paths"
+        case activeProfileID = "active_profile_id"
+        case activeProfileName = "active_profile_name"
+        case activeFormat = "active_format"
+        case baseURL = "base_url"
+        case hasKey = "has_key"
+        case keyFingerprint = "key_fingerprint"
+        case defaultModel = "default_model"
+        case models
+        case hasBackup = "has_backup"
+        case backupCreatedAt = "backup_created_at"
+        case proxyURL = "proxy_url"
+        case warning
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(supportsModelConfig, forKey: .supportsModelConfig)
+        try container.encode(canInspect, forKey: .canInspect)
+        try container.encodeIfPresent(installed, forKey: .installed)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(supportedFormats, forKey: .supportedFormats)
+        try container.encode(defaultFormat, forKey: .defaultFormat)
+        try container.encode(supportsMultiModel, forKey: .supportsMultiModel)
+        try container.encode(requiresModel, forKey: .requiresModel)
+        try container.encode(configPaths, forKey: .configPaths)
+        try container.encode(activeProfileID, forKey: .activeProfileID)
+        try container.encode(activeProfileName, forKey: .activeProfileName)
+        try container.encode(activeFormat, forKey: .activeFormat)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(hasKey, forKey: .hasKey)
+        try container.encode(keyFingerprint, forKey: .keyFingerprint)
+        try container.encode(defaultModel, forKey: .defaultModel)
+        try container.encode(models, forKey: .models)
+        try container.encode(hasBackup, forKey: .hasBackup)
+        try container.encode(backupCreatedAt, forKey: .backupCreatedAt)
+        try container.encode(proxyURL, forKey: .proxyURL)
+        try container.encode(warning, forKey: .warning)
+    }
+}
+
+public struct AgentsServiceListLocalProfilesRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct ListLocalProfilesResponseLocalProfileSummary: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var hasKey: Bool
+    public var keyFingerprint: String?
+    public var keyPreview: String?
+    public var endpoints: [LocalProfileEndpointSummary]
+    public var models: [AgentConfigModelSpec]
+    public var updatedAt: String
+
+    public init(id: String, name: String, hasKey: Bool, keyFingerprint: String? = nil, keyPreview: String? = nil, endpoints: [LocalProfileEndpointSummary], models: [AgentConfigModelSpec], updatedAt: String) {
+        self.id = id
+        self.name = name
+        self.hasKey = hasKey
+        self.keyFingerprint = keyFingerprint
+        self.keyPreview = keyPreview
+        self.endpoints = endpoints
+        self.models = models
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case hasKey = "has_key"
+        case keyFingerprint = "key_fingerprint"
+        case keyPreview = "key_preview"
+        case endpoints
+        case models
+        case updatedAt = "updated_at"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(hasKey, forKey: .hasKey)
+        try container.encode(keyFingerprint, forKey: .keyFingerprint)
+        try container.encode(keyPreview, forKey: .keyPreview)
+        try container.encode(endpoints, forKey: .endpoints)
+        try container.encode(models, forKey: .models)
+        try container.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+public struct LocalProfileEndpointSummary: Codable, Sendable, Hashable {
+    public var format: String
+    public var baseURL: String
+    public var hasKey: Bool
+    public var keyFingerprint: String?
+    public var enabled: Bool
+
+    public init(format: String, baseURL: String, hasKey: Bool, keyFingerprint: String? = nil, enabled: Bool) {
+        self.format = format
+        self.baseURL = baseURL
+        self.hasKey = hasKey
+        self.keyFingerprint = keyFingerprint
+        self.enabled = enabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case format
+        case baseURL = "base_url"
+        case hasKey = "has_key"
+        case keyFingerprint = "key_fingerprint"
+        case enabled
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(format, forKey: .format)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(hasKey, forKey: .hasKey)
+        try container.encode(keyFingerprint, forKey: .keyFingerprint)
+        try container.encode(enabled, forKey: .enabled)
+    }
+}
+
+public struct ListLocalProfilesResponse: Codable, Sendable, Hashable {
+    public var profiles: [ListLocalProfilesResponseLocalProfileSummary]
+
+    public init(profiles: [ListLocalProfilesResponseLocalProfileSummary]) {
+        self.profiles = profiles
+    }
+}
+
+public struct ProfileEndpointInput: Codable, Sendable, Hashable {
+    public var format: String
+    public var baseURL: String
+    public var apiKey: String?
+    public var enabled: Bool?
+
+    public init(format: String, baseURL: String, apiKey: String? = nil, enabled: Bool? = nil) {
+        self.format = format
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.enabled = enabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case format
+        case baseURL = "base_url"
+        case apiKey = "api_key"
+        case enabled
+    }
+}
+
+public struct AgentsServiceUpsertLocalProfileRequest: Codable, Sendable, Hashable {
+    public var id: String?
+    public var name: String
+    public var defaultAPIKey: String?
+    public var endpoints: [ProfileEndpointInput]
+    public var models: [AgentConfigModelSpec]?
+
+    public init(id: String? = nil, name: String, defaultAPIKey: String? = nil, endpoints: [ProfileEndpointInput], models: [AgentConfigModelSpec]? = nil) {
+        self.id = id
+        self.name = name
+        self.defaultAPIKey = defaultAPIKey
+        self.endpoints = endpoints
+        self.models = models
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case defaultAPIKey = "default_api_key"
+        case endpoints
+        case models
+    }
+}
+
+public struct LocalProfileSummary: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var hasKey: Bool
+    public var keyFingerprint: String?
+    public var keyPreview: String?
+    public var endpoints: [LocalProfileEndpointSummary]
+    public var models: [AgentConfigModelSpec]
+    public var updatedAt: String
+
+    public init(id: String, name: String, hasKey: Bool, keyFingerprint: String? = nil, keyPreview: String? = nil, endpoints: [LocalProfileEndpointSummary], models: [AgentConfigModelSpec], updatedAt: String) {
+        self.id = id
+        self.name = name
+        self.hasKey = hasKey
+        self.keyFingerprint = keyFingerprint
+        self.keyPreview = keyPreview
+        self.endpoints = endpoints
+        self.models = models
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case hasKey = "has_key"
+        case keyFingerprint = "key_fingerprint"
+        case keyPreview = "key_preview"
+        case endpoints
+        case models
+        case updatedAt = "updated_at"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(hasKey, forKey: .hasKey)
+        try container.encode(keyFingerprint, forKey: .keyFingerprint)
+        try container.encode(keyPreview, forKey: .keyPreview)
+        try container.encode(endpoints, forKey: .endpoints)
+        try container.encode(models, forKey: .models)
+        try container.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+public struct AgentsServiceDeleteLocalProfileRequest: Codable, Sendable, Hashable {
+    public var profileID: String
+
+    public init(profileID: String) {
+        self.profileID = profileID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case profileID = "profile_id"
+    }
+}
+
+public struct DeleteLocalProfileResponse: Codable, Sendable, Hashable {
+    public var profileID: String
+    public var removed: Bool
+
+    public init(profileID: String, removed: Bool) {
+        self.profileID = profileID
+        self.removed = removed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case profileID = "profile_id"
+        case removed
+    }
+}
+
+public struct AgentsServiceDiffAgentConfigRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var profileID: String?
+    public var profileName: String?
+    public var baseURL: String?
+    public var apiKey: String?
+    public var apiFormat: String?
+    public var endpoints: [ProfileEndpointInput]?
+    public var models: [AgentConfigModelSpec]?
+    public var defaultModel: String?
+    public var vendors: [String]?
+    public var modelIds: [String]?
+    public var bestOnly: Bool?
+
+    public init(agentID: String, profileID: String? = nil, profileName: String? = nil, baseURL: String? = nil, apiKey: String? = nil, apiFormat: String? = nil, endpoints: [ProfileEndpointInput]? = nil, models: [AgentConfigModelSpec]? = nil, defaultModel: String? = nil, vendors: [String]? = nil, modelIds: [String]? = nil, bestOnly: Bool? = nil) {
+        self.agentID = agentID
+        self.profileID = profileID
+        self.profileName = profileName
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.apiFormat = apiFormat
+        self.endpoints = endpoints
+        self.models = models
+        self.defaultModel = defaultModel
+        self.vendors = vendors
+        self.modelIds = modelIds
+        self.bestOnly = bestOnly
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case profileID = "profile_id"
+        case profileName = "profile_name"
+        case baseURL = "base_url"
+        case apiKey = "api_key"
+        case apiFormat = "api_format"
+        case endpoints
+        case models
+        case defaultModel = "default_model"
+        case vendors
+        case modelIds = "model_ids"
+        case bestOnly = "best_only"
+    }
+}
+
+public struct AgentConfigFileChange: Codable, Sendable, Hashable {
+    public var path: String
+    public var action: String
+    public var changes: [String]
+
+    public init(path: String, action: String, changes: [String]) {
+        self.path = path
+        self.action = action
+        self.changes = changes
+    }
+}
+
+public struct DiffAgentConfigResponse: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var supportsModelConfig: Bool
+    public var wouldChange: Bool
+    public var files: [AgentConfigFileChange]
+    public var resolvedFormat: String?
+    public var resolvedBaseURL: String?
+    public var resolvedDefaultModel: String?
+    public var resolvedModels: [AgentConfigModelSpec]
+    public var willCreateBackup: Bool
+    public var warning: String?
+
+    public init(agentID: String, supportsModelConfig: Bool, wouldChange: Bool, files: [AgentConfigFileChange], resolvedFormat: String? = nil, resolvedBaseURL: String? = nil, resolvedDefaultModel: String? = nil, resolvedModels: [AgentConfigModelSpec], willCreateBackup: Bool, warning: String? = nil) {
+        self.agentID = agentID
+        self.supportsModelConfig = supportsModelConfig
+        self.wouldChange = wouldChange
+        self.files = files
+        self.resolvedFormat = resolvedFormat
+        self.resolvedBaseURL = resolvedBaseURL
+        self.resolvedDefaultModel = resolvedDefaultModel
+        self.resolvedModels = resolvedModels
+        self.willCreateBackup = willCreateBackup
+        self.warning = warning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case supportsModelConfig = "supports_model_config"
+        case wouldChange = "would_change"
+        case files
+        case resolvedFormat = "resolved_format"
+        case resolvedBaseURL = "resolved_base_url"
+        case resolvedDefaultModel = "resolved_default_model"
+        case resolvedModels = "resolved_models"
+        case willCreateBackup = "will_create_backup"
+        case warning
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(supportsModelConfig, forKey: .supportsModelConfig)
+        try container.encode(wouldChange, forKey: .wouldChange)
+        try container.encode(files, forKey: .files)
+        try container.encode(resolvedFormat, forKey: .resolvedFormat)
+        try container.encode(resolvedBaseURL, forKey: .resolvedBaseURL)
+        try container.encode(resolvedDefaultModel, forKey: .resolvedDefaultModel)
+        try container.encode(resolvedModels, forKey: .resolvedModels)
+        try container.encode(willCreateBackup, forKey: .willCreateBackup)
+        try container.encode(warning, forKey: .warning)
+    }
+}
+
+public struct AgentsServiceApplyAgentConfigRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var profileID: String?
+    public var profileName: String?
+    public var baseURL: String?
+    public var apiKey: String?
+    public var apiFormat: String?
+    public var endpoints: [ProfileEndpointInput]?
+    public var models: [AgentConfigModelSpec]?
+    public var defaultModel: String?
+    public var vendors: [String]?
+    public var modelIds: [String]?
+    public var bestOnly: Bool?
+    public var restartIfRunning: Bool?
+
+    public init(agentID: String, profileID: String? = nil, profileName: String? = nil, baseURL: String? = nil, apiKey: String? = nil, apiFormat: String? = nil, endpoints: [ProfileEndpointInput]? = nil, models: [AgentConfigModelSpec]? = nil, defaultModel: String? = nil, vendors: [String]? = nil, modelIds: [String]? = nil, bestOnly: Bool? = nil, restartIfRunning: Bool? = nil) {
+        self.agentID = agentID
+        self.profileID = profileID
+        self.profileName = profileName
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.apiFormat = apiFormat
+        self.endpoints = endpoints
+        self.models = models
+        self.defaultModel = defaultModel
+        self.vendors = vendors
+        self.modelIds = modelIds
+        self.bestOnly = bestOnly
+        self.restartIfRunning = restartIfRunning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case profileID = "profile_id"
+        case profileName = "profile_name"
+        case baseURL = "base_url"
+        case apiKey = "api_key"
+        case apiFormat = "api_format"
+        case endpoints
+        case models
+        case defaultModel = "default_model"
+        case vendors
+        case modelIds = "model_ids"
+        case bestOnly = "best_only"
+        case restartIfRunning = "restart_if_running"
+    }
+}
+
+public struct ApplyAgentConfigResponse: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var applied: Bool
+    public var backupCreated: Bool
+    public var filesWritten: [String]
+    public var inspection: ListAgentConfigsResponseAgentConfigInspection
+    public var restartRequired: Bool?
+    public var restarted: Bool?
+
+    public init(agentID: String, applied: Bool, backupCreated: Bool, filesWritten: [String], inspection: ListAgentConfigsResponseAgentConfigInspection, restartRequired: Bool? = nil, restarted: Bool? = nil) {
+        self.agentID = agentID
+        self.applied = applied
+        self.backupCreated = backupCreated
+        self.filesWritten = filesWritten
+        self.inspection = inspection
+        self.restartRequired = restartRequired
+        self.restarted = restarted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case applied
+        case backupCreated = "backup_created"
+        case filesWritten = "files_written"
+        case inspection
+        case restartRequired = "restart_required"
+        case restarted
+    }
+}
+
+public struct AgentsServiceRestoreAgentConfigRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var restartIfRunning: Bool?
+
+    public init(agentID: String, restartIfRunning: Bool? = nil) {
+        self.agentID = agentID
+        self.restartIfRunning = restartIfRunning
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case restartIfRunning = "restart_if_running"
+    }
+}
+
+public struct RestoreAgentConfigItem: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var restored: Bool
+    public var hadBackup: Bool
+    public var filesRestored: [String]
+    public var inspection: ListAgentConfigsResponseAgentConfigInspection
+    public var restartRequired: Bool?
+    public var restarted: Bool?
+
+    public init(agentID: String, restored: Bool, hadBackup: Bool, filesRestored: [String], inspection: ListAgentConfigsResponseAgentConfigInspection, restartRequired: Bool? = nil, restarted: Bool? = nil) {
+        self.agentID = agentID
+        self.restored = restored
+        self.hadBackup = hadBackup
+        self.filesRestored = filesRestored
+        self.inspection = inspection
+        self.restartRequired = restartRequired
+        self.restarted = restarted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case restored
+        case hadBackup = "had_backup"
+        case filesRestored = "files_restored"
+        case inspection
+        case restartRequired = "restart_required"
+        case restarted
+    }
+}
+
+public struct RestoreAgentConfigResponse: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var restored: Bool
+    public var hadBackup: Bool
+    public var filesRestored: [String]
+    public var inspection: ListAgentConfigsResponseAgentConfigInspection?
+    public var results: [RestoreAgentConfigItem]?
+    public var restartRequired: Bool?
+    public var restarted: Bool?
+
+    public init(agentID: String, restored: Bool, hadBackup: Bool, filesRestored: [String], inspection: ListAgentConfigsResponseAgentConfigInspection? = nil, results: [RestoreAgentConfigItem]? = nil, restartRequired: Bool? = nil, restarted: Bool? = nil) {
+        self.agentID = agentID
+        self.restored = restored
+        self.hadBackup = hadBackup
+        self.filesRestored = filesRestored
+        self.inspection = inspection
+        self.results = results
+        self.restartRequired = restartRequired
+        self.restarted = restarted
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case restored
+        case hadBackup = "had_backup"
+        case filesRestored = "files_restored"
+        case inspection
+        case results
+        case restartRequired = "restart_required"
+        case restarted
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(agentID, forKey: .agentID)
+        try container.encode(restored, forKey: .restored)
+        try container.encode(hadBackup, forKey: .hadBackup)
+        try container.encode(filesRestored, forKey: .filesRestored)
+        try container.encode(inspection, forKey: .inspection)
+        try container.encodeIfPresent(results, forKey: .results)
+        try container.encodeIfPresent(restartRequired, forKey: .restartRequired)
+        try container.encodeIfPresent(restarted, forKey: .restarted)
+    }
+}
+
 public struct AgentsServiceSubscriptionUsageRequest: Codable, Sendable, Hashable {
     public var agentID: String
     public var refresh: Bool?
@@ -1697,649 +2430,6 @@ public struct SubscriptionUsageResponse: Codable, Sendable, Hashable {
                 try container.encode(currency, forKey: .currency)
             }
         }
-    }
-}
-
-public struct AgentsServiceMagpieStatusRequest: Codable, Sendable, Hashable {
-    public init() {}
-}
-
-public struct MagpieInstallProgress: Codable, Sendable, Hashable {
-    public var stage: String
-    public var source: String?
-    public var downloadedBytes: Int
-    public var totalBytes: Int?
-    public var percent: Int?
-
-    public init(stage: String, source: String? = nil, downloadedBytes: Int, totalBytes: Int? = nil, percent: Int? = nil) {
-        self.stage = stage
-        self.source = source
-        self.downloadedBytes = downloadedBytes
-        self.totalBytes = totalBytes
-        self.percent = percent
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case stage
-        case source
-        case downloadedBytes = "downloaded_bytes"
-        case totalBytes = "total_bytes"
-        case percent
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(stage, forKey: .stage)
-        try container.encode(source, forKey: .source)
-        try container.encode(downloadedBytes, forKey: .downloadedBytes)
-        try container.encode(totalBytes, forKey: .totalBytes)
-        try container.encode(percent, forKey: .percent)
-    }
-}
-
-public struct MagpieStatus: Codable, Sendable, Hashable {
-    public var installed: Bool
-    public var binaryPath: String?
-    public var binarySource: String?
-    public var version: String?
-    public var pinnedVersion: String
-    public var updateAvailable: Bool
-    public var running: Bool
-    public var ownership: String
-    public var role: String?
-    public var pid: Int?
-    public var gatewayURL: String
-    public var lastError: String?
-    public var installing: Bool
-    public var installProgress: MagpieInstallProgress?
-    public var supportedAgents: [String]
-
-    public init(installed: Bool, binaryPath: String? = nil, binarySource: String? = nil, version: String? = nil, pinnedVersion: String, updateAvailable: Bool, running: Bool, ownership: String, role: String? = nil, pid: Int? = nil, gatewayURL: String, lastError: String? = nil, installing: Bool, installProgress: MagpieInstallProgress? = nil, supportedAgents: [String]) {
-        self.installed = installed
-        self.binaryPath = binaryPath
-        self.binarySource = binarySource
-        self.version = version
-        self.pinnedVersion = pinnedVersion
-        self.updateAvailable = updateAvailable
-        self.running = running
-        self.ownership = ownership
-        self.role = role
-        self.pid = pid
-        self.gatewayURL = gatewayURL
-        self.lastError = lastError
-        self.installing = installing
-        self.installProgress = installProgress
-        self.supportedAgents = supportedAgents
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case installed
-        case binaryPath = "binary_path"
-        case binarySource = "binary_source"
-        case version
-        case pinnedVersion = "pinned_version"
-        case updateAvailable = "update_available"
-        case running
-        case ownership
-        case role
-        case pid
-        case gatewayURL = "gateway_url"
-        case lastError = "last_error"
-        case installing
-        case installProgress = "install_progress"
-        case supportedAgents = "supported_agents"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(installed, forKey: .installed)
-        try container.encode(binaryPath, forKey: .binaryPath)
-        try container.encode(binarySource, forKey: .binarySource)
-        try container.encode(version, forKey: .version)
-        try container.encode(pinnedVersion, forKey: .pinnedVersion)
-        try container.encode(updateAvailable, forKey: .updateAvailable)
-        try container.encode(running, forKey: .running)
-        try container.encode(ownership, forKey: .ownership)
-        try container.encode(role, forKey: .role)
-        try container.encode(pid, forKey: .pid)
-        try container.encode(gatewayURL, forKey: .gatewayURL)
-        try container.encode(lastError, forKey: .lastError)
-        try container.encode(installing, forKey: .installing)
-        try container.encode(installProgress, forKey: .installProgress)
-        try container.encode(supportedAgents, forKey: .supportedAgents)
-    }
-}
-
-public struct AgentsServiceMagpieInstallRequest: Codable, Sendable, Hashable {
-    public var version: String?
-
-    public init(version: String? = nil) {
-        self.version = version
-    }
-}
-
-public struct MagpieInstallResponseMagpieStatus: Codable, Sendable, Hashable {
-    public var installed: Bool
-    public var binaryPath: String?
-    public var binarySource: String?
-    public var version: String?
-    public var pinnedVersion: String
-    public var updateAvailable: Bool
-    public var running: Bool
-    public var ownership: String
-    public var role: String?
-    public var pid: Int?
-    public var gatewayURL: String
-    public var lastError: String?
-    public var installing: Bool
-    public var installProgress: MagpieInstallProgress?
-    public var supportedAgents: [String]
-
-    public init(installed: Bool, binaryPath: String? = nil, binarySource: String? = nil, version: String? = nil, pinnedVersion: String, updateAvailable: Bool, running: Bool, ownership: String, role: String? = nil, pid: Int? = nil, gatewayURL: String, lastError: String? = nil, installing: Bool, installProgress: MagpieInstallProgress? = nil, supportedAgents: [String]) {
-        self.installed = installed
-        self.binaryPath = binaryPath
-        self.binarySource = binarySource
-        self.version = version
-        self.pinnedVersion = pinnedVersion
-        self.updateAvailable = updateAvailable
-        self.running = running
-        self.ownership = ownership
-        self.role = role
-        self.pid = pid
-        self.gatewayURL = gatewayURL
-        self.lastError = lastError
-        self.installing = installing
-        self.installProgress = installProgress
-        self.supportedAgents = supportedAgents
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case installed
-        case binaryPath = "binary_path"
-        case binarySource = "binary_source"
-        case version
-        case pinnedVersion = "pinned_version"
-        case updateAvailable = "update_available"
-        case running
-        case ownership
-        case role
-        case pid
-        case gatewayURL = "gateway_url"
-        case lastError = "last_error"
-        case installing
-        case installProgress = "install_progress"
-        case supportedAgents = "supported_agents"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(installed, forKey: .installed)
-        try container.encode(binaryPath, forKey: .binaryPath)
-        try container.encode(binarySource, forKey: .binarySource)
-        try container.encode(version, forKey: .version)
-        try container.encode(pinnedVersion, forKey: .pinnedVersion)
-        try container.encode(updateAvailable, forKey: .updateAvailable)
-        try container.encode(running, forKey: .running)
-        try container.encode(ownership, forKey: .ownership)
-        try container.encode(role, forKey: .role)
-        try container.encode(pid, forKey: .pid)
-        try container.encode(gatewayURL, forKey: .gatewayURL)
-        try container.encode(lastError, forKey: .lastError)
-        try container.encode(installing, forKey: .installing)
-        try container.encode(installProgress, forKey: .installProgress)
-        try container.encode(supportedAgents, forKey: .supportedAgents)
-    }
-}
-
-public struct MagpieInstallResponse: Codable, Sendable, Hashable {
-    public var path: String
-    public var version: String
-    public var sha256: String
-    public var downloadSource: String
-    public var status: MagpieInstallResponseMagpieStatus
-
-    public init(path: String, version: String, sha256: String, downloadSource: String, status: MagpieInstallResponseMagpieStatus) {
-        self.path = path
-        self.version = version
-        self.sha256 = sha256
-        self.downloadSource = downloadSource
-        self.status = status
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case path
-        case version
-        case sha256
-        case downloadSource = "download_source"
-        case status
-    }
-}
-
-public struct AgentsServiceMagpieStartRequest: Codable, Sendable, Hashable {
-    public init() {}
-}
-
-public struct AgentsServiceMagpieStopRequest: Codable, Sendable, Hashable {
-    public init() {}
-}
-
-public struct AgentsServiceMagpieListProvidersRequest: Codable, Sendable, Hashable {
-    public init() {}
-}
-
-public struct MagpieListProvidersResponseMagpieProviderSummary: Codable, Sendable, Hashable {
-    public var id: String
-    public var name: String
-    public var preset: String?
-    public var managedByAa: Bool
-    public var hasKey: Bool
-    public var keyFingerprint: String?
-    public var protocols: [String]
-    public var endpoints: MagpieProviderEndpoints
-    public var models: [String]
-    public var off: Bool
-    public var searches: Bool
-
-    public init(id: String, name: String, preset: String? = nil, managedByAa: Bool, hasKey: Bool, keyFingerprint: String? = nil, protocols: [String], endpoints: MagpieProviderEndpoints, models: [String], off: Bool, searches: Bool) {
-        self.id = id
-        self.name = name
-        self.preset = preset
-        self.managedByAa = managedByAa
-        self.hasKey = hasKey
-        self.keyFingerprint = keyFingerprint
-        self.protocols = protocols
-        self.endpoints = endpoints
-        self.models = models
-        self.off = off
-        self.searches = searches
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case preset
-        case managedByAa = "managed_by_aa"
-        case hasKey = "has_key"
-        case keyFingerprint = "key_fingerprint"
-        case protocols
-        case endpoints
-        case models
-        case off
-        case searches
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(name, forKey: .name)
-        try container.encode(preset, forKey: .preset)
-        try container.encode(managedByAa, forKey: .managedByAa)
-        try container.encode(hasKey, forKey: .hasKey)
-        try container.encode(keyFingerprint, forKey: .keyFingerprint)
-        try container.encode(protocols, forKey: .protocols)
-        try container.encode(endpoints, forKey: .endpoints)
-        try container.encode(models, forKey: .models)
-        try container.encode(off, forKey: .off)
-        try container.encode(searches, forKey: .searches)
-    }
-}
-
-public struct MagpieProviderEndpoints: Codable, Sendable, Hashable {
-    public var chat: String?
-    public var responses: String?
-    public var anthropic: String?
-    public var gemini: String?
-
-    public init(chat: String? = nil, responses: String? = nil, anthropic: String? = nil, gemini: String? = nil) {
-        self.chat = chat
-        self.responses = responses
-        self.anthropic = anthropic
-        self.gemini = gemini
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case chat
-        case responses
-        case anthropic
-        case gemini
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(chat, forKey: .chat)
-        try container.encode(responses, forKey: .responses)
-        try container.encode(anthropic, forKey: .anthropic)
-        try container.encode(gemini, forKey: .gemini)
-    }
-}
-
-public struct MagpieListProvidersResponse: Codable, Sendable, Hashable {
-    public var providers: [MagpieListProvidersResponseMagpieProviderSummary]
-
-    public init(providers: [MagpieListProvidersResponseMagpieProviderSummary]) {
-        self.providers = providers
-    }
-}
-
-public struct MagpieSyncEndpointInput: Codable, Sendable, Hashable {
-    public var `protocol`: String
-    public var baseURL: String
-    public var apiKey: String?
-
-    public init(`protocol`: String, baseURL: String, apiKey: String? = nil) {
-        self.protocol = `protocol`
-        self.baseURL = baseURL
-        self.apiKey = apiKey
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case `protocol`
-        case baseURL = "base_url"
-        case apiKey = "api_key"
-    }
-}
-
-public struct AgentsServiceMagpieSyncProviderRequest: Codable, Sendable, Hashable {
-    public var sourceProviderID: String
-    public var magpieProviderID: String?
-    public var name: String
-    public var defaultAPIKey: String?
-    public var endpoints: [MagpieSyncEndpointInput]
-    public var models: [String]?
-    public var headers: [String: String]?
-    public var searches: Bool?
-    public var catalog: String?
-    public var off: Bool?
-
-    public init(sourceProviderID: String, magpieProviderID: String? = nil, name: String, defaultAPIKey: String? = nil, endpoints: [MagpieSyncEndpointInput], models: [String]? = nil, headers: [String: String]? = nil, searches: Bool? = nil, catalog: String? = nil, off: Bool? = nil) {
-        self.sourceProviderID = sourceProviderID
-        self.magpieProviderID = magpieProviderID
-        self.name = name
-        self.defaultAPIKey = defaultAPIKey
-        self.endpoints = endpoints
-        self.models = models
-        self.headers = headers
-        self.searches = searches
-        self.catalog = catalog
-        self.off = off
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case sourceProviderID = "source_provider_id"
-        case magpieProviderID = "magpie_provider_id"
-        case name
-        case defaultAPIKey = "default_api_key"
-        case endpoints
-        case models
-        case headers
-        case searches
-        case catalog
-        case off
-    }
-}
-
-public struct MagpieProviderSummary: Codable, Sendable, Hashable {
-    public var id: String
-    public var name: String
-    public var preset: String?
-    public var managedByAa: Bool
-    public var hasKey: Bool
-    public var keyFingerprint: String?
-    public var protocols: [String]
-    public var endpoints: MagpieProviderEndpoints
-    public var models: [String]
-    public var off: Bool
-    public var searches: Bool
-
-    public init(id: String, name: String, preset: String? = nil, managedByAa: Bool, hasKey: Bool, keyFingerprint: String? = nil, protocols: [String], endpoints: MagpieProviderEndpoints, models: [String], off: Bool, searches: Bool) {
-        self.id = id
-        self.name = name
-        self.preset = preset
-        self.managedByAa = managedByAa
-        self.hasKey = hasKey
-        self.keyFingerprint = keyFingerprint
-        self.protocols = protocols
-        self.endpoints = endpoints
-        self.models = models
-        self.off = off
-        self.searches = searches
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case preset
-        case managedByAa = "managed_by_aa"
-        case hasKey = "has_key"
-        case keyFingerprint = "key_fingerprint"
-        case protocols
-        case endpoints
-        case models
-        case off
-        case searches
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(name, forKey: .name)
-        try container.encode(preset, forKey: .preset)
-        try container.encode(managedByAa, forKey: .managedByAa)
-        try container.encode(hasKey, forKey: .hasKey)
-        try container.encode(keyFingerprint, forKey: .keyFingerprint)
-        try container.encode(protocols, forKey: .protocols)
-        try container.encode(endpoints, forKey: .endpoints)
-        try container.encode(models, forKey: .models)
-        try container.encode(off, forKey: .off)
-        try container.encode(searches, forKey: .searches)
-    }
-}
-
-public struct AgentsServiceMagpieRemoveProviderRequest: Codable, Sendable, Hashable {
-    public var providerID: String
-
-    public init(providerID: String) {
-        self.providerID = providerID
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case providerID = "provider_id"
-    }
-}
-
-public struct MagpieRemoveProviderResponse: Codable, Sendable, Hashable {
-    public var providerID: String
-    public var removed: Bool
-
-    public init(providerID: String, removed: Bool) {
-        self.providerID = providerID
-        self.removed = removed
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case providerID = "provider_id"
-        case removed
-    }
-}
-
-public struct AgentsServiceMagpieListModelsRequest: Codable, Sendable, Hashable {
-    public var agentID: String?
-
-    public init(agentID: String? = nil) {
-        self.agentID = agentID
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case agentID = "agent_id"
-    }
-}
-
-public struct MagpieModelEntry: Codable, Sendable, Hashable {
-    public var id: String
-    public var providerID: String
-    public var displayName: String
-    public var label: String
-    public var nativeEndpoints: [String]
-    public var nativeMatch: Bool
-    public var contextLength: Int?
-    public var reasoning: Bool
-    public var reasoningLevels: [String]
-
-    public init(id: String, providerID: String, displayName: String, label: String, nativeEndpoints: [String], nativeMatch: Bool, contextLength: Int? = nil, reasoning: Bool, reasoningLevels: [String]) {
-        self.id = id
-        self.providerID = providerID
-        self.displayName = displayName
-        self.label = label
-        self.nativeEndpoints = nativeEndpoints
-        self.nativeMatch = nativeMatch
-        self.contextLength = contextLength
-        self.reasoning = reasoning
-        self.reasoningLevels = reasoningLevels
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case providerID = "provider_id"
-        case displayName = "display_name"
-        case label
-        case nativeEndpoints = "native_endpoints"
-        case nativeMatch = "native_match"
-        case contextLength = "context_length"
-        case reasoning
-        case reasoningLevels = "reasoning_levels"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(providerID, forKey: .providerID)
-        try container.encode(displayName, forKey: .displayName)
-        try container.encode(label, forKey: .label)
-        try container.encode(nativeEndpoints, forKey: .nativeEndpoints)
-        try container.encode(nativeMatch, forKey: .nativeMatch)
-        try container.encode(contextLength, forKey: .contextLength)
-        try container.encode(reasoning, forKey: .reasoning)
-        try container.encode(reasoningLevels, forKey: .reasoningLevels)
-    }
-}
-
-public struct MagpieListModelsResponse: Codable, Sendable, Hashable {
-    public var agentID: String?
-    public var models: [MagpieModelEntry]
-
-    public init(agentID: String? = nil, models: [MagpieModelEntry]) {
-        self.agentID = agentID
-        self.models = models
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case agentID = "agent_id"
-        case models
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(agentID, forKey: .agentID)
-        try container.encode(models, forKey: .models)
-    }
-}
-
-public struct AgentsServiceMagpieListAgentsRequest: Codable, Sendable, Hashable {
-    public init() {}
-}
-
-public struct MagpieAgentState: Codable, Sendable, Hashable {
-    public var agentID: String
-    public var supported: Bool
-    public var magpieAgentID: String?
-    public var supportsModelSelection: Bool
-    public var wired: Bool
-    public var activeModel: String?
-    public var activeProviderID: String?
-
-    public init(agentID: String, supported: Bool, magpieAgentID: String? = nil, supportsModelSelection: Bool, wired: Bool, activeModel: String? = nil, activeProviderID: String? = nil) {
-        self.agentID = agentID
-        self.supported = supported
-        self.magpieAgentID = magpieAgentID
-        self.supportsModelSelection = supportsModelSelection
-        self.wired = wired
-        self.activeModel = activeModel
-        self.activeProviderID = activeProviderID
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case agentID = "agent_id"
-        case supported
-        case magpieAgentID = "magpie_agent_id"
-        case supportsModelSelection = "supports_model_selection"
-        case wired
-        case activeModel = "active_model"
-        case activeProviderID = "active_provider_id"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(agentID, forKey: .agentID)
-        try container.encode(supported, forKey: .supported)
-        try container.encode(magpieAgentID, forKey: .magpieAgentID)
-        try container.encode(supportsModelSelection, forKey: .supportsModelSelection)
-        try container.encode(wired, forKey: .wired)
-        try container.encode(activeModel, forKey: .activeModel)
-        try container.encode(activeProviderID, forKey: .activeProviderID)
-    }
-}
-
-public struct MagpieListAgentsResponse: Codable, Sendable, Hashable {
-    public var agents: [MagpieAgentState]
-
-    public init(agents: [MagpieAgentState]) {
-        self.agents = agents
-    }
-}
-
-public struct AgentsServiceMagpieSetAgentModelRequest: Codable, Sendable, Hashable {
-    public var agentID: String
-    public var modelRef: String?
-    public var restartIfRunning: Bool?
-
-    public init(agentID: String, modelRef: String? = nil, restartIfRunning: Bool? = nil) {
-        self.agentID = agentID
-        self.modelRef = modelRef
-        self.restartIfRunning = restartIfRunning
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case agentID = "agent_id"
-        case modelRef = "model_ref"
-        case restartIfRunning = "restart_if_running"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(agentID, forKey: .agentID)
-        try container.encode(modelRef, forKey: .modelRef)
-        try container.encodeIfPresent(restartIfRunning, forKey: .restartIfRunning)
-    }
-}
-
-public struct MagpieSetAgentModelResponse: Codable, Sendable, Hashable {
-    public var agent: MagpieAgentState
-    public var gatewayRunning: Bool
-    public var restartRequired: Bool
-    public var restarted: Bool
-
-    public init(agent: MagpieAgentState, gatewayRunning: Bool, restartRequired: Bool, restarted: Bool) {
-        self.agent = agent
-        self.gatewayRunning = gatewayRunning
-        self.restartRequired = restartRequired
-        self.restarted = restarted
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case agent
-        case gatewayRunning = "gateway_running"
-        case restartRequired = "restart_required"
-        case restarted
     }
 }
 
@@ -2488,39 +2578,95 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "sign_out", AgentsServiceSignOutRequest(agentID: agentID), as: SignOutResult.self, options: options)
     }
 
-    /// List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.
+    /// List the model providers and capabilities of a supported agent on this device, without API keys. Routed through the native Agent Configuration Engine (zero external SQLite dependency).
     public func listProviders(agentID: String, options: CallOptions = CallOptions()) async throws -> ListProvidersResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "list_providers", AgentsServiceListProvidersRequest(agentID: agentID), as: ListProvidersResponse.self, options: options)
     }
 
-    /// List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.
+    /// List all provider bindings on this device together with each supported agent's installation, active provider, proxy state, and capabilities in a single lightweight query. Never returns API keys.
     public func listProviderBindings(options: CallOptions = CallOptions()) async throws -> ListProviderBindingsResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "list_provider_bindings", AgentsServiceListProviderBindingsRequest(), as: ListProviderBindingsResponse.self, options: options)
     }
 
-    /// Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
+    /// Switch an agent's active model provider (writes the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
     public func switchProvider(agentID: String, providerID: String? = nil, restartIfRunning: Bool? = nil, options: CallOptions = CallOptions()) async throws -> SwitchProviderResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "switch_provider", AgentsServiceSwitchProviderRequest(agentID: agentID, providerID: providerID, restartIfRunning: restartIfRunning), as: SwitchProviderResponse.self, options: options)
     }
 
-    /// Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
+    /// Add or edit a legacy per-agent model provider entry. Editing the currently active provider also reapplies the agent's native live config on disk. The key is write-only.
     public func saveProvider(agentID: String, providerID: String? = nil, name: String, baseURL: String, apiKey: String? = nil, model: String? = nil, apiFormat: String? = nil, models: [String]? = nil, modelSpecs: [ProviderModelSpec]? = nil, sourceProviderID: String? = nil, sourceFormat: String? = nil, appliedHash: String? = nil, appliedSummary: AppliedBindingSummary? = nil, options: CallOptions = CallOptions()) async throws -> CcSwitchProviderInfo {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "save_provider", AgentsServiceSaveProviderRequest(agentID: agentID, providerID: providerID, name: name, baseURL: baseURL, apiKey: apiKey, model: model, apiFormat: apiFormat, models: models, modelSpecs: modelSpecs, sourceProviderID: sourceProviderID, sourceFormat: sourceFormat, appliedHash: appliedHash, appliedSummary: appliedSummary), as: CcSwitchProviderInfo.self, options: options)
     }
 
-    /// Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.
+    /// Remove a saved provider entry. Refuses the currently active provider.
     public func removeProvider(agentID: String, providerID: String, options: CallOptions = CallOptions()) async throws -> RemoveProviderResponse {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "remove_provider", AgentsServiceRemoveProviderRequest(agentID: agentID, providerID: providerID), as: RemoveProviderResponse.self, options: options)
+    }
+
+    /// List real-time native model configuration diagnostics for all supported and read-only inspectable agents on this device (mode, active profile, masked key fingerprint, models, backup status, dead-proxy warnings). Never returns plaintext API keys.
+    public func listAgentConfigs(agentIds: [String]? = nil, options: CallOptions = CallOptions()) async throws -> ListAgentConfigsResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "list_agent_configs", AgentsServiceListAgentConfigsRequest(agentIds: agentIds), as: ListAgentConfigsResponse.self, options: options)
+    }
+
+    /// Inspect a single agent's real-time native configuration state on this device (official_auth, aa_profile, custom_external, external_proxy, or unconfigured). Never returns plaintext API keys.
+    public func inspectAgentConfig(agentID: String, options: CallOptions = CallOptions()) async throws -> AgentConfigInspection {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "inspect_agent_config", AgentsServiceInspectAgentConfigRequest(agentID: agentID), as: AgentConfigInspection.self, options: options)
+    }
+
+    /// List device-local Model Profiles stored on this machine (endpoints, models, key fingerprints and masked previews). Never returns plaintext API keys.
+    public func listLocalProfiles(options: CallOptions = CallOptions()) async throws -> ListLocalProfilesResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "list_local_profiles", AgentsServiceListLocalProfilesRequest(), as: ListLocalProfilesResponse.self, options: options)
+    }
+
+    /// Create or update a device-local Model Profile stored privately (0600) on this machine. API keys are write-only and never returned.
+    public func upsertLocalProfile(id: String? = nil, name: String, defaultAPIKey: String? = nil, endpoints: [ProfileEndpointInput], models: [AgentConfigModelSpec]? = nil, options: CallOptions = CallOptions()) async throws -> LocalProfileSummary {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "upsert_local_profile", AgentsServiceUpsertLocalProfileRequest(id: id, name: name, defaultAPIKey: defaultAPIKey, endpoints: endpoints, models: models), as: LocalProfileSummary.self, options: options)
+    }
+
+    /// Delete a device-local Model Profile by id or name.
+    public func deleteLocalProfile(profileID: String, options: CallOptions = CallOptions()) async throws -> DeleteLocalProfileResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "delete_local_profile", AgentsServiceDeleteLocalProfileRequest(profileID: profileID), as: DeleteLocalProfileResponse.self, options: options)
+    }
+
+    /// Dry-run preview of applying a local or inline Model Profile to an agent's real native config files without modifying disk.
+    public func diffAgentConfig(agentID: String, profileID: String? = nil, profileName: String? = nil, baseURL: String? = nil, apiKey: String? = nil, apiFormat: String? = nil, endpoints: [ProfileEndpointInput]? = nil, models: [AgentConfigModelSpec]? = nil, defaultModel: String? = nil, vendors: [String]? = nil, modelIds: [String]? = nil, bestOnly: Bool? = nil, options: CallOptions = CallOptions()) async throws -> DiffAgentConfigResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "diff_agent_config", AgentsServiceDiffAgentConfigRequest(agentID: agentID, profileID: profileID, profileName: profileName, baseURL: baseURL, apiKey: apiKey, apiFormat: apiFormat, endpoints: endpoints, models: models, defaultModel: defaultModel, vendors: vendors, modelIds: modelIds, bestOnly: bestOnly), as: DiffAgentConfigResponse.self, options: options)
+    }
+
+    /// Atomically write direct native model configuration (endpoints, write-only API keys, vendor/model-filtered clean models, custom display names & reasoning) into an agent's real config files. Captures an immutable first-takeover backup before modifying non-AA configs and refreshes agent state.
+    public func applyAgentConfig(agentID: String, profileID: String? = nil, profileName: String? = nil, baseURL: String? = nil, apiKey: String? = nil, apiFormat: String? = nil, endpoints: [ProfileEndpointInput]? = nil, models: [AgentConfigModelSpec]? = nil, defaultModel: String? = nil, vendors: [String]? = nil, modelIds: [String]? = nil, bestOnly: Bool? = nil, restartIfRunning: Bool? = nil, options: CallOptions = CallOptions()) async throws -> ApplyAgentConfigResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "apply_agent_config", AgentsServiceApplyAgentConfigRequest(agentID: agentID, profileID: profileID, profileName: profileName, baseURL: baseURL, apiKey: apiKey, apiFormat: apiFormat, endpoints: endpoints, models: models, defaultModel: defaultModel, vendors: vendors, modelIds: modelIds, bestOnly: bestOnly, restartIfRunning: restartIfRunning), as: ApplyAgentConfigResponse.self, options: options)
+    }
+
+    /// Restore a single agent (or 'all' managed/proxied agents) losslessly back to its pre-takeover original backup configuration while preserving user settings added later.
+    public func restoreAgentConfig(agentID: String, restartIfRunning: Bool? = nil, options: CallOptions = CallOptions()) async throws -> RestoreAgentConfigResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "restore_agent_config", AgentsServiceRestoreAgentConfigRequest(agentID: agentID, restartIfRunning: restartIfRunning), as: RestoreAgentConfigResponse.self, options: options)
     }
 
     /// Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.
@@ -2528,75 +2674,5 @@ public struct AgentsClient: Sendable {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "subscription_usage", AgentsServiceSubscriptionUsageRequest(agentID: agentID, refresh: refresh), as: SubscriptionUsageResponse.self, options: options)
-    }
-
-    /// Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.
-    public func magpieStatus(options: CallOptions = CallOptions()) async throws -> MagpieStatus {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_status", AgentsServiceMagpieStatusRequest(), as: MagpieStatus.self, options: options)
-    }
-
-    /// Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).
-    public func magpieInstall(version: String? = nil, options: CallOptions = CallOptions()) async throws -> MagpieInstallResponse {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_install", AgentsServiceMagpieInstallRequest(version: version), as: MagpieInstallResponse.self, options: options)
-    }
-
-    /// Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.
-    public func magpieStart(options: CallOptions = CallOptions()) async throws -> MagpieStatus {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_start", AgentsServiceMagpieStartRequest(), as: MagpieStatus.self, options: options)
-    }
-
-    /// Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.
-    public func magpieStop(options: CallOptions = CallOptions()) async throws -> MagpieStatus {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_stop", AgentsServiceMagpieStopRequest(), as: MagpieStatus.self, options: options)
-    }
-
-    /// List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.
-    public func magpieListProviders(options: CallOptions = CallOptions()) async throws -> MagpieListProvidersResponse {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_list_providers", AgentsServiceMagpieListProvidersRequest(), as: MagpieListProvidersResponse.self, options: options)
-    }
-
-    /// Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.
-    public func magpieSyncProvider(sourceProviderID: String, magpieProviderID: String? = nil, name: String, defaultAPIKey: String? = nil, endpoints: [MagpieSyncEndpointInput], models: [String]? = nil, headers: [String: String]? = nil, searches: Bool? = nil, catalog: String? = nil, off: Bool? = nil, options: CallOptions = CallOptions()) async throws -> MagpieProviderSummary {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_sync_provider", AgentsServiceMagpieSyncProviderRequest(sourceProviderID: sourceProviderID, magpieProviderID: magpieProviderID, name: name, defaultAPIKey: defaultAPIKey, endpoints: endpoints, models: models, headers: headers, searches: searches, catalog: catalog, off: off), as: MagpieProviderSummary.self, options: options)
-    }
-
-    /// Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.
-    public func magpieRemoveProvider(providerID: String, options: CallOptions = CallOptions()) async throws -> MagpieRemoveProviderResponse {
-        var options = options
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_remove_provider", AgentsServiceMagpieRemoveProviderRequest(providerID: providerID), as: MagpieRemoveProviderResponse.self, options: options)
-    }
-
-    /// List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.
-    public func magpieListModels(agentID: String? = nil, options: CallOptions = CallOptions()) async throws -> MagpieListModelsResponse {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_list_models", AgentsServiceMagpieListModelsRequest(agentID: agentID), as: MagpieListModelsResponse.self, options: options)
-    }
-
-    /// Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.
-    public func magpieListAgents(options: CallOptions = CallOptions()) async throws -> MagpieListAgentsResponse {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_list_agents", AgentsServiceMagpieListAgentsRequest(), as: MagpieListAgentsResponse.self, options: options)
-    }
-
-    /// Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `"default"`). Optionally restarts the running agent.
-    public func magpieSetAgentModel(agentID: String, modelRef: String? = nil, restartIfRunning: Bool? = nil, options: CallOptions = CallOptions()) async throws -> MagpieSetAgentModelResponse {
-        var options = CallOptions(idempotent: true).merged(with: options)
-        options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "magpie_set_agent_model", AgentsServiceMagpieSetAgentModelRequest(agentID: agentID, modelRef: modelRef, restartIfRunning: restartIfRunning), as: MagpieSetAgentModelResponse.self, options: options)
     }
 }

@@ -660,7 +660,7 @@ export const enWorkbench = {
   "e2ee.trustWebBrowser": "Web Browser",
   "e2ee.offTitle": "Standard Protection",
   "e2ee.offDesc": "Encrypted in transit and conversations aren't stored on the server. Other devices connect on sign-in without pairing.",
-  "e2ee.offHow": "Protection level can only be changed on that computer itself — open Device Settings › Remote & Encryption in the Desktop app, or run aa-connector mode encrypted.",
+  "e2ee.offHow": "Protection level can only be changed on that computer itself — open Device Settings › Remote & Encryption in the Desktop app, or run anywhere-cli mode encrypted.",
   "e2ee.offDesktopHint": "Once turned on, every remote device verifies an 8-character security code on this computer before connecting.",
   "e2ee.offDesktopNotEnrolled": "Sign in and turn on Allow remote control of this computer above to configure protection levels.",
   "e2ee.paired": "Paired with this browser",

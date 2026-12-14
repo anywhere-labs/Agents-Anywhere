@@ -524,6 +524,244 @@ public data class RemoveProviderResponse(
 )
 
 @Serializable
+public data class AgentsServiceListAgentConfigsRequest(
+    @SerialName("agent_ids") val agentIds: List<String>? = null,
+)
+
+@Serializable
+public data class ListAgentConfigsResponseAgentConfigInspection(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("supports_model_config") val supportsModelConfig: Boolean,
+    @SerialName("can_inspect") val canInspect: Boolean,
+    val installed: Boolean? = null,
+    val mode: String,
+    @SerialName("supported_formats") val supportedFormats: List<String>,
+    @SerialName("default_format") val defaultFormat: String?,
+    @SerialName("supports_multi_model") val supportsMultiModel: Boolean,
+    @SerialName("requires_model") val requiresModel: Boolean,
+    @SerialName("config_paths") val configPaths: List<String>,
+    @SerialName("active_profile_id") val activeProfileId: String?,
+    @SerialName("active_profile_name") val activeProfileName: String?,
+    @SerialName("active_format") val activeFormat: String?,
+    @SerialName("base_url") val baseUrl: String?,
+    @SerialName("has_key") val hasKey: Boolean,
+    @SerialName("key_fingerprint") val keyFingerprint: String?,
+    @SerialName("default_model") val defaultModel: String?,
+    val models: List<AgentConfigModelSpec>,
+    @SerialName("has_backup") val hasBackup: Boolean,
+    @SerialName("backup_created_at") val backupCreatedAt: String?,
+    @SerialName("proxy_url") val proxyUrl: String?,
+    val warning: String?,
+)
+
+@Serializable
+public data class AgentConfigModelSpec(
+    val id: String,
+    val name: String? = null,
+    val reasoning: String? = null,
+    val format: String? = null,
+)
+
+@Serializable
+public data class ListAgentConfigsResponse(
+    val configs: List<ListAgentConfigsResponseAgentConfigInspection>,
+)
+
+@Serializable
+public data class AgentsServiceInspectAgentConfigRequest(
+    @SerialName("agent_id") val agentId: String,
+)
+
+@Serializable
+public data class AgentConfigInspection(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("supports_model_config") val supportsModelConfig: Boolean,
+    @SerialName("can_inspect") val canInspect: Boolean,
+    val installed: Boolean? = null,
+    val mode: String,
+    @SerialName("supported_formats") val supportedFormats: List<String>,
+    @SerialName("default_format") val defaultFormat: String?,
+    @SerialName("supports_multi_model") val supportsMultiModel: Boolean,
+    @SerialName("requires_model") val requiresModel: Boolean,
+    @SerialName("config_paths") val configPaths: List<String>,
+    @SerialName("active_profile_id") val activeProfileId: String?,
+    @SerialName("active_profile_name") val activeProfileName: String?,
+    @SerialName("active_format") val activeFormat: String?,
+    @SerialName("base_url") val baseUrl: String?,
+    @SerialName("has_key") val hasKey: Boolean,
+    @SerialName("key_fingerprint") val keyFingerprint: String?,
+    @SerialName("default_model") val defaultModel: String?,
+    val models: List<AgentConfigModelSpec>,
+    @SerialName("has_backup") val hasBackup: Boolean,
+    @SerialName("backup_created_at") val backupCreatedAt: String?,
+    @SerialName("proxy_url") val proxyUrl: String?,
+    val warning: String?,
+)
+
+@Serializable
+public class AgentsServiceListLocalProfilesRequest()
+
+@Serializable
+public data class ListLocalProfilesResponseLocalProfileSummary(
+    val id: String,
+    val name: String,
+    @SerialName("has_key") val hasKey: Boolean,
+    @SerialName("key_fingerprint") val keyFingerprint: String?,
+    @SerialName("key_preview") val keyPreview: String?,
+    val endpoints: List<LocalProfileEndpointSummary>,
+    val models: List<AgentConfigModelSpec>,
+    @SerialName("updated_at") val updatedAt: String,
+)
+
+@Serializable
+public data class LocalProfileEndpointSummary(
+    val format: String,
+    @SerialName("base_url") val baseUrl: String,
+    @SerialName("has_key") val hasKey: Boolean,
+    @SerialName("key_fingerprint") val keyFingerprint: String?,
+    val enabled: Boolean,
+)
+
+@Serializable
+public data class ListLocalProfilesResponse(
+    val profiles: List<ListLocalProfilesResponseLocalProfileSummary>,
+)
+
+@Serializable
+public data class ProfileEndpointInput(
+    val format: String,
+    @SerialName("base_url") val baseUrl: String,
+    @SerialName("api_key") val apiKey: String? = null,
+    val enabled: Boolean? = null,
+)
+
+@Serializable
+public data class AgentsServiceUpsertLocalProfileRequest(
+    val id: String? = null,
+    val name: String,
+    @SerialName("default_api_key") val defaultApiKey: String? = null,
+    val endpoints: List<ProfileEndpointInput>,
+    val models: List<AgentConfigModelSpec>? = null,
+)
+
+@Serializable
+public data class LocalProfileSummary(
+    val id: String,
+    val name: String,
+    @SerialName("has_key") val hasKey: Boolean,
+    @SerialName("key_fingerprint") val keyFingerprint: String?,
+    @SerialName("key_preview") val keyPreview: String?,
+    val endpoints: List<LocalProfileEndpointSummary>,
+    val models: List<AgentConfigModelSpec>,
+    @SerialName("updated_at") val updatedAt: String,
+)
+
+@Serializable
+public data class AgentsServiceDeleteLocalProfileRequest(
+    @SerialName("profile_id") val profileId: String,
+)
+
+@Serializable
+public data class DeleteLocalProfileResponse(
+    @SerialName("profile_id") val profileId: String,
+    val removed: Boolean,
+)
+
+@Serializable
+public data class AgentsServiceDiffAgentConfigRequest(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("profile_id") val profileId: String? = null,
+    @SerialName("profile_name") val profileName: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+    @SerialName("api_format") val apiFormat: String? = null,
+    val endpoints: List<ProfileEndpointInput>? = null,
+    val models: List<AgentConfigModelSpec>? = null,
+    @SerialName("default_model") val defaultModel: String? = null,
+    val vendors: List<String>? = null,
+    @SerialName("model_ids") val modelIds: List<String>? = null,
+    @SerialName("best_only") val bestOnly: Boolean? = null,
+)
+
+@Serializable
+public data class AgentConfigFileChange(
+    val path: String,
+    val action: String,
+    val changes: List<String>,
+)
+
+@Serializable
+public data class DiffAgentConfigResponse(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("supports_model_config") val supportsModelConfig: Boolean,
+    @SerialName("would_change") val wouldChange: Boolean,
+    val files: List<AgentConfigFileChange>,
+    @SerialName("resolved_format") val resolvedFormat: String?,
+    @SerialName("resolved_base_url") val resolvedBaseUrl: String?,
+    @SerialName("resolved_default_model") val resolvedDefaultModel: String?,
+    @SerialName("resolved_models") val resolvedModels: List<AgentConfigModelSpec>,
+    @SerialName("will_create_backup") val willCreateBackup: Boolean,
+    val warning: String?,
+)
+
+@Serializable
+public data class AgentsServiceApplyAgentConfigRequest(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("profile_id") val profileId: String? = null,
+    @SerialName("profile_name") val profileName: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+    @SerialName("api_format") val apiFormat: String? = null,
+    val endpoints: List<ProfileEndpointInput>? = null,
+    val models: List<AgentConfigModelSpec>? = null,
+    @SerialName("default_model") val defaultModel: String? = null,
+    val vendors: List<String>? = null,
+    @SerialName("model_ids") val modelIds: List<String>? = null,
+    @SerialName("best_only") val bestOnly: Boolean? = null,
+    @SerialName("restart_if_running") val restartIfRunning: Boolean? = null,
+)
+
+@Serializable
+public data class ApplyAgentConfigResponse(
+    @SerialName("agent_id") val agentId: String,
+    val applied: Boolean,
+    @SerialName("backup_created") val backupCreated: Boolean,
+    @SerialName("files_written") val filesWritten: List<String>,
+    val inspection: ListAgentConfigsResponseAgentConfigInspection,
+    @SerialName("restart_required") val restartRequired: Boolean? = null,
+    val restarted: Boolean? = null,
+)
+
+@Serializable
+public data class AgentsServiceRestoreAgentConfigRequest(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("restart_if_running") val restartIfRunning: Boolean? = null,
+)
+
+@Serializable
+public data class RestoreAgentConfigItem(
+    @SerialName("agent_id") val agentId: String,
+    val restored: Boolean,
+    @SerialName("had_backup") val hadBackup: Boolean,
+    @SerialName("files_restored") val filesRestored: List<String>,
+    val inspection: ListAgentConfigsResponseAgentConfigInspection,
+    @SerialName("restart_required") val restartRequired: Boolean? = null,
+    val restarted: Boolean? = null,
+)
+
+@Serializable
+public data class RestoreAgentConfigResponse(
+    @SerialName("agent_id") val agentId: String,
+    val restored: Boolean,
+    @SerialName("had_backup") val hadBackup: Boolean,
+    @SerialName("files_restored") val filesRestored: List<String>,
+    val inspection: ListAgentConfigsResponseAgentConfigInspection?,
+    val results: List<RestoreAgentConfigItem>? = null,
+    @SerialName("restart_required") val restartRequired: Boolean? = null,
+    val restarted: Boolean? = null,
+)
+
+@Serializable
 public data class AgentsServiceSubscriptionUsageRequest(
     @SerialName("agent_id") val agentId: String,
     val refresh: Boolean? = null,
@@ -562,212 +800,6 @@ public data class SubscriptionUsageResponse(
         )
     }
 }
-
-@Serializable
-public class AgentsServiceMagpieStatusRequest()
-
-@Serializable
-public data class MagpieInstallProgress(
-    val stage: String,
-    val source: String?,
-    @SerialName("downloaded_bytes") val downloadedBytes: Long,
-    @SerialName("total_bytes") val totalBytes: Long?,
-    val percent: Long?,
-)
-
-@Serializable
-public data class MagpieStatus(
-    val installed: Boolean,
-    @SerialName("binary_path") val binaryPath: String?,
-    @SerialName("binary_source") val binarySource: String?,
-    val version: String?,
-    @SerialName("pinned_version") val pinnedVersion: String,
-    @SerialName("update_available") val updateAvailable: Boolean,
-    val running: Boolean,
-    val ownership: String,
-    val role: String?,
-    val pid: Long?,
-    @SerialName("gateway_url") val gatewayUrl: String,
-    @SerialName("last_error") val lastError: String?,
-    val installing: Boolean,
-    @SerialName("install_progress") val installProgress: MagpieInstallProgress?,
-    @SerialName("supported_agents") val supportedAgents: List<String>,
-)
-
-@Serializable
-public data class AgentsServiceMagpieInstallRequest(
-    val version: String? = null,
-)
-
-@Serializable
-public data class MagpieInstallResponseMagpieStatus(
-    val installed: Boolean,
-    @SerialName("binary_path") val binaryPath: String?,
-    @SerialName("binary_source") val binarySource: String?,
-    val version: String?,
-    @SerialName("pinned_version") val pinnedVersion: String,
-    @SerialName("update_available") val updateAvailable: Boolean,
-    val running: Boolean,
-    val ownership: String,
-    val role: String?,
-    val pid: Long?,
-    @SerialName("gateway_url") val gatewayUrl: String,
-    @SerialName("last_error") val lastError: String?,
-    val installing: Boolean,
-    @SerialName("install_progress") val installProgress: MagpieInstallProgress?,
-    @SerialName("supported_agents") val supportedAgents: List<String>,
-)
-
-@Serializable
-public data class MagpieInstallResponse(
-    val path: String,
-    val version: String,
-    val sha256: String,
-    @SerialName("download_source") val downloadSource: String,
-    val status: MagpieInstallResponseMagpieStatus,
-)
-
-@Serializable
-public class AgentsServiceMagpieStartRequest()
-
-@Serializable
-public class AgentsServiceMagpieStopRequest()
-
-@Serializable
-public class AgentsServiceMagpieListProvidersRequest()
-
-@Serializable
-public data class MagpieListProvidersResponseMagpieProviderSummary(
-    val id: String,
-    val name: String,
-    val preset: String?,
-    @SerialName("managed_by_aa") val managedByAa: Boolean,
-    @SerialName("has_key") val hasKey: Boolean,
-    @SerialName("key_fingerprint") val keyFingerprint: String?,
-    val protocols: List<String>,
-    val endpoints: MagpieProviderEndpoints,
-    val models: List<String>,
-    val off: Boolean,
-    val searches: Boolean,
-)
-
-@Serializable
-public data class MagpieProviderEndpoints(
-    val chat: String?,
-    val responses: String?,
-    val anthropic: String?,
-    val gemini: String?,
-)
-
-@Serializable
-public data class MagpieListProvidersResponse(
-    val providers: List<MagpieListProvidersResponseMagpieProviderSummary>,
-)
-
-@Serializable
-public data class MagpieSyncEndpointInput(
-    val protocol: String,
-    @SerialName("base_url") val baseUrl: String,
-    @SerialName("api_key") val apiKey: String? = null,
-)
-
-@Serializable
-public data class AgentsServiceMagpieSyncProviderRequest(
-    @SerialName("source_provider_id") val sourceProviderId: String,
-    @SerialName("magpie_provider_id") val magpieProviderId: String? = null,
-    val name: String,
-    @SerialName("default_api_key") val defaultApiKey: String? = null,
-    val endpoints: List<MagpieSyncEndpointInput>,
-    val models: List<String>? = null,
-    val headers: Map<String, String>? = null,
-    val searches: Boolean? = null,
-    val catalog: String? = null,
-    val off: Boolean? = null,
-)
-
-@Serializable
-public data class MagpieProviderSummary(
-    val id: String,
-    val name: String,
-    val preset: String?,
-    @SerialName("managed_by_aa") val managedByAa: Boolean,
-    @SerialName("has_key") val hasKey: Boolean,
-    @SerialName("key_fingerprint") val keyFingerprint: String?,
-    val protocols: List<String>,
-    val endpoints: MagpieProviderEndpoints,
-    val models: List<String>,
-    val off: Boolean,
-    val searches: Boolean,
-)
-
-@Serializable
-public data class AgentsServiceMagpieRemoveProviderRequest(
-    @SerialName("provider_id") val providerId: String,
-)
-
-@Serializable
-public data class MagpieRemoveProviderResponse(
-    @SerialName("provider_id") val providerId: String,
-    val removed: Boolean,
-)
-
-@Serializable
-public data class AgentsServiceMagpieListModelsRequest(
-    @SerialName("agent_id") val agentId: String? = null,
-)
-
-@Serializable
-public data class MagpieModelEntry(
-    val id: String,
-    @SerialName("provider_id") val providerId: String,
-    @SerialName("display_name") val displayName: String,
-    val label: String,
-    @SerialName("native_endpoints") val nativeEndpoints: List<String>,
-    @SerialName("native_match") val nativeMatch: Boolean,
-    @SerialName("context_length") val contextLength: Long?,
-    val reasoning: Boolean,
-    @SerialName("reasoning_levels") val reasoningLevels: List<String>,
-)
-
-@Serializable
-public data class MagpieListModelsResponse(
-    @SerialName("agent_id") val agentId: String?,
-    val models: List<MagpieModelEntry>,
-)
-
-@Serializable
-public class AgentsServiceMagpieListAgentsRequest()
-
-@Serializable
-public data class MagpieAgentState(
-    @SerialName("agent_id") val agentId: String,
-    val supported: Boolean,
-    @SerialName("magpie_agent_id") val magpieAgentId: String?,
-    @SerialName("supports_model_selection") val supportsModelSelection: Boolean,
-    val wired: Boolean,
-    @SerialName("active_model") val activeModel: String?,
-    @SerialName("active_provider_id") val activeProviderId: String?,
-)
-
-@Serializable
-public data class MagpieListAgentsResponse(
-    val agents: List<MagpieAgentState>,
-)
-
-@Serializable
-public data class AgentsServiceMagpieSetAgentModelRequest(
-    @SerialName("agent_id") val agentId: String,
-    @SerialName("model_ref") val modelRef: String?,
-    @SerialName("restart_if_running") val restartIfRunning: Boolean? = null,
-)
-
-@Serializable
-public data class MagpieSetAgentModelResponse(
-    val agent: MagpieAgentState,
-    @SerialName("gateway_running") val gatewayRunning: Boolean,
-    @SerialName("restart_required") val restartRequired: Boolean,
-    val restarted: Boolean,
-)
 
 /** Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys. */
 public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
@@ -936,7 +968,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun signOutAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SignOutResult> =
         rpc.future { signOut(agentId, options) }
 
-    /** List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers. */
+    /** List the model providers and capabilities of a supported agent on this device, without API keys. Routed through the native Agent Configuration Engine (zero external SQLite dependency). */
     public suspend fun listProviders(agentId: String, options: CallOptions = CallOptions.DEFAULT): ListProvidersResponse =
         rpc.unary(SERVICE_NAME, "list_providers", AgentsServiceListProvidersRequest(agentId = agentId), serializer<AgentsServiceListProvidersRequest>(), serializer<ListProvidersResponse>(), options.withInstance(boundInstance).withIdempotent(true))
 
@@ -945,7 +977,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun listProvidersAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListProvidersResponse> =
         rpc.future { listProviders(agentId, options) }
 
-    /** List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys. */
+    /** List all provider bindings on this device together with each supported agent's installation, active provider, proxy state, and capabilities in a single lightweight query. Never returns API keys. */
     public suspend fun listProviderBindings(options: CallOptions = CallOptions.DEFAULT): ListProviderBindingsResponse =
         rpc.unary(SERVICE_NAME, "list_provider_bindings", AgentsServiceListProviderBindingsRequest(), serializer<AgentsServiceListProviderBindingsRequest>(), serializer<ListProviderBindingsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
 
@@ -954,7 +986,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun listProviderBindingsAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListProviderBindingsResponse> =
         rpc.future { listProviderBindings(options) }
 
-    /** Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in. */
+    /** Switch an agent's active model provider (writes the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in. */
     public suspend fun switchProvider(agentId: String, providerId: String? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): SwitchProviderResponse =
         rpc.unary(SERVICE_NAME, "switch_provider", AgentsServiceSwitchProviderRequest(agentId = agentId, providerId = providerId, restartIfRunning = restartIfRunning), serializer<AgentsServiceSwitchProviderRequest>(), serializer<SwitchProviderResponse>(), options.withInstance(boundInstance).withIdempotent(true))
 
@@ -963,7 +995,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun switchProviderAsync(agentId: String, providerId: String? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SwitchProviderResponse> =
         rpc.future { switchProvider(agentId, providerId, restartIfRunning, options) }
 
-    /** Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only. */
+    /** Add or edit a legacy per-agent model provider entry. Editing the currently active provider also reapplies the agent's native live config on disk. The key is write-only. */
     public suspend fun saveProvider(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, modelSpecs: List<ProviderModelSpec>? = null, sourceProviderId: String? = null, sourceFormat: String? = null, appliedHash: String? = null, appliedSummary: AppliedBindingSummary? = null, options: CallOptions = CallOptions.DEFAULT): CcSwitchProviderInfo =
         rpc.unary(SERVICE_NAME, "save_provider", AgentsServiceSaveProviderRequest(agentId = agentId, providerId = providerId, name = name, baseUrl = baseUrl, apiKey = apiKey, model = model, apiFormat = apiFormat, models = models, modelSpecs = modelSpecs, sourceProviderId = sourceProviderId, sourceFormat = sourceFormat, appliedHash = appliedHash, appliedSummary = appliedSummary), serializer<AgentsServiceSaveProviderRequest>(), serializer<CcSwitchProviderInfo>(), options.withInstance(boundInstance))
 
@@ -972,7 +1004,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun saveProviderAsync(agentId: String, providerId: String? = null, name: String, baseUrl: String, apiKey: String? = null, model: String? = null, apiFormat: String? = null, models: List<String>? = null, modelSpecs: List<ProviderModelSpec>? = null, sourceProviderId: String? = null, sourceFormat: String? = null, appliedHash: String? = null, appliedSummary: AppliedBindingSummary? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<CcSwitchProviderInfo> =
         rpc.future { saveProvider(agentId, providerId, name, baseUrl, apiKey, model, apiFormat, models, modelSpecs, sourceProviderId, sourceFormat, appliedHash, appliedSummary, options) }
 
-    /** Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses. */
+    /** Remove a saved provider entry. Refuses the currently active provider. */
     public suspend fun removeProvider(agentId: String, providerId: String, options: CallOptions = CallOptions.DEFAULT): RemoveProviderResponse =
         rpc.unary(SERVICE_NAME, "remove_provider", AgentsServiceRemoveProviderRequest(agentId = agentId, providerId = providerId), serializer<AgentsServiceRemoveProviderRequest>(), serializer<RemoveProviderResponse>(), options.withInstance(boundInstance))
 
@@ -980,6 +1012,78 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun removeProviderAsync(agentId: String, providerId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RemoveProviderResponse> =
         rpc.future { removeProvider(agentId, providerId, options) }
+
+    /** List real-time native model configuration diagnostics for all supported and read-only inspectable agents on this device (mode, active profile, masked key fingerprint, models, backup status, dead-proxy warnings). Never returns plaintext API keys. */
+    public suspend fun listAgentConfigs(agentIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): ListAgentConfigsResponse =
+        rpc.unary(SERVICE_NAME, "list_agent_configs", AgentsServiceListAgentConfigsRequest(agentIds = agentIds), serializer<AgentsServiceListAgentConfigsRequest>(), serializer<ListAgentConfigsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [listAgentConfigs] for Java. */
+    @JvmOverloads
+    public fun listAgentConfigsAsync(agentIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListAgentConfigsResponse> =
+        rpc.future { listAgentConfigs(agentIds, options) }
+
+    /** Inspect a single agent's real-time native configuration state on this device (official_auth, aa_profile, custom_external, external_proxy, or unconfigured). Never returns plaintext API keys. */
+    public suspend fun inspectAgentConfig(agentId: String, options: CallOptions = CallOptions.DEFAULT): AgentConfigInspection =
+        rpc.unary(SERVICE_NAME, "inspect_agent_config", AgentsServiceInspectAgentConfigRequest(agentId = agentId), serializer<AgentsServiceInspectAgentConfigRequest>(), serializer<AgentConfigInspection>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [inspectAgentConfig] for Java. */
+    @JvmOverloads
+    public fun inspectAgentConfigAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentConfigInspection> =
+        rpc.future { inspectAgentConfig(agentId, options) }
+
+    /** List device-local Model Profiles stored on this machine (endpoints, models, key fingerprints and masked previews). Never returns plaintext API keys. */
+    public suspend fun listLocalProfiles(options: CallOptions = CallOptions.DEFAULT): ListLocalProfilesResponse =
+        rpc.unary(SERVICE_NAME, "list_local_profiles", AgentsServiceListLocalProfilesRequest(), serializer<AgentsServiceListLocalProfilesRequest>(), serializer<ListLocalProfilesResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [listLocalProfiles] for Java. */
+    @JvmOverloads
+    public fun listLocalProfilesAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListLocalProfilesResponse> =
+        rpc.future { listLocalProfiles(options) }
+
+    /** Create or update a device-local Model Profile stored privately (0600) on this machine. API keys are write-only and never returned. */
+    public suspend fun upsertLocalProfile(id: String? = null, name: String, defaultApiKey: String? = null, endpoints: List<ProfileEndpointInput>, models: List<AgentConfigModelSpec>? = null, options: CallOptions = CallOptions.DEFAULT): LocalProfileSummary =
+        rpc.unary(SERVICE_NAME, "upsert_local_profile", AgentsServiceUpsertLocalProfileRequest(id = id, name = name, defaultApiKey = defaultApiKey, endpoints = endpoints, models = models), serializer<AgentsServiceUpsertLocalProfileRequest>(), serializer<LocalProfileSummary>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [upsertLocalProfile] for Java. */
+    @JvmOverloads
+    public fun upsertLocalProfileAsync(id: String? = null, name: String, defaultApiKey: String? = null, endpoints: List<ProfileEndpointInput>, models: List<AgentConfigModelSpec>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LocalProfileSummary> =
+        rpc.future { upsertLocalProfile(id, name, defaultApiKey, endpoints, models, options) }
+
+    /** Delete a device-local Model Profile by id or name. */
+    public suspend fun deleteLocalProfile(profileId: String, options: CallOptions = CallOptions.DEFAULT): DeleteLocalProfileResponse =
+        rpc.unary(SERVICE_NAME, "delete_local_profile", AgentsServiceDeleteLocalProfileRequest(profileId = profileId), serializer<AgentsServiceDeleteLocalProfileRequest>(), serializer<DeleteLocalProfileResponse>(), options.withInstance(boundInstance))
+
+    /** [deleteLocalProfile] for Java. */
+    @JvmOverloads
+    public fun deleteLocalProfileAsync(profileId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeleteLocalProfileResponse> =
+        rpc.future { deleteLocalProfile(profileId, options) }
+
+    /** Dry-run preview of applying a local or inline Model Profile to an agent's real native config files without modifying disk. */
+    public suspend fun diffAgentConfig(agentId: String, profileId: String? = null, profileName: String? = null, baseUrl: String? = null, apiKey: String? = null, apiFormat: String? = null, endpoints: List<ProfileEndpointInput>? = null, models: List<AgentConfigModelSpec>? = null, defaultModel: String? = null, vendors: List<String>? = null, modelIds: List<String>? = null, bestOnly: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): DiffAgentConfigResponse =
+        rpc.unary(SERVICE_NAME, "diff_agent_config", AgentsServiceDiffAgentConfigRequest(agentId = agentId, profileId = profileId, profileName = profileName, baseUrl = baseUrl, apiKey = apiKey, apiFormat = apiFormat, endpoints = endpoints, models = models, defaultModel = defaultModel, vendors = vendors, modelIds = modelIds, bestOnly = bestOnly), serializer<AgentsServiceDiffAgentConfigRequest>(), serializer<DiffAgentConfigResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [diffAgentConfig] for Java. */
+    @JvmOverloads
+    public fun diffAgentConfigAsync(agentId: String, profileId: String? = null, profileName: String? = null, baseUrl: String? = null, apiKey: String? = null, apiFormat: String? = null, endpoints: List<ProfileEndpointInput>? = null, models: List<AgentConfigModelSpec>? = null, defaultModel: String? = null, vendors: List<String>? = null, modelIds: List<String>? = null, bestOnly: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DiffAgentConfigResponse> =
+        rpc.future { diffAgentConfig(agentId, profileId, profileName, baseUrl, apiKey, apiFormat, endpoints, models, defaultModel, vendors, modelIds, bestOnly, options) }
+
+    /** Atomically write direct native model configuration (endpoints, write-only API keys, vendor/model-filtered clean models, custom display names & reasoning) into an agent's real config files. Captures an immutable first-takeover backup before modifying non-AA configs and refreshes agent state. */
+    public suspend fun applyAgentConfig(agentId: String, profileId: String? = null, profileName: String? = null, baseUrl: String? = null, apiKey: String? = null, apiFormat: String? = null, endpoints: List<ProfileEndpointInput>? = null, models: List<AgentConfigModelSpec>? = null, defaultModel: String? = null, vendors: List<String>? = null, modelIds: List<String>? = null, bestOnly: Boolean? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): ApplyAgentConfigResponse =
+        rpc.unary(SERVICE_NAME, "apply_agent_config", AgentsServiceApplyAgentConfigRequest(agentId = agentId, profileId = profileId, profileName = profileName, baseUrl = baseUrl, apiKey = apiKey, apiFormat = apiFormat, endpoints = endpoints, models = models, defaultModel = defaultModel, vendors = vendors, modelIds = modelIds, bestOnly = bestOnly, restartIfRunning = restartIfRunning), serializer<AgentsServiceApplyAgentConfigRequest>(), serializer<ApplyAgentConfigResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [applyAgentConfig] for Java. */
+    @JvmOverloads
+    public fun applyAgentConfigAsync(agentId: String, profileId: String? = null, profileName: String? = null, baseUrl: String? = null, apiKey: String? = null, apiFormat: String? = null, endpoints: List<ProfileEndpointInput>? = null, models: List<AgentConfigModelSpec>? = null, defaultModel: String? = null, vendors: List<String>? = null, modelIds: List<String>? = null, bestOnly: Boolean? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ApplyAgentConfigResponse> =
+        rpc.future { applyAgentConfig(agentId, profileId, profileName, baseUrl, apiKey, apiFormat, endpoints, models, defaultModel, vendors, modelIds, bestOnly, restartIfRunning, options) }
+
+    /** Restore a single agent (or 'all' managed/proxied agents) losslessly back to its pre-takeover original backup configuration while preserving user settings added later. */
+    public suspend fun restoreAgentConfig(agentId: String, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): RestoreAgentConfigResponse =
+        rpc.unary(SERVICE_NAME, "restore_agent_config", AgentsServiceRestoreAgentConfigRequest(agentId = agentId, restartIfRunning = restartIfRunning), serializer<AgentsServiceRestoreAgentConfigRequest>(), serializer<RestoreAgentConfigResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [restoreAgentConfig] for Java. */
+    @JvmOverloads
+    public fun restoreAgentConfigAsync(agentId: String, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RestoreAgentConfigResponse> =
+        rpc.future { restoreAgentConfig(agentId, restartIfRunning, options) }
 
     /** Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read. */
     public suspend fun subscriptionUsage(agentId: String, refresh: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): SubscriptionUsageResponse =
@@ -989,96 +1093,6 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun subscriptionUsageAsync(agentId: String, refresh: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SubscriptionUsageResponse> =
         rpc.future { subscriptionUsage(agentId, refresh, options) }
-
-    /** Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents. */
-    public suspend fun magpieStatus(options: CallOptions = CallOptions.DEFAULT): MagpieStatus =
-        rpc.unary(SERVICE_NAME, "magpie_status", AgentsServiceMagpieStatusRequest(), serializer<AgentsServiceMagpieStatusRequest>(), serializer<MagpieStatus>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieStatus] for Java. */
-    @JvmOverloads
-    public fun magpieStatusAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieStatus> =
-        rpc.future { magpieStatus(options) }
-
-    /** Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback). */
-    public suspend fun magpieInstall(version: String? = null, options: CallOptions = CallOptions.DEFAULT): MagpieInstallResponse =
-        rpc.unary(SERVICE_NAME, "magpie_install", AgentsServiceMagpieInstallRequest(version = version), serializer<AgentsServiceMagpieInstallRequest>(), serializer<MagpieInstallResponse>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieInstall] for Java. */
-    @JvmOverloads
-    public fun magpieInstallAsync(version: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieInstallResponse> =
-        rpc.future { magpieInstall(version, options) }
-
-    /** Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process. */
-    public suspend fun magpieStart(options: CallOptions = CallOptions.DEFAULT): MagpieStatus =
-        rpc.unary(SERVICE_NAME, "magpie_start", AgentsServiceMagpieStartRequest(), serializer<AgentsServiceMagpieStartRequest>(), serializer<MagpieStatus>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieStart] for Java. */
-    @JvmOverloads
-    public fun magpieStartAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieStatus> =
-        rpc.future { magpieStart(options) }
-
-    /** Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon. */
-    public suspend fun magpieStop(options: CallOptions = CallOptions.DEFAULT): MagpieStatus =
-        rpc.unary(SERVICE_NAME, "magpie_stop", AgentsServiceMagpieStopRequest(), serializer<AgentsServiceMagpieStopRequest>(), serializer<MagpieStatus>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieStop] for Java. */
-    @JvmOverloads
-    public fun magpieStopAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieStatus> =
-        rpc.future { magpieStop(options) }
-
-    /** List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys. */
-    public suspend fun magpieListProviders(options: CallOptions = CallOptions.DEFAULT): MagpieListProvidersResponse =
-        rpc.unary(SERVICE_NAME, "magpie_list_providers", AgentsServiceMagpieListProvidersRequest(), serializer<AgentsServiceMagpieListProvidersRequest>(), serializer<MagpieListProvidersResponse>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieListProviders] for Java. */
-    @JvmOverloads
-    public fun magpieListProvidersAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieListProvidersResponse> =
-        rpc.future { magpieListProviders(options) }
-
-    /** Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync. */
-    public suspend fun magpieSyncProvider(sourceProviderId: String, magpieProviderId: String? = null, name: String, defaultApiKey: String? = null, endpoints: List<MagpieSyncEndpointInput>, models: List<String>? = null, headers: Map<String, String>? = null, searches: Boolean? = null, catalog: String? = null, off: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): MagpieProviderSummary =
-        rpc.unary(SERVICE_NAME, "magpie_sync_provider", AgentsServiceMagpieSyncProviderRequest(sourceProviderId = sourceProviderId, magpieProviderId = magpieProviderId, name = name, defaultApiKey = defaultApiKey, endpoints = endpoints, models = models, headers = headers, searches = searches, catalog = catalog, off = off), serializer<AgentsServiceMagpieSyncProviderRequest>(), serializer<MagpieProviderSummary>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieSyncProvider] for Java. */
-    @JvmOverloads
-    public fun magpieSyncProviderAsync(sourceProviderId: String, magpieProviderId: String? = null, name: String, defaultApiKey: String? = null, endpoints: List<MagpieSyncEndpointInput>, models: List<String>? = null, headers: Map<String, String>? = null, searches: Boolean? = null, catalog: String? = null, off: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieProviderSummary> =
-        rpc.future { magpieSyncProvider(sourceProviderId, magpieProviderId, name, defaultApiKey, endpoints, models, headers, searches, catalog, off, options) }
-
-    /** Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers. */
-    public suspend fun magpieRemoveProvider(providerId: String, options: CallOptions = CallOptions.DEFAULT): MagpieRemoveProviderResponse =
-        rpc.unary(SERVICE_NAME, "magpie_remove_provider", AgentsServiceMagpieRemoveProviderRequest(providerId = providerId), serializer<AgentsServiceMagpieRemoveProviderRequest>(), serializer<MagpieRemoveProviderResponse>(), options.withInstance(boundInstance))
-
-    /** [magpieRemoveProvider] for Java. */
-    @JvmOverloads
-    public fun magpieRemoveProviderAsync(providerId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieRemoveProviderResponse> =
-        rpc.future { magpieRemoveProvider(providerId, options) }
-
-    /** List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied. */
-    public suspend fun magpieListModels(agentId: String? = null, options: CallOptions = CallOptions.DEFAULT): MagpieListModelsResponse =
-        rpc.unary(SERVICE_NAME, "magpie_list_models", AgentsServiceMagpieListModelsRequest(agentId = agentId), serializer<AgentsServiceMagpieListModelsRequest>(), serializer<MagpieListModelsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieListModels] for Java. */
-    @JvmOverloads
-    public fun magpieListModelsAsync(agentId: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieListModelsResponse> =
-        rpc.future { magpieListModels(agentId, options) }
-
-    /** Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device. */
-    public suspend fun magpieListAgents(options: CallOptions = CallOptions.DEFAULT): MagpieListAgentsResponse =
-        rpc.unary(SERVICE_NAME, "magpie_list_agents", AgentsServiceMagpieListAgentsRequest(), serializer<AgentsServiceMagpieListAgentsRequest>(), serializer<MagpieListAgentsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieListAgents] for Java. */
-    @JvmOverloads
-    public fun magpieListAgentsAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieListAgentsResponse> =
-        rpc.future { magpieListAgents(options) }
-
-    /** Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `"default"`). Optionally restarts the running agent. */
-    public suspend fun magpieSetAgentModel(agentId: String, modelRef: String? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): MagpieSetAgentModelResponse =
-        rpc.unary(SERVICE_NAME, "magpie_set_agent_model", AgentsServiceMagpieSetAgentModelRequest(agentId = agentId, modelRef = modelRef, restartIfRunning = restartIfRunning), serializer<AgentsServiceMagpieSetAgentModelRequest>(), serializer<MagpieSetAgentModelResponse>(), options.withInstance(boundInstance).withIdempotent(true))
-
-    /** [magpieSetAgentModel] for Java. */
-    @JvmOverloads
-    public fun magpieSetAgentModelAsync(agentId: String, modelRef: String? = null, restartIfRunning: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<MagpieSetAgentModelResponse> =
-        rpc.future { magpieSetAgentModel(agentId, modelRef, restartIfRunning, options) }
 
     public companion object {
         /** The service these calls address. */

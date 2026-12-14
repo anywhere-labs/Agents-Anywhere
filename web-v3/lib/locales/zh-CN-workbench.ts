@@ -660,7 +660,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "e2ee.trustWebBrowser": "网页端",
   "e2ee.offTitle": "标准保护",
   "e2ee.offDesc": "传输全程加密，云端不保存对话正文。换设备登录即用，支持跨设备列表和通知摘要。",
-  "e2ee.offHow": "保护级别只能在对应电脑本机修改。请在该电脑的桌面端（设备设置 › 远程与加密）切换，或在终端运行 aa-connector mode encrypted。",
+  "e2ee.offHow": "保护级别只能在对应电脑本机修改。请在该电脑的桌面端（设备设置 › 远程与加密）切换，或在终端运行 anywhere-cli mode encrypted。",
   "e2ee.offDesktopHint": "开启后，每台新的远端设备连接前都需在这台电脑上核对 8 位安全码。",
   "e2ee.offDesktopNotEnrolled": "请先在上方登录账号并开启「允许远程控制这台电脑」，再配置保护级别。",
   "e2ee.paired": "已与这个浏览器配对",

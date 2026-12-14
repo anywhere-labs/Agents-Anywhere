@@ -8,7 +8,7 @@ name: Release v3
 #      signed via ANDROID_KEYSTORE_* secrets (falls back to unsigned dry-run when omitted).
 #   3. Multi-arch Docker images (linux/amd64 + linux/arm64 built natively without QEMU)
 #      published to GHCR: aa-control (server-v3), aa-web (web-v3), aa-router (meshcall-router).
-#   4. npm package @agents-anywhere/connector (aa-connector + orches CLIs), bundled cleanly
+#   4. npm package anywhere-cli (anywhere-cli + orches CLIs), bundled cleanly
 #      without monorepo file:../vendor/aap dependencies, smoke-tested via isolated npm install +
 #      live `serve --rpc`, and published idempotently via `environment: npm` (NPM_TOKEN for initial
 #      publish, or npm Trusted Publishing OIDC with `--provenance`; skips gracefully if unconfigured).
@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       publish_npm:
-        description: Publish @agents-anywhere/connector to npm (manual run; auto on v3.* tag)
+        description: Publish anywhere-cli to npm (manual run; auto on v3.* tag)
         type: boolean
         default: false
       create_release:
@@ -603,10 +603,10 @@ jobs:
           docker buildx imagetools create "${tags[@]}" "${sources[@]}"
           docker buildx imagetools inspect "${repo}:${VERSION}"
 
-  # ── 3. npm package @agents-anywhere/connector (pack + isolated install smoke test + idempotent publish) ────────
+  # ── 3. npm package anywhere-cli (pack + isolated install smoke test + idempotent publish) ───────────────────────
 
   npm-pack:
-    name: npm pack & smoke (@agents-anywhere/connector)
+    name: npm pack & smoke (anywhere-cli)
     needs: prepare
     if: needs.prepare.outputs.run_npm == 'true'
     runs-on: ubuntu-latest
@@ -636,7 +636,7 @@ jobs:
       - name: Run connector-v3 full check suite
         run: corepack yarn check
 
-      - name: Stage, pack, and smoke-test @agents-anywhere/connector
+      - name: Stage, pack, and smoke-test anywhere-cli
         run: corepack yarn pack:npm --skip-build --smoke
 
       - name: Upload packed npm tarball
@@ -650,7 +650,7 @@ jobs:
           retention-days: 14
 
   npm-publish:
-    name: npm publish (@agents-anywhere/connector)
+    name: npm publish (anywhere-cli)
     needs: [prepare, npm-pack]
     if: needs.prepare.outputs.run_npm == 'true' && needs.prepare.outputs.do_publish_npm == 'true'
     runs-on: ubuntu-latest
@@ -681,7 +681,7 @@ jobs:
       #   environment, delete NPM_TOKEN and OIDC (`id-token: write`) authenticates automatically.
       # - Idempotent: skips cleanly if `name@version` already exists on npm.
       # - Unconfigured credentials warn and skip without blocking Desktop / Docker releases.
-      - name: Publish @agents-anywhere/connector to npm
+      - name: Publish anywhere-cli to npm
         shell: bash
         env:
           NPM_TOKEN_VALUE: ${{ secrets.NPM_TOKEN }}
@@ -816,9 +816,9 @@ jobs:
             "### Android Client",
             "Download the signed `.apk` (direct install) or `.aab` (Play Store bundle) from the release assets below.",
             "",
-            "### Connector & Orches CLI (`aa-connector` / `orches`)",
+            "### Agents Anywhere & Orches CLI (`anywhere-cli` / `orches`)",
             "```bash",
-            `npm install -g @agents-anywhere/connector@${NPM_DIST_TAG}`,
+            `npm install -g anywhere-cli@${NPM_DIST_TAG}`,
             "```",
             "*(Offline `.tgz` package is also attached in release assets.)*",
             "",

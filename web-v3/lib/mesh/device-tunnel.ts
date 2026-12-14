@@ -48,21 +48,20 @@ import {
 import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
+  type AgentConfigInspection,
+  type AgentConfigModelSpec,
   type AgentsEvent,
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
+  type ApplyAgentConfigResponse,
+  type DeleteLocalProfileResponse,
+  type DiffAgentConfigResponse,
   type InstallAgentResponse,
-  type MagpieAgentState,
-  type MagpieInstallResponse,
-  type MagpieListAgentsResponse,
-  type MagpieListModelsResponse,
-  type MagpieListProvidersResponse,
-  type MagpieModelEntry,
-  type MagpieProviderSummary,
-  type MagpieRemoveProviderResponse,
-  type MagpieSetAgentModelResponse,
-  type MagpieStatus,
-  type MagpieSyncEndpointInput,
+  type ListAgentConfigsResponse,
+  type ListLocalProfilesResponse,
+  type LocalProfileSummary,
+  type ProfileEndpointInput,
+  type RestoreAgentConfigResponse,
   type SignInResult,
 } from "@/lib/generated/agents"
 import {
@@ -128,6 +127,7 @@ import type {
   OpenTunnelResponse,
   PairedClientEntry,
   PreparedAgent,
+  ProviderApiFormat,
   ProviderInput,
   ProviderList,
   ReadFileResult,
@@ -2493,111 +2493,144 @@ export class DeviceTunnelManager {
     })
   }
 
-  // ── Magpie Model Gateway (`aa.v3.Agents/magpie_*`) ──
+  // ── Native Agent Configuration & Local Profiles (`aa.v3.Agents/*_agent_config`, `*_local_profile*`) ──
 
-  async magpieStatus(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<MagpieStatus> {
-    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_status())
-  }
-
-  async magpieInstall(
+  async listAgentConfigs(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    version?: string
-  ): Promise<MagpieInstallResponse> {
+    agentIds?: string[]
+  ): Promise<ListAgentConfigsResponse> {
     return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_install(version, { timeoutMs: 180_000 })
+      new AgentsClient(mesh, device.id).list_agent_configs(agentIds)
     )
   }
 
-  async magpieStart(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<MagpieStatus> {
+  async inspectAgentConfig(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string
+  ): Promise<AgentConfigInspection> {
     return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_start({ timeoutMs: 30_000 })
+      new AgentsClient(mesh, device.id).inspect_agent_config(agentId)
     )
   }
 
-  async magpieStop(
+  async listLocalProfiles(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<MagpieStatus> {
+  ): Promise<ListLocalProfilesResponse> {
     return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_stop({ timeoutMs: 15_000 })
+      new AgentsClient(mesh, device.id).list_local_profiles()
     )
   }
 
-  async magpieListProviders(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<MagpieListProvidersResponse> {
-    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_list_providers())
-  }
-
-  async magpieSyncProvider(
+  async upsertLocalProfile(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     input: {
-      source_provider_id: string
-      magpie_provider_id?: string | null
+      id?: string
       name: string
       default_api_key?: string | null
-      endpoints: MagpieSyncEndpointInput[]
-      models?: string[]
-      headers?: Record<string, string>
-      searches?: boolean
-      catalog?: string | null
-      off?: boolean
+      endpoints: ProfileEndpointInput[]
+      models?: AgentConfigModelSpec[]
     }
-  ): Promise<MagpieProviderSummary> {
+  ): Promise<LocalProfileSummary> {
     return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_sync_provider(
-        input.source_provider_id,
-        input.magpie_provider_id,
+      new AgentsClient(mesh, device.id).upsert_local_profile(
+        input.id,
         input.name,
         input.default_api_key,
         input.endpoints,
+        input.models
+      )
+    )
+  }
+
+  async deleteLocalProfile(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    profileId: string
+  ): Promise<DeleteLocalProfileResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).delete_local_profile(profileId)
+    )
+  }
+
+  async diffAgentConfig(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string,
+    input: {
+      profile_id?: string | null
+      profile_name?: string | null
+      base_url?: string | null
+      api_key?: string | null
+      api_format?: ProviderApiFormat | null
+      endpoints?: ProfileEndpointInput[] | null
+      models?: AgentConfigModelSpec[] | null
+      default_model?: string | null
+      vendors?: ("anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other")[] | null
+      model_ids?: string[] | null
+      best_only?: boolean
+    }
+  ): Promise<DiffAgentConfigResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).diff_agent_config(
+        agentId,
+        input.profile_id,
+        input.profile_name,
+        input.base_url,
+        input.api_key,
+        input.api_format,
+        input.endpoints,
         input.models,
-        input.headers,
-        input.searches,
-        input.catalog,
-        input.off,
+        input.default_model,
+        input.vendors,
+        input.model_ids,
+        input.best_only
+      )
+    )
+  }
+
+  async applyAgentConfig(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string,
+    input: {
+      profile_id?: string | null
+      profile_name?: string | null
+      base_url?: string | null
+      api_key?: string | null
+      api_format?: ProviderApiFormat | null
+      endpoints?: ProfileEndpointInput[] | null
+      models?: AgentConfigModelSpec[] | null
+      default_model?: string | null
+      vendors?: ("anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other")[] | null
+      model_ids?: string[] | null
+      best_only?: boolean
+    },
+    restartIfRunning = true
+  ): Promise<ApplyAgentConfigResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).apply_agent_config(
+        agentId,
+        input.profile_id,
+        input.profile_name,
+        input.base_url,
+        input.api_key,
+        input.api_format,
+        input.endpoints,
+        input.models,
+        input.default_model,
+        input.vendors,
+        input.model_ids,
+        input.best_only,
+        restartIfRunning,
         { timeoutMs: 30_000 }
       )
     )
   }
 
-  async magpieRemoveProvider(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    providerId: string
-  ): Promise<MagpieRemoveProviderResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_remove_provider(providerId)
-    )
-  }
-
-  async magpieListModels(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId?: string | null
-  ): Promise<MagpieListModelsResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_list_models(agentId, { timeoutMs: 25_000 })
-    )
-  }
-
-  async magpieListAgents(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<MagpieListAgentsResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_list_agents({ timeoutMs: 25_000 })
-    )
-  }
-
-  async magpieSetAgentModel(
+  async restoreAgentConfig(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     agentId: string,
-    modelRef: string | null,
     restartIfRunning = true
-  ): Promise<MagpieSetAgentModelResponse> {
+  ): Promise<RestoreAgentConfigResponse> {
     return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).magpie_set_agent_model(agentId, modelRef, restartIfRunning, {
+      new AgentsClient(mesh, device.id).restore_agent_config(agentId, restartIfRunning, {
         timeoutMs: 30_000,
       })
     )

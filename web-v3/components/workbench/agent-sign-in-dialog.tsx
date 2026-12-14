@@ -25,12 +25,10 @@ import type { DeviceTunnelManager, SignInResult } from "@/lib/mesh/device-tunnel
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { applyProfileToDeviceAgent } from "@/lib/providers/gateway"
 import {
-  AA_MAGPIE_TOKENS_PROVIDER_ID,
-  isMagpieSupportedAgent,
-  isMagpieUnsupportedError,
-  pickBestMagpieModelForAgent,
-  profileToMagpieSyncInput,
-} from "@/lib/providers/magpie"
+  isAgentConfigUnsupportedError,
+  isNativeConfigurableAgent,
+  profileToApplyConfigInput,
+} from "@/lib/providers/vendor-models"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
@@ -145,29 +143,20 @@ function SignInBody({
     setFailure(null)
     setApplyingTokens(true)
     try {
-      if (isMagpieSupportedAgent(target.id)) {
+      if (isNativeConfigurableAgent(target.id)) {
         try {
-          const st = await tunnelManager.magpieStatus(device)
-          if (!st.installed) {
-            await tunnelManager.magpieInstall(device)
-          }
-          await tunnelManager.magpieSyncProvider(device, profileToMagpieSyncInput(tokensProfile))
-          if (target.id === "workbuddy") {
-            await tunnelManager.magpieSetAgentModel(device, target.id, "magpie", true)
-          } else {
-            const modelsRes = await tunnelManager.magpieListModels(device, target.id)
-            const best = pickBestMagpieModelForAgent(modelsRes.models, AA_MAGPIE_TOKENS_PROVIDER_ID)
-            if (!best) {
-              throw new Error(t("gateway.agentNoModelsYet"))
-            }
-            await tunnelManager.magpieSetAgentModel(device, target.id, best.id, true)
-          }
+          await tunnelManager.applyAgentConfig(
+            device,
+            target.id,
+            profileToApplyConfigInput(tokensProfile, { bestOnly: true }),
+            true
+          )
           if (!open.current) return
           done(t("agentSignIn.tokensApplied", { agent: target.name }))
           return
         } catch (err) {
-          if (!isMagpieUnsupportedError(err)) throw err
-          // Pre-Magpie Connector fallback below.
+          if (!isAgentConfigUnsupportedError(err)) throw err
+          // Pre-native-engine Connector (`beta.7`) fallback below.
         }
       }
       await applyProfileToDeviceAgent(tunnelManager, device, target.id, tokensProfile, {

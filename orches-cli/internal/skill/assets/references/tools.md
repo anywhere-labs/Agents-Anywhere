@@ -2,7 +2,7 @@
 
 ## 1. Connecting with Orches CLI (Recommended)
 
-`orches` (native Go CLI shipped with Agents Anywhere Desktop, with Node fallback via `aa-connector orches`) is a fast CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `aa-connector`), eliminating incompatible MCP client & OAuth setup across different coding agents.
+`orches` (native Go CLI shipped with Agents Anywhere Desktop, with Node fallback via `anywhere-cli orches`) is a fast CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `anywhere-cli`), eliminating incompatible MCP client & OAuth setup across different coding agents.
 
 By default, `orches` outputs **compact Natural Language** designed for both coding agents and humans (exact inline IDs/paths, explicit read-only/approval constraints, and CLI-native `Next:` hints). Pass `--json` whenever you want strict machine-readable JSON.
 
@@ -182,7 +182,7 @@ If a client prefers native MCP instead of `orches`:
   {
     "mcpServers": {
       "agents-anywhere": {
-        "command": "aa-connector",
+        "command": "anywhere-cli",
         "args": ["mcp", "serve"]
       }
     }

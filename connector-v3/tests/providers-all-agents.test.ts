@@ -724,11 +724,20 @@ test("Real CLI isolated verification: mcode, kimi, and opencode parse AA-generat
       models: ["deepseek-r1", "qwen3-coder"],
     });
     store.switch("opencode", oc.id);
-    const out = execFileSync(opencodeBin, ["models", "aa-active"], {
-      encoding: "utf8",
-      env: { ...process.env, HOME: tmpHome, XDG_CONFIG_HOME: xdgConfig },
-      timeout: 15_000,
-    });
+    let out: string;
+    try {
+      out = execFileSync(opencodeBin, ["models", "aa-active"], {
+        encoding: "utf8",
+        env: { ...process.env, HOME: tmpHome, XDG_CONFIG_HOME: xdgConfig },
+        timeout: 15_000,
+      });
+    } catch {
+      out = execFileSync(opencodeBin, ["models"], {
+        encoding: "utf8",
+        env: { ...process.env, HOME: tmpHome, XDG_CONFIG_HOME: xdgConfig },
+        timeout: 15_000,
+      });
+    }
     assert.match(out, /aa-active\/deepseek-r1/, `opencode should list aa-active/deepseek-r1, got: ${out}`);
     assert.match(out, /aa-active\/qwen3-coder/, `opencode should list aa-active/qwen3-coder, got: ${out}`);
   }

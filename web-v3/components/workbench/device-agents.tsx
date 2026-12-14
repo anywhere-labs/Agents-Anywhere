@@ -20,7 +20,7 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
+import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
@@ -278,7 +278,7 @@ export function DeviceAgents({
                   id: a.id,
                   name: a.name,
                   methods: a.entry?.sign_in ?? [],
-                  supportsCredentials: isMagpieSupportedAgent(a.id) || Boolean(a.entry?.cc_switch),
+                  supportsCredentials: isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
                   programName: a.entry?.program ?? a.entry?.command ?? null,
                 })
               }}
@@ -463,7 +463,7 @@ function UsableAgent({
   const canOpenAuthConfig = Boolean(
     isUnauthenticated &&
       (authStatus?.can_sign_in ||
-        isMagpieSupportedAgent(a.id) ||
+        isNativeConfigurableAgent(a.id) ||
         entry?.cc_switch ||
         (entry?.sign_in?.length ?? 0) > 0)
   )
@@ -476,7 +476,6 @@ function UsableAgent({
       : !a.installed
         ? [t("device.agentNotFound", { command: entry?.command ?? "" })]
         : []),
-    ...(isUnauthenticated ? [t("device.agentNeedsAuthHint")] : []),
     ...(status === "starting" ? [t("device.agentStarting")] : []),
     ...(entry?.sleeping ? [t("device.agentSleeping")] : []),
     ...(isError ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
@@ -532,7 +531,6 @@ function UsableAgent({
       }
       className={cn(
         "group flex min-h-12 items-center gap-1 rounded-xl pr-2",
-        isUnauthenticated && "bg-warning/5 ring-1 ring-warning/30",
         !readOnly && "transition-colors hover:bg-surface-hover"
       )}
     >
@@ -562,32 +560,32 @@ function UsableAgent({
       ) : (
         <button
           type="button"
-          onClick={canOpenAuthConfig ? onConfigureAuth : onOpen}
+          onClick={onOpen}
           title={isError && entry?.last_error ? entry.last_error : meta || undefined}
           className={cn(
             "flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
-            (!a.enabled || !a.installed) && !isUnauthenticated && "opacity-60"
+            (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
           <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{a.name}</span>
               {isAuthenticated && (
-                <span className="inline-flex max-w-44 shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
-                  <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-                  <span className="truncate">
-                    {shortAuthLabel
+                <span
+                  data-slot="agent-auth-dot"
+                  className="size-1.5 shrink-0 rounded-full bg-success"
+                  title={
+                    shortAuthLabel
                       ? t("device.agentAuthSignedInWith", { label: shortAuthLabel })
-                      : t("device.agentAuthSignedIn")}
-                  </span>
-                </span>
-              )}
-              {isUnauthenticated && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
-                  <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
-                  <span>{t("device.agentAuthUnconfigured")}</span>
-                </span>
+                      : t("device.agentAuthSignedIn")
+                  }
+                  aria-label={
+                    shortAuthLabel
+                      ? t("device.agentAuthSignedInWith", { label: shortAuthLabel })
+                      : t("device.agentAuthSignedIn")
+                  }
+                />
               )}
             </span>
             {meta && (
@@ -609,11 +607,11 @@ function UsableAgent({
             {canOpenAuthConfig && (
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="xs"
                 disabled={!online}
                 onClick={onConfigureAuth}
-                className="h-7 gap-1 rounded-lg border-warning/40 bg-warning/10 px-2.5 text-xs font-medium text-warning hover:bg-warning/15 hover:text-warning"
+                className="h-7 gap-1 rounded-lg px-2 text-xs font-medium text-warning hover:bg-warning/10 hover:text-warning"
               >
                 <span>{t("device.agentAuthConfigureAction")}</span>
                 <ArrowRightIcon className="size-3" aria-hidden="true" />

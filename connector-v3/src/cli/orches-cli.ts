@@ -1,5 +1,5 @@
 /**
- * Orches CLI (`orches` / `aa-connector orches`) — an ergonomic, agent- and human-optimized CLI
+ * Orches CLI (`orches` / `anywhere-cli orches`) — an ergonomic, agent- and human-optimized CLI
  * backed purely by Agents Anywhere MCP (`tools/list`, `tools/call`) sharing Connector credentials.
  *
  * Highlights:
@@ -69,7 +69,7 @@ export interface OrchesCliIo {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   fetchImpl?: typeof fetch;
-  /** Callback to run base `aa-connector` commands (`login`, `logout`) sharing the exact same IO. */
+  /** Callback to run base `anywhere-cli` commands (`login`, `logout`) sharing the exact same IO. */
   delegateConnectorCli?: (argv: readonly string[]) => Promise<number>;
 }
 
@@ -323,7 +323,7 @@ function mainHelpText(): string {
     `orches v${CONNECTOR_VERSION} — Agents Anywhere Orchestration CLI (thin MCP proxy)`,
     "",
     "Usage: orches [global flags] <command> [args...]",
-    "Alias: aa-connector orches [args...]",
+    "Alias: anywhere-cli orches [args...]",
     "",
     "Global flags:",
     "  -j, --json               Machine-readable JSON output ({ ok, mode, tool, data })",

@@ -319,7 +319,7 @@ func (a *App) cmdLogin(ctx context.Context, p *parsedArgs) int {
 			Code:     "connector_not_running",
 			Message:  "Local Connector is not running, so 'orches login' cannot start device sign-in.",
 			ExitCode: mcp.ExitAuth,
-			Hint:     "Start Agents Anywhere Desktop or run 'aa-connector login --access-level full'.",
+			Hint:     "Start Agents Anywhere Desktop or run 'anywhere-cli login --access-level full'.",
 		})
 	}
 	serverURL, _ := p.lastVal("server")

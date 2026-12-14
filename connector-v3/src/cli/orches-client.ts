@@ -7,7 +7,7 @@
  *   2. Local Connector MCP (`<dataDir>/local-mcp.json` -> `http://127.0.0.1:<port>/mcp`),
  * and forwards standard MCP JSON-RPC 2.0 calls (`initialize`, `tools/list`, `tools/call`).
  *
- * Single-writer safety: whenever a live `aa-connector serve` process is running, credentials are
+ * Single-writer safety: whenever a live `anywhere-cli serve` process is running, credentials are
  * obtained strictly via `LocalAdmin` MeshCall RPC (never opening `state.db` directly).
  */
 
@@ -580,7 +580,7 @@ function localUnavailableError(snap: ConnectorAuthSnapshot): OrchesClientError {
       "Local Connector MCP is not running.",
       {
         exitCode: EXIT_ORCHES_AUTH,
-        hint: "Start Agents Anywhere Desktop or run 'aa-connector serve', or sign in for Cloud mode via 'orches login'.",
+        hint: "Start Agents Anywhere Desktop or run 'anywhere-cli serve', or sign in for Cloud mode via 'orches login'.",
       },
     );
   }
@@ -590,7 +590,7 @@ function localUnavailableError(snap: ConnectorAuthSnapshot): OrchesClientError {
       "Local MCP is disabled in Connector settings.",
       {
         exitCode: EXIT_ORCHES_FORBIDDEN,
-        hint: "Enable local MCP via 'aa-connector mcp on' or Device Settings -> External Tool Control.",
+        hint: "Enable local MCP via 'anywhere-cli mcp on' or Device Settings -> External Tool Control.",
       },
     );
   }
@@ -599,7 +599,7 @@ function localUnavailableError(snap: ConnectorAuthSnapshot): OrchesClientError {
     "Local Connector MCP discovery file (local-mcp.json) was not found.",
     {
       exitCode: EXIT_ORCHES_AUTH,
-      hint: "Verify MCP is enabled ('aa-connector mcp on') and Connector is running.",
+      hint: "Verify MCP is enabled ('anywhere-cli mcp on') and Connector is running.",
     },
   );
 }
@@ -756,7 +756,7 @@ export async function resolveOrchesEndpoint(options: OrchesResolveOptions): Prom
       "Connector is signed in with device-only credentials and Local MCP is not running.",
       {
         exitCode: EXIT_ORCHES_AUTH,
-        hint: "Run 'orches login' to unlock cross-device Cloud orchestration, or start 'aa-connector serve' with MCP enabled for local mode.",
+        hint: "Run 'orches login' to unlock cross-device Cloud orchestration, or start 'anywhere-cli serve' with MCP enabled for local mode.",
       },
     );
   }

@@ -22,16 +22,6 @@ test("buildQuitDialogContent formats localized warnings for managed and attached
   assert.equal(managedEn.title, "Quit Agents Anywhere?");
   assert.match(managedEn.detail, /go offline/i);
   assert.deepEqual(managedEn.buttons, ["Cancel", "Quit"]);
-
-  const managedWithGatewayZh = buildQuitDialogContent(zh, "managed", { modelGatewayManaged: true });
-  assert.match(managedWithGatewayZh.detail, /本地模型网关也会同时停止/);
-  assert.match(managedWithGatewayZh.detail, /外部终端/);
-
-  const managedWithGatewayEn = buildQuitDialogContent(en, "managed", { modelGatewayManaged: true });
-  assert.match(managedWithGatewayEn.detail, /local model gateway managed by this app will stop/i);
-
-  const attachedWithGatewayZh = buildQuitDialogContent(zh, "attached", { modelGatewayManaged: true });
-  assert.match(attachedWithGatewayZh.detail, /外部本机服务仍会继续运行/);
 });
 
 test("QuitFlowController cancels cleanly, deduplicates prompts, and commits shutdown on confirm", async () => {

@@ -262,14 +262,14 @@ func (c *Client) localUnavailableError(ctx context.Context) error {
 					Code:     "local_mcp_disabled",
 					Message:  "Local MCP is disabled in Connector settings.",
 					ExitCode: ExitForbidden,
-					Hint:     "Enable local MCP via 'aa-connector mcp local on' or Agents Anywhere Desktop -> Device Settings -> External Control.",
+					Hint:     "Enable local MCP via 'anywhere-cli mcp local on' or Agents Anywhere Desktop -> Device Settings -> External Control.",
 				}
 			}
 			return &ClientError{
 				Code:     "local_mcp_unavailable",
 				Message:  "Local Connector MCP discovery file (local-mcp.json) was not found.",
 				ExitCode: ExitAuth,
-				Hint:     "Verify MCP is enabled ('aa-connector mcp on') and Connector is running.",
+				Hint:     "Verify MCP is enabled ('anywhere-cli mcp on') and Connector is running.",
 			}
 		}
 	}
@@ -277,7 +277,7 @@ func (c *Client) localUnavailableError(ctx context.Context) error {
 		Code:     "local_mcp_unavailable",
 		Message:  "Local Connector MCP is not running.",
 		ExitCode: ExitAuth,
-		Hint:     "Start Agents Anywhere Desktop or run 'aa-connector serve', or sign in for Cloud mode via 'orches login'.",
+		Hint:     "Start Agents Anywhere Desktop or run 'anywhere-cli serve', or sign in for Cloud mode via 'orches login'.",
 	}
 }
 
@@ -412,7 +412,7 @@ func (c *Client) ResolveEndpoint(ctx context.Context, forceRefresh bool) (*Endpo
 		Code:     "not_authenticated",
 		Message:  "Not signed in to Agents Anywhere (and no local Connector MCP server is available).",
 		ExitCode: ExitAuth,
-		Hint:     "Run 'orches login' or sign in via Agents Anywhere Desktop, or start 'aa-connector serve' with MCP enabled.",
+		Hint:     "Run 'orches login' or sign in via Agents Anywhere Desktop, or start 'anywhere-cli serve' with MCP enabled.",
 	}
 }
 
