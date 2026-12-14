@@ -20,6 +20,7 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
@@ -277,7 +278,7 @@ export function DeviceAgents({
                   id: a.id,
                   name: a.name,
                   methods: a.entry?.sign_in ?? [],
-                  supportsCredentials: Boolean(a.entry?.cc_switch),
+                  supportsCredentials: isMagpieSupportedAgent(a.id) || Boolean(a.entry?.cc_switch),
                   programName: a.entry?.program ?? a.entry?.command ?? null,
                 })
               }}
@@ -459,7 +460,13 @@ function UsableAgent({
   const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
   const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
-  const canOpenAuthConfig = Boolean(isUnauthenticated && (authStatus?.can_sign_in || entry?.cc_switch || (entry?.sign_in?.length ?? 0) > 0))
+  const canOpenAuthConfig = Boolean(
+    isUnauthenticated &&
+      (authStatus?.can_sign_in ||
+        isMagpieSupportedAgent(a.id) ||
+        entry?.cc_switch ||
+        (entry?.sign_in?.length ?? 0) > 0)
+  )
   const shortAuthLabel =
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
 

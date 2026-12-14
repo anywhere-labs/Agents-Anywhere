@@ -710,7 +710,7 @@ export const en = {
   "syncPin.statusUnlocked": "Unlocked",
   "syncPin.statusLocked": "Locked",
   "syncPin.protectedTitle": "What Sync Encryption protects",
-  "syncPin.protectedProviders": "Model Credentials synced across your devices",
+  "syncPin.protectedProviders": "Model Gateway providers synced across your devices",
   "syncPin.protectedOrches": "Orches conversations and synced workspace files",
   "syncPin.recoveryNotice": "If you forget your passphrase, we can't recover it for you. Resetting permanently erases your encrypted cloud sync data.",
   "syncPin.passphraseLabel": "Sync passphrase or PIN",

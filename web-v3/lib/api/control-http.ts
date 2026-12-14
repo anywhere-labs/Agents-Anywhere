@@ -10,6 +10,7 @@ import type {
   AssistantConversationMeta,
   AssistantEncryptionStatusResponse,
   AssistantKeyEnvelopeView,
+  AssistantTokensBalanceView,
   AssistantTokensView,
   AuthConfigResponse,
   AuthTokenResponse,
@@ -1601,6 +1602,13 @@ export function fetchAssistantTokens(
   token: string
 ): Promise<AssistantTokensView> {
   return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens", { token })
+}
+
+export function fetchAssistantTokensBalance(
+  serverUrl: string,
+  token: string
+): Promise<AssistantTokensBalanceView> {
+  return requestJson<AssistantTokensBalanceView>(serverUrl, "/assistant/tokens/balance", { token })
 }
 
 export function putAssistantTokens(

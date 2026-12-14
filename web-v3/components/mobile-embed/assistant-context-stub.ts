@@ -41,6 +41,7 @@ import {
   disconnectAccountTokens,
   fetchTokensCatalog,
   loadAccountTokens,
+  loadAccountTokensBalance,
   saveAccountTokensOverrides,
   type TokensCatalogResult,
 } from "@/lib/assistant/tokens"
@@ -64,6 +65,7 @@ import type { AssistantContextValue } from "@/lib/state/assistant-context"
 import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
+  AssistantTokensBalanceView,
   AssistantTokensView,
   TokensModelOverrides,
   UserProviderRecordView,
@@ -172,6 +174,8 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   const [dekBytes, setDekBytes] = useState<Uint8Array<ArrayBuffer> | null>(null)
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
+  const [tokensBalance, setTokensBalance] = useState<AssistantTokensBalanceView | null>(null)
+  const [tokensBalanceLoading, setTokensBalanceLoading] = useState(false)
   const [tokensCatalog, setTokensCatalog] = useState<TokensCatalogResult | null>(null)
   const [tokensOverrides, setTokensOverrides] = useState<TokensModelOverrides>(EMPTY_TOKENS_OVERRIDES)
   const [tokensLoading, setTokensLoading] = useState(false)
@@ -496,6 +500,23 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     [getFreshAccessToken, loadFromServer, serverUrl, userId]
   )
 
+  const refreshTokensBalance = useCallback(async () => {
+    if (!tokensStatus?.connected) {
+      setTokensBalance(null)
+      return
+    }
+    setTokensBalanceLoading(true)
+    try {
+      const token = await getFreshAccessToken()
+      const res = await loadAccountTokensBalance(serverUrl, token)
+      setTokensBalance(res)
+    } catch {
+      // Non-fatal on older servers or transient errors
+    } finally {
+      setTokensBalanceLoading(false)
+    }
+  }, [getFreshAccessToken, serverUrl, tokensStatus?.connected])
+
   const tokensProfile = useMemo<ModelProviderProfile | null>(() => {
     if (!tokensStatus?.connected || !tokensStatus.key) return null
     return buildTokensProfile({
@@ -572,6 +593,9 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       syncProvidersNow,
       tokensStatus,
       tokensSource: tokensStatus?.connected ? "server" : null,
+      tokensBalance,
+      tokensBalanceLoading,
+      refreshTokensBalance,
       tokensModels: tokensCatalog?.legacyItems ?? [],
       enabledTokensModels: tokensCatalog?.legacyItems ?? [],
       tokensModelConfigs: {},
@@ -619,10 +643,13 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       providersSyncError,
       providersSyncing,
       refreshTokens,
+      refreshTokensBalance,
       resetEncryption,
       saveAccountProvider,
       saveTokensOverrides,
       syncProvidersNow,
+      tokensBalance,
+      tokensBalanceLoading,
       tokensCatalog,
       tokensLoading,
       tokensOverrides,

@@ -69,7 +69,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 href: "/help/credentials",
-                title: "Model Credentials",
+                title: "Model Gateway",
                 body: "Tokens Anywhere one-click template, custom multi-protocol profiles, model catalogs, and the unified Apply to Devices matrix.",
               },
               {
@@ -208,7 +208,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ["Local agents, conversations, files, and terminals", "Full access", "Full access"],
               ["Orches @ mentions across chats on this computer", "Available", "Available, plus cross-computer orchestration"],
               ["Remote access from phone, web, or another laptop", "Not available", "Available (Standard Protection or End-to-End Encryption)"],
-              ["Synced Model Credentials and preferences", "Saved on this computer only", "Automatically synced across your clients"],
+              ["Synced Model Gateway and preferences", "Saved on this computer only", "Automatically synced across your clients"],
               ["Cloud Drive transfers, Port Previews, and Device Sharing", "Not available", "Available"],
             ],
           },
@@ -461,7 +461,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "account-and-cloud",
         title: "Account & Cloud (Synced)",
-        keywords: ["account", "model credentials", "cloud services", "drive", "orches", "authorized apps", "sync pin"],
+        keywords: ["account", "model gateway", "model credentials", "cloud services", "drive", "orches", "authorized apps", "sync pin"],
         blocks: [
           {
             type: "prose",
@@ -471,11 +471,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Account**: Profile details, role, plan allowances (devices, Cloud Drive space, retention days, max file size), mobile QR sign-in, and sign-out.",
-              "**Model Credentials**: Manage the Tokens Anywhere one-click template and custom multi-protocol profiles (OpenAI / Responses / Anthropic / Gemini) and distribute them across online devices via the unified matrix; see [Model Credentials](/help/credentials).",
+              "**Model Gateway**: Manage Tokens Anywhere (with live balance & top-up) and custom multi-protocol providers (OpenAI / Responses / Anthropic / Gemini), sync them to online computers' local routing engines in one step, and switch models per agent; see [Model Gateway](/help/credentials).",
               "**Cloud Services**: Cloud Drive storage summary and Port Previews status (when enabled by your server).",
               "**Orches**: Toggle the Orches sidebar entry, install or update the local `orches` CLI and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
               "**Authorized Apps**: Review and revoke external apps or tools authorized to access your devices.",
-              "**Sync Encryption (PIN)**: Optional passphrase that locks your cloud-synced Model Credentials and Orches history.",
+              "**Sync Encryption (PIN)**: Optional passphrase that locks your cloud-synced Model Gateway providers and Orches history.",
             ],
           },
         ],
@@ -528,7 +528,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Enable or disable the agent, inspect live process status and restart it, check its version and run **Check for updates / Update now**, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and adjust agent-specific options like automatic titles (Codex) or conversation storage (Antigravity).",
-              "**Models & Usage (or Model Providers)**: View official subscription quotas and switch across three tiers: **Official Sign-In**, **My Model Credentials**, or **This Device Only**.",
+              "**Models & Usage (or Model Providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway** (with native models first and an expandable full cross-protocol list).",
               "**Launch**: Override the executable path, customize startup arguments, and set write-only environment variables.",
             ],
           },
@@ -763,7 +763,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               [
                 "**Sync Encryption (PIN)**",
                 "Settings (⌘,) › **Account & Cloud › Sync Encryption (PIN)**",
-                "Cloud-synced Model Credentials and Orches history / workspace files",
+                "Cloud-synced Model Gateway keys and Orches history / workspace files",
                 "Your personal sync passphrase or PIN",
               ],
             ],
@@ -812,7 +812,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     description:
       "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
     keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "credentials", "usage"],
-    actions: [{ href: "/help/credentials", label: "Model Credentials guide", variant: "outline" }],
+    actions: [{ href: "/help/credentials", label: "Model Gateway guide", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
@@ -897,7 +897,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 id: "kilo",
                 name: "Kilo Code / Goose",
-                summary: "Included in the built-in catalog with one-click install and multi-protocol Model Credentials support.",
+                summary: "Included in the built-in catalog with one-click install; Goose supports the local Model Gateway while Kilo Code uses its own sign-in and config.",
               },
               {
                 id: "qoder",
@@ -920,12 +920,12 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       },
       {
         id: "three-model-sources",
-        title: "Three Ways to Configure Models",
-        keywords: ["official sign-in", "model credentials", "providers", "api key", "tokens anywhere", "apply", "update"],
+        title: "Two Ways to Configure Models",
+        keywords: ["official sign-in", "model gateway", "model credentials", "magpie", "providers", "api key", "tokens anywhere", "sync to devices"],
         blocks: [
           {
             type: "prose",
-            text: "Each agent can use its own official subscription or an API provider you supply:",
+            text: "Each agent can run on its own official subscription or route through your local Model Gateway:",
           },
           {
             type: "table",
@@ -937,21 +937,16 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 "Using your existing Claude, ChatGPT / Codex, or WorkBuddy subscription along with live usage windows.",
               ],
               [
-                "**2. Synced Model Credentials**",
-                "Settings (⌘,) › **Account & Cloud › Model Credentials**",
-                "Managing Tokens Anywhere or custom multi-protocol profiles once and distributing them across online computers and compatible agents.",
-              ],
-              [
-                "**3. This Device Only**",
-                "Device page › Agent Settings › **Models & Usage**",
-                "Testing a local or private model endpoint on one specific computer without syncing it to your account.",
+                "**2. Model Gateway (Cloud-Synced + Local Engine)**",
+                "Settings (⌘,) › **Account & Cloud › Model Gateway**",
+                "Managing Tokens Anywhere or custom multi-protocol providers in one place, syncing once to online computers, and picking models across all 15 supported built-in agents.",
               ],
             ],
           },
           {
             type: "callout",
-            title: "How credential edits reach your computers",
-            text: "Editing a key, endpoint, or model catalog under **Model Credentials** never silently overwrites running computers. Click **Apply** on a profile card to batch-update selected devices and agents in the matrix, or click **Update** inside a single agent's **Models & Usage** tab to sync just that agent. See [Model Credentials](/help/credentials) for the complete walkthrough.",
+            title: "How edits reach your computers",
+            text: "Editing a key, endpoint, or model catalog under **Model Gateway** never silently overwrites running computers. Click **Sync to Devices** on a profile card to update selected online computers in one step, then pick models directly inside any agent's **Models** tab. See [Model Gateway](/help/credentials) for the full guide.",
           },
         ],
       },
@@ -995,12 +990,16 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
 
   credentials: {
     id: "credentials",
-    title: "Model Credentials",
+    title: "Model Gateway",
     description:
-      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Credentials: using the Tokens Anywhere one-click template, configuring custom multi-protocol profiles and model catalogs, distributing via the unified Apply to Devices matrix, and updating individual agents.",
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, syncing to online computers' local routing engines, and choosing native or cross-protocol models across 15 supported built-in agents.",
     keywords: [
+      "model gateway",
       "model credentials",
+      "magpie",
       "tokens anywhere",
+      "balance",
+      "top up",
       "multi-protocol",
       "openai",
       "responses",
@@ -1010,36 +1009,36 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "model catalog",
       "display name",
       "reasoning effort",
+      "sync to devices",
       "apply to devices",
-      "drift",
-      "cc switch",
-      "update",
+      "show all models",
     ],
     sections: [
       {
         id: "workbench-overview",
-        title: "Two-Column Workbench: Templates & Custom Profiles",
-        keywords: ["tokens anywhere", "template", "custom profile", "edit", "apply", "sync pin"],
+        title: "Model Gateway Workbench: Templates, Custom Providers & Local Engine",
+        keywords: ["tokens anywhere", "balance", "top up", "custom profile", "local engine", "magpie", "sync pin"],
         blocks: [
           {
             type: "prose",
-            text: "When signed in, **Settings (⌘,) › Account & Cloud › Model Credentials** gives you one central place to store model providers and keep them synced across devices (with an optional top bar linking to **Sync Encryption (PIN)** to lock synced credentials with your own passphrase):",
+            text: "Open **Settings (⌘,) › Account & Cloud › Model Gateway** (or **Settings › This App › Model Gateway** in offline desktop mode) to manage every API provider in one place and sync across devices when signed in (with an optional top bar linking to **Sync Encryption (PIN)**):",
           },
           {
             type: "bullets",
             items: [
-              "**Tokens Anywhere (One-click template)**: Click **Add › Tokens Anywhere** (or **Sign in** from the starter card) to authorize once—all compatible protocol endpoints and available models are configured automatically with automatic renewal.",
-              "**Custom Configuration (Multi-protocol profile)**: Click **Add › Custom Configuration** to save your own gateway or third-party provider. One profile can hold multiple API protocols side by side instead of duplicating entries per agent.",
-              "**Two-column cards with Edit & Apply**: Each profile card summarizes its name, host, enabled protocol pills (`Anthropic` / `Responses` / `Chat` / `Gemini`), model count, and applied devices/agents, with two outer buttons: **Edit** (opens the subpage editor) and **Apply** (opens the multi-device matrix).",
+              "**Local Model Gateway status bar**: A quiet one-line bar shows whether this computer's local routing engine is **Running · Managed by this app**, **Connected to local Magpie**, **Stopped**, or **Local engine not set up**, with one-click setup, start, or stop controls. If you already run Magpie Desktop on your computer, Agents Anywhere attaches cleanly and never overwrites or stops your own setup.",
+              "**Tokens Anywhere (One-click + Balance & Top up)**: Authorize once to populate all endpoints and models with automatic renewal; the card also displays your **Available** balance and a **Top up** shortcut.",
+              "**Custom Configuration (Multi-protocol provider)**: Click **Add › Custom Configuration** to save your own gateway or third-party endpoint across `Anthropic`, `Responses`, `Chat`, and `Gemini` in a single card.",
+              "**Local Magpie providers (Read-only visibility)**: If you already maintain providers directly in Magpie on this computer, a collapsible section at the bottom lists them read-only so you can verify Agents Anywhere keeps them untouched.",
             ],
           },
           {
             type: "figure",
             srcDark: "/help/img/settings-credentials-dark.png",
             srcLight: "/help/img/settings-credentials-light.png",
-            alt: "Model Credentials two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Apply actions",
+            alt: "Model Gateway two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Sync to Devices actions",
             caption:
-              "Settings (⌘,) › Account & Cloud › Model Credentials: manage Tokens Anywhere and custom multi-protocol profiles in a two-column grid—click Edit to customize or Apply to push across devices.",
+              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom multi-protocol providers in a two-column grid—click Edit to customize or Sync to Devices to push to your computers.",
             aspect: "dialog",
           },
         ],
@@ -1051,73 +1050,69 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Clicking **Edit** on any card (or creating a new custom profile) navigates smoothly into an in-panel subpage editor with no stacked modal:",
+            text: "Clicking **Edit** on any card (or creating a new custom configuration) navigates smoothly into an in-panel subpage editor with no stacked modal:",
           },
           {
             type: "bullets",
             items: [
-              "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs. Compatible protocols are matched automatically when you apply to each agent.",
-              "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own credential.",
-              "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions for unlisted models).",
-              "**Display names, default effort & protocol scoping**: Toggle models on or off, assign readable **display names**, pick a **default thinking / reasoning effort** (Off / Minimal / Low / Medium / High), and scope models to specific protocols.",
-              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, you can switch sites, disable specific protocols, override model display names or default effort, or disconnect while optionally reverting online agents back to official sign-in.",
+              "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs.",
+              "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own key.",
+              "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions).",
+              "**Display names, default effort & protocol scoping**: Toggle models on or off, assign readable **display names**, pick a **default thinking / reasoning effort**, and scope models to specific protocols.",
+              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, switch sites, disable specific protocols, customize model display names or effort, or disconnect while optionally switching online agents back to official sign-in.",
             ],
           },
         ],
       },
       {
         id: "apply-matrix",
-        title: "Unified “Apply to Devices” Matrix & Change Tracking",
-        keywords: ["apply to devices", "matrix", "update available", "change tracking", "offline", "cc switch", "local proxy"],
+        title: "One-Step “Sync to Devices” & Desktop Quit Behavior",
+        keywords: ["sync to devices", "apply to devices", "offline", "quit desktop", "tray", "legacy"],
         blocks: [
           {
             type: "prose",
-            text: "Clicking **Apply** on a card (or **Apply to Devices** in the editor) opens a unified matrix that handles both first-time setup and multi-device updates:",
+            text: "Click **Sync to Devices** on any card (or inside the editor) to push all enabled endpoints and models to selected online computers in one step—no manual per-agent protocol matching required:",
           },
           {
             type: "steps",
             items: [
               {
-                title: "Review online devices and compatible agents",
-                body: "The matrix inspects every online computer, matches each installed agent with a compatible protocol, lets single-model agents (like Claude Code or Codex) pick a model inline, and sends all enabled compatible models to multi-model agents.",
+                title: "Select online computers to sync",
+                body: "The dialog lists all computers you own (this computer first, offline computers dimmed) and marks each as **Synced**, **Update available**, **Not synced**, or **Will set up local engine**.",
               },
               {
-                title: "Choose whether to switch immediately",
-                body: "Leave **Switch immediately after applying** checked to activate right away, or uncheck it to stage the configuration on devices without changing what's currently active.",
+                title: "Sync all endpoints and models in one click",
+                body: "Click **Sync to Selected**. If a computer does not have the local gateway engine yet, Agents Anywhere downloads, verifies, and prepares it automatically before syncing the provider.",
               },
               {
-                title: "Push to all selected agents",
-                body: "Click **Apply to Selected** (or **Update Selected**) to write configurations in parallel with per-row status feedback; unselected agents remain untouched.",
+                title: "Pick models inside any supported agent",
+                body: "Once synced, all 15 supported built-in agents on that computer (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenCode, Pi, Cursor, Kimi, MiniMax, Copilot, Qwen, Goose, WorkBuddy, Qoder, and CodeBuddy) can use those models immediately.",
               },
             ],
           },
           {
             type: "callout",
-            title: "Per-protocol change tracking, never silent overwrites",
-            text: "After you edit a profile's name, endpoint URL, API key, models, display names, or default effort, Agents Anywhere compares changes against the exact protocol each bound agent uses. Only affected agents are flagged **Update available** (with a badge count on the card), and reopening **Apply** summarizes what changed and preselects affected online agents.",
-          },
-          {
-            type: "bullets",
-            items: [
-              "**Offline computers**: Offline devices are listed dimmed below online ones so they never block updates elsewhere; reapply once they come back online.",
-              "**CC Switch local proxy takeover**: If an agent on a device is actively managed by the **CC Switch local proxy**, the matrix marks it **Managed by local proxy** and disables selection to avoid conflicts—turn off the local proxy in CC Switch before applying.",
-            ],
+            title: "Closing the window vs. fully quitting the desktop app",
+            text: "Closing the window to the system tray keeps the app-managed local Model Gateway running cleanly in the background. When you **fully quit** Agents Anywhere Desktop, the quit confirmation warns that the app-managed local Model Gateway will also stop (your own separately launched Magpie Desktop is never stopped). If an older computer hasn't updated yet, the dialog also provides a **Use legacy apply matrix…** fallback.",
           },
         ],
       },
       {
         id: "per-agent-tier",
-        title: "Quick Switching & “Update” Inside Agent Settings",
-        keywords: ["models & usage", "three tiers", "official sign-in", "my model credentials", "this device only", "update"],
+        title: "Picking Models Per Agent (Native First + Show All Models)",
+        keywords: ["models & usage", "official sign-in", "model gateway", "native models", "show all models", "workbuddy"],
         blocks: [
           {
             type: "prose",
-            text: "Alongside multi-device distribution from Global Settings, you can open any computer's **Device page › Agent Settings › Models & Usage** to pick directly from three tiers:",
+            text: "Open any computer's **Device page › Agent Settings › Models & Usage (or Model Providers)** to choose between two clear tiers:",
           },
           {
-            type: "callout",
-            title: "Profile card “Apply” vs. single-agent “Update”",
-            text: "Under **My Model Credentials** in an agent's **Models & Usage** tab, only profiles compatible with that agent are shown: click **Apply & Switch** to set one up, **Switch** to swap between bound profiles, or **Update** when an edited profile shows **Update available** to sync just that one agent. To roll out an edit across multiple devices or agents at once, click **Apply** on the card in **Settings (⌘,) › Account & Cloud › Model Credentials**.",
+            type: "bullets",
+            items: [
+              "**Official Sign-In**: Click once anytime to return that agent to its own official account or subscription.",
+              "**Model Gateway (Native-first)**: Models that match the agent's native API protocol appear first for zero-translation passthrough. Expand **Show all models** below to pick any other synced model—the local gateway translates protocols automatically.",
+              "**WorkBuddy one-click toggle**: WorkBuddy uses its own in-app model selector, so its tab shows a clean **Connect to Model Gateway** switch that exposes every synced model inside WorkBuddy or restores official sign-in.",
+            ],
           },
         ],
       },
@@ -1348,7 +1343,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "callout",
             title: "What collaborators can and can't do, and instant revocation",
-            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, push Model Credentials, trigger remote app updates, change device settings, encryption, external control, or sharing rules, or remove the computer. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
+            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, change Model Gateway settings, trigger remote app updates, change device settings, encryption, external control, or sharing rules, or remove the computer. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
           },
         ],
       },

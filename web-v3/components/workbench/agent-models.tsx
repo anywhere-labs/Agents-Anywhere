@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { MagpieAgentModelGroup } from "@/components/workbench/magpie-agent-models"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -44,6 +45,7 @@ import {
   type BindingDriftResult,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
+import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
 import { useOptionalAssistant } from "@/lib/state/assistant-context"
 import type {
   AgentEntry,
@@ -248,6 +250,13 @@ export function AgentModels({
   onSignIn?: () => void
 }) {
   const [usageNonce, setUsageNonce] = useState(0)
+  const [magpieUnsupported, setMagpieUnsupported] = useState(false)
+
+  useEffect(() => {
+    setMagpieUnsupported(false)
+  }, [agentId, device?.id])
+
+  const useMagpie = isMagpieSupportedAgent(agentId) && !magpieUnsupported
 
   const handleSwitched = (providerId: string | null) => {
     if (device) subscriptionUsageCache.invalidate(tunnelManager, device.id, agentId)
@@ -268,15 +277,27 @@ export function AgentModels({
           onSignIn={onSignIn}
         />
       )}
-      {entry.cc_switch && (
-        <ProvidersGroup
+      {useMagpie ? (
+        <MagpieAgentModelGroup
           tunnelManager={tunnelManager}
           device={device}
           agentId={agentId}
           entry={entry}
           online={online}
           onSwitched={handleSwitched}
+          onUnsupported={() => setMagpieUnsupported(true)}
         />
+      ) : (
+        entry.cc_switch && (
+          <ProvidersGroup
+            tunnelManager={tunnelManager}
+            device={device}
+            agentId={agentId}
+            entry={entry}
+            online={online}
+            onSwitched={handleSwitched}
+          />
+        )
       )}
     </>
   )

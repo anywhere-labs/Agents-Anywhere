@@ -15,6 +15,15 @@ class TokensRefreshResult:
     access_token: str | None = None
 
 
+@dataclass(frozen=True)
+class TokensBalanceResult:
+    status: Literal["ok", "unauthorized", "transient_error"]
+    balance: str | None = None
+    held: str | None = None
+    available: str | None = None
+    bonus: str | None = None
+
+
 class TokensAnywhereClientPort(Protocol):
     async def refresh_token(
         self,
@@ -22,6 +31,13 @@ class TokensAnywhereClientPort(Protocol):
         refresh_token: str,
         base_url: str | None = None,
     ) -> TokensRefreshResult: ...
+
+    async def get_balance(
+        self,
+        *,
+        access_token: str,
+        base_url: str | None = None,
+    ) -> TokensBalanceResult: ...
 
     async def revoke_token(
         self,
@@ -97,6 +113,53 @@ class HttpTokensAnywhereClient:
             return TokensRefreshResult(status="invalid_grant")
 
         return TokensRefreshResult(status="transient_error")
+
+    async def get_balance(
+        self,
+        *,
+        access_token: str,
+        base_url: str | None = None,
+    ) -> TokensBalanceResult:
+        """Query the signed-in Tokens Anywhere account balance using an OAuth Bearer access token."""
+        target = (base_url or self._cfg.base_url).strip().rstrip("/")
+        try:
+            resp = await self._http.get(
+                f"{target}/api/v1/balance",
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {access_token}",
+                },
+            )
+        except httpx.HTTPError:
+            return TokensBalanceResult(status="transient_error")
+
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except ValueError:
+                return TokensBalanceResult(status="transient_error")
+            if not isinstance(data, dict):
+                return TokensBalanceResult(status="transient_error")
+
+            def _as_str(val: object) -> str | None:
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+                if isinstance(val, (int, float)):
+                    return str(val)
+                return None
+
+            return TokensBalanceResult(
+                status="ok",
+                balance=_as_str(data.get("balance")),
+                held=_as_str(data.get("held")),
+                available=_as_str(data.get("available")),
+                bonus=_as_str(data.get("bonus")),
+            )
+
+        if resp.status_code in (401, 403):
+            return TokensBalanceResult(status="unauthorized")
+
+        return TokensBalanceResult(status="transient_error")
 
     async def revoke_token(
         self,

@@ -28,7 +28,7 @@ export const enHelp = {
   "help.page.proxies": "Network proxies",
   "help.page.security": "Security & encryption",
   "help.page.agents": "Agents & updates",
-  "help.page.credentials": "Model Credentials",
+  "help.page.credentials": "Model Gateway",
   "help.page.agentsClaude": "Claude Code",
   "help.page.agentsCodex": "Codex",
   "help.page.agentsAntigravity": "Antigravity",
