@@ -82,7 +82,12 @@ import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
 import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { resolveTrustedDeviceLabel } from "@/lib/workbench/device-sync"
-import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
+import {
+  DEFAULT_CHAT_DETAIL,
+  DEFAULT_SUBAGENT_DETAIL,
+  useLocalPrefs,
+  type WorkbenchLocalPrefs,
+} from "@/lib/workbench/local-prefs"
 import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { formatSize } from "@/lib/workbench/time"
 
@@ -397,7 +402,8 @@ function SettingsBody({
     signOutAccount,
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
-  const detail = localPrefs.detail ?? "normal"
+  const detail = localPrefs.detail ?? DEFAULT_CHAT_DETAIL
+  const subagentDetail = localPrefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
   const headerBlur = localPrefs.headerBlur !== false
   const autoReorderSessionOnSend = localPrefs.autoReorderSessionOnSend !== false
@@ -635,6 +641,26 @@ function SettingsBody({
                       className={cn(
                         "flex h-7 items-center rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                         detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row label={t("settings.subagentDetail")} hint={t("settings.subagentDetailDesc")}>
+                <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                  {DETAIL_OPTIONS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={subagentDetail === id}
+                      onClick={() => setLocalPrefs({ subagentDetail: id })}
+                      className={cn(
+                        "flex h-7 items-center rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        subagentDetail === id
+                          ? "bg-secondary font-medium text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
                       )}
                     >
                       {t(label)}

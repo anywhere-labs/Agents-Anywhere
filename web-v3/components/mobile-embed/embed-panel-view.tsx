@@ -18,6 +18,7 @@ import { isNativeExternalDocumentPath } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { Control } from "@/lib/types/v3"
+import { DEFAULT_SUBAGENT_DETAIL, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addFileTab,
   addPanelTab,
@@ -54,7 +55,8 @@ function extractLayout(rawSession: unknown): SessionLayout | null {
 
 function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   const { bridge, theme } = useMobileEmbed()
-  const { tunnelManager } = useWorkbench()
+  const { tunnelManager, activeAccount } = useWorkbench()
+  const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
   const sessionId = route.session_id ?? ""
@@ -728,6 +730,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         messages={[]}
         control={control}
         threadEnv={threadEnv}
+        detail={localPrefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}
         tabs={tabs}
         activeId={activeId}
         onActivate={(id) => setLocalFocus(id)}
