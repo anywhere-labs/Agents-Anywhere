@@ -16,6 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复弱网、移动端切网或高频大输出场景下实时订阅可能丢弃工具完成态、审批关闭态或导致内存与 CPU 持续飙升的问题：在流式订阅链路全面启用按实体合并、背压传导与超限自动重推完整快照自愈机制，并为 Antigravity、ACP 及 Codex 终端输出补齐流式节流攒批，连接恢复后界面状态完整一致不再卡死转圈或残留过期审批框。（[#1082](https://github.com/anywhere-labs/Agents-Anywhere/pull/1082)）
 - 修复 Codex 对话首轮未正常结束（中断/失败）或尚未生成自动标题时，附带文件附件或工作区文件引用的对话标题回退显示本机工作区/附件绝对路径的问题：现在统一清洗预览标题中的内部附件路径与本机工作区前缀，并在自动命名采样时拒绝返回原始路径。（[#1079](https://github.com/anywhere-labs/Agents-Anywhere/pull/1079)）
 - 修复 Windows 上一键安装或更新 Codex 及其他 npm 作用域包 Agent 必定失败的问题：PowerShell 执行安装/更新命令时启用 `-ExecutionPolicy Bypass`、改用 `npm.cmd`/`pnpm.cmd` 并对 `@scope/pkg@latest` 与含逗号参数做单引号转义避免触发 PowerShell `@` 展开语法报错；同时补全 Windows 下 `nvm4w`/`nodejs`/自定义全局目录/`pnpm`/`bun` 及 `.cmd` shim 识别，更新 Codex 前自动停止后台 `codex app-server daemon` 并在遇到瞬时文件锁（`EBUSY`/`EPERM`）时自动重试。（[#1081](https://github.com/anywhere-labs/Agents-Anywhere/pull/1081)）
 - 修复使用共享设备打开对话、新建/重命名/分叉/回溯对话或切换模型与推理强度时报错「Outside this tunnel's scope」的问题：修正服务端协作者隧道作用域与设备端权限白名单中的会话方法名映射（仍严格禁止协作者执行彻底删除会话、查看运行日志与修改设备设置）。（[#1080](https://github.com/anywhere-labs/Agents-Anywhere/pull/1080)）

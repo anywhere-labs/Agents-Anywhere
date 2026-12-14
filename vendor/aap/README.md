@@ -11,13 +11,13 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `c0d1e1846f3928064a53798f6f9e3e2bfbfdb3cc` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/codex` |
 
-`c0d1e18` sanitizes local workspace and attachment paths in Codex preview titles, orders user text ahead of attachments in `turn/start`, and guards `thread/sample` auto-titles against returning raw paths.
+`24d92b4` merges both `e7cae0d` (bounded per-entity coalescing watch queues with lazy snapshot resync across all five `AapSessionEngine` watch streams and `MultiplexedFrameClient`, plus 40ms streaming delta batching with synchronous boundary flushes and unref'd timer cleanup across the ACP, AGY, Codex, and Claude adapters) and `c0d1e18` (sanitizing local workspace and attachment paths in Codex preview titles, ordering user text ahead of attachments in `turn/start`, and guarding `thread/sample` auto-titles against returning raw paths).
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
 `3bccf0b` reports the completion of each Codex context compaction independently of the current turn.
 `476d0b4` keeps pending questions available when a turn ends or history loads partially.
@@ -42,11 +42,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-769f316d976af61087376c3ffb2e095e7e9823be5353c9c8a4611772f0e3f2b1  anywhere-labs-aap-0.1.0.tgz
-379af2fa4cd4defc5fa4b8c29b175f0aa22be871fd6e05941722695dad61d805  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-9d5a7cf5a75f03c43a953db032b28c9e0cf104bcf8d0b4ac0722c78755978665  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-5a497a9df8bf089eb0d331158a47ff94b9945f17c50cc81d68598b0a43ca361f  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-02ae1390316156bf7097479d041e7e81bb3e3400af5a046f107915843414cb4e  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+e05c24a4d7098e35332f5146e3fb0093b0097bc7adc8cd6d64af74ffb6915eba  anywhere-labs-aap-0.1.0.tgz
+068a650fa3688fec1db31006972d5ba31fc3a1c272bceaf81a70f1edcb1a3a2e  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+0f23e62a535d7269a7a09ba88cafac7fa6d7a56b3b5a48f836eeab2514f5736b  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+be64f7539f0fad51245165bbb85f285d005ec5b7d1066cd0335de10fbc059190  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+36756d8c49df424dc0b54723190b4354fe3e87f28d24ffe63bc7b49cde3105e9  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

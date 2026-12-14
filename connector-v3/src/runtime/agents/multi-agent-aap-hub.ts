@@ -20,6 +20,9 @@ import path from "node:path";
 
 import {
   AapError,
+  CoalescingWatchQueue,
+  DEFAULT_WATCH_MAX_BUFFERED_BYTES,
+  DEFAULT_WATCH_MAX_BUFFERED_FRAMES,
   cap,
   projectSessionForWatch,
   projectSessionSummary,
@@ -97,69 +100,6 @@ import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactor
 import type { CcSwitchStore } from "./cc-switch.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
-
-/** A bounded push queue that is an async iterable (ends on `close`, throws on `fail`). */
-class AsyncQueue<T> implements AsyncIterable<T> {
-  private readonly items: T[] = [];
-  private readonly maxSize: number;
-  private waiter: (() => void) | null = null;
-  private closed = false;
-  private failure: unknown = undefined;
-  private failed = false;
-
-  constructor(maxSize = 2048) {
-    this.maxSize = maxSize;
-  }
-
-  push(item: T): void {
-    if (this.closed) return;
-    if (this.items.length >= this.maxSize) {
-      // Preserve an initial snapshot at index 0 if present, dropping the oldest queued delta.
-      const dropIndex =
-        this.items.length > 1 &&
-        typeof this.items[0] === "object" &&
-        this.items[0] !== null &&
-        (this.items[0] as { type?: string }).type === "snapshot"
-          ? 1
-          : 0;
-      this.items.splice(dropIndex, 1);
-    }
-    this.items.push(item);
-    this.wake();
-  }
-
-  close(): void {
-    this.closed = true;
-    this.wake();
-  }
-
-  fail(err: unknown): void {
-    if (this.closed) return;
-    this.failed = true;
-    this.failure = err;
-    this.closed = true;
-    this.wake();
-  }
-
-  private wake(): void {
-    const w = this.waiter;
-    this.waiter = null;
-    w?.();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
-    while (true) {
-      while (this.items.length > 0) yield this.items.shift() as T;
-      if (this.closed) {
-        if (this.failed) throw this.failure;
-        return;
-      }
-      await new Promise<void>((resolve) => {
-        this.waiter = resolve;
-      });
-    }
-  }
-}
 
 class Bus<T> {
   private readonly subs = new Set<(event: T) => void>();
@@ -352,6 +292,10 @@ export interface MultiAgentAapHubOptions {
   /** How often idle sleep and the periodic refresh are checked (default 10s). `0` leaves ticks to the caller. */
   tickIntervalMs?: number;
   startupTimeoutMs?: number;
+  /** Max distinct coalesced frames buffered per slow hub watch subscriber before degrading to a fresh snapshot. */
+  watchMaxBufferedFrames?: number;
+  /** Max approximate buffered bytes per slow hub watch subscriber before degrading to a fresh snapshot. */
+  watchMaxBufferedBytes?: number;
 }
 
 interface AgentRuntime {
@@ -433,6 +377,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly turnEndRefreshDelayMs: number;
   private readonly tickIntervalMs: number;
   private readonly startupTimeoutMs: number | undefined;
+  private readonly watchMaxBufferedFrames: number;
+  private readonly watchMaxBufferedBytes: number;
 
   private readonly runtimes = new Map<string, AgentRuntime>();
   private readonly agentsBus = new Bus<AgentsWatchEvent>();
@@ -482,6 +428,8 @@ export class MultiAgentAapHub implements AapHandler {
     this.turnEndRefreshDelayMs = options.turnEndRefreshDelayMs ?? 2000;
     this.tickIntervalMs = options.tickIntervalMs ?? 10_000;
     this.startupTimeoutMs = options.startupTimeoutMs;
+    this.watchMaxBufferedFrames = Math.max(1, options.watchMaxBufferedFrames ?? DEFAULT_WATCH_MAX_BUFFERED_FRAMES);
+    this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
     this.lastActivityAt = this.now();
   }
 
@@ -1978,18 +1926,20 @@ export class MultiAgentAapHub implements AapHandler {
 
   async *watchAgents(_params: Record<string, never>, ctx: CallOptions): AsyncIterable<AgentsWatchEvent> {
     const passive = !this.touch();
-    const queue = new AsyncQueue<AgentsWatchEvent>();
+    const queue = new CoalescingWatchQueue<AgentsWatchEvent>({
+      maxBufferedFrames: this.watchMaxBufferedFrames,
+      maxBufferedBytes: this.watchMaxBufferedBytes,
+      buildSnapshot: () => ({ type: "agents_snapshot", agents: this.allDescriptors() }),
+    });
     const unsubscribe = this.agentsBus.subscribe((e) => queue.push(e));
-    const onAbort = () => queue.close();
-    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    queue.observeAbort(ctx.signal);
     if (!passive) this.activeWatchers++;
     try {
-      yield { type: "agents_snapshot", agents: this.allDescriptors() };
-      if (ctx.signal?.aborted) return;
+      queue.push({ type: "agents_snapshot", agents: this.allDescriptors() });
       for await (const ev of queue) yield ev;
     } finally {
       unsubscribe();
-      ctx.signal?.removeEventListener("abort", onAbort);
+      queue.abort();
       if (!passive) {
         this.activeWatchers--;
         this.lastActivityAt = this.now();
@@ -2109,22 +2059,27 @@ export class MultiAgentAapHub implements AapHandler {
   ): AsyncIterable<SessionsWatchEvent> {
     const passive = !this.touch();
     const cwd = params.cwd ? canonicalizePath(params.cwd) : undefined;
-    const queue = new AsyncQueue<SessionsWatchEvent>();
+    const queue = new CoalescingWatchQueue<SessionsWatchEvent>({
+      maxBufferedFrames: this.watchMaxBufferedFrames,
+      maxBufferedBytes: this.watchMaxBufferedBytes,
+      buildSnapshot: () => ({
+        type: "sessions_snapshot",
+        sessions: this.listViews({ agent: params.agent, cwd: params.cwd }),
+      }),
+    });
     const unsubscribe = this.sessionsBus.subscribe(({ event, agentId, cwd: eventCwd }) => {
       if (params.agent && agentId !== params.agent) return;
       if (cwd && event.type === "session_upsert" && (eventCwd ? canonicalizePath(eventCwd) : undefined) !== cwd) return;
       queue.push(event);
     });
-    const onAbort = () => queue.close();
-    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    queue.observeAbort(ctx.signal);
     if (!passive) this.activeWatchers++;
     try {
-      yield { type: "sessions_snapshot", sessions: this.listViews({ agent: params.agent, cwd: params.cwd }) };
-      if (ctx.signal?.aborted) return;
+      queue.push({ type: "sessions_snapshot", sessions: this.listViews({ agent: params.agent, cwd: params.cwd }) });
       for await (const ev of queue) yield ev;
     } finally {
       unsubscribe();
-      ctx.signal?.removeEventListener("abort", onAbort);
+      queue.abort();
       if (!passive) {
         this.activeWatchers--;
         this.lastActivityAt = this.now();
@@ -2457,19 +2412,72 @@ export class MultiAgentAapHub implements AapHandler {
     };
 
     const inner = new AbortController();
-    const onAbort = () => inner.abort();
-    ctx.signal?.addEventListener("abort", onAbort, { once: true });
-    const queue = new AsyncQueue<WatchEvent>();
+    const childIter = handler
+      .watchSession(
+        {
+          session_id: childId,
+          max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS,
+          ...(params.include_commands !== undefined ? { include_commands: params.include_commands } : {}),
+          ...(params.slot_kinds !== undefined ? { slot_kinds: params.slot_kinds } : {}),
+        },
+        { signal: inner.signal },
+      )
+      [Symbol.asyncIterator]();
+
+    const metaQueue = new CoalescingWatchQueue<WatchEvent>({
+      maxBufferedFrames: this.watchMaxBufferedFrames,
+      maxBufferedBytes: this.watchMaxBufferedBytes,
+      isTerminalEvent: (ev) => ev.type === "session_deleted",
+    });
     let ready = false;
-    const pending: WatchEvent[] = [];
+    const childState: {
+      inFlight: boolean;
+      done: boolean;
+      result: { kind: "value"; res: IteratorResult<WatchEvent> } | { kind: "error"; err: unknown } | null;
+    } = {
+      inFlight: false,
+      done: false,
+      result: null,
+    };
+    let wakeLoop: (() => void) | null = null;
+    const notifyLoop = () => {
+      const w = wakeLoop;
+      wakeLoop = null;
+      w?.();
+    };
+    const onAbort = () => {
+      inner.abort();
+      notifyLoop();
+    };
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    if (ctx.signal?.aborted) inner.abort();
+
     const unsubscribe = this.metaBus.subscribe((e) => {
       if (e.composite !== composite) return;
       const ev: WatchEvent = e.session
         ? { type: "session_upsert", session: projectSessionForWatch(e.session, includeCommands) }
         : { type: "session_deleted", session_id: composite };
-      if (ready) queue.push(ev);
-      else pending.push(ev);
+      metaQueue.push(ev);
+      if (ready) notifyLoop();
     });
+
+    const ensureChildNext = () => {
+      if (childState.inFlight || childState.result !== null || childState.done || inner.signal.aborted) return;
+      childState.inFlight = true;
+      childIter.next().then(
+        (res) => {
+          childState.inFlight = false;
+          childState.result = { kind: "value", res };
+          notifyLoop();
+        },
+        (err) => {
+          childState.inFlight = false;
+          childState.result = { kind: "error", err };
+          notifyLoop();
+        },
+      );
+    };
+
     if (!passive) {
       this.activeWatchers++;
       this.sessionWatchers.set(composite, (this.sessionWatchers.get(composite) ?? 0) + 1);
@@ -2480,37 +2488,52 @@ export class MultiAgentAapHub implements AapHandler {
         this.notifySessionMetaChanged(composite);
       }
     }
-    void (async () => {
-      try {
-        for await (const ev of handler.watchSession(
-          {
-            session_id: childId,
-            max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS,
-            ...(params.include_commands !== undefined ? { include_commands: params.include_commands } : {}),
-            ...(params.slot_kinds !== undefined ? { slot_kinds: params.slot_kinds } : {}),
-          },
-          { signal: inner.signal },
-        )) {
+    try {
+      while (!inner.signal.aborted) {
+        if (ready) {
+          const metaEv = metaQueue.shiftBuffered();
+          if (metaEv) {
+            yield metaEv;
+            if (metaEv.type === "session_deleted") return;
+            continue;
+          }
+        }
+        if (childState.result !== null) {
+          const settled = childState.result;
+          childState.result = null;
+          if (settled.kind === "error") {
+            if (inner.signal.aborted) return;
+            throw settled.err;
+          }
+          if (settled.res.done) {
+            childState.done = true;
+            return;
+          }
+          const ev = settled.res.value;
           if (ev.type === "snapshot") this.rememberObservedCaps(rt, ev.snapshot.session);
           else if (ev.type === "session_upsert") this.rememberObservedCaps(rt, ev.session);
           const mapped = this.mapWatchEvent(agentId, composite, ev, projection);
-          if (mapped) queue.push(mapped);
-          if (!ready) {
-            ready = true;
-            for (const p of pending.splice(0)) queue.push(p);
+          if (!ready) ready = true;
+          if (mapped) {
+            yield mapped;
+            if (mapped.type === "session_deleted") return;
           }
+          continue;
         }
-        queue.close();
-      } catch (err) {
-        if (inner.signal.aborted) queue.close();
-        else queue.fail(err);
+        if (childState.done) return;
+        ensureChildNext();
+        if (childState.result !== null || (ready && metaQueue.bufferedFrames > 0) || inner.signal.aborted) {
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          wakeLoop = resolve;
+        });
       }
-    })();
-    try {
-      for await (const ev of queue) yield ev;
     } finally {
       unsubscribe();
+      metaQueue.abort();
       inner.abort();
+      void childIter.return?.().catch(noop);
       ctx.signal?.removeEventListener("abort", onAbort);
       if (!passive) {
         this.activeWatchers--;
@@ -2682,7 +2705,9 @@ export class MultiAgentAapHub implements AapHandler {
     const passive = !this.touch();
     const { agentId, childId } = this.parseSessionId(params.session_id);
     const rt = await this.ensureRunning(agentId);
+    if (ctx.signal?.aborted) return;
     await this.alignSession(rt, params.session_id, childId);
+    if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
     if (!passive) this.activeWatchers++;
     try {
