@@ -234,6 +234,50 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
   assert.equal(claudeNativePlan?.method, "native");
   assert.equal(claudeNativePlan?.command, "'/Users/me/.local/bin/claude' update");
 
+  const qoder = findCatalogAgent(AGENT_CATALOG, "qoder")!;
+  const qoderNativePlan = resolveAgentUpdatePlan({
+    agent: qoder,
+    program: "/Users/me/.local/bin/qodercli",
+    platform: "macos",
+    availableMethods: [
+      { id: "script", command: "curl -fsSL https://qoder.com/install | bash", available: true },
+      { id: "npm", command: "npm install -g @qoder-ai/qodercli", available: true },
+    ],
+    realpathFn: () => "/Users/me/.qoder/bin/qodercli/qodercli-1.1.111",
+  });
+  assert.equal(qoderNativePlan?.method, "native");
+  assert.equal(qoderNativePlan?.command, "'/Users/me/.local/bin/qodercli' update");
+
+  const qoderNpmWinPlan = resolveAgentUpdatePlan({
+    agent: qoder,
+    program: "C:\\Users\\me\\AppData\\Roaming\\npm\\qodercli.cmd",
+    platform: "windows",
+    availableMethods: [
+      { id: "script", command: "irm https://qoder.com/install.ps1 | iex", available: true },
+      { id: "npm", command: "npm install -g @qoder-ai/qodercli", available: true },
+    ],
+    realpathFn: (p) => p,
+    readTextFn: () => "@ECHO off\r\nnode \"%~dp0\\node_modules\\@qoder-ai\\qodercli\\bin\\qodercli.js\" %*\r\n",
+  });
+  assert.equal(qoderNpmWinPlan?.method, "npm");
+  assert.equal(qoderNpmWinPlan?.command, "npm.cmd install -g '@qoder-ai/qodercli@latest'");
+
+  const qoderCheck = await checkAgentUpdate({
+    agent: qoder,
+    agentId: "qoder",
+    installedVersion: "1.1.110",
+    program: "/Users/me/.local/bin/qodercli",
+    availableMethods: [{ id: "script", command: "curl -fsSL https://qoder.com/install | bash", available: true }],
+    platform: "macos",
+    realpathFn: () => "/Users/me/.qoder/bin/qodercli/qodercli-1.1.110",
+    fetchImpl: async () => new Response(JSON.stringify({ version: "1.1.111" }), { status: 200 }),
+  });
+  assert.equal(qoderCheck.supported, true);
+  assert.equal(qoderCheck.status, "update_available");
+  assert.equal(qoderCheck.current_version, "1.1.110");
+  assert.equal(qoderCheck.latest_version, "1.1.111");
+  assert.equal(qoderCheck.update_method, "native");
+
   // Antigravity staged swap test
   const agy = findCatalogAgent(AGENT_CATALOG, "antigravity")!;
   const tmpBinDir = makeTempDir("aa-agy-swap-");

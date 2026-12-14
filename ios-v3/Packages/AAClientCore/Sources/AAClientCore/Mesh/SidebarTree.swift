@@ -141,6 +141,7 @@ public enum SidebarTree {
         "minimax": ["~/.minimax"],
         "goose": ["~/.config/goose"],
         "kilo": ["~/.kilocode"],
+        "qoder": ["~/.qoder"],
         "workbuddy": ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
     ]
 

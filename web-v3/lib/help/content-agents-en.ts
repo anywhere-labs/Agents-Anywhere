@@ -550,6 +550,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "minimax code",
       "kilo code",
       "goose",
+      "qoder",
       "github copilot",
       "amp",
       "auggie",
@@ -558,7 +559,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",
@@ -614,6 +615,12 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 name: "Goose",
                 summary:
                   "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, `goose configure` setup, and OpenAI / Anthropic custom providers.",
+              },
+              {
+                id: "qoder",
+                name: "Qoder",
+                summary:
+                  "Auto-detects `qodercli` (`qodercli --acp`) with official script or npm (`@qoder-ai/qodercli`) installation, account sign-in, and one-click updates.",
               },
               {
                 id: "copilot",

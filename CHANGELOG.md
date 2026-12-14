@@ -17,6 +17,8 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 内置支持 Qoder CLI：设备页可自动发现本机已安装的 `qodercli` 或一键通过官方脚本 / npm 安装，支持账号登录状态查询、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 Qoder 图标、默认临时目录及帮助中心说明。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
+- 改进 Antigravity 与 Claude Code 的上下文压缩进度展示：Claude Code 在压缩期间立即显示「正在压缩上下文」并在完成后原地过渡为含压缩前 token 数的摘要卡片；Antigravity 手动执行 `/compact` 时明确展示进行中、完成、失败或取消状态，自动压缩触发完成后在当前回合实时呈现带 token 变化与可展开摘要的压缩卡片，无需刷新重进对话。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
 - 在「设备设置 › 分享 › 协作者」实时显示每位协作者当前是否连接到这台电脑（「已连接」绿点与活跃连接数 / 「未连接」灰点，标准保护与端到端加密设备均支持，面板打开时自动静默刷新）；并在「设置 › 通知 › 共享与协作」新增默认关闭的「接收共享与协作通知」开关（跨设备同步，关闭时静默协作者在你设备上触发的端侧提醒、云端推送与未读角标，同时静默他人共享给你的设备在本机产生的提醒与角标）；此外，手动点击停止/打断导致的对话或 Orches 回合结束不再弹出完成通知或标记未读。（[#1093](https://github.com/anywhere-labs/Agents-Anywhere/pull/1093)）
 - 桌面端升级全链路体验与启动观感：更新弹窗与设备设置远程更新卡片改为以 Markdown 完整渲染 GitHub Releases 更新日志（修复原先直接显示原始 `<h2>`/`<p>`/`<code>` HTML 标签的问题）；侧边栏左下角账号行内新增紧凑型更新状态图标（发现更新图标 → 下载进度圆环 → 校验安装旋转图标 → 就绪重启图标，悬停展示详情、点击打开弹窗）；Windows 桌面版更新改为静默原位替换安装并自动重启（不再弹出交互式安装向导）；新增与 iOS / Android 一致的冷启动轻量 Wordmark 启动页（静默启动不受影响），并全面加固窗口位置、大小与最大化状态的跨显示器记忆与防最小化误写保护。（[#1091](https://github.com/anywhere-labs/Agents-Anywhere/pull/1091)）
 - 修复通过网页端「添加设备 › 打开本机桌面端并登录」唤起本机桌面端登录后，桌面端无法使用「手机扫码登录」的问题：深链登录与同账号升级现完整授予用户级权限，且当桌面端此前以受限设备会话登录时，扫码登录弹窗直接提供一键补授权升级入口。（[#1091](https://github.com/anywhere-labs/Agents-Anywhere/pull/1091)）

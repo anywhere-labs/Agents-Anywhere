@@ -105,6 +105,7 @@ object SidebarTree {
         "minimax" to listOf("~/.minimax"),
         "goose" to listOf("~/.config/goose"),
         "kilo" to listOf("~/.kilocode"),
+        "qoder" to listOf("~/.qoder"),
         "workbuddy" to listOf("~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"),
     )
 

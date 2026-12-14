@@ -811,7 +811,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     title: "Agents & Updates",
     description:
       "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
-    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "updates", "version check", "models", "credentials", "usage"],
+    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "qoder", "updates", "version check", "models", "credentials", "usage"],
     actions: [{ href: "/help/credentials", label: "Model Credentials guide", variant: "outline" }],
     sections: [
       {
@@ -867,7 +867,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Qoder, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
               },
             ],
           },
@@ -898,6 +898,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 id: "kilo",
                 name: "Kilo Code / Goose",
                 summary: "Included in the built-in catalog with one-click install and multi-protocol Model Credentials support.",
+              },
+              {
+                id: "qoder",
+                name: "Qoder",
+                summary: "Auto-detects `qodercli` with one-click script or npm installation, account sign-in, and updates.",
               },
               {
                 id: "copilot",

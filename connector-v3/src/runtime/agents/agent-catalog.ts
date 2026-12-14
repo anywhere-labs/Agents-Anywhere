@@ -329,6 +329,22 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     scratchDirs: ["~/.kilocode"],
     install: [npm("@kilocode/cli")],
   },
+  {
+    id: "qoder",
+    name: "Qoder",
+    website: "https://qoder.com/cli",
+    protocol: "acp",
+    programs: ["qodercli", "qoder"],
+    folders: ["~/.local/bin", "~/.qoder/entry"],
+    args: ["--acp"],
+    login: ["login"],
+    scratchDirs: ["~/.qoder"],
+    install: [
+      script("curl -fsSL https://qoder.com/install | bash"),
+      powershell("irm https://qoder.com/install.ps1 | iex"),
+      npm("@qoder-ai/qodercli"),
+    ],
+  },
 ];
 
 export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: string): CatalogAgent | undefined {

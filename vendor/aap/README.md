@@ -11,13 +11,13 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/codex` |
 
-`636c88b` adds `resolveWindowsCmdShimToExe` and `inspectWindowsPeExecutable` in `@anywhere-labs/aap/adapters`, updates `resolveWindowsSpawnCommand` to launch pass-through `.cmd` -> `.exe` shims directly without `cmd.exe` (preventing Windows modal error dialogs on corrupted binaries), and updates `resolveClaudeCodeExecutable` so npm-installed native-exe `claude.cmd` shims resolve cleanly on Windows.
+`0068a78` merges both `adb3458` (live mid-turn auto-compaction detection via incremental `transcript.jsonl` tailing plus explicit manual `/compact` running/completed/failed/cancelled status lifecycle in `agy`, and Claude Agent SDK `system/status` `compacting` → in-place `system/compact_boundary` compaction progress with token metadata) and `636c88b` (`resolveWindowsCmdShimToExe` and `inspectWindowsPeExecutable` in `@anywhere-labs/aap/adapters`, direct launch of pass-through Windows `.cmd` → `.exe` shims without `cmd.exe`, and `resolveClaudeCodeExecutable` Windows npm `.cmd` shim unwrapping).
 `24d92b4` merges both `e7cae0d` (bounded per-entity coalescing watch queues with lazy snapshot resync across all five `AapSessionEngine` watch streams and `MultiplexedFrameClient`, plus 40ms streaming delta batching with synchronous boundary flushes and unref'd timer cleanup across the ACP, AGY, Codex, and Claude adapters) and `c0d1e18` (sanitizing local workspace and attachment paths in Codex preview titles, ordering user text ahead of attachments in `turn/start`, and guarding `thread/sample` auto-titles against returning raw paths).
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
 `3bccf0b` reports the completion of each Codex context compaction independently of the current turn.
@@ -43,11 +43,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-b618c84bf6ab5d4eb4cb08e7d5b2bb39493621bec794038c04b7324d55ff9f3f  anywhere-labs-aap-0.1.0.tgz
-7259d73d31601f512e0d929d15c95d36320cc7c2c53285d006caeddb63fe2c67  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-71438e882e68b7bffb46e315b7514fa01809011189f56b55c6ff7b27281f6773  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-27abd7d7a4d06e605c88b7b76416feb79b3534cb48d463e8a81e1835ed86be81  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-4d333cb2197ee2deffb5ab56a80865aaacd0f171b4c2ede051ebd1cae76757df  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+495fc63a63a04e9cbeefa59c68a80673973b8d15d1b1b081383582c09e7933d3  anywhere-labs-aap-0.1.0.tgz
+f336c2323a03a28d2dfa26adec8ca395320321f463e772b93f8339f280e53f29  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+ad39283d9765652fdae8cac1a4b0d77b14b1fd29edce60a6cb82f99a2a3eae43  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+ae0c12fbef05106a3c5e9e7eab473dbe66a48e908bf70f28adedad06c8b18188  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+39fd7208fd128e9704fa01f3bff9f93874ce81778d62ec4d81c34dc5a5817b62  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

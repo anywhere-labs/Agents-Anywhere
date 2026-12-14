@@ -241,6 +241,70 @@ function parseMinimaxStatus(res: ExecCommandResult): Pick<AgentAuthStatus, "stat
   return { status: "unknown", account_label: null, auth_method: null, error: res.error ?? (text || null) };
 }
 
+function parseQoderStatus(
+  res: ExecCommandResult,
+  env: NodeJS.ProcessEnv,
+): Pick<AgentAuthStatus, "status" | "account_label" | "auth_method" | "error"> {
+  const hasPat = Boolean(nonEmptyString(env.QODER_PERSONAL_ACCESS_TOKEN));
+  const rawStdout = stripAnsi(res.stdout).trim();
+  const rawAll = stripAnsi(`${res.stdout}\n${res.stderr}`).trim();
+  const parsed =
+    parseJsonObject(rawStdout) ??
+    (() => {
+      const start = rawStdout.indexOf("{");
+      const end = rawStdout.lastIndexOf("}");
+      return start >= 0 && end > start ? parseJsonObject(rawStdout.slice(start, end + 1)) : undefined;
+    })();
+  if (parsed) {
+    const loggedIn = parsed.logged_in === true || parsed.loggedIn === true;
+    const explicitlyLoggedOut = parsed.logged_in === false || parsed.loggedIn === false;
+    if (loggedIn) {
+      const userObj =
+        typeof parsed.user === "object" && parsed.user !== null && !Array.isArray(parsed.user)
+          ? (parsed.user as Record<string, unknown>)
+          : undefined;
+      const accountObj =
+        typeof parsed.account === "object" && parsed.account !== null && !Array.isArray(parsed.account)
+          ? (parsed.account as Record<string, unknown>)
+          : undefined;
+      const label =
+        nonEmptyString(parsed.email) ??
+        nonEmptyString(userObj?.email) ??
+        nonEmptyString(accountObj?.email) ??
+        nonEmptyString(parsed.name) ??
+        nonEmptyString(userObj?.name) ??
+        nonEmptyString(parsed.username) ??
+        nonEmptyString(userObj?.username) ??
+        nonEmptyString(parsed.organizationName) ??
+        nonEmptyString(parsed.organization) ??
+        nonEmptyString(parsed.subscriptionType) ??
+        nonEmptyString(parsed.subscription_type) ??
+        "Qoder";
+      const authMethod =
+        nonEmptyString(parsed.auth_method) ??
+        nonEmptyString(parsed.authMethod) ??
+        (hasPat ? "pat" : "qoder");
+      return { status: "authenticated", account_label: label, auth_method: authMethod, error: null };
+    }
+    if (explicitlyLoggedOut) {
+      if (hasPat) {
+        return { status: "authenticated", account_label: "Personal Access Token", auth_method: "pat", error: null };
+      }
+      return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
+    }
+  }
+  if (/not logged in|logged out|unauthenticated/iu.test(rawAll)) {
+    if (hasPat) {
+      return { status: "authenticated", account_label: "Personal Access Token", auth_method: "pat", error: null };
+    }
+    return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
+  }
+  if (hasPat) {
+    return { status: "authenticated", account_label: "Personal Access Token", auth_method: "pat", error: null };
+  }
+  return { status: "unknown", account_label: null, auth_method: null, error: res.error ?? (rawAll || null) };
+}
+
 function formatProviderNames(keys: string[]): string {
   if (keys.length <= 3) return keys.join(", ");
   return `${keys.slice(0, 3).join(", ")} +${keys.length - 3}`;
@@ -317,6 +381,11 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
   if (agentId === "minimax" && prog) {
     const res = await execCommand(prog, ["provider", "list"], { env, timeoutMs: STATUS_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
     return finish(parseMinimaxStatus(res));
+  }
+
+  if (agentId === "qoder" && prog) {
+    const res = await execCommand(prog, ["status", "-o", "json"], { env, timeoutMs: STATUS_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
+    return finish(parseQoderStatus(res, env));
   }
 
   if (agentId === "opencode") {
