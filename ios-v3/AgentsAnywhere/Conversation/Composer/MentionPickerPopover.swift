@@ -30,6 +30,179 @@ private final class MentionDirListCache {
     }
 }
 
+/// Memoizes rendered mention sections & device/cwd scope per `(query, category, revisions)` so
+/// SwiftUI layout/highlight/scroll passes never re-scan sessions or rebuild candidate sections.
+@MainActor
+private final class MentionPickerSectionsCache {
+    struct CacheKey: Equatable {
+        let query: String
+        let category: MentionCategory
+        let context: MentionContextInfo
+        let selectedFileDeviceID: String?
+        let fileSearchKeyLoaded: String?
+        let fileEntriesRevision: UInt64
+        let devicesRevision: UInt64
+        let sessionsRevision: UInt64
+        let projectsRevision: UInt64
+        let scratchRootsRevision: UInt64
+        let deviceInfosRevision: UInt64
+        let deviceAgentsRevision: UInt64
+        let trustRevision: UInt64
+    }
+
+    struct Snapshot {
+        let reachableDevices: [ListDevicesResponseDeviceRecord]
+        let activeFileDevice: ListDevicesResponseDeviceRecord?
+        let effectiveFileCwd: String
+        let fileSearchKey: String?
+        let sections: [MentionCandidateSection]
+        let totalItemCount: Int
+    }
+
+    private var lastKey: CacheKey?
+    private var lastSnapshot: Snapshot?
+
+    func resolve(
+        appModel: AppModel,
+        context: MentionContextInfo,
+        trimmedQuery: String,
+        category: MentionCategory,
+        selectedFileDeviceID: String?,
+        fileSearchKeyLoaded: String?,
+        fileEntries: [MentionFileEntry],
+        fileEntriesRevision: UInt64
+    ) -> Snapshot {
+        // Touch observed AppModel properties once so SwiftUI stays reactive to real data changes.
+        let devices = appModel.devices
+        let deviceProjects = appModel.deviceProjects
+        let deviceInfos = appModel.deviceInfos
+        let deviceAgents = appModel.deviceAgents
+        let visibleSessions = appModel.visibleMergedSessions
+        let trustRev = appModel.trustRevision
+
+        let key = CacheKey(
+            query: trimmedQuery,
+            category: category,
+            context: context,
+            selectedFileDeviceID: selectedFileDeviceID,
+            fileSearchKeyLoaded: fileSearchKeyLoaded,
+            fileEntriesRevision: fileEntriesRevision,
+            devicesRevision: appModel.devicesRevision,
+            sessionsRevision: appModel.sessionsRevision,
+            projectsRevision: appModel.projectsRevision,
+            scratchRootsRevision: appModel.scratchRootsRevision,
+            deviceInfosRevision: appModel.deviceInfosRevision,
+            deviceAgentsRevision: appModel.deviceAgentsRevision,
+            trustRevision: trustRev
+        )
+        if let lastKey, lastKey == key, let lastSnapshot {
+            return lastSnapshot
+        }
+
+        let reachableDevices = devices
+            .filter { $0.presence == "online" && appModel.isDeviceAccessible($0) }
+            .sorted { lhs, rhs in
+                if lhs.id == context.deviceID { return true }
+                if rhs.id == context.deviceID { return false }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+
+        let activeFileDevice: ListDevicesResponseDeviceRecord? = {
+            if let explicit = selectedFileDeviceID,
+               let matched = reachableDevices.first(where: { $0.id == explicit }) {
+                return matched
+            }
+            if let ctxDev = context.deviceID,
+               let current = reachableDevices.first(where: { $0.id == ctxDev }) {
+                return current
+            }
+            return reachableDevices.first
+        }()
+
+        // O(1) cwd lookup without running `SidebarTree.buildProjects` across every session.
+        let effectiveFileCwd: String = {
+            guard let dev = activeFileDevice else { return "~" }
+            if dev.id == context.deviceID,
+               let cwd = context.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cwd.isEmpty {
+                return cwd
+            }
+            if let projects = deviceProjects[dev.id] {
+                if let pinned = projects.first(where: { !$0.archived && $0.pinned && !$0.cwd.isEmpty }) {
+                    return pinned.cwd
+                }
+                if let regular = projects.first(where: { !$0.archived && !$0.cwd.isEmpty }) {
+                    return regular.cwd
+                }
+            }
+            if let sessionCwd = visibleSessions.first(where: { $0.deviceID == dev.id && !$0.cwd.isEmpty })?.cwd {
+                return sessionCwd
+            }
+            if let defaultCwd = deviceInfos[dev.id]?.settings.defaultCwd, !defaultCwd.isEmpty {
+                return defaultCwd
+            }
+            return "~"
+        }()
+
+        let wantsFiles = (category == .all || category == .file)
+        let fileSearchKey: String? = (wantsFiles && activeFileDevice != nil)
+            ? "\(activeFileDevice!.id)\0\(effectiveFileCwd)\0\(trimmedQuery)"
+            : nil
+        let activeFileEntries: [MentionFileEntry] = (fileSearchKey != nil && fileSearchKeyLoaded == fileSearchKey)
+            ? fileEntries
+            : []
+
+        var deviceColors: [String: String?] = [:]
+        deviceColors.reserveCapacity(devices.count)
+        var encryptedIDs: Set<String> = []
+        var agentsByDevice: [String: [MentionAgentDescriptor]] = [:]
+        agentsByDevice.reserveCapacity(devices.count)
+
+        for dev in devices {
+            deviceColors[dev.id] = dev.color ?? deviceInfos[dev.id]?.settings.deviceColor
+            if dev.modeHint == "encrypted" || appModel.isDevicePaired(dev.id) {
+                encryptedIDs.insert(dev.id)
+            }
+            if let agents = deviceAgents[dev.id] {
+                agentsByDevice[dev.id] = agents
+                    .filter { $0.installed && $0.enabled }
+                    .map { MentionAgentDescriptor(id: $0.agentID, name: $0.name) }
+            }
+        }
+
+        let sections = MentionCandidateBuilder.buildSections(
+            query: trimmedQuery,
+            category: category,
+            context: context,
+            devices: devices,
+            deviceColors: deviceColors,
+            encryptedDeviceIDs: encryptedIDs,
+            sessions: visibleSessions,
+            projectsByDevice: deviceProjects,
+            agentsByDevice: agentsByDevice,
+            fileEntries: activeFileEntries,
+            activeFileDevice: activeFileDevice,
+            effectiveFileCwd: effectiveFileCwd,
+            agentDisplayName: { id, fallback in
+                SessionAgentIcon.displayName(for: id, fallback: fallback)
+            }
+        )
+        let totalItemCount = sections.reduce(0) { $0 + $1.items.count }
+
+        let snapshot = Snapshot(
+            reachableDevices: reachableDevices,
+            activeFileDevice: activeFileDevice,
+            effectiveFileCwd: effectiveFileCwd,
+            fileSearchKey: fileSearchKey,
+            sections: sections,
+            totalItemCount: totalItemCount
+        )
+        lastKey = key
+        lastSnapshot = snapshot
+        return snapshot
+    }
+}
+
 struct MentionPickerPopover: View {
     let appModel: AppModel
     let context: MentionContextInfo
@@ -42,141 +215,58 @@ struct MentionPickerPopover: View {
     @State private var category: MentionCategory = .all
     @State private var selectedFileDeviceID: String? = nil
     @State private var fileEntries: [MentionFileEntry] = []
+    @State private var fileEntriesRevision: UInt64 = 0
     @State private var fileSearchKeyLoaded: String? = nil
     @State private var fileSearchError: String? = nil
+    @State private var sectionsCache = MentionPickerSectionsCache()
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var reachableDevices: [ListDevicesResponseDeviceRecord] {
-        appModel.devices
-            .filter { $0.presence == "online" && appModel.isDeviceAccessible($0) }
-            .sorted { lhs, rhs in
-                if lhs.id == context.deviceID { return true }
-                if rhs.id == context.deviceID { return false }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-    }
-
-    private var activeFileDevice: ListDevicesResponseDeviceRecord? {
-        if let explicit = selectedFileDeviceID,
-           let matched = reachableDevices.first(where: { $0.id == explicit }) {
-            return matched
-        }
-        if let ctxDev = context.deviceID,
-           let current = reachableDevices.first(where: { $0.id == ctxDev }) {
-            return current
-        }
-        return reachableDevices.first
-    }
-
-    private var effectiveFileCwd: String {
-        guard let dev = activeFileDevice else { return "~" }
-        if dev.id == context.deviceID,
-           let cwd = context.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !cwd.isEmpty {
-            return cwd
-        }
-        let inputs = (appModel.deviceProjects[dev.id] ?? []).map(SidebarProjectInput.init(record:))
-        let devSessions = appModel.visibleMergedSessions.filter { $0.deviceID == dev.id }
-        let built = SidebarTree.buildProjects(
-            deviceIDs: [dev.id],
-            sessions: devSessions,
-            projectsByDevice: [dev.id: inputs],
-            sortModeByDevice: [:]
-        )
-        if let firstCwd = (built.pinned + built.regular).first?.cwd, !firstCwd.isEmpty {
-            return firstCwd
-        }
-        if let defaultCwd = appModel.deviceInfos[dev.id]?.settings.defaultCwd, !defaultCwd.isEmpty {
-            return defaultCwd
-        }
-        return "~"
-    }
-
-    private var wantsFiles: Bool {
-        category == .all || category == .file
-    }
-
-    private var fileSearchKey: String? {
-        guard wantsFiles, let dev = activeFileDevice else { return nil }
-        return "\(dev.id)\0\(effectiveFileCwd)\0\(trimmedQuery)"
-    }
-
-    private var isFileSearchLoading: Bool {
-        guard let key = fileSearchKey else { return false }
-        return fileSearchKeyLoaded != key
-    }
-
-    private var activeFileEntries: [MentionFileEntry] {
-        guard let key = fileSearchKey, fileSearchKeyLoaded == key else { return [] }
-        return fileEntries
-    }
-
-    private var activeFileError: String? {
-        guard let key = fileSearchKey, fileSearchKeyLoaded == key else { return nil }
-        return fileSearchError
-    }
-
-    private var sections: [MentionCandidateSection] {
-        var deviceColors: [String: String?] = [:]
-        var encryptedIDs: Set<String> = []
-        var agentsByDevice: [String: [MentionAgentDescriptor]] = [:]
-
-        for dev in appModel.devices {
-            deviceColors[dev.id] = dev.color ?? appModel.deviceInfos[dev.id]?.settings.deviceColor
-            if dev.modeHint == "encrypted" || appModel.isDevicePaired(dev.id) {
-                encryptedIDs.insert(dev.id)
-            }
-            if let agents = appModel.deviceAgents[dev.id] {
-                agentsByDevice[dev.id] = agents
-                    .filter { $0.installed && $0.enabled }
-                    .map { MentionAgentDescriptor(id: $0.agentID, name: $0.name) }
-            }
-        }
-
-        return MentionCandidateBuilder.buildSections(
-            query: trimmedQuery,
-            category: category,
-            context: context,
-            devices: appModel.devices,
-            deviceColors: deviceColors,
-            encryptedDeviceIDs: encryptedIDs,
-            sessions: appModel.visibleMergedSessions,
-            projectsByDevice: appModel.deviceProjects,
-            agentsByDevice: agentsByDevice,
-            fileEntries: activeFileEntries,
-            activeFileDevice: activeFileDevice,
-            effectiveFileCwd: effectiveFileCwd,
-            agentDisplayName: { id, fallback in
-                SessionAgentIcon.displayName(for: id, fallback: fallback)
-            }
-        )
-    }
-
-    private var totalItemCount: Int {
-        sections.reduce(0) { $0 + $1.items.count }
-    }
-
-    private var showFileSubbar: Bool {
-        category == .file && activeFileDevice != nil
-    }
-
     var body: some View {
+        let trimmed = trimmedQuery
+        let render = sectionsCache.resolve(
+            appModel: appModel,
+            context: context,
+            trimmedQuery: trimmed,
+            category: category,
+            selectedFileDeviceID: selectedFileDeviceID,
+            fileSearchKeyLoaded: fileSearchKeyLoaded,
+            fileEntries: fileEntries,
+            fileEntriesRevision: fileEntriesRevision
+        )
+        let isFileSearchLoading = render.fileSearchKey.map { fileSearchKeyLoaded != $0 } ?? false
+        let activeFileError: String? = (render.fileSearchKey != nil && fileSearchKeyLoaded == render.fileSearchKey)
+            ? fileSearchError
+            : nil
+        let showFileSubbar = category == .file && render.activeFileDevice != nil
+
         VStack(spacing: 0) {
             categoryTabBar
 
             Divider()
                 .overlay(AppTheme.border(colorScheme))
 
-            if showFileSubbar, let fileDev = activeFileDevice {
-                fileScopeSubbar(activeDevice: fileDev)
+            if showFileSubbar, let fileDev = render.activeFileDevice {
+                fileScopeSubbar(
+                    activeDevice: fileDev,
+                    reachableDevices: render.reachableDevices,
+                    effectiveFileCwd: render.effectiveFileCwd
+                )
                 Divider()
                     .overlay(AppTheme.border(colorScheme).opacity(0.75))
             }
 
-            resultList
+            resultList(
+                sections: render.sections,
+                totalItemCount: render.totalItemCount,
+                activeFileDevice: render.activeFileDevice,
+                effectiveFileCwd: render.effectiveFileCwd,
+                isFileSearchLoading: isFileSearchLoading,
+                activeFileError: activeFileError,
+                trimmedQuery: trimmed
+            )
         }
         .background(
             AppTheme.cardFill(colorScheme).opacity(colorScheme == .dark ? 0.55 : 0.78),
@@ -186,13 +276,18 @@ struct MentionPickerPopover: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("引用资源选择器")
         .accessibilityIdentifier("chat.composer.mentionPicker")
-        .task(id: reachableDevices.map(\.id)) {
-            for dev in reachableDevices where !appModel.deviceAgentMetadataLoaded.contains(dev.id) {
+        .task(id: render.reachableDevices.map(\.id)) {
+            for dev in render.reachableDevices where !appModel.deviceAgentMetadataLoaded.contains(dev.id) {
                 await appModel.ensureAgentUsageCapabilities(deviceID: dev.id)
             }
         }
-        .task(id: fileSearchKey) {
-            await runFileSearch()
+        .task(id: render.fileSearchKey) {
+            await runFileSearch(
+                key: render.fileSearchKey,
+                device: render.activeFileDevice,
+                cwd: render.effectiveFileCwd,
+                query: trimmed
+            )
         }
     }
 
@@ -250,7 +345,11 @@ struct MentionPickerPopover: View {
 
     // MARK: - File Device Scope Sub-bar
 
-    private func fileScopeSubbar(activeDevice: ListDevicesResponseDeviceRecord) -> some View {
+    private func fileScopeSubbar(
+        activeDevice: ListDevicesResponseDeviceRecord,
+        reachableDevices: [ListDevicesResponseDeviceRecord],
+        effectiveFileCwd: String
+    ) -> some View {
         HStack(spacing: 8) {
             if reachableDevices.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -321,8 +420,17 @@ struct MentionPickerPopover: View {
 
     // MARK: - Result List
 
-    private var resultList: some View {
-        ScrollView {
+    private func resultList(
+        sections: [MentionCandidateSection],
+        totalItemCount: Int,
+        activeFileDevice: ListDevicesResponseDeviceRecord?,
+        effectiveFileCwd: String,
+        isFileSearchLoading: Bool,
+        activeFileError: String?,
+        trimmedQuery: String
+    ) -> some View {
+        let firstSectionKind = sections.first?.kind
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(sections) { section in
                     if category == .all {
@@ -347,7 +455,7 @@ struct MentionPickerPopover: View {
                             }
                         }
                         .padding(.horizontal, 12)
-                        .padding(.top, section.kind == sections.first?.kind ? 4 : 8)
+                        .padding(.top, section.kind == firstSectionKind ? 4 : 8)
                         .padding(.bottom, 2)
                     }
 
@@ -384,7 +492,7 @@ struct MentionPickerPopover: View {
                 // Explicit empty state (strictly separated from loading & error)
                 if totalItemCount == 0 && !isFileSearchLoading && !(category == .file && activeFileError != nil) {
                     HStack(spacing: 8) {
-                        Text(emptyStateText)
+                        Text(emptyStateText(trimmedQuery: trimmedQuery, activeFileDevice: activeFileDevice))
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondaryText(colorScheme))
                         Spacer(minLength: 8)
@@ -414,7 +522,10 @@ struct MentionPickerPopover: View {
         .fixedSize(horizontal: false, vertical: totalItemCount <= 3 && !isFileSearchLoading)
     }
 
-    private var emptyStateText: String {
+    private func emptyStateText(
+        trimmedQuery: String,
+        activeFileDevice: ListDevicesResponseDeviceRecord?
+    ) -> String {
         if !trimmedQuery.isEmpty {
             return "未找到与「\(trimmedQuery)」匹配的资源"
         }
@@ -521,15 +632,19 @@ struct MentionPickerPopover: View {
 
     // MARK: - Live File Listing & Debounced Search
 
-    private func runFileSearch() async {
-        guard let key = fileSearchKey, let dev = activeFileDevice else { return }
-        let cwd = effectiveFileCwd
-        let query = trimmedQuery
+    private func runFileSearch(
+        key: String?,
+        device: ListDevicesResponseDeviceRecord?,
+        cwd: String,
+        query: String
+    ) async {
+        guard let key, let dev = device else { return }
 
         if query.isEmpty {
             let cacheKey = "\(dev.id):\(cwd)"
             if let cached = MentionDirListCache.shared.get(key: cacheKey) {
                 fileEntries = cached
+                fileEntriesRevision &+= 1
                 fileSearchError = nil
                 fileSearchKeyLoaded = key
                 return
@@ -548,11 +663,13 @@ struct MentionPickerPopover: View {
                     .map { MentionFileEntry(name: $0.name, path: $0.path, isDir: $0.isDir, size: $0.sizeBytes) }
                 MentionDirListCache.shared.set(key: cacheKey, items: sorted)
                 fileEntries = sorted
+                fileEntriesRevision &+= 1
                 fileSearchError = nil
                 fileSearchKeyLoaded = key
             } catch {
                 guard !Task.isCancelled else { return }
                 fileEntries = []
+                fileEntriesRevision &+= 1
                 fileSearchError = error.localizedDescription
                 fileSearchKeyLoaded = key
             }
@@ -570,11 +687,13 @@ struct MentionPickerPopover: View {
             fileEntries = res.entries.prefix(30).map {
                 MentionFileEntry(name: $0.name, path: $0.path, isDir: $0.isDir, size: $0.sizeBytes)
             }
+            fileEntriesRevision &+= 1
             fileSearchError = nil
             fileSearchKeyLoaded = key
         } catch {
             guard !Task.isCancelled else { return }
             fileEntries = []
+            fileEntriesRevision &+= 1
             fileSearchError = error.localizedDescription
             fileSearchKeyLoaded = key
         }

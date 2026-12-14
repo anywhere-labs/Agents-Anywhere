@@ -51,6 +51,7 @@ import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
+import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
@@ -341,13 +342,19 @@ fun NewSessionScreen(
     }
 
     val composerDisabledPlaceholder = when {
+        isCreating -> "正在开始对话…"
         noDevices -> "请先连接工作设备"
+        isDevicesBootstrapping -> "正在加载设备…"
         selectedDevice != null && !isDeviceOnline -> "设备离线"
         selectedDevice != null && isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
+        selectedDevice != null && state.isDeviceDowngraded(selectedDevice) -> "请确认更新信任后再连接"
         selectedDevice != null && !isDevicePaired -> "请先完成设备配对"
         isLoadingAgents -> "正在加载 Agent…"
         selectedAgentId.isEmpty() -> "请选择可用的 Agent"
-        else -> "询问 Agents..."
+        else -> "正在准备…"
+    }
+    val composerPlaceholderCandidates = remember(selectedAgentLabel) {
+        ComposerPlaceholderPolicy.readyCandidates(selectedAgentLabel)
     }
 
     @Composable
@@ -358,6 +365,7 @@ fun NewSessionScreen(
             sending = isCreating,
             uploading = state.isUploadingAttachment,
             disabled = !canCreate,
+            placeholderCandidates = composerPlaceholderCandidates,
             disabledPlaceholder = composerDisabledPlaceholder,
             canQueue = false,
             canSteer = false,

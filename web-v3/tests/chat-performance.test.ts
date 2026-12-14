@@ -342,12 +342,13 @@ describe("Chat rendering performance regressions", () => {
     expect(embedView).not.toMatch(/<Thread[^>]*\sshowQueued(?:\s|>)/)
   })
 
-  it("prevents scroll-remount collapsible height animations, UserTurn fold flashes, and reconnect blanking", () => {
+  it("preserves collapsible expand/collapse transitions (relying on Base UI idle initial mount) while preventing UserTurn fold flashes and reconnect blanking", () => {
     const collapsible = readFileSync(path.join(root, "components/ui/collapsible.tsx"), "utf8")
-    expect(collapsible).toContain("[[data-instant]_&]:transition-none")
+    expect(collapsible).toContain("transition-[height,opacity]")
+    expect(collapsible).not.toContain("[[data-instant]_&]:transition-none")
 
     const steps = readFileSync(path.join(root, "components/conversation/steps.tsx"), "utf8")
-    expect(steps).toContain("toggledInMount")
+    expect(steps).not.toContain("data-instant")
 
     const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
     expect(thread).toContain("threadMemory.userFold")

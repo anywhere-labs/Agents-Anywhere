@@ -24,6 +24,7 @@ data class AuthConfigResponse(
     @SerialName("oauth_enabled") val oauthEnabled: Boolean = false,
     @SerialName("oauth_provider_label") val oauthProviderLabel: String? = null,
     val oidc: OidcPublicConfig? = null,
+    @SerialName("web_origin") val webOrigin: String? = null,
     @SerialName("terms_url") val termsUrl: String? = null,
     @SerialName("privacy_url") val privacyUrl: String? = null,
     @SerialName("server_time") val serverTime: String = "",

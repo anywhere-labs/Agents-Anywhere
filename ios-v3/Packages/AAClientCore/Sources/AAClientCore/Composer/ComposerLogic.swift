@@ -5,6 +5,45 @@
 import Foundation
 import MeshCall
 
+// MARK: - Adaptive Composer Placeholder Policy
+
+public enum ComposerPlaceholderPolicy {
+    /// Width-adaptive placeholder candidates when the composer is ready for input,
+    /// ordered from fullest to shortest so narrow phones, collapsed pills, and larger
+    /// Dynamic Type sizes step down cleanly without awkwardly clipping mid-phrase.
+    public static func readyCandidates(agentLabel: String) -> [String] {
+        let trimmed = agentLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortest = trimmed.isEmpty ? "发消息…" : "\(trimmed)…"
+        return [
+            "@ 添加上下文，/调用技能与指令",
+            "@ 添加上下文，/调用指令",
+            "@ 上下文，/指令",
+            shortest,
+        ]
+    }
+}
+
+// MARK: - Outgoing Message Parts Ordering
+
+public enum ComposerMessageParts {
+    /// Builds outgoing AAP content parts in canonical cross-client order (Web / Desktop / Android / iOS):
+    /// compiled prompt text first (when non-empty), followed by attachment / file_ref parts.
+    /// Keeping text before attachments prevents Codex `thread.preview` from starting with
+    /// attachment paths such as `@/Users/.../.agents-anywhere/attachments/...`.
+    public static func build(
+        text: String,
+        attachments: [AAPContentPart]
+    ) -> [AAPContentPart] {
+        var parts: [AAPContentPart] = []
+        parts.reserveCapacity((text.isEmpty ? 0 : 1) + attachments.count)
+        if !text.isEmpty {
+            parts.append(.text(text))
+        }
+        parts.append(contentsOf: attachments)
+        return parts
+    }
+}
+
 // MARK: - Selection Partitioning & Permission Mode Levels
 
 public enum ComposerModeLevel: String, Sendable, Hashable {

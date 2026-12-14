@@ -216,6 +216,12 @@ final class AppModel {
     var connectivityEpoch: Int = 0
     var currentUser: UserView?
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
+    var serverWebOrigin: String? = UserDefaults.standard.string(forKey: "aa.v3.webOrigin")
+
+    /// Resolved Web Help Center URL (`/help`) for the connected backend (falls back to official cloud when signed out).
+    var helpCenterURL: URL {
+        HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText)
+    }
 
     /// Resolves `currentUser.avatarURL` (supporting both absolute OIDC avatar URLs and server-relative paths).
     var currentUserAvatarURL: URL? {
@@ -243,17 +249,38 @@ final class AppModel {
         }
     }
 
-    var devices: [ListDevicesResponseDeviceRecord] = []
+    @ObservationIgnored private(set) var devicesRevision: UInt64 = 0
+    @ObservationIgnored private(set) var sessionsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var projectsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var scratchRootsRevision: UInt64 = 0
+    @ObservationIgnored private(set) var deviceInfosRevision: UInt64 = 0
+    @ObservationIgnored private(set) var deviceAgentsRevision: UInt64 = 0
+    @ObservationIgnored private var cachedVisibleSessionsKey: (UInt64, UInt64, UInt64)?
+    @ObservationIgnored private var cachedVisibleSessions: [MergedSessionItem] = []
+
+    var devices: [ListDevicesResponseDeviceRecord] = [] {
+        didSet { devicesRevision &+= 1 }
+    }
     var devicesLoaded = false
     var devicesError: String?
-    var mergedSessions: [MergedSessionItem] = []
-    var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:]
+    var mergedSessions: [MergedSessionItem] = [] {
+        didSet { sessionsRevision &+= 1 }
+    }
+    var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:] {
+        didSet { projectsRevision &+= 1 }
+    }
     var deviceSortModes: [String: SessionSortMode] = [:]
-    var deviceScratchRoots: [String: String] = [:]
-    var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:]
+    var deviceScratchRoots: [String: String] = [:] {
+        didSet { scratchRootsRevision &+= 1 }
+    }
+    var deviceInfos: [String: DeviceWatchEventDeviceInfo] = [:] {
+        didSet { deviceInfosRevision &+= 1 }
+    }
     var devicePairedClientsRevision: [String: Int] = [:]
     var deviceUsageSupportedAgents: [String: Set<String>] = [:]
-    var deviceAgents: [String: [AgentsListResponseAgentInfo]] = [:]
+    var deviceAgents: [String: [AgentsListResponseAgentInfo]] = [:] {
+        didSet { deviceAgentsRevision &+= 1 }
+    }
     var deviceAgentMetadataLoaded: Set<String> = []
 
     var destination: MainDestination = .newSession() {
@@ -500,10 +527,16 @@ final class AppModel {
         serverURL: String,
         email: String,
         password: String,
+        webOrigin: String? = nil,
         activateImmediately: Bool = true
     ) async throws {
         let user = try await auth.signInLocal(serverURL: serverURL, email: email, password: password)
-        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+        try await finalizeAuthenticatedLogin(
+            serverURL: serverURL,
+            webOrigin: webOrigin,
+            user: user,
+            activateImmediately: activateImmediately
+        )
     }
 
     func registerLocal(
@@ -512,6 +545,7 @@ final class AppModel {
         password: String,
         displayName: String = "",
         setupToken: String? = nil,
+        webOrigin: String? = nil,
         activateImmediately: Bool = true
     ) async throws {
         let user = try await auth.registerLocal(
@@ -521,7 +555,12 @@ final class AppModel {
             displayName: displayName,
             setupToken: setupToken
         )
-        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+        try await finalizeAuthenticatedLogin(
+            serverURL: serverURL,
+            webOrigin: webOrigin,
+            user: user,
+            activateImmediately: activateImmediately
+        )
     }
 
     func completeOAuth(
@@ -529,19 +568,31 @@ final class AppModel {
         code: String,
         redirectURI: String,
         state: String,
+        webOrigin: String? = nil,
         activateImmediately: Bool = true
     ) async throws {
         let user = try await auth.completeOAuth(serverURL: serverURL, code: code, redirectURI: redirectURI, state: state)
-        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+        try await finalizeAuthenticatedLogin(
+            serverURL: serverURL,
+            webOrigin: webOrigin,
+            user: user,
+            activateImmediately: activateImmediately
+        )
     }
 
     func completeTokenLogin(
         serverURL: String,
         response: AuthTokenResponse,
+        webOrigin: String? = nil,
         activateImmediately: Bool = true
     ) async throws {
         let user = try await auth.completeTokenLogin(serverURL: serverURL, response: response)
-        try await finalizeAuthenticatedLogin(serverURL: serverURL, user: user, activateImmediately: activateImmediately)
+        try await finalizeAuthenticatedLogin(
+            serverURL: serverURL,
+            webOrigin: webOrigin,
+            user: user,
+            activateImmediately: activateImmediately
+        )
     }
 
     /// Transitions from the pre-sign-in `AuthResultView` ("登录成功") into the live signed-in workspace shell.
@@ -556,11 +607,20 @@ final class AppModel {
 
     private func finalizeAuthenticatedLogin(
         serverURL: String,
+        webOrigin: String? = nil,
         user: UserView,
         activateImmediately: Bool
     ) async throws {
         UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
         self.serverURLText = serverURL
+        let trimmedWebOrigin = webOrigin?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedWebOrigin, !trimmedWebOrigin.isEmpty {
+            UserDefaults.standard.set(trimmedWebOrigin, forKey: "aa.v3.webOrigin")
+            self.serverWebOrigin = trimmedWebOrigin
+        } else {
+            UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
+            self.serverWebOrigin = nil
+        }
         self.currentUser = user
         await tunnels.setClientUserName(user.displayName)
         if activateImmediately {
@@ -607,6 +667,7 @@ final class AppModel {
         try await completeTokenLogin(
             serverURL: client.baseURL.absoluteString,
             response: tokens,
+            webOrigin: payload.webOrigin,
             activateImmediately: activateImmediately
         )
     }
@@ -666,6 +727,8 @@ final class AppModel {
         await auth.signOut()
         self.isSignedIn = false
         self.currentUser = nil
+        self.serverWebOrigin = nil
+        UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
         self.devices = []
         self.remoteSharedDeviceColors = [:]
         self.merger = SessionMerger()
@@ -1086,14 +1149,25 @@ final class AppModel {
     // MARK: - Project & Session Mutations (Optimistic + Real Device / AAP RPCs)
 
     var visibleMergedSessions: [MergedSessionItem] {
-        let mappedProjects = deviceProjects.mapValues { records in
+        // Touch observed properties so SwiftUI views reading `visibleMergedSessions` stay reactive.
+        let sessions = mergedSessions
+        let projects = deviceProjects
+        let scratch = deviceScratchRoots
+        let key = (sessionsRevision, projectsRevision, scratchRootsRevision)
+        if let cachedKey = cachedVisibleSessionsKey, cachedKey == key {
+            return cachedVisibleSessions
+        }
+        let mappedProjects = projects.mapValues { records in
             records.map(SidebarProjectInput.init(record:))
         }
-        return SidebarTree.filterVisibleSessions(
-            mergedSessions,
+        let filtered = SidebarTree.filterVisibleSessions(
+            sessions,
             projectsByDevice: mappedProjects,
-            scratchRootByDevice: deviceScratchRoots
+            scratchRootByDevice: scratch
         )
+        cachedVisibleSessionsKey = key
+        cachedVisibleSessions = filtered
+        return filtered
     }
 
     func visibleSessions(forDeviceIDs deviceIDs: [String]) -> [MergedSessionItem] {

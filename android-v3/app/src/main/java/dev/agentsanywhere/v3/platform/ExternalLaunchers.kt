@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.platform
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -39,13 +40,39 @@ object CustomTabsLauncher {
             true
         } catch (err: Throwable) {
             Log.w(TAG, "CustomTabs failed (${err.message}); falling back to ACTION_VIEW")
-            runCatching {
-                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                    if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(fallback)
-                true
-            }.getOrDefault(false)
+            SystemBrowserLauncher.open(context, rawUrl)
+        }
+    }
+}
+
+/**
+ * Opens an external HTTP(S) page (such as the Help Center) directly in the system browser via
+ * `Intent.ACTION_VIEW`, safely handling [ActivityNotFoundException] on browser-less environments.
+ */
+object SystemBrowserLauncher {
+    private const val TAG = "AAv3Browser"
+
+    fun open(context: Context, rawUrl: String): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") {
+            Log.w(TAG, "Refused opening non-HTTP(S) URL in system browser: $scheme")
+            return false
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (err: ActivityNotFoundException) {
+            Log.w(TAG, "No system browser available for $rawUrl: ${err.message}")
+            false
+        } catch (err: Throwable) {
+            Log.w(TAG, "Failed opening system browser for $rawUrl: ${err.message}")
+            false
         }
     }
 }

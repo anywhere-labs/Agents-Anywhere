@@ -65,6 +65,7 @@ import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
+import dev.agentsanywhere.v3.platform.SystemBrowserLauncher
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AADarkColors
 import dev.agentsanywhere.v3.design.AAFont
@@ -156,6 +157,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         LaunchedEffect(visible, signedIn) {
             if (!visible || signedIn == null) return@LaunchedEffect
+            launch { state.ensureServerWebOriginLoaded(signedIn.serverUrl) }
             runCatching { state.fetchDriveQuota() }.onSuccess { q ->
                 driveQuota = q
                 if (q.enabled) {
@@ -302,6 +304,7 @@ private fun SettingsRootPage(
     onNavigate: (SettingsPage) -> Unit,
 ) {
     val c = AA.colors
+    val context = LocalContext.current
     val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
     val notifGranted = state.liveUpdates.hasNotificationPermission()
     val availability = state.pushState.availability(
@@ -383,6 +386,19 @@ private fun SettingsRootPage(
                 "Wrench",
                 value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
                 onClick = { onNavigate(SettingsPage.Encryption) },
+            )
+            SettingsDivider(hairline)
+            SettingsNavRow(
+                "帮助中心",
+                "CircleHelp",
+                trailingSymbol = "ArrowUpRight",
+                onClick = {
+                    val helpUrl = state.resolveHelpCenterUrl()
+                    if (!SystemBrowserLauncher.open(context, helpUrl)) {
+                        state.copyToClipboard(helpUrl)
+                        state.showToast("未找到可用浏览器，已复制帮助中心链接")
+                    }
+                },
             )
             SettingsDivider(hairline)
             SettingsNavRow("关于", "Info", value = APP_VERSION_LABEL, onClick = { onNavigate(SettingsPage.About) })
@@ -1589,6 +1605,7 @@ private fun SettingsNavRow(
     title: String,
     symbol: String,
     value: String? = null,
+    trailingSymbol: String = "ChevronRight",
     onClick: () -> Unit,
 ) {
     val c = AA.colors
@@ -1607,7 +1624,7 @@ private fun SettingsNavRow(
         if (!value.isNullOrBlank()) {
             AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
         }
-        AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+        AASymbol(trailingSymbol, size = 14.dp, tint = c.tertiaryLabel)
     }
 }
 

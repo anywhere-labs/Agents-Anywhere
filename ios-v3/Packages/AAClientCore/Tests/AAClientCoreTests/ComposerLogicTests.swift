@@ -244,4 +244,45 @@ struct ComposerLogicTests {
         let json = try #require(SessionExportBuilder.buildPrettyJSON(snapshot: snapshot, session: nil))
         #expect(json.content.contains("Refactor Composer"))
     }
+
+    @Test("ComposerPlaceholderPolicy returns progressive shorter tiers starting with @/ hint")
+    func composerPlaceholderTiers() {
+        let tiers = ComposerPlaceholderPolicy.readyCandidates(agentLabel: "Codex")
+        #expect(tiers == [
+            "@ 添加上下文，/调用技能与指令",
+            "@ 添加上下文，/调用指令",
+            "@ 上下文，/指令",
+            "Codex…",
+        ])
+
+        let blankAgent = ComposerPlaceholderPolicy.readyCandidates(agentLabel: "  ")
+        #expect(blankAgent.last == "发消息…")
+        // Each tier must strictly shrink in length so ViewThatFits steps down smoothly.
+        for i in 0..<(tiers.count - 2) {
+            #expect(tiers[i].count > tiers[i + 1].count)
+        }
+    }
+
+    @Test("ComposerMessageParts places text before attachments and file refs")
+    func composerMessagePartsOrder() {
+        let fileRef: AAPContentPart = .fileRef(path: "/repo/README.md", label: "README.md", startLine: nil, endLine: nil)
+        let attachment: AAPContentPart = .attachment(
+            path: "/Users/dev/.agents-anywhere/attachments/img.png",
+            mediaType: "image/png",
+            name: "img.png",
+            sizeBytes: 2048
+        )
+
+        let combined = ComposerMessageParts.build(text: "请帮我看看这张图", attachments: [fileRef, attachment])
+        #expect(combined == [.text("请帮我看看这张图"), fileRef, attachment])
+
+        let attachmentsOnly = ComposerMessageParts.build(text: "", attachments: [attachment])
+        #expect(attachmentsOnly == [attachment])
+
+        let textOnly = ComposerMessageParts.build(text: "Hello", attachments: [])
+        #expect(textOnly == [.text("Hello")])
+
+        let empty = ComposerMessageParts.build(text: "", attachments: [])
+        #expect(empty.isEmpty)
+    }
 }
