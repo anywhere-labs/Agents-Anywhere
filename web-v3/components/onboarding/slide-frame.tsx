@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 
 export function SlideFrame({
   id,
+  backAction,
   kicker,
   title,
   titleSuffix,
@@ -16,6 +17,8 @@ export function SlideFrame({
   englishTitle,
 }: {
   id: string
+  /** Unified top-left back link placed directly above the slide's `<h1>` title. */
+  backAction?: ReactNode
   kicker?: string
   title: string
   titleSuffix?: ReactNode
@@ -25,8 +28,8 @@ export function SlideFrame({
   actions: ReactNode
   englishTitle?: boolean
 }) {
-  const descriptionDelay = revealEnd(title, 120) - 90
-  const detailDelay = revealEnd(description, descriptionDelay) - 30
+  const descriptionDelay = Math.min(revealEnd(title, 120) - 90, 260)
+  const detailDelay = Math.min(revealEnd(description, descriptionDelay) - 30, 420)
 
   return (
     <section
@@ -35,6 +38,11 @@ export function SlideFrame({
       data-slide={id}
     >
       <div className="slide-copy">
+        {backAction && (
+          <div className="slide-back reveal-detail" style={{ "--reveal-delay": "30ms" } as CSSProperties}>
+            {backAction}
+          </div>
+        )}
         {kicker && (
           <p className="slide-step-kicker reveal-detail" style={{ "--reveal-delay": "40ms" } as CSSProperties}>
             {kicker}

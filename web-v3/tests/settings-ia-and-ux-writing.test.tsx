@@ -24,6 +24,7 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
     })
     expect(offlineDesktop.map((s) => s.id)).toEqual([
       "general",
+      "providers",
       "notifications",
       "advanced",
       "developer",

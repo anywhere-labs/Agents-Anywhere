@@ -3,7 +3,7 @@
 .onboarding-viewport {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 45;
   height: 100dvh;
   overflow: auto;
   overscroll-behavior: contain;
@@ -12,6 +12,7 @@
 }
 
 /* Live device names can be longer than short sample labels. */
+.onboarding-viewport [data-slide="agents"] .reveal-group,
 .onboarding-viewport [data-slide="device"] .reveal-group {
   max-width: 100%;
   white-space: pre-wrap;
@@ -99,6 +100,10 @@
 
   .slide-copy {
     min-width: 0;
+  }
+
+  .slide-back {
+    margin: 0 0 14px;
   }
 
   .slide-step-kicker {

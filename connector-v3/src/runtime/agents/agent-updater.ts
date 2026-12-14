@@ -13,6 +13,12 @@ import path from "node:path";
 import { findExecutable } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
 import { installMethods } from "./agent-catalog.js";
+import {
+  isManagedToolsPath,
+  NPM_MIRROR_REGISTRY,
+  NPM_OFFICIAL_REGISTRY,
+  parseCatalogNpmCommand,
+} from "./managed-npm.js";
 
 export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error";
 export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget";
@@ -35,6 +41,11 @@ export interface AgentUpdateInfo {
 export interface AgentUpdatePlan {
   method: AgentUpdateMethodKind;
   command: string;
+  /** Managed npm installation under `~/.agents-anywhere/tools/` (updated via `runManagedNpmInstall`). */
+  managedNpm?: {
+    packageSpec: string;
+    extraFlags: string[];
+  };
   /** Special staging mode for Antigravity CLI whose official bootstrapper exits 0 if target already exists. */
   stagedBinary?: {
     targetPath: string;
@@ -162,7 +173,7 @@ export function compareAgentVersions(a: string, b: string): number | null {
 
 // ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
 
-type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "npm" | "native";
+type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "managed_npm" | "npm" | "native";
 
 function safeRealpath(filePath: string): string {
   try {
@@ -207,6 +218,10 @@ export function detectInstallOrigin(
   }
   if (agentId === "qoder" && /\/\.qoder\/(?:bin|entry)\//iu.test(joined)) {
     return "native";
+  }
+
+  if (isManagedToolsPath(joined)) {
+    return "managed_npm";
   }
 
   const isWinShim = platform === "windows" && /\.(?:cmd|ps1|bat)$/iu.test(program);
@@ -452,6 +467,18 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     }
   }
 
+  if (origin === "managed_npm") {
+    const npmMethod = effectiveMethod("npm") ?? catalogForPlatform.find((m) => m.id === "npm");
+    if (npmMethod) {
+      const parsed = parseCatalogNpmCommand(npmMethod.command, { appendLatest: true });
+      return {
+        method: "npm",
+        command: toNpmUpgradeCommand(npmMethod.command, platform),
+        ...(parsed ? { managedNpm: parsed } : {}),
+      };
+    }
+  }
+
   if (origin === "npm") {
     const npmMethod = effectiveMethod("npm");
     if (npmMethod) {
@@ -561,16 +588,19 @@ async function fetchNpmLatestVersion(
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ): Promise<string> {
-  const raw = await fetchText(
-    `https://registry.npmjs.org/${pkg}/latest`,
-    fetchImpl,
-    "application/json",
-    signal,
-  );
-  const parsed = JSON.parse(raw) as { version?: unknown };
-  const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
-  if (!ver) throw new Error(`Invalid npm registry version for ${pkg}`);
-  return ver;
+  const tryRegistry = async (base: string): Promise<string> => {
+    const raw = await fetchText(`${base}/${pkg}/latest`, fetchImpl, "application/json", signal);
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
+    if (!ver) throw new Error(`Invalid npm registry version for ${pkg}`);
+    return ver;
+  };
+  try {
+    return await tryRegistry(NPM_OFFICIAL_REGISTRY);
+  } catch (primaryErr) {
+    if (signal?.aborted) throw primaryErr;
+    return await tryRegistry(NPM_MIRROR_REGISTRY);
+  }
 }
 
 export function parseGitHubAtomLatestSemver(xml: string): string | null {

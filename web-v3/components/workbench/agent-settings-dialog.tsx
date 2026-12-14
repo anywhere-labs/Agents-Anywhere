@@ -861,7 +861,15 @@ function AgentSettingsBody({
                             variant="outline"
                             size="sm"
                             disabled={!online}
-                            onClick={() => setSignIn({ id: agent.id, name, methods: signInMethods })}
+                            onClick={() =>
+                              setSignIn({
+                                id: agent.id,
+                                name,
+                                methods: signInMethods,
+                                supportsCredentials: Boolean(entry?.cc_switch),
+                                programName: entry?.program ?? entry?.command ?? null,
+                              })
+                            }
                           >
                             {t("agentSignIn.action")}
                           </Button>
@@ -1099,7 +1107,18 @@ function AgentSettingsBody({
                 })
                 onStopped()
               }}
-              onSignIn={canSignIn ? () => setSignIn({ id: agent.id, name, methods: signInMethods }) : undefined}
+              onSignIn={
+                canSignIn
+                  ? () =>
+                      setSignIn({
+                        id: agent.id,
+                        name,
+                        methods: signInMethods,
+                        supportsCredentials: Boolean(entry?.cc_switch),
+                        programName: entry?.program ?? entry?.command ?? null,
+                      })
+                  : undefined
+              }
             />
           )}
 

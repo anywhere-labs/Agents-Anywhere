@@ -1,11 +1,11 @@
 "use client"
 
-// Full-viewport AA v2-style editorial onboarding adapted cleanly for AA v3:
-//   Page 0 — Welcome ("欢迎来到 Agents Anywhere / 您的跨设备 Agent 工作台。")
-//   Page 1 — Step 1: Name this computer & choose its signature color (persisted on device + cloud)
-//   Page 2 — Step 2: Enable needed Agents on this computer (live v3 <DeviceAgents />)
-//   Page 3 — Step 3: Sign in to your account (live v3 <SignInFlowBody /> or signed-in summary)
-//   Page 4 — Complete ("You are all set.")
+// System Setup-style 5-step onboarding for AA v3:
+//   Page 0 — Welcome ("欢迎来到 Agents Anywhere", 0ms background pre-scan, no account mention)
+//   Page 1 — Prepare Local Agents (4 curated quick-install cards + full Device Agents page fallback)
+//   Page 2 — Sign In to Your Account (single "Sign in" button launching global <SignInDialog />, or "Not now")
+//   Page 3 — Set Up This Device (post-login only: Device Name + 16-color indicator swatch)
+//   Page 4 — Complete (bilingual i18n, symmetric back navigation)
 import "@/components/onboarding/onboarding.css"
 
 import { useRouter } from "next/navigation"
@@ -13,10 +13,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  ArrowUpRightIcon,
   CheckIcon,
   LaptopIcon,
   LoaderCircleIcon,
   PlusIcon,
+  RefreshCwIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -25,35 +27,50 @@ import { BrandWordmark } from "@/components/brand-wordmark"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
 import { SlideFrame } from "@/components/onboarding/slide-frame"
-import { SignInFlowBody, useSignInController } from "@/components/sign-in/sign-in-flow"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { DeviceAgents } from "@/components/workbench/device-agents"
+import { Switch } from "@/components/ui/switch"
+import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { MessageKey } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
+import { cn } from "@/lib/utils"
+import { isInstalled, isInstalling, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { isPlaceholderDeviceName, resolveSuggestedDeviceName } from "@/lib/workbench/device-name"
-import { agentLabel } from "@/lib/workbench/tree"
+import { openExternalUrl, resolveDshDownloadUrl } from "@/lib/workbench/dsh-download"
+import { agentLabel, deviceHref } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
 export const ONBOARDING_STORAGE_KEY = "aa.onboarding.v3.seen"
 
 export interface OnboardingStepMeta {
-  id: "welcome" | "identity" | "device" | "account" | "complete"
+  id: "welcome" | "agents" | "account" | "identity" | "complete"
   labelKey: MessageKey
 }
 
 export const ONBOARDING_STEPS: readonly OnboardingStepMeta[] = [
   { id: "welcome", labelKey: "onboarding.step.welcome" },
-  { id: "identity", labelKey: "onboarding.step.identity" },
-  { id: "device", labelKey: "onboarding.step.device" },
+  { id: "agents", labelKey: "onboarding.step.device" },
   { id: "account", labelKey: "onboarding.step.account" },
+  { id: "identity", labelKey: "onboarding.step.identity" },
   { id: "complete", labelKey: "onboarding.step.complete" },
 ] as const
+
+export const CURATED_ONBOARDING_AGENTS = ["claude", "codex", "dsh", "antigravity"] as const
+type CuratedAgentId = (typeof CURATED_ONBOARDING_AGENTS)[number]
+
+const CURATED_FALLBACK_NAMES: Record<CuratedAgentId, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  dsh: "DeepSeek Harness",
+  antigravity: "Antigravity",
+}
+
+const DSH_RECHECK_COOLDOWN_MS = 1_500
 
 export function hasSeenOnboarding(): boolean {
   if (typeof window === "undefined") return true
@@ -78,20 +95,43 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
+function isNetworkFailureText(text: string): boolean {
+  return /(timed?\s*out|econnrefused|econnreset|enotfound|could not resolve|failed to connect|network|curl:\s*\((?:6|7|28|35|56)\)|fetch failed|proxy|unreachable|ssl)/iu.test(
+    text
+  )
+}
+
 export function OnboardingDialog({
   open,
   onOpenChange,
+  onRequestSignIn,
+  onIdentityConfigured,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   signedIn?: boolean
   onRequestSignIn?: () => void
+  onIdentityConfigured?: () => void
 }) {
   if (!open) return null
-  return <OnboardingFlow onClose={() => onOpenChange(false)} />
+  return (
+    <OnboardingFlow
+      onClose={() => onOpenChange(false)}
+      onRequestSignIn={onRequestSignIn}
+      onIdentityConfigured={onIdentityConfigured}
+    />
+  )
 }
 
-function OnboardingFlow({ onClose }: { onClose: () => void }) {
+function OnboardingFlow({
+  onClose,
+  onRequestSignIn,
+  onIdentityConfigured,
+}: {
+  onClose: () => void
+  onRequestSignIn?: () => void
+  onIdentityConfigured?: () => void
+}) {
   const { t } = useI18n()
   const router = useRouter()
   const { openRegisterDevice } = useWorkbenchUi()
@@ -103,15 +143,105 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(0)
   const [direction, setDirection] = useState(1)
   const [transitioning, setTransitioning] = useState(false)
+  const [enteredIdentityStep, setEnteredIdentityStep] = useState(false)
+  const [installingId, setInstallingId] = useState<string | null>(null)
+  const [installErrorById, setInstallErrorById] = useState<Record<string, { message: string; isNetwork?: boolean }>>({})
+  const [dshOpenedDownload, setDshOpenedDownload] = useState(false)
+
   const pageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
   const hasNavigatedRef = useRef(false)
+  const prevSignedInRef = useRef(signedIn)
+  const autoEnabledOnScanRef = useRef(false)
+  const lastDshRecheckRef = useRef(0)
 
-  const finish = useCallback(() => {
-    markOnboardingSeen()
-    onClose()
-  }, [onClose])
+  // Target device: prefer local Desktop device, then first online device, then first device.
+  const targetDevice = useMemo(
+    () => devices.find((d) => d.is_local) ?? devices.find((d) => d.presence === "online") ?? devices[0] ?? null,
+    [devices]
+  )
+  const targetId = targetDevice?.id ?? ""
+  const targetMode = targetDevice?.mode_hint
+  const targetPresence = targetDevice?.presence
+  const tunnelDevice = useMemo(
+    () => (targetId ? { id: targetId, mode_hint: targetMode, presence: targetPresence ?? "offline" } : null),
+    [targetId, targetMode, targetPresence]
+  )
+  const deviceOnline = targetPresence === "online"
+
+  // 0ms background pre-scan: load device info and local agents immediately on Page 0 mount.
+  const { info: deviceInfo } = useDevice(targetId || undefined)
+  useEffect(() => {
+    if (!tunnelManager || !tunnelDevice || !deviceOnline) return
+    void deviceInfoCache.load(tunnelManager, tunnelDevice)
+  }, [deviceOnline, tunnelDevice, tunnelManager])
+
+  const deviceAgents = useDeviceAgents({
+    tunnelManager,
+    device: tunnelDevice,
+    deviceId: targetId,
+    shown: Boolean(tunnelDevice),
+    onNews: ({ kind, entry }) =>
+      kind === "installed"
+        ? toast.success(t("install.done", { agent: entry.name }))
+        : toast.error(t("install.failedToast", { agent: entry.name })),
+  })
+
+  // Auto-enable installed curated agents if the device starts with 0 enabled agents (installed defaults ON).
+  const autoEnableDefaultInstalled = useCallback(
+    async (opts?: { notify?: boolean }) => {
+      if (!tunnelManager || !tunnelDevice || !deviceOnline || !deviceAgents.managed || !deviceAgents.entries) return
+      const entries = deviceAgents.entries
+      if (entries.some((e) => e.enabled && isInstalled(e))) return
+      const installedCurated = CURATED_ONBOARDING_AGENTS.map((id) =>
+        entries.find((e) => e.id === id && isInstalled(e))
+      ).filter((e): e is NonNullable<typeof e> => Boolean(e))
+      const targets =
+        installedCurated.length > 0
+          ? installedCurated
+          : entries.filter((e) => !e.custom && isInstalled(e)).slice(0, 1)
+      if (targets.length === 0) return
+
+      const enabledNames: string[] = []
+      await Promise.all(
+        targets.map(async (entry) => {
+          try {
+            const updated = await tunnelManager.updateAgent(tunnelDevice, { id: entry.id, enabled: true })
+            deviceAgents.put(updated)
+            enabledNames.push(entry.name)
+          } catch {
+            // Best-effort safeguard.
+          }
+        })
+      )
+      if (enabledNames.length > 0) {
+        void deviceInfoCache.load(tunnelManager, tunnelDevice, true)
+        if (opts?.notify) {
+          toast.success(t("onboarding.autoEnabledToast", { agents: enabledNames.join(" / ") }))
+        }
+      }
+    },
+    [deviceAgents, deviceOnline, t, tunnelDevice, tunnelManager]
+  )
+
+  useEffect(() => {
+    if (autoEnabledOnScanRef.current) return
+    if (!deviceOnline || !deviceAgents.managed || !deviceAgents.entries?.length) return
+    autoEnabledOnScanRef.current = true
+    void autoEnableDefaultInstalled({ notify: false })
+  }, [autoEnableDefaultInstalled, deviceAgents.entries, deviceAgents.managed, deviceOnline])
+
+  const finish = useCallback(
+    (opts?: { skipSafeguard?: boolean }) => {
+      if (!opts?.skipSafeguard) {
+        void autoEnableDefaultInstalled({ notify: true })
+      }
+      markOnboardingSeen()
+      onClose()
+    },
+    [autoEnableDefaultInstalled, onClose]
+  )
 
   const navigate = useCallback(
     async (next: number) => {
@@ -139,6 +269,18 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
     [page]
   )
 
+  // Auto-advance from Step 3 (Sign in) to Step 4 (Set up this device) as soon as <SignInDialog /> succeeds.
+  useEffect(() => {
+    const wasSignedIn = prevSignedInRef.current
+    prevSignedInRef.current = signedIn
+    if (!wasSignedIn && signedIn && page === 2) {
+      queueMicrotask(() => {
+        setEnteredIdentityStep(true)
+        void navigate(3)
+      })
+    }
+  }, [navigate, page, signedIn])
+
   useEffect(() => {
     if (!hasNavigatedRef.current) return
     viewportRef.current?.scrollTo({ top: 0, behavior: "instant" })
@@ -150,7 +292,7 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
       if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || transitioning) {
         return
       }
-      // Do not intercept keys when a child dialog (e.g. AgentInstallDialog / AgentSettingsDialog) is active.
+      // Do not intercept keys when a child dialog (e.g. SignInDialog / SettingsDialog) is active.
       if (document.querySelector('[data-slot="dialog-content"]')) return
       if (event.key === "Escape") {
         event.preventDefault()
@@ -163,39 +305,35 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
       }
       if (event.key === "ArrowLeft" && page > 0) {
         event.preventDefault()
-        void navigate(page - 1)
-      } else if (event.key === "ArrowRight" && page < ONBOARDING_STEPS.length - 1) {
-        event.preventDefault()
-        void navigate(page + 1)
+        const backPage = page === 4 ? (enteredIdentityStep && signedIn ? 3 : 2) : page - 1
+        void navigate(backPage)
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [finish, navigate, page, transitioning])
+  }, [enteredIdentityStep, finish, navigate, page, signedIn, transitioning])
 
-  // Target device for Steps 1 & 2: prefer local Desktop device, then first online device, then first device.
-  const targetDevice = useMemo(
-    () => devices.find((d) => d.is_local) ?? devices.find((d) => d.presence === "online") ?? devices[0] ?? null,
-    [devices]
-  )
-  const targetId = targetDevice?.id ?? ""
-  const targetMode = targetDevice?.mode_hint
-  const targetPresence = targetDevice?.presence
-  const tunnelDevice = useMemo(
-    () => (targetId ? { id: targetId, mode_hint: targetMode, presence: targetPresence ?? "offline" } : null),
-    [targetId, targetMode, targetPresence]
-  )
-  const deviceOnline = targetPresence === "online"
-
-  const { info: deviceInfo } = useDevice(targetId || undefined)
+  // Auto-recheck DSH plugin installation when user returns to window after downloading DSH.
+  const dshEntry = deviceAgents.entries?.find((e) => e.id === "dsh") ?? null
+  const dshInstalled = dshEntry ? isInstalled(dshEntry) : false
   useEffect(() => {
-    if ((page !== 1 && page !== 2) || !tunnelManager || !tunnelDevice || !deviceOnline) return
-    void deviceInfoCache.load(tunnelManager, tunnelDevice)
-  }, [deviceOnline, page, tunnelDevice, tunnelManager])
+    if (page !== 1 || !dshOpenedDownload || dshInstalled || !deviceOnline) return
+    const triggerRecheck = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      const now = Date.now()
+      if (now - lastDshRecheckRef.current < DSH_RECHECK_COOLDOWN_MS) return
+      lastDshRecheckRef.current = now
+      void deviceAgents.search()
+    }
+    window.addEventListener("focus", triggerRecheck)
+    document.addEventListener("visibilitychange", triggerRecheck)
+    return () => {
+      window.removeEventListener("focus", triggerRecheck)
+      document.removeEventListener("visibilitychange", triggerRecheck)
+    }
+  }, [deviceAgents, deviceOnline, dshInstalled, dshOpenedDownload, page])
 
-  // Step 1 (Device identity: name & indicator color) local draft state synchronized when target device changes.
-  // Read the real OS device name once (ignoring generic placeholders like "This Computer") as the input default,
-  // and explicitly persist it to the device when saving this step.
+  // Device identity state (Step 4 — post-login only).
   const suggestedDeviceName = useMemo(
     () =>
       resolveSuggestedDeviceName({
@@ -232,7 +370,6 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
     setDraftColorId(resolvedTargetColor.id)
   }
   const previewColor = resolveDeviceColor(targetId || "local", draftColorId)
-  const previewName = draftName.trim() || suggestedDeviceName || t("desktop.thisComputer")
 
   const commitIdentity = useCallback(
     async (opts?: { forceName?: boolean; forceColor?: boolean }) => {
@@ -275,54 +412,48 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
     ]
   )
 
-  const handleIdentityNext = useCallback(
+  const handleIdentitySaveAndContinue = useCallback(
     async (e?: FormEvent<HTMLFormElement>) => {
       e?.preventDefault()
       if (savingIdentity) return
       await commitIdentity({ forceName: true, forceColor: true })
-      void navigate(2)
+      onIdentityConfigured?.()
+      void navigate(4)
     },
-    [commitIdentity, navigate, savingIdentity]
+    [commitIdentity, navigate, onIdentityConfigured, savingIdentity]
   )
 
-  const deviceAgents = useDeviceAgents({
-    tunnelManager,
-    device: tunnelDevice,
-    deviceId: targetId,
-    shown: page === 2 && Boolean(tunnelDevice),
-    onNews: ({ kind, entry }) =>
-      kind === "installed"
-        ? toast.success(t("install.done", { agent: entry.name }))
-        : toast.error(t("install.failedToast", { agent: entry.name })),
-  })
-
-  const listedAgents = useMemo<ListedAgent[]>(() => {
-    if (!targetId) return []
+  const sessionCountByAgent = useMemo(() => {
     const counts = new Map<string, number>()
+    if (!targetId) return counts
     for (const s of sessions) {
       if (s.device_id === targetId) counts.set(s.agent, (counts.get(s.agent) ?? 0) + 1)
     }
-    if (deviceAgents.entries && deviceAgents.managed) {
-      return deviceAgents.entries.map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        entry,
-        installed: isInstalled(entry),
-        enabled: entry.enabled,
-        running: entry.running > 0,
-        count: counts.get(entry.id) ?? 0,
-      }))
-    }
-    return (deviceInfo.status?.runtimes ?? []).map((r) => ({
-      id: r.id,
-      name: agentLabel(r.id, deviceInfo.status?.runtimes),
-      entry: null,
-      installed: true,
-      enabled: true,
-      running: false,
-      count: counts.get(r.id) ?? 0,
-    }))
-  }, [deviceAgents.entries, deviceAgents.managed, deviceInfo.status?.runtimes, sessions, targetId])
+    return counts
+  }, [sessions, targetId])
+
+  const curatedItems = useMemo<Array<{ id: CuratedAgentId; agent: ListedAgent }>>(() => {
+    const entriesById = new Map((deviceAgents.entries ?? []).map((e) => [e.id, e]))
+    const runtimeIds = new Set((deviceInfo.status?.runtimes ?? []).map((r) => r.id))
+    return CURATED_ONBOARDING_AGENTS.map((id) => {
+      const entry = entriesById.get(id) ?? null
+      const installed = entry ? isInstalled(entry) : runtimeIds.has(id)
+      const enabled = entry ? entry.enabled : runtimeIds.has(id)
+      const name = entry?.name ?? (runtimeIds.has(id) ? agentLabel(id, deviceInfo.status?.runtimes) : CURATED_FALLBACK_NAMES[id])
+      return {
+        id,
+        agent: {
+          id,
+          name,
+          entry,
+          installed,
+          enabled,
+          running: (entry?.running ?? 0) > 0,
+          count: sessionCountByAgent.get(id) ?? 0,
+        },
+      }
+    })
+  }, [deviceAgents.entries, deviceInfo.status?.runtimes, sessionCountByAgent])
 
   const refreshAgents = useCallback(() => {
     if (!tunnelManager || !tunnelDevice || !deviceOnline) return
@@ -330,17 +461,113 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
     void deviceInfoCache.load(tunnelManager, tunnelDevice, true)
   }, [deviceAgents, deviceOnline, tunnelDevice, tunnelManager])
 
-  // Live v3 Sign-in controller for Step 3.
-  const handleSignInSuccess = useCallback(() => {
-    void navigate(4)
-  }, [navigate])
+  const toggleCuratedAgent = useCallback(
+    async (id: CuratedAgentId, enabled: boolean) => {
+      if (!tunnelManager || !tunnelDevice) return
+      const before = deviceAgents.entryOf(id)
+      if (before) {
+        deviceAgents.put({
+          ...before,
+          enabled,
+          status: enabled ? "starting" : "disabled",
+          sleeping: false,
+          restart_required: false,
+          last_error: null,
+        })
+      }
+      try {
+        deviceAgents.put(await tunnelManager.updateAgent(tunnelDevice, { id, enabled }))
+        void deviceInfoCache.load(tunnelManager, tunnelDevice, true)
+      } catch (err) {
+        if (before) deviceAgents.put(before)
+        toast.error(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [deviceAgents, tunnelDevice, tunnelManager]
+  )
 
-  const signInController = useSignInController({
-    isAddingAccount: false,
-    returnTo: "/",
-    active: page === 3 && !signedIn,
-    onSuccess: handleSignInSuccess,
-  })
+  const quickInstallCurated = useCallback(
+    async (id: CuratedAgentId) => {
+      if (id === "dsh") {
+        setDshOpenedDownload(true)
+        const url = resolveDshDownloadUrl(deviceInfo.status?.platform)
+        await openExternalUrl(url).catch((err) => toast.error(inspectRpcError(err).message))
+        return
+      }
+      if (!tunnelManager || !tunnelDevice || installingId) return
+      const methodId = id === "claude" || id === "codex" ? "npm" : "script"
+      setInstallingId(id)
+      setInstallErrorById((prev) => {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      try {
+        const { result, entry: updated } = await tunnelManager.installAgent(tunnelDevice, id, methodId)
+        if (updated) deviceAgents.put(updated)
+        if (result.state === "failed" || !result.installed) {
+          const rawErr = result.error || result.output || t("install.failed", { code: result.exit_code ?? "?" })
+          const isNet = id === "antigravity" && isNetworkFailureText(rawErr)
+          setInstallErrorById((prev) => ({
+            ...prev,
+            [id]: {
+              message: isNet ? t("onboarding.curatedAgyProxyHint") : rawErr.slice(0, 180),
+              isNetwork: isNet,
+            },
+          }))
+          toast.error(
+            isNet
+              ? t("onboarding.curatedAgyProxyHint")
+              : result.error
+                ? t("install.failedBecause", { error: result.error })
+                : t("install.failed", { code: result.exit_code ?? "?" })
+          )
+          return
+        }
+        // Automatically enable freshly installed agent so the user can start using it immediately.
+        try {
+          const enabledEntry = await tunnelManager.updateAgent(tunnelDevice, { id, enabled: true })
+          deviceAgents.put(enabledEntry)
+        } catch {
+          // Best-effort enable after install.
+        }
+        void deviceInfoCache.load(tunnelManager, tunnelDevice, true)
+        toast.success(t("install.done", { agent: CURATED_FALLBACK_NAMES[id] }))
+      } catch (err) {
+        const info = inspectRpcError(err)
+        const isNet = id === "antigravity" && isNetworkFailureText(info.message)
+        setInstallErrorById((prev) => ({
+          ...prev,
+          [id]: { message: isNet ? t("onboarding.curatedAgyProxyHint") : info.message, isNetwork: isNet },
+        }))
+        toast.error(isNet ? t("onboarding.curatedAgyProxyHint") : info.message)
+      } finally {
+        setInstallingId(null)
+      }
+    },
+    [deviceAgents, deviceInfo.status?.platform, installingId, t, tunnelDevice, tunnelManager]
+  )
+
+  const openFullAgentsPage = useCallback(() => {
+    if (!targetDevice) return
+    markOnboardingSeen()
+    onClose()
+    router.push(deviceHref(targetDevice.id))
+  }, [onClose, router, targetDevice])
+
+  const renderBackButton = (targetPage: number, disabled = false) => (
+    <button
+      type="button"
+      disabled={disabled || transitioning}
+      onClick={() => void navigate(targetPage)}
+      className="inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
+    >
+      <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+      <span>{t("onboarding.back")}</span>
+    </button>
+  )
+
+  const completeBackTarget = enteredIdentityStep && signedIn ? 3 : 2
 
   return (
     <div
@@ -359,7 +586,7 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
               variant="ghost"
               size="icon-sm"
               aria-label={t("common.close")}
-              onClick={finish}
+              onClick={() => finish()}
               className="desktop-no-drag text-muted-foreground hover:text-foreground"
             >
               <XIcon className="size-4" />
@@ -376,6 +603,7 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
               inert={transitioning}
               style={{ "--entry-x": `${direction * 22}px` } as CSSProperties}
             >
+              {/* Slide 0 — Welcome */}
               {page === 0 && (
                 <SlideFrame
                   id="welcome"
@@ -387,7 +615,7 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                         {t("onboarding.startSetup")}
                         <ArrowRightIcon className="size-4" />
                       </Button>
-                      <Button variant="ghost" size="lg" onClick={finish}>
+                      <Button variant="ghost" size="lg" onClick={() => finish()}>
                         {t("onboarding.skip")}
                       </Button>
                     </>
@@ -395,17 +623,293 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                 />
               )}
 
+              {/* Slide 1 — Prepare Local Agents (4 Curated Quick-Install Cards + Full Page Fallback) */}
               {page === 1 && (
                 <SlideFrame
+                  id="agents"
+                  backAction={renderBackButton(0)}
+                  title={t("onboarding.step1Title")}
+                  titleSuffix={deviceOnline ? <CheckIcon className="completion-check" strokeWidth={2.1} /> : undefined}
+                  description={
+                    targetDevice && deviceOnline
+                      ? t("onboarding.step1DescConnected")
+                      : t("onboarding.step1DescNoDevice")
+                  }
+                  sideContent={
+                    <div className="onboarding-panel-card flex flex-col gap-3">
+                      {targetDevice ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {t("onboarding.curatedHeading")}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={!deviceOnline || deviceInfo.loading}
+                              onClick={refreshAgents}
+                              className="h-7 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                            >
+                              <RefreshCwIcon className={cn("size-3", deviceInfo.loading && "animate-spin")} />
+                              {t("common.refresh")}
+                            </Button>
+                          </div>
+
+                          <ul className="flex flex-col gap-2">
+                            {curatedItems.map(({ id, agent }) => {
+                              const busy =
+                                installingId === id || isInstalling(agent.entry?.install?.job)
+                              const err = installErrorById[id]
+                              const subtitle = agent.installed
+                                ? agent.count > 0
+                                  ? t("onboarding.foundConversations", { count: agent.count })
+                                  : t("onboarding.agentReady")
+                                : id === "claude" || id === "codex"
+                                  ? t("onboarding.curatedNpmDesc")
+                                  : id === "dsh"
+                                    ? t("onboarding.curatedDshDesc")
+                                    : t("onboarding.curatedAgyDesc")
+
+                              return (
+                                <li
+                                  key={id}
+                                  className="flex flex-col gap-2 rounded-xl bg-background/70 px-3.5 py-2.5 ring-1 ring-border/60"
+                                >
+                                  <div className="flex items-center gap-3">
+                                    <AgentIcon agent={id} name={agent.name} className="size-5 shrink-0 text-foreground" />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-2">
+                                        <span className="truncate text-sm font-medium text-foreground">
+                                          {agent.name}
+                                        </span>
+                                        {agent.installed && (
+                                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                                            {t("onboarding.installedBadge")}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+                                    </div>
+
+                                    {agent.installed ? (
+                                      <Switch
+                                        checked={agent.enabled}
+                                        disabled={!deviceOnline || !agent.entry}
+                                        onCheckedChange={(v) => void toggleCuratedAgent(id, Boolean(v))}
+                                        aria-label={`${t("agent.enabled")} · ${agent.name}`}
+                                        className="shrink-0"
+                                      />
+                                    ) : (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        disabled={
+                                          busy ||
+                                          (installingId !== null && installingId !== id) ||
+                                          (id !== "dsh" && !deviceOnline)
+                                        }
+                                        onClick={() => void quickInstallCurated(id)}
+                                        className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-xs"
+                                      >
+                                        {busy && <LoaderCircleIcon className="size-3 animate-spin" />}
+                                        <span>
+                                          {busy
+                                            ? t("install.running")
+                                            : id === "claude" || id === "codex"
+                                              ? t("onboarding.curatedNpmAction")
+                                              : id === "dsh"
+                                                ? t("onboarding.curatedDshAction")
+                                                : t("onboarding.curatedAgyAction")}
+                                        </span>
+                                        {!busy && id === "dsh" && (
+                                          <ArrowUpRightIcon className="size-3 opacity-70" aria-hidden="true" />
+                                        )}
+                                      </Button>
+                                    )}
+                                  </div>
+
+                                  {id === "dsh" && dshOpenedDownload && !agent.installed && (
+                                    <p className="text-xs leading-relaxed text-muted-foreground">
+                                      {t("onboarding.curatedDshOpenedHint")}
+                                    </p>
+                                  )}
+                                  {err && !agent.installed && (
+                                    <p
+                                      role="status"
+                                      className={cn(
+                                        "text-xs leading-relaxed",
+                                        err.isNetwork ? "text-warning" : "text-destructive"
+                                      )}
+                                    >
+                                      {err.message}
+                                    </p>
+                                  )}
+                                </li>
+                              )
+                            })}
+                          </ul>
+
+                          <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
+                            <span className="text-xs text-muted-foreground">{t("onboarding.otherToolsHint")}</span>
+                            <button
+                              type="button"
+                              onClick={openFullAgentsPage}
+                              className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                            >
+                              <span>{t("onboarding.openFullAgentsPage")}</span>
+                              <ArrowRightIcon className="size-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex flex-col items-start gap-4 py-4">
+                          <span className="flex size-10 items-center justify-center rounded-xl bg-secondary text-foreground">
+                            <LaptopIcon className="size-5" />
+                          </span>
+                          <div className="space-y-1">
+                            <div className="text-base font-medium text-foreground">
+                              {t("onboarding.step1EmptyTitle")}
+                            </div>
+                            <p className="text-sm leading-relaxed text-muted-foreground">
+                              {t("onboarding.step1EmptyDesc")}
+                            </p>
+                          </div>
+                          {signedIn && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                finish({ skipSafeguard: true })
+                                openRegisterDevice()
+                              }}
+                            >
+                              <PlusIcon className="size-4" />
+                              {t("devices.addTitle")}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  }
+                  actions={
+                    <Button size="lg" onClick={() => void navigate(2)}>
+                      {t("onboarding.next")}
+                      <ArrowRightIcon className="size-4" />
+                    </Button>
+                  }
+                />
+              )}
+
+              {/* Slide 2 — Sign In to Your Account (single button launching <SignInDialog />) */}
+              {page === 2 && (
+                <SlideFrame
+                  id="account"
+                  backAction={renderBackButton(1)}
+                  title={signedIn ? t("onboarding.step2TitleSignedIn") : t("onboarding.step2Title")}
+                  titleSuffix={signedIn ? <CheckIcon className="completion-check" strokeWidth={2.1} /> : undefined}
+                  description={
+                    signedIn && activeAccount
+                      ? t("onboarding.step2DescSignedIn", {
+                          email: activeAccount.user.email ?? activeAccount.user.display_name ?? activeAccount.user.id,
+                        })
+                      : t("onboarding.step2Desc")
+                  }
+                  details={
+                    signedIn && activeAccount ? (
+                      <div className="inline-flex max-w-md items-center gap-3 rounded-2xl bg-card px-4 py-3 ring-1 ring-border/60">
+                        <UserAvatar user={activeAccount.user} className="size-9 shrink-0 text-sm" />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-foreground">
+                            {activeAccount.user.display_name || activeAccount.user.email}
+                          </div>
+                          {activeAccount.user.email && (
+                            <div className="truncate text-xs text-muted-foreground">{activeAccount.user.email}</div>
+                          )}
+                        </div>
+                        <CheckIcon
+                          data-slot="onboarding-signed-in-check"
+                          className="ml-2 size-4 shrink-0 text-success"
+                          strokeWidth={2.25}
+                          aria-hidden="true"
+                        />
+                      </div>
+                    ) : (
+                      <ul className="max-w-xl space-y-3 text-sm leading-relaxed">
+                        {(
+                          [
+                            ["onboarding.step2Benefit1Title", "onboarding.step2Benefit1Desc"],
+                            ["onboarding.step2Benefit2Title", "onboarding.step2Benefit2Desc"],
+                            ["onboarding.step2Benefit3Title", "onboarding.step2Benefit3Desc"],
+                          ] as const
+                        ).map(([titleKey, descKey]) => (
+                          <li key={titleKey} className="flex items-start gap-2.5">
+                            <CheckIcon
+                              className="mt-1 size-4 shrink-0 text-success"
+                              strokeWidth={2.25}
+                              aria-hidden="true"
+                            />
+                            <span className="text-muted-foreground">
+                              <strong className="font-medium text-foreground">{t(titleKey)}</strong>
+                              {" — "}
+                              {t(descKey)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  }
+                  actions={
+                    signedIn ? (
+                      <Button
+                        size="lg"
+                        onClick={() => {
+                          setEnteredIdentityStep(true)
+                          void navigate(3)
+                        }}
+                      >
+                        {t("onboarding.next")}
+                        <ArrowRightIcon className="size-4" />
+                      </Button>
+                    ) : (
+                      <>
+                        <Button size="lg" onClick={() => onRequestSignIn?.()}>
+                          {t("onboarding.signInAction")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="lg"
+                          onClick={() => {
+                            setEnteredIdentityStep(false)
+                            void navigate(4)
+                          }}
+                        >
+                          {t("onboarding.continueOffline")}
+                        </Button>
+                      </>
+                    )
+                  }
+                />
+              )}
+
+              {/* Slide 3 — Set Up This Device (post-login only) */}
+              {page === 3 && (
+                <SlideFrame
                   id="identity"
-                  kicker={t("onboarding.identityKicker")}
+                  backAction={renderBackButton(2, savingIdentity)}
                   title={t("onboarding.identityTitle")}
                   description={t("onboarding.identityDesc")}
                   sideContent={
                     <div className="onboarding-panel-card">
                       {targetDevice ? (
-                        <form id="onboarding-identity-form" onSubmit={(e) => void handleIdentityNext(e)} className="flex flex-col gap-5">
-                          {/* Device name */}
+                        <form
+                          id="onboarding-identity-form"
+                          onSubmit={(e) => void handleIdentitySaveAndContinue(e)}
+                          className="flex flex-col gap-5"
+                        >
                           <div className="space-y-2">
                             <label htmlFor={identityNameId} className="block text-sm font-medium text-foreground">
                               {t("onboarding.identityNameLabel")}
@@ -427,13 +931,12 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                                 if (isImeComposing(e)) return
                                 if (e.key === "Enter") {
                                   e.preventDefault()
-                                  void handleIdentityNext()
+                                  void handleIdentitySaveAndContinue()
                                 }
                               }}
                             />
                           </div>
 
-                          {/* Device indicator color */}
                           <fieldset className="m-0 flex flex-col gap-2.5 border-0 p-0">
                             <div className="flex items-center justify-between gap-2">
                               <legend className="text-sm font-medium text-foreground">
@@ -478,190 +981,32 @@ function OnboardingFlow({ onClose }: { onClose: () => void }) {
                     </div>
                   }
                   actions={
-                    <>
-                      <Button
-                        size="lg"
-                        disabled={savingIdentity}
-                        onClick={() => void handleIdentityNext()}
-                      >
-                        {savingIdentity && <LoaderCircleIcon className="size-4 animate-spin" />}
-                        {t("onboarding.next")}
-                        <ArrowRightIcon className="size-4" />
-                      </Button>
-                      <Button variant="ghost" size="lg" disabled={savingIdentity} onClick={() => void navigate(0)}>
-                        <ArrowLeftIcon className="size-4" />
-                        {t("onboarding.back")}
-                      </Button>
-                    </>
+                    <Button
+                      size="lg"
+                      disabled={savingIdentity}
+                      onClick={() => void handleIdentitySaveAndContinue()}
+                    >
+                      {savingIdentity && <LoaderCircleIcon className="size-4 animate-spin" />}
+                      {t("onboarding.saveAndContinue")}
+                      <ArrowRightIcon className="size-4" />
+                    </Button>
                   }
                 />
               )}
 
-              {page === 2 && (
-                <SlideFrame
-                  id="device"
-                  kicker={t("onboarding.step1Kicker")}
-                  title={t("onboarding.step1Title")}
-                  titleSuffix={deviceOnline ? <CheckIcon className="completion-check" strokeWidth={2.1} /> : undefined}
-                  description={
-                    targetDevice && deviceOnline
-                      ? t("onboarding.step1DescConnected", { name: previewName })
-                      : t("onboarding.step1DescNoDevice")
-                  }
-                  sideContent={
-                    <div className="onboarding-panel-card">
-                      {targetDevice ? (
-                        <DeviceAgents
-                          tunnelManager={tunnelManager}
-                          device={tunnelDevice}
-                          online={deviceOnline}
-                          state={deviceAgents}
-                          agents={listedAgents}
-                          loading={deviceOnline && !deviceInfo.status && !deviceAgents.entries && !deviceInfo.error}
-                          refreshing={deviceInfo.loading}
-                          onRefresh={refreshAgents}
-                          onOpenTerminal={() => {
-                            finish()
-                            router.push(`/devices/${encodeURIComponent(targetDevice.id)}?tab=terminals`)
-                          }}
-                        />
-                      ) : (
-                        <div className="flex flex-col items-start gap-4 py-4">
-                          <span className="flex size-10 items-center justify-center rounded-xl bg-secondary text-foreground">
-                            <LaptopIcon className="size-5" />
-                          </span>
-                          <div className="space-y-1">
-                            <div className="text-base font-medium text-foreground">
-                              {t("onboarding.step1EmptyTitle")}
-                            </div>
-                            <p className="text-sm leading-relaxed text-muted-foreground">
-                              {t("onboarding.step1EmptyDesc")}
-                            </p>
-                          </div>
-                          {signedIn && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => {
-                                finish()
-                                openRegisterDevice()
-                              }}
-                            >
-                              <PlusIcon className="size-4" />
-                              {t("devices.addTitle")}
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  }
-                  actions={
-                    <>
-                      <Button size="lg" onClick={() => void navigate(3)}>
-                        {t("onboarding.next")}
-                        <ArrowRightIcon className="size-4" />
-                      </Button>
-                      <Button variant="ghost" size="lg" onClick={() => void navigate(1)}>
-                        <ArrowLeftIcon className="size-4" />
-                        {t("onboarding.back")}
-                      </Button>
-                    </>
-                  }
-                />
-              )}
-
-              {page === 3 && (
-                <SlideFrame
-                  id="account"
-                  kicker={t("onboarding.step2Kicker")}
-                  title={signedIn ? t("onboarding.step2TitleSignedIn") : t("onboarding.step2Title")}
-                  titleSuffix={signedIn ? <CheckIcon className="completion-check" strokeWidth={2.1} /> : undefined}
-                  description={
-                    signedIn && activeAccount
-                      ? t("onboarding.step2DescSignedIn", {
-                          email: activeAccount.user.email ?? activeAccount.user.display_name ?? activeAccount.user.id,
-                        })
-                      : t("onboarding.step2Desc")
-                  }
-                  sideContent={
-                    <div className="onboarding-panel-card">
-                      {signedIn && activeAccount ? (
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="flex min-w-0 items-center gap-3">
-                            <UserAvatar user={activeAccount.user} className="size-10 shrink-0 text-sm" />
-                            <div className="min-w-0">
-                              <div className="truncate text-base font-medium text-foreground">
-                                {activeAccount.user.display_name || activeAccount.user.email}
-                              </div>
-                              {activeAccount.user.email && (
-                                <div className="truncate text-sm text-muted-foreground">
-                                  {activeAccount.user.email}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          <CheckIcon
-                            data-slot="onboarding-signed-in-check"
-                            className="size-5 shrink-0 text-success"
-                            strokeWidth={2.25}
-                            aria-hidden="true"
-                          />
-                        </div>
-                      ) : (
-                        <div className="space-y-4">
-                          <div className="space-y-1">
-                            <div className="text-base font-semibold tracking-tight text-foreground">
-                              {signInController.title}
-                            </div>
-                            {signInController.description && (
-                              <p className="text-sm text-muted-foreground">{signInController.description}</p>
-                            )}
-                          </div>
-                          <SignInFlowBody controller={signInController} />
-                        </div>
-                      )}
-                    </div>
-                  }
-                  actions={
-                    <>
-                      {signedIn ? (
-                        <Button size="lg" onClick={() => void navigate(4)}>
-                          {t("onboarding.next")}
-                          <ArrowRightIcon className="size-4" />
-                        </Button>
-                      ) : (
-                        <Button variant="outline" size="lg" onClick={() => void navigate(4)}>
-                          {t("onboarding.continueOffline")}
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="lg" onClick={() => void navigate(2)}>
-                        <ArrowLeftIcon className="size-4" />
-                        {t("onboarding.back")}
-                      </Button>
-                    </>
-                  }
-                />
-              )}
-
+              {/* Slide 4 — Complete (bilingual i18n, symmetric back) */}
               {page === 4 && (
                 <SlideFrame
                   id="complete"
-                  title={"You are\nall set."}
-                  englishTitle
+                  backAction={renderBackButton(completeBackTarget)}
+                  title={t("onboarding.completeTitle")}
                   titleSuffix={<CheckIcon className="completion-check" strokeWidth={2.1} />}
                   description={t("onboarding.completeDesc")}
                   actions={
-                    <>
-                      <Button size="lg" onClick={finish}>
-                        {t("onboarding.experienceNow")}
-                        <ArrowRightIcon className="size-4" />
-                      </Button>
-                      <Button variant="ghost" size="lg" onClick={() => void navigate(3)}>
-                        <ArrowLeftIcon className="size-4" />
-                        {t("onboarding.back")}
-                      </Button>
-                    </>
+                    <Button size="lg" onClick={() => finish()}>
+                      {t("onboarding.experienceNow")}
+                      <ArrowRightIcon className="size-4" />
+                    </Button>
                   }
                 />
               )}

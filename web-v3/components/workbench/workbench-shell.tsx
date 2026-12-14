@@ -195,6 +195,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
   const [mobileLoginQrOpen, setMobileLoginQrOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
+  const [onboardingConfiguredIdentity, setOnboardingConfiguredIdentity] = useState(false)
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
   const [manualFallbackDeviceId, setManualFallbackDeviceId] = useState<string | null>(null)
   const [dismissedFallbackIds, setDismissedFallbackIds] = useState<Set<string>>(() => new Set())
@@ -589,6 +590,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           open={onboardingOpen}
           onOpenChange={setOnboardingOpen}
           signedIn={Boolean(activeAccount)}
+          onIdentityConfigured={() => setOnboardingConfiguredIdentity(true)}
           onRequestSignIn={() => {
             setSignInAddAccount(false)
             setSignInNextPath(null)
@@ -614,7 +616,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         {/* Global Desktop Post-Login Remote Access Enrollment & Lock-Conflict Modals */}
         {desktopMode && (
-          <DeviceEnrollmentDialog suppressed={onboardingOpen || signInOpen || settingsOpen} />
+          <DeviceEnrollmentDialog
+            suppressed={onboardingOpen || signInOpen || settingsOpen}
+            skipIdentityRow={onboardingConfiguredIdentity}
+          />
         )}
 
         {/* Global Desktop SAS Pairing Approval Modal */}
