@@ -2746,7 +2746,6 @@ export class MultiAgentAapHub implements AapHandler {
             flushTimer = null;
             notifyLoop();
           }, waitMs);
-          flushTimer.unref?.();
         } else {
           clearFlushTimer();
         }

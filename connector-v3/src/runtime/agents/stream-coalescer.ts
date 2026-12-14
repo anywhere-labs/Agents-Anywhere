@@ -24,7 +24,7 @@
  *   breaking an active streaming throttle window.
  * - **Strict memory bounds & monotonic clock**: Pending entries are capped by frame
  *   and approximate byte limits; timers use monotonic `performance.now()` with re-arm
- *   guards and `.unref()` cleanup.
+ *   guards and deterministic `finally`/abort cleanup.
  */
 
 import { performance } from "node:perf_hooks";
@@ -389,7 +389,6 @@ export async function* coalesceAsyncStream<T>(
           flushTimer = null;
           notifyLoop();
         }, waitMs);
-        flushTimer.unref?.();
       } else {
         clearFlushTimer();
       }

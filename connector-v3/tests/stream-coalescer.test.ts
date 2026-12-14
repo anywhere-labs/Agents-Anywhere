@@ -290,10 +290,7 @@ test("MultiAgentAapHub coalesces and throttles unthrottled per-token AAP/ACP str
           },
         };
         if (i % 5 === 0) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 7);
-            timer.unref?.();
-          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 7));
         }
       }
 
@@ -370,10 +367,7 @@ test("MultiAgentAapHub coalesces and throttles unthrottled per-token AAP/ACP str
           },
         };
         if (i % 10 === 0 && i < 50) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 10);
-            timer.unref?.();
-          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
         }
       }
     },
