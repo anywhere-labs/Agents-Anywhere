@@ -174,6 +174,58 @@ test("readAgentAuthStatus parses claude, codex, cursor, minimax, opencode, pi an
   assert.equal(agy.account_label, "Pro");
   assert.equal(agy.can_sign_in, true);
   assert.equal(agy.can_sign_out, true);
+
+  const qoderCatalog = findCatalogAgent(AGENT_CATALOG, "qoder");
+  assert.ok(qoderCatalog);
+  assert.deepEqual(qoderCatalog.args, ["--acp"]);
+  assert.deepEqual(qoderCatalog.programs, ["qodercli", "qoder"]);
+
+  const qoderOut = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: {},
+    execCommand: async (_cmd, args) => {
+      assert.deepEqual(args, ["status", "-o", "json"]);
+      return { exitCode: 0, stdout: JSON.stringify({ logged_in: false, version: "1.1.111", allow_byok: 0 }), stderr: "" };
+    },
+  });
+  assert.equal(qoderOut.status, "unauthenticated");
+  assert.equal(qoderOut.can_sign_in, true);
+  assert.equal(qoderOut.can_sign_out, false);
+
+  const qoderPat = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-secret-123" },
+    execCommand: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ logged_in: false, version: "1.1.111" }),
+      stderr: "",
+    }),
+  });
+  assert.equal(qoderPat.status, "authenticated");
+  assert.equal(qoderPat.account_label, "Personal Access Token");
+  assert.equal(qoderPat.auth_method, "pat");
+
+  const qoderAuthed = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: {},
+    execCommand: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ logged_in: true, email: "dev@qoder.com", version: "1.1.111" }),
+      stderr: "",
+    }),
+  });
+  assert.equal(qoderAuthed.status, "authenticated");
+  assert.equal(qoderAuthed.account_label, "dev@qoder.com");
+  assert.equal(qoderAuthed.auth_method, "qoder");
 });
 
 test("runAgentSignOut executes CLI logout or ACP logout and rejects unsupported agents", async () => {

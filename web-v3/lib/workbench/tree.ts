@@ -48,6 +48,8 @@ const KNOWN_AGENTS: Record<string, string> = {
   kimi: "Kimi Code",
   minimax: "MiniMax Code",
   mcode: "MiniMax Code",
+  qoder: "Qoder",
+  qodercli: "Qoder",
   workbuddy: "WorkBuddy",
   wb: "WorkBuddy",
 }
@@ -118,6 +120,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   minimax: ["~/.minimax"],
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
+  qoder: ["~/.qoder"],
   workbuddy: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
 }
 

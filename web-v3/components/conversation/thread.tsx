@@ -836,7 +836,9 @@ function Compaction({ part }: { part: CompactPart }) {
       ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}`
       : part.compacted_tokens
         ? ` · ~${formatTokens(part.compacted_tokens)}`
-        : ''
+        : part.tokens_before
+          ? ` · ${formatTokens(part.tokens_before)}`
+          : ''
   const title = running
     ? t('conv.compacting')
     : failed

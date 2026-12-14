@@ -16,6 +16,8 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 内置支持 Qoder CLI：设备页可自动发现本机已安装的 `qodercli` 或一键通过官方脚本 / npm 安装，支持账号登录状态查询、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 Qoder 图标、默认临时目录及帮助中心说明。
+- 改进 Antigravity 与 Claude Code 的上下文压缩进度展示：Claude Code 在压缩期间立即显示「正在压缩上下文」并在完成后原地过渡为含压缩前 token 数的摘要卡片；Antigravity 手动执行 `/compact` 时明确展示进行中、完成、失败或取消状态，自动压缩触发完成后在当前回合实时呈现带 token 变化与可展开摘要的压缩卡片，无需刷新重进对话。
 - 恢复全端（Web、桌面端与移动端）对话中工具调用、思考过程与步骤分组的平滑展开/收起过渡动画：移除误伤嵌套步骤的 `[data-instant]` 过渡禁用规则（已展开步骤在虚拟滚动重新挂载时仍保持直接落位无跳动）。
 - 修复弱网、移动端切网或高频大输出场景下实时订阅可能丢弃工具完成态、审批关闭态或导致内存与 CPU 持续飙升的问题：在流式订阅链路全面启用按实体合并、背压传导与超限自动重推完整快照自愈机制，并为 Antigravity、ACP 及 Codex 终端输出补齐流式节流攒批，连接恢复后界面状态完整一致不再卡死转圈或残留过期审批框。（[#1082](https://github.com/anywhere-labs/Agents-Anywhere/pull/1082)）
 - 修复 Codex 对话首轮未正常结束（中断/失败）或尚未生成自动标题时，附带文件附件或工作区文件引用的对话标题回退显示本机工作区/附件绝对路径的问题：现在统一清洗预览标题中的内部附件路径与本机工作区前缀，并在自动命名采样时拒绝返回原始路径。（[#1079](https://github.com/anywhere-labs/Agents-Anywhere/pull/1079)）

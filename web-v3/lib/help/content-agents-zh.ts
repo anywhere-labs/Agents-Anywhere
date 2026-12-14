@@ -550,6 +550,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "MiniMax Code",
       "Kilo Code",
       "Goose",
+      "Qoder",
       "GitHub Copilot",
       "Amp",
       "Auggie",
@@ -558,7 +559,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",
@@ -614,6 +615,12 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 name: "Goose",
                 summary:
                   "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与 OpenAI / Anthropic 自定义模型供应商。",
+              },
+              {
+                id: "qoder",
+                name: "Qoder",
+                summary:
+                  "自动识别 `qodercli`（`qodercli --acp`），支持官方脚本或 npm（`@qoder-ai/qodercli`）一键安装、账号登录与版本更新。",
               },
               {
                 id: "copilot",
