@@ -16,6 +16,7 @@ import type {
   DesktopUpdateState,
 } from "../shared/bridge.js";
 import { downloadDesktopInstaller, isValidUpdateUrl } from "./update-download.js";
+import { htmlToMarkdown } from "./release-notes.js";
 import {
   compareUpdateVersions,
   isPrereleaseVersion,
@@ -123,15 +124,14 @@ function formatReleaseNotes(
 ): string | null {
   if (!raw) return null;
   if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed || null;
+    return htmlToMarkdown(raw);
   }
   if (Array.isArray(raw)) {
     const parts = raw
       .map((entry) => {
-        const note = typeof entry?.note === "string" ? entry.note.trim() : "";
+        const note = typeof entry?.note === "string" ? htmlToMarkdown(entry.note) : null;
         if (!note) return "";
-        return entry?.version ? `${entry.version}\n${note}` : note;
+        return entry?.version ? `### v${entry.version.replace(/^v/i, "")}\n\n${note}` : note;
       })
       .filter(Boolean);
     return parts.length > 0 ? parts.join("\n\n") : null;
@@ -197,29 +197,6 @@ export interface ParsedGitHubAtomEntry {
   releaseDate: string | null;
 }
 
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&amp;/g, "&");
-}
-
-function stripHtmlToPlainText(html: string): string | null {
-  const unescapedHtml = decodeXmlEntities(html);
-  const stripped = unescapedHtml
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "• ")
-    .replace(/<[^>]+>/g, "");
-  const decoded = decodeXmlEntities(stripped)
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!decoded || decoded === "No content.") return null;
-  return decoded;
-}
-
 export function parseGitHubReleasesAtom(xml: string): ParsedGitHubAtomEntry[] {
   const entries: ParsedGitHubAtomEntry[] = [];
   const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
@@ -243,7 +220,7 @@ export function parseGitHubReleasesAtom(xml: string): ParsedGitHubAtomEntry[] {
       tag,
       version,
       releaseDate: updatedMatch?.[1]?.trim() || null,
-      releaseNotes: contentMatch?.[1] ? stripHtmlToPlainText(contentMatch[1]) : null,
+      releaseNotes: contentMatch?.[1] ? htmlToMarkdown(contentMatch[1]) : null,
     });
   }
   return entries;
@@ -348,7 +325,11 @@ export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAda
       }
     },
     quitAndInstall(options) {
-      updater.quitAndInstall(Boolean(options?.silent), true);
+      // On Windows NSIS (`oneClick: false`), passing `isSilent = true` (`/S`) + `isForceRunAfter = true`
+      // (`--force-run`) performs an in-place silent upgrade with zero interactive setup wizard and
+      // automatically relaunches the new version immediately after files are replaced.
+      const isSilent = process.platform === "win32" ? true : Boolean(options?.silent);
+      updater.quitAndInstall(isSilent, true);
     },
     onDownloadProgress(listener) {
       const handler = (info: AutoUpdaterProgressInfo) => listener(info);
@@ -1058,7 +1039,8 @@ export class DesktopUpdateService {
       this.publish({ status: "installing", error: null, errorDetail: null });
       try {
         await this.options.beforeQuitAndInstall?.();
-        this.options.autoUpdater.quitAndInstall({ silent });
+        const effectiveSilent = this.options.platform === "win32" ? true : silent;
+        this.options.autoUpdater.quitAndInstall({ silent: effectiveSilent });
         return this.getState();
       } catch (err) {
         try {

@@ -260,6 +260,8 @@ export const enV3 = {
   "updates.installerReadyDesc": "The installer has finished downloading. Open it to complete the update.",
   "updates.downloadingTitle": "Downloading v{version}",
   "updates.downloadingHint": "Downloading in the background—you can keep working.",
+  "updates.installingTitle": "Installing v{version}",
+  "updates.preparing": "Verifying and preparing update…",
   "updates.progress": "{percent}% · {received} / {total}",
   "updates.progressWithSpeed": "{percent}% · {received} / {total} ({speed}/s)",
   "updates.downloadedBytes": "Downloaded {size}",
@@ -280,6 +282,7 @@ export const enV3 = {
   "updates.sidebarReady": "Restart to update to v{version}",
   "updates.sidebarDownloading": "Downloading v{version} ({percent}%)",
   "updates.sidebarDownloadingUnknown": "Downloading v{version}…",
+  "updates.sidebarInstalling": "Installing update v{version}…",
   "updates.sidebarAvailable": "Update available: v{version}",
   "updates.toastReadyTitle": "v{version} is ready",
   "updates.toastReadyDesc": "Restart to apply the update seamlessly.",
@@ -1238,6 +1241,9 @@ export const enV3 = {
   "mobileLogin.approvedDesc": "You can now continue on your phone.",
   "mobileLogin.rejectedNotice": "Sign-in request declined. Refresh to generate a new QR code.",
   "mobileLogin.defaultPhoneName": "Mobile device",
+  "mobileLogin.fullAccessRequired": "This session only has device-level access and cannot authorize mobile QR sign-in. Upgrade to a full account sign-in to continue.",
+  "mobileLogin.upgradeFullAccessAction": "Upgrade to Full Sign-In",
+  "mobileLogin.upgradeWaiting": "Confirm sign-in in the browser window that just opened. The QR code will appear automatically once approved…",
 
   // Device Sharing
   "devices.sharedBy": "Shared by {owner}",

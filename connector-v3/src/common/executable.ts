@@ -3,7 +3,11 @@ import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { isWindowsPosixShim, resolveWindowsCmdShimToJs } from "@anywhere-labs/aap/adapters";
+import {
+  isWindowsPosixShim,
+  resolveWindowsCmdShimToExe,
+  resolveWindowsCmdShimToJs,
+} from "@anywhere-labs/aap/adapters";
 
 function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
   let missing = false;
@@ -234,6 +238,10 @@ export interface ResolvedSpawnCommand {
  * does not reject `.cmd`/`.bat` launches with `EINVAL`:
  * - When the `.cmd`/`.bat` file is an existing npm/pnpm/yarn/npx shim pointing to a JS entrypoint,
  *   resolves directly to `node <entry.js> ...args` (no `cmd.exe`, clean argv & process cleanup).
+ * - When the `.cmd`/`.bat` file is a pass-through shim pointing to a native `.exe`/`.com` binary
+ *   (e.g. `@anthropic-ai/claude-code`'s `claude.cmd` -> `bin\claude.exe`), resolves directly to
+ *   `<target.exe> ...args` (no `cmd.exe`, preventing Windows modal ShellExecute error popups if
+ *   the underlying executable is truncated or corrupted).
  * - Otherwise wraps `.cmd`/`.bat` scripts via `cmd.exe /d /s /c` with `windowsVerbatimArguments`.
  */
 export function resolveSpawnCommand(
@@ -251,6 +259,14 @@ export function resolveSpawnCommand(
       return {
         file: nodeBin,
         args: [jsEntry, ...args],
+        windowsVerbatimArguments: false,
+      };
+    }
+    const exeEntry = resolveWindowsCmdShimToExe(command);
+    if (exeEntry) {
+      return {
+        file: exeEntry,
+        args: [...args],
         windowsVerbatimArguments: false,
       };
     }

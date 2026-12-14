@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { fileRefHref, fileRefOfHref, fileRefOfUrl, remarkFileRefs } from "@/lib/file-refs"
+import {
+  fileRefHref,
+  fileRefOfHref,
+  fileRefOfUrl,
+  normalizeImageTargetUrl,
+  remarkFileRefs,
+} from "@/lib/file-refs"
 
 describe("file:// references in replies", () => {
   it("reads an absolute path and a line fragment", () => {
@@ -110,6 +116,43 @@ describe("file:// references in replies", () => {
       "/file?path=rel%5Cc.ts",
       "/file?path=%5C%5Cserver%5Cshare%5Cd.txt",
       "//example.com/cdn.js",
+    ])
+  })
+
+  it("rewrites Markdown image targets (file://, Windows/POSIX/relative paths, protocol-relative URLs) while preserving web/data/drive schemes", () => {
+    expect(normalizeImageTargetUrl("file:///D:/WorkSpace/DSH/posters/16847.jpg")).toBe(
+      "/file?path=D%3A%2FWorkSpace%2FDSH%2Fposters%2F16847.jpg"
+    )
+    expect(normalizeImageTargetUrl("D:\\WorkSpace\\DSH\\posters\\16847.jpg")).toBe(
+      "/file?path=D%3A%5CWorkSpace%5CDSH%5Cposters%5C16847.jpg"
+    )
+    expect(normalizeImageTargetUrl("posters/16847.jpg")).toBe("/file?path=posters%2F16847.jpg")
+    expect(normalizeImageTargetUrl("//img1.doubanio.com/view/photo/16847.jpg")).toBe(
+      "https://img1.doubanio.com/view/photo/16847.jpg"
+    )
+    expect(normalizeImageTargetUrl("https://img1.doubanio.com/a.jpg")).toBeNull()
+    expect(normalizeImageTargetUrl("data:image/png;base64,AAAA")).toBeNull()
+    expect(normalizeImageTargetUrl("drive:/posters/16847.jpg")).toBeNull()
+
+    const tree: any = {
+      type: "root",
+      children: [
+        { type: "image", url: "file:///D:/WorkSpace/DSH/posters/16847.jpg", alt: "三傻大闹宝莱坞" },
+        { type: "image", url: "posters/16847.jpg", alt: "poster" },
+        { type: "image", url: "//img1.doubanio.com/a.jpg", alt: "cdn" },
+        { type: "image", url: "https://example.com/ok.png", alt: "ok" },
+        { type: "image", url: "data:image/png;base64,iVBORw0KGgo=", alt: "inline" },
+        { type: "image", url: "drive:/posters/16847.jpg", alt: "drive" },
+      ],
+    }
+    remarkFileRefs()(tree)
+    expect(tree.children.map((n: any) => n.url)).toEqual([
+      "/file?path=D%3A%2FWorkSpace%2FDSH%2Fposters%2F16847.jpg",
+      "/file?path=posters%2F16847.jpg",
+      "https://img1.doubanio.com/a.jpg",
+      "https://example.com/ok.png",
+      "data:image/png;base64,iVBORw0KGgo=",
+      "drive:/posters/16847.jpg",
     ])
   })
 })

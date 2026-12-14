@@ -25,8 +25,10 @@ import {
   agentCanSignOut,
   agentSupportsArgs,
   baseArgsForAgent,
+  clearBadExecutableCache,
   findCatalogAgent,
   installMethods,
+  verifyInstalledAgentBinary,
   type AgentInstallMethod,
   type AgentPlatform,
   type AgentScanEntry,
@@ -1329,17 +1331,29 @@ export class AgentsService {
         signal: ctx.signal,
         env,
       });
+      clearBadExecutableCache();
       this.invalidateAgentUpdate(agent_id);
       const scan = await this.hub.scan(true);
-      const installed = scan.find((e) => e.agent_id === agent_id)?.installed ?? false;
-      const succeeded = result.exitCode === 0 && result.error === undefined;
+      const postEntry = scan.find((e) => e.agent_id === agent_id);
+      const installed = postEntry?.installed ?? false;
+      let succeeded = result.exitCode === 0 && result.error === undefined;
+      let errorMsg = result.error ?? null;
+      if (succeeded && postEntry?.program) {
+        const nodePlat: NodeJS.Platform =
+          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+        const check = await verifyInstalledAgentBinary(postEntry.program, { env, platform: nodePlat });
+        if (!check.ok) {
+          succeeded = false;
+          errorMsg = `Installed executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+        }
+      }
       this.cacheDb.invalidateAgentCaps(agent_id);
       return {
         agent_id,
         method: chosen.id,
         state: succeeded ? ("succeeded" as const) : ("failed" as const),
         exit_code: result.exitCode,
-        error: result.error ?? null,
+        error: errorMsg,
         output: result.output.slice(-KEPT_OUTPUT),
         installed,
       };
@@ -1541,15 +1555,31 @@ export class AgentsService {
           });
         }
       }
-      const succeeded = result.exitCode === 0 && result.error === undefined;
+      let succeeded = result.exitCode === 0 && result.error === undefined;
+      let errorMsg = result.error ?? null;
+      clearBadExecutableCache();
       this.cacheDb.invalidateAgentsScan();
       this.cacheDb.invalidateAgentCaps(agent_id);
       this.invalidateAgentUpdate(agent_id);
       const postScan = await this.hub.scan(true);
-      const postVersion = postScan.find((e) => e.agent_id === agent_id)?.version ?? null;
+      const postEntry = postScan.find((e) => e.agent_id === agent_id);
+      const postVersion = postEntry?.version ?? null;
+      const postProgram = this.stateDb.getAgentConfig(agent_id)?.command ?? postEntry?.program ?? program;
+
+      let binaryCorrupted = false;
+      if (succeeded && postProgram) {
+        const nodePlat: NodeJS.Platform =
+          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+        const check = await verifyInstalledAgentBinary(postProgram, { env, platform: nodePlat });
+        if (!check.ok) {
+          succeeded = false;
+          binaryCorrupted = true;
+          errorMsg = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+        }
+      }
 
       let restarted = false;
-      if (wasRunning && (succeeded || stoppedBeforeUpdate)) {
+      if (wasRunning && !binaryCorrupted && (succeeded || stoppedBeforeUpdate)) {
         try {
           await this.hub.restartAgent(agent_id);
           restarted = true;
@@ -1564,7 +1594,7 @@ export class AgentsService {
         method: effectiveMethod,
         state: succeeded ? ("succeeded" as const) : ("failed" as const),
         exit_code: result.exitCode,
-        error: result.error ?? null,
+        error: errorMsg,
         output: result.output.slice(-KEPT_OUTPUT),
         previous_version: previousVersion,
         version: postVersion,
