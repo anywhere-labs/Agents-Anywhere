@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appInstance.glass.refreshAccessibility()
+        appInstance.state.onActivityResumed(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -105,7 +106,8 @@ class MainActivity : ComponentActivity() {
             parsedDebug.demoScreen != null ||
             parsedDebug.previewSyncPhase != null ||
             parsedDebug.glassLabPlate != null ||
-            parsedDebug.glassFrost != null
+            parsedDebug.glassFrost != null ||
+            parsedDebug.debugUpdate != null
         ) {
             debugOptions = parsedDebug
             appInstance.glass.frostOverride = parsedDebug.glassFrost
@@ -113,6 +115,12 @@ class MainActivity : ComponentActivity() {
                 appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
             }
             appInstance.state.applyDebugSyncPhasePreview(parsedDebug.previewSyncPhase)
+            if (parsedDebug.debugUpdate != null) {
+                appInstance.state.applyDebugUpdatePreview(
+                    mode = parsedDebug.debugUpdate,
+                    demoScreen = parsedDebug.demoScreen,
+                )
+            }
         }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
         AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->

@@ -184,6 +184,7 @@ fun Root(
                         state.complexWebSheet == null &&
                         state.deviceSettingsRequest == null &&
                         !state.settingsOpen &&
+                        !state.updateSheetOpen &&
                         !state.sessionDetailsOpen &&
                         !state.exportContextOpen &&
                         !state.newConversationOpen &&
@@ -409,6 +410,8 @@ fun Root(
                         )
                     }
                 }
+
+                    AppUpdateSheet(state = state, visible = state.updateSheetOpen)
 
                     // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
                     AASheetPortalHost(sheetPortal)

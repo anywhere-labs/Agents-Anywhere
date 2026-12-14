@@ -168,13 +168,19 @@ object AA {
 // coverage matches wght 700 exactly (347.9 vs 347.9; 500 would be 283.6). iOS is the reference, so Android uses 700.
 val Caveat = FontFamily(Font(R.font.caveat, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))))
 
-fun AAFont.style(weight: Int? = null, mono: Boolean = false, color: Color = Color.Unspecified): TextStyle {
+fun AAFont.style(
+    weight: Int? = null,
+    mono: Boolean = false,
+    color: Color = Color.Unspecified,
+    tabularNums: Boolean = false,
+): TextStyle {
     val effectiveWeight = weight ?: this.weight
     return TextStyle(
         fontSize = size.sp,
         lineHeight = lineHeight.sp,
         fontWeight = FontWeight(effectiveWeight),
         fontFamily = if (mono) FontFamily.Monospace else resolveUiFontFamily(effectiveWeight),
+        fontFeatureSettings = if (tabularNums && !mono) "'tnum'" else null,
         color = color,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
@@ -190,6 +196,7 @@ fun AAText(
     color: Color = LocalContentColor.current,
     weight: Int? = null,
     mono: Boolean = false,
+    tabularNums: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     align: TextAlign? = null,
     letterSpacing: TextUnit = TextUnit.Unspecified,
@@ -200,7 +207,7 @@ fun AAText(
     BasicText(
         text = text,
         modifier = modifier.singleLineNaturalHeight(font, lines, top),
-        style = font.style(weight, mono, color).copy(textAlign = align ?: TextAlign.Unspecified, letterSpacing = letterSpacing),
+        style = font.style(weight, mono, color, tabularNums).copy(textAlign = align ?: TextAlign.Unspecified, letterSpacing = letterSpacing),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         onTextLayout = { lines[0] = it.lineCount },

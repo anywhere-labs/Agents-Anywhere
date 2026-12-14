@@ -29,6 +29,7 @@ class WebViewPool(private val app: Application) {
     @Volatile private var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     val sheetIfCreated: NativeWebViewBridge? get() = _sheet
+    val currentActivityOrApp: Context get() = attachedActivity ?: app
 
     fun setDeviceFileReader(reader: (suspend (deviceId: String, path: String) -> ByteArray?)?) {
         deviceFileReader = reader

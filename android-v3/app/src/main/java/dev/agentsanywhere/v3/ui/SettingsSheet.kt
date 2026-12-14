@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +59,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
@@ -64,6 +67,8 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.update.AppUpdateState
+import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
 import dev.agentsanywhere.v3.platform.SystemBrowserLauncher
 import dev.agentsanywhere.v3.design.AA
@@ -99,6 +104,11 @@ import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.net.URI
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private sealed interface SettingsPage {
@@ -122,15 +132,13 @@ private sealed interface SettingsPage {
     data object About : SettingsPage { override val title = "关于" }
 }
 
-private const val APP_VERSION_LABEL = "3.0.0"
-
 /**
  * 1:1 Android counterpart to iOS `AccountSettingsSheet.swift`:
  * - Hierarchical Liquid Glass Settings sheet with smooth iOS push/pop stack navigation:
  *   Account Hero (`账号`), Group 1 `账号与云端` (`模型凭据` WebView / `云端服务` / `授权应用` /
  *   `同步加密（PIN）` WebView), Group 2 `此应用` (`通用` -> `显示与亮度` + `聊天字体大小` +
  *   `新对话输入框位置` + `步骤展开程度` + `运行中发送方式`, `通知`, `高级`, `关于`), and centered
- *   `Agents Anywhere · 3.0.0` footer.
+ *   `Agents Anywhere · <BuildConfig.VERSION_NAME>` footer.
  * - Preserves full Android Liquid Glass controls inside `通用 -> 显示与亮度`.
  */
 @Composable
@@ -147,7 +155,13 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember(visible) { mutableStateListOf<SettingsPage>(SettingsPage.Root) }
+        val stack = remember(visible, state.debugSettingsInitialAbout) {
+            if (state.debugSettingsInitialAbout) {
+                mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
+            } else {
+                mutableStateListOf<SettingsPage>(SettingsPage.Root)
+            }
+        }
         val currentPage = stack.lastOrNull() ?: SettingsPage.Root
 
         var driveQuota by remember(visible) { mutableStateOf<DriveQuotaResponse?>(null) }
@@ -289,6 +303,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 )
 
                 SettingsPage.About -> SettingsAboutPage(
+                    state = state,
                     hairline = hairline,
                     onOpenPrivacy = { privacyOpen = true },
                 )
@@ -407,13 +422,34 @@ private fun SettingsRootPage(
                 },
             )
             SettingsDivider(hairline)
-            SettingsNavRow("关于", "Info", value = APP_VERSION_LABEL, onClick = { onNavigate(SettingsPage.About) })
+            val update = state.appUpdateState
+            val (aboutValue, aboutValueColor) = when {
+                !update.latestVersion.isNullOrBlank() && update.status == AppUpdateStatus.READY ->
+                    "可安装更新" to c.green
+                !update.latestVersion.isNullOrBlank() && (
+                    update.status == AppUpdateStatus.DOWNLOADING ||
+                        update.status == AppUpdateStatus.VERIFYING ||
+                        update.status == AppUpdateStatus.INSTALLING ||
+                        (update.status == AppUpdateStatus.AVAILABLE && !update.isIgnored)
+                ) ->
+                    "有新版本" to c.orange
+                else ->
+                    BuildConfig.VERSION_NAME to c.secondaryLabel
+            }
+            SettingsNavRow(
+                title = "关于",
+                symbol = "Info",
+                value = aboutValue,
+                valueColor = aboutValueColor,
+                onClick = { onNavigate(SettingsPage.About) },
+            )
         }
 
         AAText(
-            "Agents Anywhere · $APP_VERSION_LABEL",
+            "Agents Anywhere · ${BuildConfig.VERSION_NAME}",
             font = AAFonts.footnote,
             color = c.secondaryLabel,
+            tabularNums = true,
             align = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
         )
@@ -1640,9 +1676,39 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
 
 // ── About Subpage ──
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
+private fun SettingsAboutPage(
+    state: AppState,
+    hairline: Color,
+    onOpenPrivacy: () -> Unit,
+) {
     val c = AA.colors
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val update = state.appUpdateState
+    val currentClean = update.currentVersion.trim().removePrefix("v").removePrefix("V")
+    val latestClean = update.latestVersion?.trim()?.removePrefix("v")?.removePrefix("V")
+
+    val statusText = remember(
+        update.status,
+        latestClean,
+        update.progressPercent,
+        update.isIgnored,
+        update.lastCheckedAtMs,
+    ) {
+        formatAboutUpdateStatus(update, latestClean)
+    }
+
+    val autoDownloadSubtitle = if (update.supportsInAppApkUpdate) {
+        "发现新版本时在后台自动下载，就绪后提醒安装"
+    } else {
+        val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "应用商店"
+        val lead = if (storeName.first().code < 128 && storeName.first().isLetterOrDigit()) " " else ""
+        val trail = if (storeName.last().code < 128 && storeName.last().isLetterOrDigit()) " " else ""
+        "通过${lead}${storeName}${trail}安装，更新由商店统一管理"
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -1660,7 +1726,199 @@ private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             AAWordmark(fontSize = 30f)
-            AAText("版本 $APP_VERSION_LABEL · Android v3", font = AAFonts.footnote, color = c.secondaryLabel)
+            AAText(
+                "版本 ${BuildConfig.VERSION_NAME} · Android v3",
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+                tabularNums = true,
+            )
+        }
+
+        SettingsSection(title = "软件更新") {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        AAText(
+                            text = "当前版本 · v$currentClean",
+                            font = AAFonts.body,
+                            color = c.label,
+                            tabularNums = true,
+                            maxLines = 1,
+                        )
+                        AAText(
+                            text = statusText,
+                            font = AAFonts.caption,
+                            color = when (update.status) {
+                                AppUpdateStatus.READY -> c.green
+                                AppUpdateStatus.ERROR -> c.red
+                                else -> c.secondaryLabel
+                            },
+                            tabularNums = true,
+                            maxLines = 2,
+                        )
+                    }
+                    if (update.isBusy) {
+                        AASpinner(size = 16.dp, color = c.secondaryLabel)
+                    }
+                }
+
+                // Download progress bar
+                if (
+                    update.status == AppUpdateStatus.DOWNLOADING ||
+                    update.status == AppUpdateStatus.VERIFYING ||
+                    update.status == AppUpdateStatus.INSTALLING
+                ) {
+                    UpdateDownloadProgressCard(update = update, compact = true)
+                }
+
+                // Error alert
+                val cleanErr = update.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanErr != null) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(continuousRect(12.dp))
+                            .background(c.red.copy(alpha = 0.10f))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AASymbol("CircleAlert", size = 15.dp, tint = c.red, modifier = Modifier.padding(top = 1.dp))
+                        AAText(cleanErr, font = AAFonts.caption, color = c.red, modifier = Modifier.weight(1f))
+                    }
+                }
+
+                // Update action pills
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        !update.supportsInAppApkUpdate && !latestClean.isNullOrBlank() -> {
+                            SettingsUpdatePill(
+                                title = "前往商店更新",
+                                symbol = "ArrowUpRight",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.openStoreUpdatePage(context)
+                                },
+                            )
+                        }
+
+                        update.status == AppUpdateStatus.READY -> {
+                            SettingsUpdatePill(
+                                title = "立即安装",
+                                symbol = "RotateCcw",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.installAppUpdate(context)
+                                },
+                            )
+                        }
+
+                        update.status == AppUpdateStatus.DOWNLOADING -> {
+                            SettingsUpdatePill(
+                                title = "停止下载",
+                                symbol = "X",
+                                prominent = false,
+                                outlined = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.cancelAppUpdateDownload()
+                                },
+                            )
+                        }
+
+                        !latestClean.isNullOrBlank() && (
+                            update.status == AppUpdateStatus.AVAILABLE ||
+                                update.status == AppUpdateStatus.ERROR
+                        ) -> {
+                            SettingsUpdatePill(
+                                title = "立即下载",
+                                symbol = "ArrowDownToLine",
+                                prominent = true,
+                                enabled = !update.isBusy,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.downloadAppUpdate()
+                                },
+                            )
+                        }
+
+                        else -> {
+                            SettingsUpdatePill(
+                                title = if (update.status == AppUpdateStatus.CHECKING) "正在检查…" else "检查更新",
+                                symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
+                                prominent = false,
+                                enabled = !update.isBusy,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.checkForAppUpdates(manual = true)
+                                },
+                            )
+                        }
+                    }
+
+                    if (!latestClean.isNullOrBlank()) {
+                        SettingsUpdatePill(
+                            title = "查看更新详情",
+                            prominent = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.updateSheetOpen = true
+                            },
+                        )
+                        if (!update.isBusy) {
+                            SettingsUpdatePill(
+                                title = "检查更新",
+                                symbol = "RefreshCw",
+                                prominent = false,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.checkForAppUpdates(manual = true)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsDivider(hairline, indent = 16.dp)
+
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "自动下载更新",
+                    subtitle = autoDownloadSubtitle,
+                    checked = update.supportsInAppApkUpdate && update.autoDownload,
+                    enabled = update.supportsInAppApkUpdate && !update.isBusy,
+                    onCheckedChange = { state.updateAutoDownload(it) },
+                )
+            }
+
+            SettingsDivider(hairline, indent = 16.dp)
+
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "接收预览版更新",
+                    subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
+                    checked = update.allowPrerelease,
+                    enabled = update.status != AppUpdateStatus.CHECKING &&
+                        update.status != AppUpdateStatus.VERIFYING &&
+                        update.status != AppUpdateStatus.INSTALLING,
+                    onCheckedChange = { state.updateAllowPrerelease(it) },
+                )
+            }
         }
 
         Column(
@@ -1682,6 +1940,86 @@ private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
+    }
+}
+
+@Composable
+private fun SettingsUpdatePill(
+    title: String,
+    symbol: String? = null,
+    prominent: Boolean = false,
+    outlined: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    val shape = RoundedCornerShape(50)
+    val bgColor = when {
+        prominent -> if (enabled) c.primaryControlBackground else c.primaryControlBackground.copy(alpha = 0.45f)
+        outlined -> Color.Transparent
+        else -> c.groupedFill
+    }
+    val fgColor = when {
+        prominent -> c.primaryControlForeground
+        else -> if (enabled) c.label else c.tertiaryLabel
+    }
+
+    Row(
+        Modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(bgColor)
+            .then(if (outlined) Modifier.border(1.dp, c.secondaryControlStroke, shape) else Modifier)
+            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (symbol != null) {
+            AASymbol(symbol, size = 14.dp, tint = fgColor)
+        }
+        AAText(
+            text = title,
+            font = AAFonts.footnote,
+            weight = if (prominent) 600 else 500,
+            color = fgColor,
+            maxLines = 1,
+        )
+    }
+}
+
+private val ABOUT_CHECK_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
+
+private fun formatLastCheckedAgo(epochMs: Long?): String? {
+    val ts = epochMs?.takeIf { it > 0L } ?: return null
+    val seconds = Duration.between(Instant.ofEpochMilli(ts), Instant.now()).seconds.coerceAtLeast(0L)
+    return when {
+        seconds < 60L -> "刚刚"
+        seconds < 3600L -> "${(seconds + 30L) / 60L} 分钟前"
+        seconds < 86_400L -> "${(seconds + 1800L) / 3600L} 小时前"
+        else -> Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).format(ABOUT_CHECK_TIME_FMT)
+    }
+}
+
+private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
+    val lastChecked = formatLastCheckedAgo(update.lastCheckedAtMs)
+    return when (update.status) {
+        AppUpdateStatus.CHECKING -> "正在检查更新…"
+        AppUpdateStatus.READY -> if (!latestClean.isNullOrBlank()) "新版本 v$latestClean 已准备就绪" else "更新已准备就绪"
+        AppUpdateStatus.VERIFYING -> "正在校验安装包…"
+        AppUpdateStatus.INSTALLING -> "正在打开系统安装程序…"
+        AppUpdateStatus.DOWNLOADING -> {
+            val ver = latestClean?.let { " v$it" }.orEmpty()
+            val pct = update.progressPercent
+            if (pct != null) "正在下载$ver（$pct%）" else "正在下载$ver…"
+        }
+        AppUpdateStatus.AVAILABLE -> {
+            val base = if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean" else "发现新版本"
+            if (update.isIgnored) "$base（已忽略提醒）" else base
+        }
+        AppUpdateStatus.ERROR -> "检查或下载未完成"
+        AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) "已是最新版本 · 上次检查：$lastChecked" else "已是最新版本"
+        AppUpdateStatus.IDLE -> if (lastChecked != null) "上次检查：$lastChecked" else "自动检查新版本更新"
     }
 }
 
@@ -1717,6 +2055,7 @@ private fun SettingsNavRow(
     title: String,
     symbol: String,
     value: String? = null,
+    valueColor: Color = AA.colors.secondaryLabel,
     trailingSymbol: String = "ChevronRight",
     onClick: () -> Unit,
 ) {
@@ -1734,7 +2073,7 @@ private fun SettingsNavRow(
         }
         AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
         if (!value.isNullOrBlank()) {
-            AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+            AAText(value, font = AAFonts.subheadline, color = valueColor, tabularNums = true, maxLines = 1)
         }
         AASymbol(trailingSymbol, size = 14.dp, tint = c.tertiaryLabel)
     }

@@ -1,12 +1,19 @@
 package dev.agentsanywhere.v3.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +31,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,9 +48,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
@@ -62,10 +74,13 @@ import dev.agentsanywhere.v3.core.merge.SessionTimeBucket
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.update.AppUpdateState
+import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -1365,6 +1380,30 @@ fun Sidebar(state: AppState) {
                             avatarUrl = state.currentUserAvatarUrl,
                         )
                     }
+                    AnimatedVisibility(
+                        visible = state.appUpdateState.showsSidebarIndicator,
+                        enter = fadeIn(AAMotion.iosTween(180)) + scaleIn(
+                            initialScale = 0.85f,
+                            animationSpec = iosSpring(0.24f, 0.92f),
+                        ),
+                        exit = fadeOut(AAMotion.iosTween(140)) + scaleOut(
+                            targetScale = 0.85f,
+                            animationSpec = AAMotion.iosTween(140),
+                        ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(8.dp))
+                            SidebarUpdateIndicatorButton(
+                                update = state.appUpdateState,
+                                ringColor = surface.background,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.drawerOpen = false
+                                    state.updateSheetOpen = true
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1409,6 +1448,125 @@ fun Sidebar(state: AppState) {
             },
             onDismiss = { creatingProjectForDevice = null },
         )
+    }
+}
+
+@Composable
+private fun SidebarUpdateIndicatorButton(
+    update: AppUpdateState,
+    ringColor: Color,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    val interaction = remember { MutableInteractionSource() }
+    var immediateDown by remember { mutableStateOf(false) }
+    val interactionPressed by interaction.collectIsPressedAsState()
+    val pressed = immediateDown || interactionPressed
+
+    // Retain the last active indicator status while `AnimatedVisibility` runs its exit transition.
+    var displayedStatus by remember { mutableStateOf(update.status) }
+    if (update.showsSidebarIndicator) {
+        displayedStatus = update.status
+    }
+
+    val targetSweep = ((update.progressFraction ?: 0.08f).coerceIn(0.06f, 1f)) * 360f
+    val animatedSweep by animateFloatAsState(
+        targetValue = targetSweep,
+        animationSpec = iosSpring(0.28f, 0.96f),
+        label = "sidebarUpdateProgressArc",
+    )
+
+    val a11yLabel = when (displayedStatus) {
+        AppUpdateStatus.READY -> "新版本已就绪，点击安装"
+        AppUpdateStatus.DOWNLOADING -> "正在下载更新"
+        AppUpdateStatus.VERIFYING, AppUpdateStatus.INSTALLING -> "正在处理更新"
+        else -> "发现新版本，点击查看"
+    }
+
+    Box(
+        Modifier
+            .size(48.dp)
+            .pressable(
+                Press.Scale,
+                label = a11yLabel,
+                interaction = interaction,
+                onPressedChange = { immediateDown = it },
+                onClick = onClick,
+            )
+            .glass(CircleShape, pressed = if (pressed) 1f else 0f),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (displayedStatus) {
+            AppUpdateStatus.DOWNLOADING -> {
+                Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    val trackColor = c.label.copy(alpha = 0.16f)
+                    val arcColor = c.label
+                    Canvas(Modifier.size(26.dp)) {
+                        val strokePx = 2.dp.toPx()
+                        val inset = strokePx / 2f
+                        val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                        drawArc(
+                            color = trackColor,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = strokePx),
+                        )
+                        drawArc(
+                            color = arcColor,
+                            startAngle = -90f,
+                            sweepAngle = animatedSweep,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
+                    }
+                    AASymbol("ArrowDownToLine", size = 12.dp, tint = c.label)
+                }
+            }
+
+            AppUpdateStatus.VERIFYING,
+            AppUpdateStatus.INSTALLING -> {
+                AASpinner(size = 18.dp, color = c.label)
+            }
+
+            AppUpdateStatus.READY -> {
+                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                    AASymbol("RotateCcw", size = 19.dp, tint = c.label)
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-1).dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(ringColor)
+                            .padding(1.25.dp)
+                            .clip(CircleShape)
+                            .background(c.green),
+                    )
+                }
+            }
+
+            else -> {
+                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                    AASymbol("ArrowDownToLine", size = 19.dp, tint = c.label)
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 2.dp, y = (-1).dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(ringColor)
+                            .padding(1.dp)
+                            .clip(CircleShape)
+                            .background(c.orange),
+                    )
+                }
+            }
+        }
     }
 }
 
