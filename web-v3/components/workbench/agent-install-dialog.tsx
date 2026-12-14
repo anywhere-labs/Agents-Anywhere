@@ -544,9 +544,9 @@ export function DshPluginInstallSection({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
-          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
             {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>
@@ -632,9 +632,9 @@ export function WorkBuddySetupSection({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.workbuddy.autoDetectHint")}</p>
-          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.workbuddy.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
             {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>

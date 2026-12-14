@@ -1222,7 +1222,7 @@ export function ModelProfileEditor({
       {!isNew && profile && (
         <Group title={t("providers.editorDangerTitle")}>
           <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
                 {t("providers.editorRemoveChoiceDesc")}
               </p>
@@ -1230,7 +1230,7 @@ export function ModelProfileEditor({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="shrink-0 text-destructive hover:text-destructive"
+                className="w-fit shrink-0 text-destructive hover:text-destructive"
                 onClick={() => setRemoveDialogOpen(true)}
               >
                 <Trash2Icon data-icon="inline-start" className="size-3.5" />
