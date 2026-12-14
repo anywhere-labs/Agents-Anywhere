@@ -115,6 +115,8 @@ export interface SettingsSectionMeta {
   Icon: typeof UserIcon
   keywords: string
   cloudOnly?: boolean
+  /** Visible under `app` group in Desktop offline mode even when signed out (syncs under `cloud` once signed in). */
+  offlineDesktopApp?: boolean
   cloudServicesOnly?: boolean
 }
 
@@ -135,6 +137,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     Icon: LayersIcon,
     keywords: "providers models credentials api key byok openai anthropic gemini 模型 凭据 供应商 密钥",
     cloudOnly: true,
+    offlineDesktopApp: true,
   },
   {
     id: "cloudServices",
@@ -215,6 +218,18 @@ export function visibleSettingsSections(opts: {
   previewEnabled?: boolean
 }): SettingsSectionMeta[] {
   const previewEnabled = opts.previewEnabled ?? opts.signedIn
+  if (!opts.signedIn && opts.desktop) {
+    const appSections: SettingsSectionMeta[] = []
+    const offlineProviders = SETTINGS_SECTIONS.find((s) => s.id === "providers" && s.offlineDesktopApp)
+    for (const s of SETTINGS_SECTIONS) {
+      if (s.cloudOnly) continue
+      appSections.push(s)
+      if (s.id === "general" && offlineProviders) {
+        appSections.push({ ...offlineProviders, group: "app" })
+      }
+    }
+    return appSections
+  }
   return SETTINGS_SECTIONS.filter((s) => {
     if (s.cloudOnly && !opts.signedIn) return false
     if (s.cloudServicesOnly && !opts.driveEnabled && !previewEnabled) return false
@@ -688,6 +703,13 @@ function SettingsBody({
                     </button>
                   ))}
                 </div>
+              </Row>
+              <Row label={t("settings.general.showHints")} hint={t("settings.general.showHintsDesc")}>
+                <Switch
+                  checked={localPrefs.showHints !== false}
+                  aria-label={t("settings.general.showHints")}
+                  onCheckedChange={(checked) => setLocalPrefs({ showHints: Boolean(checked) })}
+                />
               </Row>
             </Card>
           </Group>

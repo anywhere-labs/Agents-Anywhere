@@ -5,6 +5,7 @@ import { AapError } from "@anywhere-labs/aap";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
+import { resolveSpawnCommand } from "../common/executable.js";
 import {
   DEFAULT_PROXY_CONFIG,
   applyAgentProxyEnv,
@@ -27,6 +28,7 @@ import {
   baseArgsForAgent,
   clearBadExecutableCache,
   findCatalogAgent,
+  findProgram,
   installMethods,
   verifyInstalledAgentBinary,
   type AgentInstallMethod,
@@ -50,10 +52,18 @@ import {
 import {
   readAgentAuthStatus,
   runAgentSignOut,
+  type ActiveAgentProviderHint,
   type AgentAuthStatus,
   type ReadAgentAuthStatusOptions,
   type RunAgentSignOutOptions,
 } from "../runtime/agents/agent-auth.js";
+import {
+  MANAGED_TOOLS_CATALOG_FOLDERS,
+  parseCatalogNpmCommand,
+  runManagedNpmInstall,
+  type ManagedNpmInstallResult,
+  type RunManagedNpmInstallOptions,
+} from "../runtime/agents/managed-npm.js";
 import {
   CcSwitchError,
   PROVIDER_API_FORMATS,
@@ -543,6 +553,8 @@ export interface AgentsServiceOptions {
   ccSwitch: CcSwitchStore;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
+  /** Managed npm installer/updater for `~/.agents-anywhere/tools/` (injectable for tests). */
+  managedNpmRunner?: (options: RunManagedNpmInstallOptions) => Promise<ManagedNpmInstallResult>;
   /** On-demand built-in agent update checker (injectable for tests). */
   updateChecker?: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
   /** Custom OS system proxy detector for service-proxy env injection (injectable for tests). */
@@ -646,6 +658,8 @@ export class AgentsService {
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
+  private readonly hasCustomInstallRunner: boolean;
+  private readonly managedNpmRunner?: (options: RunManagedNpmInstallOptions) => Promise<ManagedNpmInstallResult>;
   private readonly updateChecker: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
   private readonly detectSystemProxyFn: () => Promise<DetectedSystemProxy>;
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
@@ -669,6 +683,8 @@ export class AgentsService {
     this.ccSwitch = options.ccSwitch;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
+    this.hasCustomInstallRunner = options.installRunner !== undefined;
+    if (options.managedNpmRunner) this.managedNpmRunner = options.managedNpmRunner;
     this.detectSystemProxyFn = options.detectSystemProxy ?? (() => detectSystemProxy());
     this.updateChecker =
       options.updateChecker ??
@@ -1325,12 +1341,23 @@ export class AgentsService {
     this.installing.add(agent_id);
     try {
       const env = await this.buildServiceProxyEnv();
-      const command = prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform);
-      const result = await this.installRunner(command, {
-        timeoutMs: INSTALL_TIMEOUT_MS,
-        signal: ctx.signal,
-        env,
-      });
+      const parsedNpm = chosen.id === "npm" ? parseCatalogNpmCommand(chosen.command) : null;
+      const useManagedNpm = Boolean(parsedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner));
+      const result: InstallRunResult = useManagedNpm && parsedNpm
+        ? await (this.managedNpmRunner ?? runManagedNpmInstall)({
+            packageSpec: parsedNpm.packageSpec,
+            extraFlags: parsedNpm.extraFlags,
+            env,
+            fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
+          })
+        : await this.installRunner(prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform), {
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            env,
+          });
       clearBadExecutableCache();
       this.invalidateAgentUpdate(agent_id);
       const scan = await this.hub.scan(true);
@@ -1511,13 +1538,27 @@ export class AgentsService {
         }
       }
       let effectiveMethod = plan.method;
-      let result = await runAgentUpdatePlan(plan, {
-        runner: this.installRunner,
-        timeoutMs: INSTALL_TIMEOUT_MS,
-        signal: ctx.signal,
-        env,
-        platform: this.platform,
-      });
+      const executeUpdatePlan = async (): Promise<InstallRunResult> => {
+        if (plan.managedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner)) {
+          return (this.managedNpmRunner ?? runManagedNpmInstall)({
+            packageSpec: plan.managedNpm.packageSpec,
+            extraFlags: plan.managedNpm.extraFlags,
+            env,
+            fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
+          });
+        }
+        return runAgentUpdatePlan(plan, {
+          runner: this.installRunner,
+          timeoutMs: INSTALL_TIMEOUT_MS,
+          signal: ctx.signal,
+          env,
+          platform: this.platform,
+        });
+      };
+      let result = await executeUpdatePlan();
       if (
         this.platform === "windows" &&
         !ctx.signal.aborted &&
@@ -1526,13 +1567,7 @@ export class AgentsService {
       ) {
         await stopCodexDaemonIfWindows(env);
         await sleepBrief(this.windowsUpdateRetryDelayMs);
-        result = await runAgentUpdatePlan(plan, {
-          runner: this.installRunner,
-          timeoutMs: INSTALL_TIMEOUT_MS,
-          signal: ctx.signal,
-          env,
-          platform: this.platform,
-        });
+        result = await executeUpdatePlan();
       }
       if (
         agent_id === "codex" &&
@@ -1627,8 +1662,15 @@ export class AgentsService {
         const program =
           this.stateDb.getAgentConfig(agent_id)?.command ??
           scan.find((e) => e.agent_id === agent_id)?.program ??
+          findProgram(catalogAgent.programs, {
+            folders: [...(catalogAgent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS],
+          }) ??
           catalogAgent.programs[0] ??
           agent_id;
+        const resolved = resolveSpawnCommand(program, [...catalogAgent.login]);
+        if (!resolved.windowsVerbatimArguments) {
+          return { status: "terminal" as const, terminal: { command: resolved.file, args: resolved.args } };
+        }
         return { status: "terminal" as const, terminal: { command: program, args: [...catalogAgent.login] } };
       }
       if (!method_id) throw invalid("method_id is required", "method_required");
@@ -1737,6 +1779,19 @@ export class AgentsService {
       cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < cachedUsageTtl
         ? cachedUsageRow.data
         : undefined;
+    let activeProvider: ActiveAgentProviderHint | null = null;
+    const ccApp = ccSwitchAppOf(agent_id);
+    if (ccApp) {
+      try {
+        const listed = this.ccSwitch.list(ccApp);
+        const cur = listed.providers.find((p) => p.current);
+        if (cur) {
+          activeProvider = { name: cur.name, hasKey: cur.hasKey, official: cur.official };
+        }
+      } catch {
+        activeProvider = null;
+      }
+    }
     try {
       return await this.authStatusReader({
         agentId: agent_id,
@@ -1744,6 +1799,7 @@ export class AgentsService {
         installed,
         program,
         env,
+        activeProvider,
         runtimeDescriptor: this.hub.lastDescriptor(agent_id),
         cachedUsage,
         ...(agent_id === "antigravity"

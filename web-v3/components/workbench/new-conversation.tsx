@@ -37,7 +37,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
@@ -45,6 +44,7 @@ import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/devi
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
+import { WorkbenchHint } from "@/components/workbench/workbench-hint"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
 import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
@@ -57,8 +57,7 @@ import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
-import { isSharedDevice, type SignInMethod } from "@/lib/types/v3"
-import { signInText } from "@/lib/workbench/sign-in"
+import { isSharedDevice } from "@/lib/types/v3"
 import {
   agentLabel,
   deviceHref,
@@ -282,7 +281,6 @@ function NewConversationInner() {
   // The agent, started as soon as it and the directory are chosen; its options, with the picks made here. The device
   // reports them as its newest conversation with this agent was created, and recomputes dependent selections (such as
   // model-specific thinking/effort levels) whenever the user picks a different model or option.
-  const [signIn, setSignIn] = useState<SignInTarget | null>(null)
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
   const ownPicks = useMemo(
     () => (agentKey ? (last?.configByDeviceAgent?.[agentKey] ?? EMPTY_PICKS) : EMPTY_PICKS),
@@ -359,7 +357,10 @@ function NewConversationInner() {
         pinned: false,
         updated_at: session.updated_at && session.updated_at > nowIso ? session.updated_at : nowIso,
       }, titleFromMessage(fallbackText))
-      setPrefs((p) => ({ lastStart: rememberStart(p.lastStart, deviceId, agent, cwd) }))
+      setPrefs((p) => ({
+        lastStart: rememberStart(p.lastStart, deviceId, agent, cwd),
+        startedConversationsCount: (p.startedConversationsCount ?? 0) + 1,
+      }))
 
       if (!canSingleRpc) {
         const refs = drafts.items.length ? await drafts.upload(session.id) : []
@@ -493,45 +494,29 @@ function NewConversationInner() {
           onClick: () => void reload(),
         },
       })
-    } else if (prep.status === "failed") {
-      const signInList = prep.reason === "agent_auth_required" ? (prep.signIn?.methods ?? []) : []
+    } else if (prep.status === "failed" && prep.reason !== "agent_auth_required") {
+      // Unauthenticated / unconfigured state is surfaced solely on the Device Agents page, never on /new.
       const detail =
-        prep.reason === "agent_auth_required"
-          ? signInText(t, agentName, prep.signIn)
-          : prep.reason === "invalid_cwd"
-            ? t("newConv.invalidCwd")
-            : prep.reason === "unknown_agent"
-              ? t("newConv.unknownAgent", { agent: agentName })
-              : prep.reason === "agent_disabled"
-                ? t("newConv.agentDisabled", { agent: agentName })
-                : prep.reason === "agent_not_installed"
-                  ? t("newConv.agentNotInstalled", { agent: agentName })
-                  : t("newConv.agentStartFailed", { agent: agentName, error: prep.message })
+        prep.reason === "invalid_cwd"
+          ? t("newConv.invalidCwd")
+          : prep.reason === "unknown_agent"
+            ? t("newConv.unknownAgent", { agent: agentName })
+            : prep.reason === "agent_disabled"
+              ? t("newConv.agentDisabled", { agent: agentName })
+              : prep.reason === "agent_not_installed"
+                ? t("newConv.agentNotInstalled", { agent: agentName })
+                : t("newConv.agentStartFailed", { agent: agentName, error: prep.message })
       list.push({
         id: `new-conv-prep-failed-${agent ?? "agent"}`,
         tone: "danger",
         icon: "danger",
         label: t("statusCapsule.agentPrepareFailed"),
         detail,
-        technicalDetail:
-          prep.reason !== "agent_auth_required" && prep.reason !== "invalid_cwd" ? prep.message : undefined,
-        ...(signInList.length > 0 && agent
-          ? {
-              action: {
-                label: t("agentSignIn.action"),
-                onClick: () => setSignIn({ id: agent, name: agentName, methods: signInList }),
-              },
-              secondaryAction: {
-                label: t("wb.retry"),
-                onClick: retryPrepare,
-              },
-            }
-          : {
-              action: {
-                label: t("wb.retry"),
-                onClick: retryPrepare,
-              },
-            }),
+        technicalDetail: prep.reason !== "invalid_cwd" ? prep.message : undefined,
+        action: {
+          label: t("wb.retry"),
+          onClick: retryPrepare,
+        },
       })
     }
     return list
@@ -541,7 +526,6 @@ function NewConversationInner() {
 
   let notice: string | null = null
   let onRetry: (() => void) | null = null
-  let signInMethods: SignInMethod[] = []
   if (!hasStatusScope && meshError && !meshConnected) {
     notice = `${t("devices.listLoadFailed")}：${meshError}`
     onRetry = retryMesh
@@ -555,11 +539,8 @@ function NewConversationInner() {
     onRetry = () => void reload()
   } else if (online && info.status && runtimes.length === 0) {
     notice = `${t("newConv.noAgents")} — ${t("newConv.noAgentsHint")}`
-  } else if (!hasStatusScope && prep.status === "failed") {
-    if (prep.reason === "agent_auth_required") {
-      notice = signInText(t, agentName, prep.signIn)
-      signInMethods = prep.signIn?.methods ?? []
-    } else if (prep.reason === "invalid_cwd") notice = t("newConv.invalidCwd")
+  } else if (!hasStatusScope && prep.status === "failed" && prep.reason !== "agent_auth_required") {
+    if (prep.reason === "invalid_cwd") notice = t("newConv.invalidCwd")
     else if (prep.reason === "unknown_agent") notice = t("newConv.unknownAgent", { agent: agentName })
     else if (prep.reason === "agent_disabled") notice = t("newConv.agentDisabled", { agent: agentName })
     else if (prep.reason === "agent_not_installed") notice = t("newConv.agentNotInstalled", { agent: agentName })
@@ -570,7 +551,7 @@ function NewConversationInner() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]" {...drop.handlers}>
       <DropOverlay show={drop.over} />
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(2.5rem,env(safe-area-inset-bottom,0px))] sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4.25rem,env(safe-area-inset-bottom,0px))] sm:px-6">
         <div className="space-y-1.5 text-center">
           <h1 className="font-heading text-2xl font-semibold tracking-tight">{t("newConv.title")}</h1>
           <p className="text-sm text-muted-foreground">
@@ -740,15 +721,6 @@ function NewConversationInner() {
           <div className="flex flex-col items-center gap-2 text-center">
             <p className="text-sm leading-relaxed text-muted-foreground">
               {notice}
-              {signInMethods.length > 0 && agent && (
-                <button
-                  type="button"
-                  onClick={() => setSignIn({ id: agent, name: agentName, methods: signInMethods })}
-                  className="ml-2 font-medium text-foreground underline-offset-4 hover:underline"
-                >
-                  {t("agentSignIn.action")}
-                </button>
-              )}
               {onRetry && (
                 <button type="button" onClick={onRetry} className="ml-2 font-medium text-foreground underline-offset-4 hover:underline">
                   {t("wb.retry")}
@@ -796,6 +768,21 @@ function NewConversationInner() {
         />
       </div>
 
+      <WorkbenchHint
+        prefs={prefs}
+        onUpdatePrefs={setPrefs}
+        desktopMode={desktopMode}
+        signedIn={Boolean(activeAccount)}
+        conversationCount={Math.max(sessions.length, prefs.startedConversationsCount ?? 0)}
+        suppressed={Boolean(
+          notice ||
+            noDevices ||
+            starting ||
+            !online ||
+            (hasStatusScope && newConvCapsuleItems.length > 0)
+        )}
+      />
+
       <FolderPickerDialog
         open={browseOpen}
         onOpenChange={setBrowseOpen}
@@ -812,13 +799,6 @@ function NewConversationInner() {
         deviceName={device?.name ?? deviceId ?? ""}
         start={cwd ?? undefined}
         onPick={(file) => drafts.addFileRef(file.path, file.name, file.size)}
-      />
-      <AgentSignInDialog
-        target={signIn}
-        onClose={() => setSignIn(null)}
-        tunnelManager={tunnelManager}
-        device={tunnelDevice}
-        onSignedIn={retryPrepare}
       />
     </div>
   )

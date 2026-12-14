@@ -23,6 +23,7 @@ import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
+import { MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
 import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
@@ -151,7 +152,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
     native: "agy",
-    login: ["acp", "--login"],
+    login: ["login"],
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -190,6 +191,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     adapter: "@openma/pi-acp",
     // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
     args: ["--quiet-startup"],
+    login: [],
     scratchDirs: ["~/.pi"],
     install: [
       script("curl -fsSL https://pi.dev/install.sh | sh"),
@@ -204,6 +206,8 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["amp"],
     adapter: "amp-acp",
+    login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/.amp"],
     install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
   },
@@ -226,6 +230,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["copilot"],
     args: ["--acp"],
+    login: ["login"],
     scratchDirs: ["~/.copilot"],
     install: [
       script("curl -fsSL https://gh.io/copilot-install | bash"),
@@ -271,6 +276,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["qwen"],
     args: ["--acp"],
+    login: [],
     scratchDirs: ["~/.qwen"],
     install: [
       script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),
@@ -825,7 +831,11 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
   const probeTool: ProbeTool =
     options.probeTool ??
-    (async (tool, { env: e }) => (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined);
+    (async (tool, { env: e }) => {
+      // Built-in managed npm runtime handles `npm` installs into `~/.agents-anywhere/tools/` even without system Node/npm.
+      if (tool === "npm") return true;
+      return (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined;
+    });
   const platform = options.platform ?? platformOf();
   // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
   const catalogIds = new Set(options.catalog.map((a) => a.id));
@@ -862,6 +872,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
 
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) => {
+      const agentFolders = [...(agent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS];
       const probed =
         !options.probeBinary && agent.native === "dsh"
           ? await probeDshBridgeInstallation({
@@ -874,12 +885,12 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
                 env,
                 platform: nodePlatformOf(platform),
               }).catch(() => ({ path: undefined, version: null }))
-            : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
+            : await probe(agent.programs, { folders: agentFolders, env }).catch(() => ({ path: undefined }));
       let missingServerProgram: string | null = null;
       if (!options.probeBinary && probed.path !== undefined && agent.serverPrograms && agent.serverPrograms.length > 0) {
         const companion = await resolveCompanionExecutableAsync(agent.serverPrograms, {
           program: probed.path,
-          folders: agent.folders ?? [],
+          folders: agentFolders,
           env,
           platform: nodePlatformOf(platform),
           dirCache,
