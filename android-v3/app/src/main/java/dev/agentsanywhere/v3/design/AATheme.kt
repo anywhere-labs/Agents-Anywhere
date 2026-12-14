@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,8 +73,8 @@ import dev.agentsanywhere.v3.R
 val LocalAAColors = staticCompositionLocalOf { AALightColors }
 val LocalDark = staticCompositionLocalOf { false }
 val LocalContentColor = staticCompositionLocalOf { Color.Black }
-/** Set to `false` inside offscreen / closed drawers to pause all Lucide `Loader2` rings (zero GPU wakeups). */
-val LocalSpinnersActive = staticCompositionLocalOf { true }
+/** Set to `false` inside offscreen / sliding drawers to pause all Lucide `Loader2` rings without recomposing subtrees. */
+val LocalSpinnersActive = compositionLocalOf { true }
 
 /**
  * Unified `MiSans VF` (Version 4.009, unmodified official Xiaomi variable font covering both Latin

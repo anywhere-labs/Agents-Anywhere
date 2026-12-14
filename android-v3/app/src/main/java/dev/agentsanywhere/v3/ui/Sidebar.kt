@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -80,6 +81,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -89,6 +91,7 @@ import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassMode
+import dev.agentsanywhere.v3.design.LocalBackdropFreeze
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
@@ -179,7 +182,12 @@ fun Sidebar(state: AppState) {
         selectionFill = c.sidebarSelectionFill,
         isElevatedGrey = false,
     )
+    // Keep `sidebarBackdrop` stably allocated so Frame 1 of drawer open has zero attach/recompose hitch;
+    // when closed (`alpha = 0f` + `LocalSpinnersActive = false`), HWUI skips drawing the sidebar at 0 GPU cost.
     val sidebarBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+    val backdropFreeze = LocalBackdropFreeze.current
+    val homeListState = rememberLazyListState()
+    val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val topHeaderHeight = statusTop + 56.dp
@@ -376,6 +384,12 @@ fun Sidebar(state: AppState) {
 
     BoxWithConstraints(Modifier.fillMaxSize().background(surface.background).clipToBounds()) {
         val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val isSidebarActivelyMoving = homeListState.isScrollInProgress ||
+            drillListState.isScrollInProgress ||
+            (drillProgress > 0.002f && drillProgress < 0.998f)
+        if (backdropFreeze != null) {
+            backdropFreeze.sidebarScrolling = isSidebarActivelyMoving
+        }
         // Record BOTH panes on an opaque `surface.background` canvas so `TopEdge`, `BottomEdge`, and
         // bottom Liquid Glass controls refract & blur scrolled sidebar rows edge-to-edge without any seam.
         Box(
@@ -387,6 +401,7 @@ fun Sidebar(state: AppState) {
         // ── Pane 1: Home Workbench Pane (slides full-width `-paneWidthPx`, 1:1 Web `-translate-x-1/2` & iOS `SidebarDrillTrack`) ──
         if (drillProgress < 0.995f) {
             LazyColumn(
+                state = homeListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -898,6 +913,7 @@ fun Sidebar(state: AppState) {
             }
 
             LazyColumn(
+                state = drillListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -1319,9 +1335,11 @@ fun Sidebar(state: AppState) {
 
         CompositionLocalProvider(LocalWebBackdrop provides sidebarBackdrop) {
             // Top progressive blur + floating Caveat Wordmark pinned cleanly across BOTH Pane 1 & Pane 2
+            // Exact iOS 27.2 `.soft` height: `H_safe + H_bar + 40dp` with flat `statusTop` plateau.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 TopEdge(
-                    start = topHeaderHeight + 10.dp,
+                    start = topHeaderHeight + AAMetrics.topEdgeBelowHeader,
+                    safeInset = statusTop,
                     tintColor = surface.background,
                 )
                 Box(
@@ -1337,12 +1355,14 @@ fun Sidebar(state: AppState) {
             }
 
             // Bottom progressive blur + floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`
+            // Exact iOS 27.2 `.soft` height: `H_safe + H_bar + 40dp` with flat `navBottom` plateau.
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 BottomEdge(
-                    height = bottomBarHeight + 6.dp,
+                    height = bottomBarHeight + AAMetrics.topEdgeBelowHeader,
+                    safeInset = navBottom,
                     tintColor = surface.background,
                 )
                 Row(

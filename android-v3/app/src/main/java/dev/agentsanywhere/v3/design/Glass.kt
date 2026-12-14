@@ -45,11 +45,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Shape
@@ -62,14 +66,17 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.vibrancy
+import kotlin.math.abs
 
 /**
  * Calibrated Gaussian blur radius (px, at default/full frost) matching iOS 27.2 Liquid Glass PSF.
@@ -163,6 +170,24 @@ val LocalOverlayCount = staticCompositionLocalOf<OverlayCount?> { null }
 class GlassOverlayCount { var value by mutableIntStateOf(0) }
 val LocalGlassOverlayCount = staticCompositionLocalOf<GlassOverlayCount?> { null }
 
+/**
+ * Stable mutable freeze state updated by `SidebarDrawer` during compact drawer slides without triggering
+ * tree-wide recompositions. While [frozen] is true, downsampled `TopEdge`, `BottomEdge`, and Liquid Glass
+ * surfaces reuse their already-recorded VRAM `GraphicsLayer` textures (0 GPU blur passes per slide frame!).
+ */
+class BackdropFreezeState {
+    var frozen by mutableStateOf(false)
+    /** Incremented once when the phone drawer starts opening from closed so freshly revealed sidebar records 1 fresh frame. */
+    var openEpoch by mutableIntStateOf(0)
+    /** True while a sidebar list is scrolling or drilling between panes (runs at 120Hz); when idle, throttles spinner redraws. */
+    var sidebarScrolling: Boolean = false
+}
+
+val LocalBackdropFreeze = staticCompositionLocalOf<BackdropFreezeState?> { null }
+
+/** True inside the phone `Sidebar` pane so its frozen backdrop refreshes once on each new drawer reveal (`openEpoch`). */
+val LocalIsSidebarBackdropScope = staticCompositionLocalOf { false }
+
 /** Call from an opaque sheet while it is composed (shown or animating out). */
 @Composable
 fun RegisterOverlay() {
@@ -241,9 +266,22 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     if (webBlur) {
         val isSheet = kind == GlassKind.Sheet
         if (Build.VERSION.SDK_INT >= 33) {
-            // API 33+: Full empirically calibrated iOS 27.2 Liquid Glass optical pipeline (two-branch RenderEffect
-            // DAG: sharp refracted layer + fixed-radius blurred overlay -> AGSL refraction, unclamped vibrancy,
-            // piecewise-50% adaptive tone, polar specular rim, hairline contour, inner bevel, and press glow).
+            if (exportTo == null) {
+                // API 33+ high-efficiency path (all non-exporting controls, buttons, pills, alerts & menus):
+                // samples & blurs interior optics at 0.50× (1/4 pixel area!) / 0.75× with CAS reconstruction,
+                // then renders razor-sharp 1.0× analytical specular & hairline rims directly on Canvas (0 extra FBOs!).
+                return this.downsampledLiquidGlass(
+                    web = web,
+                    shape = shape,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                    blurSize = blurSize,
+                )
+            }
+            // Exported surfaces (`Composer`, `ApprovalDock`) keep Kyant `drawBackdrop` for nested `OnGlass`
+            // children, with folded 5-tap micro-soften, fused bloom, and tightened 20dp offscreen padding.
             return this.drawBackdrop(
                 backdrop = web,
                 shape = { shape },
@@ -341,8 +379,253 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 }
 
 /**
+ * Downsampled Liquid Glass renderer (API 33+):
+ * 1. Captures & processes interior refraction, Skia hardware pyramid blur, polarity envelope, CAS edge
+ *    reconstruction, soft-light bloom, vibrancy, and piecewise-50% tone at **0.50× linear scale (25% pixels!)**
+ *    (or `0.75×` at ultra-clear `frost < 0.20`).
+ * 2. Upsamples the cached `opticalLayer` via hardware bilinear filtering straight into the native 1.0× clipped shape.
+ * 3. Renders razor-crisp **1.0× native-resolution** specular highlights (`BlendMode.Screen`) and `0.72dp`
+ *    boundary hairline contours (`BlendMode.Multiply`) analytically with ZERO extra offscreen FBOs.
+ * 4. Reuses the cached VRAM `opticalLayer` directly while `LocalBackdropFreeze.frozen` is true (drawer slide).
+ */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun Modifier.downsampledLiquidGlass(
+    web: LayerBackdrop,
+    shape: Shape,
+    dark: Boolean,
+    frost: Float,
+    isSheet: Boolean,
+    pressed: Float,
+    blurSize: (() -> androidx.compose.ui.geometry.Size)?,
+): Modifier {
+    val freeze = LocalBackdropFreeze.current
+    val inSidebar = LocalIsSidebarBackdropScope.current
+    val backdropFallback = AA.colors.background
+    val opticalLayer = rememberGraphicsLayer()
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var coordsReady by remember { mutableStateOf(false) }
+
+    val cache = remember { DownsampledGlassCache() }
+    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
+    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
+    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
+    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+
+    val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
+    return this
+        .iosDropShadow(
+            shape = shape,
+            radius = shadowSpec.radius,
+            offsetY = shadowSpec.offset.y,
+            color = shadowSpec.color,
+            punchOutInterior = true,
+        )
+        .onGloballyPositioned { coords ->
+            coordsHolder[0] = coords
+            if (!coordsReady) coordsReady = true
+        }
+        .drawBehind {
+            @Suppress("UNUSED_VARIABLE") val ready = coordsReady
+            val coords = coordsHolder[0] ?: return@drawBehind
+            if (!coords.isAttached) return@drawBehind
+            val w = size.width
+            val h = size.height
+            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
+
+            val vis = blurSize?.invoke()
+            val visW = vis?.width ?: w
+            val visH = vis?.height ?: h
+
+            val keyChanged = !cache.matches(
+                w = w,
+                h = h,
+                visW = visW,
+                visH = visH,
+                density = density,
+                dark = dark,
+                frost = frost,
+                isSheet = isSheet,
+                pressed = pressed,
+                shape = shape,
+                layoutDirection = layoutDirection,
+            )
+            if (keyChanged || cache.plan == null) {
+                val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
+                    size = size,
+                    visibleSize = vis,
+                    shape = shape,
+                    layoutDirection = layoutDirection,
+                    density = this,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                ) ?: return@drawBehind
+                cache.update(
+                    w = w,
+                    h = h,
+                    visW = visW,
+                    visH = visH,
+                    density = density,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                    shape = shape,
+                    layoutDirection = layoutDirection,
+                    plan = plan,
+                    outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) },
+                )
+                opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
+                IOSLiquidGlass.updateRimSpecShader(
+                    shader = rimSpecShader,
+                    size = size,
+                    cornerRadiiPx = plan.cornerRadiiFullPx,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                )
+                IOSLiquidGlass.updateRimHairShader(
+                    shader = rimHairShader,
+                    size = size,
+                    cornerRadiiPx = plan.cornerRadiiFullPx,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                )
+                cache.hasRecorded = false
+            }
+
+            val plan = cache.plan ?: return@drawBehind
+            val clipPath = cache.outlinePath ?: return@drawBehind
+            val isFrozen = freeze?.frozen == true
+            val currentEpoch = freeze?.openEpoch ?: 0
+            val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
+            val nowNs = System.nanoTime()
+            val idleSidebarThrottle = inSidebar &&
+                !isFrozen &&
+                freeze?.sidebarScrolling != true &&
+                cache.hasRecorded &&
+                !needsEpochRefresh &&
+                (nowNs - cache.lastRecordNs) < 250_000_000L
+            val shouldRecord = (!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh
+
+            if (shouldRecord) {
+                val s = plan.sampleScale
+                val padS = plan.padScaledPx
+                opticalLayer.record(IntSize(plan.recWidthPx, plan.recHeightPx)) {
+                    // Opaque fallback fill prevents transparent edge bleed for glass buttons near screen borders.
+                    drawRect(backdropFallback)
+                    translate(padS, padS) {
+                        scale(s, s, pivot = Offset.Zero) {
+                            with(web) {
+                                drawBackdrop(
+                                    density = this@record,
+                                    coordinates = coords,
+                                    layerBlock = null,
+                                )
+                            }
+                        }
+                    }
+                }
+                cache.hasRecorded = true
+                cache.recordedEpoch = currentEpoch
+                cache.lastRecordNs = nowNs
+            }
+
+            val invS = 1f / plan.sampleScale
+            clipPath(clipPath) {
+                scale(invS, invS, pivot = Offset.Zero) {
+                    translate(-plan.padScaledPx, -plan.padScaledPx) {
+                        drawLayer(opticalLayer)
+                    }
+                }
+                // Analytical 1.0x native-resolution specular rim (`Screen`) + jewel hairline contour (`Multiply`)!
+                drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
+                drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+            }
+        }
+}
+
+private class DownsampledGlassCache {
+    var w: Float = -1f
+    var h: Float = -1f
+    var visW: Float = -1f
+    var visH: Float = -1f
+    var density: Float = -1f
+    var dark: Boolean = false
+    var frost: Float = -1f
+    var isSheet: Boolean = false
+    var pressed: Float = -1f
+    var shape: Shape? = null
+    var layoutDirection: LayoutDirection? = null
+    var plan: IOSLiquidGlass.DownsampledGlassPlan? = null
+    var outlinePath: Path? = null
+    var hasRecorded: Boolean = false
+    var recordedEpoch: Int = -1
+    var lastRecordNs: Long = 0L
+
+    fun matches(
+        w: Float,
+        h: Float,
+        visW: Float,
+        visH: Float,
+        density: Float,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        pressed: Float,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+    ): Boolean =
+        abs(this.w - w) < 0.25f &&
+            abs(this.h - h) < 0.25f &&
+            abs(this.visW - visW) < 0.5f &&
+            abs(this.visH - visH) < 0.5f &&
+            abs(this.density - density) < 0.001f &&
+            this.dark == dark &&
+            abs(this.frost - frost) < 0.002f &&
+            this.isSheet == isSheet &&
+            abs(this.pressed - pressed) < 0.005f &&
+            this.shape == shape &&
+            this.layoutDirection == layoutDirection
+
+    fun update(
+        w: Float,
+        h: Float,
+        visW: Float,
+        visH: Float,
+        density: Float,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        pressed: Float,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        plan: IOSLiquidGlass.DownsampledGlassPlan,
+        outlinePath: Path,
+    ) {
+        this.w = w
+        this.h = h
+        this.visW = visW
+        this.visH = visH
+        this.density = density
+        this.dark = dark
+        this.frost = frost
+        this.isSheet = isSheet
+        this.pressed = pressed
+        this.shape = shape
+        this.layoutDirection = layoutDirection
+        this.plan = plan
+        this.outlinePath = outlinePath
+    }
+}
+
+/**
  * Hardware-accelerated soft outer drop shadow matching `IOSLiquidGlass.outerShadow(dark)` without
  * Android `Modifier.shadow`'s RenderNode ambient/spot alpha attenuation (~0.039× / ~0.19×).
+ * Caches the outline `Path` and `BlurMaskFilter` across frames for zero per-frame allocations.
  * When [punchOutInterior] is true, clips out the widget's interior (`ClipOp.Difference`) so the shadow
  * never muddies translucent glass fills.
  */
@@ -355,7 +638,7 @@ internal fun Modifier.iosDropShadow(
     punchOutInterior: Boolean = true,
 ): Modifier {
     if (color.alpha <= 0.001f || radius <= 0.dp) return this
-    val cachedRadiusPx = remember { FloatArray(1) { -1f } }
+    val cache = remember { ShadowPathCache() }
     val frameworkPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.FILL
@@ -363,14 +646,15 @@ internal fun Modifier.iosDropShadow(
     }
     return this.drawBehind {
         val radiusPx = radius.toPx()
-        if (radiusPx <= 0.5f || size.width <= 0f || size.height <= 0f) return@drawBehind
+        if (!radiusPx.isFinite() || radiusPx <= 0.5f || !size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) {
+            return@drawBehind
+        }
         val offsetYPx = offsetY.toPx()
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val path = Path().apply { addOutline(outline) }
+        val path = cache.getOrBuild(size, shape, layoutDirection, this)
         val androidPath = path.asAndroidPath()
         frameworkPaint.color = color.toArgb()
-        if (kotlin.math.abs(cachedRadiusPx[0] - radiusPx) > 0.05f) {
-            cachedRadiusPx[0] = radiusPx
+        if (abs(cache.radiusPx - radiusPx) > 0.05f) {
+            cache.radiusPx = radiusPx
             frameworkPaint.maskFilter = BlurMaskFilter(radiusPx, BlurMaskFilter.Blur.NORMAL)
         }
         drawIntoCanvas { canvas ->
@@ -383,6 +667,34 @@ internal fun Modifier.iosDropShadow(
             native.drawPath(androidPath, frameworkPaint)
             native.restore()
         }
+    }
+}
+
+private class ShadowPathCache {
+    var w: Float = -1f
+    var h: Float = -1f
+    var shape: Shape? = null
+    var layoutDirection: LayoutDirection? = null
+    var path: Path? = null
+    var radiusPx: Float = -1f
+
+    fun getOrBuild(
+        size: androidx.compose.ui.geometry.Size,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        density: androidx.compose.ui.unit.Density,
+    ): Path {
+        val existing = path
+        if (existing != null && abs(w - size.width) < 0.25f && abs(h - size.height) < 0.25f && this.shape == shape && this.layoutDirection == layoutDirection) {
+            return existing
+        }
+        val built = Path().apply { addOutline(shape.createOutline(size, layoutDirection, density)) }
+        w = size.width
+        h = size.height
+        this.shape = shape
+        this.layoutDirection = layoutDirection
+        path = built
+        return built
     }
 }
 

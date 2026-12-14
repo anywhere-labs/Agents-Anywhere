@@ -119,7 +119,7 @@ fun EmbeddedWebPage(
 
             if (!bridge.chromeModalOpen) {
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader)
+                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, safeInset = statusTop)
                     Column(Modifier.fillMaxWidth()) {
                         run {
                             Row(

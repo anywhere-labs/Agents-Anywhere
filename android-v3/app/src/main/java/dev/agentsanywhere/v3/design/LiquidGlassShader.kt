@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.design
 import android.graphics.BlendMode
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect as PlatformRenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.Shader as PlatformShader
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -55,8 +56,23 @@ import kotlin.math.sqrt
  */
 internal object IOSLiquidGlass {
 
-    private const val REFRACT_SHADER_KEY = "aa-ios27-liquid-glass-refract-v5"
-    private const val POST_SHADER_KEY = "aa-ios27-liquid-glass-post-v5"
+    private const val REFRACT_SHADER_KEY = "aa-ios27-liquid-glass-refract-v6"
+    private const val POST_SHADER_KEY = "aa-ios27-liquid-glass-post-v6"
+
+    /**
+     * Adaptive downsampling factor for offscreen Liquid Glass optics (refraction + Gaussian pyramid blur + tone):
+     * - On high-DPI screens (`density >= 2.0f`) at normal/frosted glass (`frost >= 0.20f`) or large sheets/menus:
+     *   samples & processes optics at **0.50× linear scale (25% pixel area, 4× fewer GPU fragments!)**, then
+     *   recovers crisp refraction edges via anti-ringing CAS reconstruction and draws specular/hairline rims
+     *   analytically at full **1.0× native display resolution**.
+     * - At ultra-clear refraction (`frost < 0.20f`) or lower-DPI tablets (`density < 2.0f`): uses **0.75×**
+     *   (~44% fewer pixels) so sub-pixel clear refraction stays crystal sharp.
+     */
+    fun opticalSampleScale(density: Float, frost: Float, isSheet: Boolean): Float {
+        if (!density.isFinite() || density <= 1.25f) return 1.0f
+        if (isSheet) return if (density >= 2.0f) 0.50f else 0.75f
+        return if (density >= 2.0f && frost.coerceIn(0f, 1f) >= 0.20f) 0.50f else 0.75f
+    }
 
     /** Smoothly transitions between small controls (height <= 56dp) and large panels (minDim >= 108dp). */
     fun panelWeight(widthDp: Float, heightDp: Float, isSheet: Boolean): Float {
@@ -263,8 +279,8 @@ internal object IOSLiquidGlass {
         visibleSize: Size?,
     ) {
         val sz = scope.size
-        if (sz.width <= 0f || sz.height <= 0f) return
-        val blurSz = visibleSize ?: sz
+        if (!sz.width.isFinite() || !sz.height.isFinite() || sz.width <= 0f || sz.height <= 0f) return
+        val blurSz = visibleSize?.takeIf { it.width.isFinite() && it.height.isFinite() && it.width > 0f && it.height > 0f } ?: sz
 
         if (Build.VERSION.SDK_INT < 33) {
             val radiusPx = blurRadiusPx(blurSz.width, blurSz.height, scope, dark, frost, isSheet)
@@ -292,54 +308,58 @@ internal object IOSLiquidGlass {
         val wBlur = blurParams.wideBlendAlpha
         val tClamped = frost.coerceIn(0f, 1f)
 
-        // Wide volumetric highlight soft-light bloom ("柔光散射层", ~24..28dp sigma):
-        // Bright highlights entering the glass scatter laterally and lift neighboring colored/darker glass via
-        // optical SCREEN (`base + bloom * (1 - base)`), while leaving dark solids (bloom = 0) and pure white
-        // solids (1 - base = 0) untouched.
-        val bloomSigmaDp = lerp(24.0f, 28.0f, pw)
-        val bloomRadiusPx = sigmaDpToSkiaRadiusPx(bloomSigmaDp, scope)
-        val bloomStrength = if (!dark) {
-            piecewise3(tClamped, 0.38f, 0.32f, 0.18f)
+        // Fold micro-softening (<= 1.25dp sigma, covering ALL default <= 50% small controls) directly into
+        // Stage 1 via a 5-tap bilinear cross (16-texel Gaussian footprint, ZERO extra FBO blur pass!).
+        val foldSharpInStage1 = blurParams.sigmaSharpDp <= 1.25f
+        val stage1MicroSoftenPx = if (foldSharpInStage1 && blurParams.sigmaSharpDp > 0.25f) {
+            (blurParams.sigmaSharpDp * scope.density * 0.92f).coerceIn(0f, 4.5f)
         } else {
-            piecewise3(tClamped, 0.38f, 0.36f, 0.20f)
+            0f
         }
-        val bloomThresholdNorm = if (!dark) 0.74f else 0.68f
+        val stage2SharpRadiusPx = if (foldSharpInStage1) 0f else sharpRadiusPx
 
-        // Reserve integer-pixel padding large enough for wide blur, soft-light bloom, and bevel refraction
-        // reach (integer px avoids sub-pixel drift between Kyant's float Canvas.translate and IntOffset(-pad.toInt())).
-        val neededPad = kotlin.math.ceil(max(max(wideRadiusPx, bloomRadiusPx), refractAmtPx * 0.55f))
+        // Soft-light highlight bloom ("柔光散射") fused directly into POST_AGSL (ZERO extra bloom FBO passes!).
+        val bloomStrength = if (!dark) {
+            piecewise3(tClamped, 0.36f, 0.30f, 0.16f)
+        } else {
+            piecewise3(tClamped, 0.36f, 0.34f, 0.18f)
+        }
+        val bloomThresholdNorm = if (!dark) 0.68f else 0.62f
+
+        // Tighten offscreen padding to 20dp max (vs former 48dp bloom pad): reduces small-button RenderTarget
+        // pixel area by ~2.7x while keeping TileMode.CLAMP visually indistinguishable (<0.5/255 delta).
+        val maxPadPx = 20f * scope.density
+        val neededPad = kotlin.math.ceil(max(min(wideRadiusPx * 0.55f, maxPadPx), refractAmtPx * 0.50f))
         if (neededPad > scope.padding) {
             scope.padding = neededPad
         }
         val pad = scope.padding
 
-        // Stage 1: Bevel lens refraction/warp directly on the sharp backdrop!
+        // Stage 1: Bevel lens refraction/warp (+ optional folded 5-tap micro-soften) on the sharp backdrop!
         scope.runtimeShaderEffect(REFRACT_SHADER_KEY, REFRACT_AGSL, "content") {
             setFloatUniform("size", sz.width, sz.height)
             setFloatUniform("offset", pad, pad)
             setFloatUniform("cornerRadii", radii)
             setFloatUniform("bevelHeight", bevelHeightPx)
             setFloatUniform("refractAmount", refractAmtPx)
+            setFloatUniform("microSoften", stage1MicroSoftenPx)
         }
 
-        // Stage 2: Polarity-enveloped (`LIGHTEN` / `DARKEN`) + `SRC_OVER` fixed-radius blur + `SCREEN` soft-light bloom!
+        // Stage 2: Polarity-enveloped (`LIGHTEN` / `DARKEN`) + `SRC_OVER` fixed-radius pyramid blur!
         val warpedEffect = scope.renderEffect?.asAndroidRenderEffect()
         if (warpedEffect != null) {
             val blendedWarped = buildWarpedTwoLayerEffect(
                 warpedInput = warpedEffect,
                 dark = dark,
-                sharpRadiusPx = sharpRadiusPx,
+                sharpRadiusPx = stage2SharpRadiusPx,
                 wideRadiusPx = wideRadiusPx,
                 wideBlendAlpha = wBlur,
                 envelopeGain = blurParams.envelopeGain,
-                bloomRadiusPx = bloomRadiusPx,
-                bloomStrength = bloomStrength,
-                bloomThresholdNorm = bloomThresholdNorm,
             )
             scope.renderEffect = blendedWarped.asComposeRenderEffect()
         }
 
-        // Stage 3: Vibrancy + piecewise-50% adaptive material tone + razor-crisp polar optical rim!
+        // Stage 3: Fused soft-light bloom + unclamped vibrancy + piecewise-50% adaptive tone + razor-crisp polar rim!
         scope.runtimeShaderEffect(POST_SHADER_KEY, POST_AGSL, "content") {
             setFloatUniform("size", sz.width, sz.height)
             setFloatUniform("offset", pad, pad)
@@ -347,20 +367,191 @@ internal object IOSLiquidGlass {
             setFloatUniform("density", scope.density)
             setFloatUniform("toneParams", tone.c0, tone.c1, tone.c2, tone.saturation)
             setFloatUniform("modeFlags", if (dark) 1f else 0f, tClamped, pw, pressed.coerceIn(0f, 1f))
+            setFloatUniform("bloomParams", bloomStrength, bloomThresholdNorm)
         }
     }
 
+    /** Computed metrics & hardware `RenderEffect` for a downsampled Liquid Glass interior `GraphicsLayer`. */
+    internal data class DownsampledGlassPlan(
+        val sampleScale: Float,
+        val padScaledPx: Float,
+        val recWidthPx: Int,
+        val recHeightPx: Int,
+        val renderEffect: PlatformRenderEffect,
+        val cornerRadiiFullPx: FloatArray,
+    )
+
     /**
-     * Constructs Apple's exact polarity-enveloped + highlight-blooming hardware `RenderEffect` DAG on [warpedInput]:
-     *   1. `S` = Sharp/core warped layer (`warpedInput`, micro-softened by `sharpRadiusPx`)
-     *   2. `B` = Fixed-radius Gaussian blurred copy of `warpedInput` (`wideRadiusPx`)
+     * Builds the complete downsampled (`0.50×` = 1/4 pixel area, or `0.75×` at ultra-clear frost) Liquid Glass
+     * interior optical `RenderEffect` DAG:
+     * 1. `REFRACT_AGSL` at `sampleScale` (bevel lens warp + folded 5-tap micro-soften on 25% of pixels)
+     * 2. `wideBlur` + polarity envelope (`LIGHTEN` / `DARKEN`) + `SRC_OVER` at `sampleScale`
+     * 3. `POST_INTERIOR_AGSL` at `sampleScale` (anti-ringing CAS edge reconstruction + fused soft-light bloom +
+     *    unclamped vibrancy + `t = 0.50` piecewise adaptive tone + Light-mode pillowy inner bevel)
+     *
+     * Specular rims and the `0.72dp` jewel hairline contour are rendered separately at full **1.0× native
+     * resolution** via [createRimSpecShader] (`BlendMode.Screen`) and [createRimHairShader] (`BlendMode.Multiply`)
+     * directly on the Canvas (zero full-res FBOs!).
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun buildDownsampledInteriorPlan(
+        size: Size,
+        visibleSize: Size?,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        density: Density,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        pressed: Float,
+    ): DownsampledGlassPlan? {
+        if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 1f || size.height <= 1f) return null
+        val blurSz = visibleSize?.takeIf { it.width.isFinite() && it.height.isFinite() && it.width > 0f && it.height > 0f } ?: size
+        val tClamped = frost.coerceIn(0f, 1f)
+        val scale = opticalSampleScale(density.density, tClamped, isSheet)
+        val scaledDensityVal = density.density * scale
+        val scaledDensity = object : Density {
+            override val density: Float = scaledDensityVal
+            override val fontScale: Float = density.fontScale
+        }
+
+        val widthDp = blurSz.width / density.density
+        val heightDp = blurSz.height / density.density
+        val pw = panelWeight(widthDp, heightDp, isSheet)
+        val blurParams = twoLayerBlurParams(widthDp, heightDp, dark, tClamped, isSheet)
+        val tone = toneParams(dark = dark, frost = tClamped, panelWeight = pw, isSheet = isSheet)
+        val radiiFull = resolveCornerRadiiPx(shape, size, layoutDirection, density)
+        val radiiScaled = FloatArray(4) { radiiFull[it] * scale }
+
+        val wS = (size.width * scale).coerceAtLeast(1f)
+        val hS = (size.height * scale).coerceAtLeast(1f)
+        val minHalfS = min(wS, hS) * 0.5f
+
+        val bevelHeightDp = lerp(19.5f, 22.0f, pw)
+        val bevelHeightS = min(bevelHeightDp * scaledDensityVal, minHalfS * lerp(0.84f, 0.48f, pw)).coerceAtLeast(1f)
+        val refractAmtDp = lerp(30.0f, 26.5f, pw) * (1f + 0.14f * pressed.coerceIn(0f, 1f))
+        val refractAmtS = refractAmtDp * scaledDensityVal
+
+        val sharpRadiusS = sigmaDpToSkiaRadiusPx(blurParams.sigmaSharpDp, scaledDensity)
+        val wideRadiusS = sigmaDpToSkiaRadiusPx(blurParams.sigmaWideDp, scaledDensity)
+        val foldSharpInStage1 = blurParams.sigmaSharpDp <= 1.25f
+        val stage1MicroSoftenS = if (foldSharpInStage1 && blurParams.sigmaSharpDp > 0.25f) {
+            (blurParams.sigmaSharpDp * scaledDensityVal * 0.92f).coerceIn(0f, 3.2f)
+        } else {
+            0f
+        }
+        val stage2SharpRadiusS = if (foldSharpInStage1) 0f else sharpRadiusS
+
+        val bloomStrength = if (!dark) {
+            piecewise3(tClamped, 0.36f, 0.30f, 0.16f)
+        } else {
+            piecewise3(tClamped, 0.36f, 0.34f, 0.18f)
+        }
+        val bloomThresholdNorm = if (!dark) 0.68f else 0.62f
+
+        val maxPadS = 20f * scaledDensityVal
+        val padS = kotlin.math.ceil(max(min(wideRadiusS * 0.55f, maxPadS), refractAmtS * 0.50f))
+        val padInt = padS.toInt().coerceAtLeast(1)
+        val recW = kotlin.math.ceil(wS).toInt().coerceAtLeast(1) + padInt * 2
+        val recH = kotlin.math.ceil(hS).toInt().coerceAtLeast(1) + padInt * 2
+
+        val refractShader = RuntimeShader(REFRACT_AGSL).apply {
+            setFloatUniform("size", wS, hS)
+            setFloatUniform("offset", padS, padS)
+            setFloatUniform("cornerRadii", radiiScaled)
+            setFloatUniform("bevelHeight", bevelHeightS)
+            setFloatUniform("refractAmount", refractAmtS)
+            setFloatUniform("microSoften", stage1MicroSoftenS)
+        }
+        val stage1 = PlatformRenderEffect.createRuntimeShaderEffect(refractShader, "content")
+
+        val stage2 = buildWarpedTwoLayerEffect(
+            warpedInput = stage1,
+            dark = dark,
+            sharpRadiusPx = stage2SharpRadiusS,
+            wideRadiusPx = wideRadiusS,
+            wideBlendAlpha = blurParams.wideBlendAlpha,
+            envelopeGain = blurParams.envelopeGain,
+        )
+
+        // Anti-ringing Contrast Adaptive Sharpening (CAS) restores downsampled refraction crispness when
+        // frost is low/moderate and smoothly yields to velvety blur at high frost.
+        val casStrength = if (scale < 0.99f) {
+            (1f - smoothstep(0.18f, 0.80f, tClamped)) * (if (scale <= 0.55f) 0.44f else 0.24f)
+        } else {
+            0f
+        }
+        val postInteriorShader = RuntimeShader(POST_INTERIOR_AGSL).apply {
+            setFloatUniform("size", wS, hS)
+            setFloatUniform("offset", padS, padS)
+            setFloatUniform("cornerRadii", radiiScaled)
+            setFloatUniform("density", scaledDensityVal)
+            setFloatUniform("toneParams", tone.c0, tone.c1, tone.c2, tone.saturation)
+            setFloatUniform("modeFlags", if (dark) 1f else 0f, tClamped, pw, pressed.coerceIn(0f, 1f))
+            setFloatUniform("reconstructParams", bloomStrength, bloomThresholdNorm, casStrength, 0f)
+        }
+        val stage3 = PlatformRenderEffect.createChainEffect(
+            PlatformRenderEffect.createRuntimeShaderEffect(postInteriorShader, "content"),
+            stage2,
+        )
+
+        return DownsampledGlassPlan(
+            sampleScale = scale,
+            padScaledPx = padS,
+            recWidthPx = recW,
+            recHeightPx = recH,
+            renderEffect = stage3,
+            cornerRadiiFullPx = radiiFull,
+        )
+    }
+
+    /** Configures an analytical full-1.0× native-resolution specular rim shader (`BlendMode.Screen`). */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun updateRimSpecShader(
+        shader: RuntimeShader,
+        size: Size,
+        cornerRadiiPx: FloatArray,
+        density: Float,
+        dark: Boolean,
+        pressed: Float,
+    ) {
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("cornerRadii", cornerRadiiPx)
+        shader.setFloatUniform("density", density)
+        shader.setFloatUniform("params", if (dark) 1f else 0f, pressed.coerceIn(0f, 1f))
+    }
+
+    /** Configures an analytical full-1.0× native-resolution hairline contour shader (`BlendMode.Multiply`). */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun updateRimHairShader(
+        shader: RuntimeShader,
+        size: Size,
+        cornerRadiiPx: FloatArray,
+        density: Float,
+        dark: Boolean,
+        pressed: Float,
+    ) {
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("cornerRadii", cornerRadiiPx)
+        shader.setFloatUniform("density", density)
+        shader.setFloatUniform("params", if (dark) 1f else 0f, pressed.coerceIn(0f, 1f))
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newRimSpecShader(): RuntimeShader = RuntimeShader(RIM_SPEC_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newRimHairShader(): RuntimeShader = RuntimeShader(RIM_HAIR_AGSL)
+
+    /**
+     * Constructs Apple's exact polarity-enveloped hardware `RenderEffect` DAG on [warpedInput]:
+     *   1. `S` = Sharp/core warped layer (`warpedInput`, micro-softened by `sharpRadiusPx` if > 0.5)
+     *   2. `B` = Fixed-radius hardware-downsampled pyramid Gaussian blur of `warpedInput` (`wideRadiusPx`)
      *   3. Polarity envelope:
      *      - Light mode: `S_env = LIGHTEN(S, k * B) = max(S, k * B)`
      *      - Dark mode:  `S_env = DARKEN(S, k * B + (1 - k)) = min(S, 1 - k * (1 - B))`
      *   4. `base = SRC_OVER(dst = S_env, src = w_blur * B) = (1 - w_blur) * S_env + w_blur * B`
-     *   5. Volumetric Highlight Soft-Light Bloom (`柔光散射`):
-     *      `H = Blur(bloomRadiusPx, clamp(gain * (warpedInput - threshold), 0, 1))`
-     *      `out = SCREEN(base, H) = base + H * (1 - base)`
+     *   (Volumetric soft-light highlight bloom is fused into Stage 3 AGSL with ZERO extra FBO passes.)
      */
     @RequiresApi(Build.VERSION_CODES.S)
     private fun buildWarpedTwoLayerEffect(
@@ -370,9 +561,6 @@ internal object IOSLiquidGlass {
         wideRadiusPx: Float,
         wideBlendAlpha: Float,
         envelopeGain: Float,
-        bloomRadiusPx: Float,
-        bloomStrength: Float,
-        bloomThresholdNorm: Float,
     ): PlatformRenderEffect {
         if (wideRadiusPx <= 0.5f) {
             return if (sharpRadiusPx > 0.5f) {
@@ -382,82 +570,50 @@ internal object IOSLiquidGlass {
             }
         }
         val wideBlur = PlatformRenderEffect.createBlurEffect(wideRadiusPx, wideRadiusPx, warpedInput, PlatformShader.TileMode.CLAMP)
-        val baseSignal: PlatformRenderEffect = if (wideBlendAlpha >= 0.995f) {
-            wideBlur
+        if (wideBlendAlpha >= 0.995f) {
+            return wideBlur
+        }
+        val sharpBase = if (sharpRadiusPx > 0.5f) {
+            PlatformRenderEffect.createBlurEffect(sharpRadiusPx, sharpRadiusPx, warpedInput, PlatformShader.TileMode.CLAMP)
         } else {
-            val sharpBase = if (sharpRadiusPx > 0.5f) {
-                PlatformRenderEffect.createBlurEffect(sharpRadiusPx, sharpRadiusPx, warpedInput, PlatformShader.TileMode.CLAMP)
-            } else {
-                warpedInput
-            }
-
-            val k = envelopeGain.coerceIn(0f, 1f)
-            val envelopedSharp = if (k <= 0.005f) {
-                sharpBase
-            } else if (!dark) {
-                val envMatrix = floatArrayOf(
-                    k, 0f, 0f, 0f, 0f,
-                    0f, k, 0f, 0f, 0f,
-                    0f, 0f, k, 0f, 0f,
-                    0f, 0f, 0f, 1f, 0f,
-                )
-                val envFloor = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(envMatrix), wideBlur)
-                PlatformRenderEffect.createBlendModeEffect(sharpBase, envFloor, BlendMode.LIGHTEN)
-            } else {
-                val lift255 = (1f - k) * 255f
-                val envMatrix = floatArrayOf(
-                    k, 0f, 0f, 0f, lift255,
-                    0f, k, 0f, 0f, lift255,
-                    0f, 0f, k, 0f, lift255,
-                    0f, 0f, 0f, 1f, 0f,
-                )
-                val envCeil = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(envMatrix), wideBlur)
-                PlatformRenderEffect.createBlendModeEffect(sharpBase, envCeil, BlendMode.DARKEN)
-            }
-
-            if (wideBlendAlpha <= 0.005f) {
-                envelopedSharp
-            } else {
-                val alphaMatrix = floatArrayOf(
-                    1f, 0f, 0f, 0f, 0f,
-                    0f, 1f, 0f, 0f, 0f,
-                    0f, 0f, 1f, 0f, 0f,
-                    0f, 0f, 0f, wideBlendAlpha, 0f,
-                )
-                val src = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(alphaMatrix), wideBlur)
-                PlatformRenderEffect.createBlendModeEffect(envelopedSharp, src, BlendMode.SRC_OVER)
-            }
+            warpedInput
         }
 
-        if (bloomStrength <= 0.005f || bloomRadiusPx <= 1f) {
-            return baseSignal
+        val k = envelopeGain.coerceIn(0f, 1f)
+        val envelopedSharp = if (k <= 0.005f) {
+            sharpBase
+        } else if (!dark) {
+            val envMatrix = floatArrayOf(
+                k, 0f, 0f, 0f, 0f,
+                0f, k, 0f, 0f, 0f,
+                0f, 0f, k, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            val envFloor = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(envMatrix), wideBlur)
+            PlatformRenderEffect.createBlendModeEffect(sharpBase, envFloor, BlendMode.LIGHTEN)
+        } else {
+            val lift255 = (1f - k) * 255f
+            val envMatrix = floatArrayOf(
+                k, 0f, 0f, 0f, lift255,
+                0f, k, 0f, 0f, lift255,
+                0f, 0f, k, 0f, lift255,
+                0f, 0f, 0f, 1f, 0f,
+            )
+            val envCeil = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(envMatrix), wideBlur)
+            PlatformRenderEffect.createBlendModeEffect(sharpBase, envCeil, BlendMode.DARKEN)
         }
 
-        val spanNorm = (1f - bloomThresholdNorm).coerceAtLeast(0.05f)
-        val gain = bloomStrength / spanNorm
-        val cGain = gain * 0.70f
-        val lGain = gain * 0.30f
-        val lr = lGain * 0.2126f
-        val lg = lGain * 0.7152f
-        val lb = lGain * 0.0722f
-        val offset255 = -gain * bloomThresholdNorm * 255f
-        val highlightExtractMatrix = floatArrayOf(
-            cGain + lr, lg, lb, 0f, offset255,
-            lr, cGain + lg, lb, 0f, offset255,
-            lr, lg, cGain + lb, 0f, offset255,
-            0f, 0f, 0f, 1f, 0f,
+        if (wideBlendAlpha <= 0.005f) {
+            return envelopedSharp
+        }
+        val alphaMatrix = floatArrayOf(
+            1f, 0f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f, 0f,
+            0f, 0f, 0f, wideBlendAlpha, 0f,
         )
-        val extractedHighlights = PlatformRenderEffect.createColorFilterEffect(
-            ColorMatrixColorFilter(highlightExtractMatrix),
-            warpedInput,
-        )
-        val softBloom = PlatformRenderEffect.createBlurEffect(
-            bloomRadiusPx,
-            bloomRadiusPx,
-            extractedHighlights,
-            PlatformShader.TileMode.CLAMP,
-        )
-        return PlatformRenderEffect.createBlendModeEffect(baseSignal, softBloom, BlendMode.SCREEN)
+        val src = PlatformRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(alphaMatrix), wideBlur)
+        return PlatformRenderEffect.createBlendModeEffect(envelopedSharp, src, BlendMode.SRC_OVER)
     }
 
     /** Extracts exact `[topLeft, topRight, bottomRight, bottomLeft]` corner radii in px for any Compose/Kyant shape. */
@@ -499,7 +655,7 @@ internal object IOSLiquidGlass {
         return u * u * (3f - 2f * u)
     }
 
-    // Stage 1 AGSL: Pure Bevel Lens Warp on Crystal-Clear Backdrop
+    // Stage 1 AGSL: Pure Bevel Lens Warp (+ optional 5-tap bilinear micro-soften folded in, 0 extra FBOs)
     private const val REFRACT_AGSL = """
 uniform shader content;
 uniform float2 size;
@@ -507,6 +663,7 @@ uniform float2 offset;
 uniform float4 cornerRadii;   // (topLeft, topRight, bottomRight, bottomLeft) in px
 uniform float bevelHeight;    // rim refraction width in px
 uniform float refractAmount;  // peak inward refraction displacement in px
+uniform float microSoften;    // <= 0.25 = crystal sharp 1-tap; else 5-tap bilinear cross (16-texel Gaussian)
 
 float radiusAt(float2 p, float4 radii) {
     if (p.x >= 0.0) {
@@ -560,17 +717,25 @@ half4 main(float2 coord) {
         disp = refractAmount * exp(-sd / max(bevelHeight * 0.45, 1.0));
     }
 
-    float2 sampleCoord = coord;
-    if (disp > 0.01) {
-        float2 minBound = float2(0.5);
-        float2 maxBound = size + offset * 2.0 - float2(0.5);
-        sampleCoord = clamp(coord - disp * n, minBound, maxBound);
+    float2 minBound = float2(0.5);
+    float2 maxBound = size + offset * 2.0 - float2(0.5);
+    float2 sampleCoord = (disp > 0.01) ? clamp(coord - disp * n, minBound, maxBound) : coord;
+
+    if (microSoften <= 0.25) {
+        return content.eval(sampleCoord);
     }
-    return content.eval(sampleCoord);
+    float d = microSoften * 0.85;
+    half4 c0 = content.eval(sampleCoord);
+    half4 c1 = content.eval(clamp(sampleCoord + float2( d,  d), minBound, maxBound));
+    half4 c2 = content.eval(clamp(sampleCoord + float2(-d,  d), minBound, maxBound));
+    half4 c3 = content.eval(clamp(sampleCoord + float2( d, -d), minBound, maxBound));
+    half4 c4 = content.eval(clamp(sampleCoord + float2(-d, -d), minBound, maxBound));
+    return c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
 }
 """
 
-    // Stage 3 AGSL: Unclamped Vibrancy + Piecewise-50% Tone + Polar Specular Rim + Hairline + Bevel + Press
+    // Stage 3 AGSL (full-res path for exported backdrops): Fused Soft-Light Bloom + Unclamped Vibrancy +
+    // Piecewise-50% Tone + Polar Specular Rim + Hairline + Bevel + Press
     private const val POST_AGSL = """
 uniform shader content;
 uniform float2 size;
@@ -579,6 +744,7 @@ uniform float4 cornerRadii;   // (topLeft, topRight, bottomRight, bottomLeft) in
 uniform float density;        // px per dp
 uniform float4 toneParams;    // (c0, c1, c2, saturation)
 uniform float4 modeFlags;     // (isDark, frost, panelWeight, pressed)
+uniform float2 bloomParams;   // (bloomStrength, bloomThresholdNorm)
 
 float radiusAt(float2 p, float4 radii) {
     if (p.x >= 0.0) {
@@ -620,6 +786,15 @@ half4 main(float2 coord) {
     float3 rgb = float3(src.rgb);
     if (src.a > 0.001 && src.a < 0.999) {
         rgb = rgb / float(src.a);
+    }
+
+    // 0. Fused volumetric soft-light highlight bloom (0 extra FBOs)
+    if (bloomParams.x > 0.005) {
+        float bLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        float span = max(1.0 - bloomParams.y, 0.05);
+        float gain = bloomParams.x / span;
+        float3 h = clamp(gain * (0.70 * rgb + 0.30 * float3(bLuma) - float3(bloomParams.y)), 0.0, 1.0);
+        rgb = clamp(rgb + h * (1.0 - rgb), 0.0, 1.0);
     }
 
     // 1. Unclamped vibrancy + piecewise-50% luminance-adaptive tone transfer (exact iOS 27.2 fit)
@@ -673,6 +848,224 @@ half4 main(float2 coord) {
     }
 
     return half4(half3(glass), half(1.0));
+}
+"""
+
+    // Stage 3 AGSL (downsampled 0.50x/0.75x interior path):
+    // Anti-ringing CAS (Contrast Adaptive Sharpening) edge reconstruction + fused soft-light bloom +
+    // unclamped vibrancy + piecewise-50% adaptive material tone + Light-mode 3D inner bevel.
+    // Crisp specular highlights & 0.72dp boundary hairline are drawn analytically at full 1.0x resolution!
+    private const val POST_INTERIOR_AGSL = """
+uniform shader content;
+uniform float2 size;
+uniform float2 offset;
+uniform float4 cornerRadii;
+uniform float density;
+uniform float4 toneParams;        // (c0, c1, c2, saturation)
+uniform float4 modeFlags;         // (isDark, frost, panelWeight, pressed)
+uniform float4 reconstructParams; // (bloomStrength, bloomThresholdNorm, casStrength, reserved)
+
+float radiusAt(float2 p, float4 radii) {
+    if (p.x >= 0.0) {
+        return (p.y <= 0.0) ? radii.y : radii.z;
+    } else {
+        return (p.y <= 0.0) ? radii.x : radii.w;
+    }
+}
+
+float sdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        float2 m = max(q, 0.0);
+        float len = max(length(m), 1e-4);
+        return sign(p) * (m / len);
+    } else {
+        float gx = step(q.y, q.x);
+        return sign(p) * float2(gx, 1.0 - gx);
+    }
+}
+
+float3 sampleRgb(float2 c) {
+    half4 s = content.eval(c);
+    float3 r = float3(s.rgb);
+    if (s.a > 0.001 && s.a < 0.999) {
+        r = r / float(s.a);
+    }
+    return r;
+}
+
+half4 main(float2 coord) {
+    float2 minBound = float2(0.5);
+    float2 maxBound = size + offset * 2.0 - float2(0.5);
+    float3 rgb = sampleRgb(coord);
+
+    // 0. Anti-ringing Contrast Adaptive Sharpening (CAS) reconstruction on downsampled refraction edges
+    float cas = reconstructParams.z;
+    if (cas > 0.01) {
+        float3 nS = sampleRgb(clamp(coord + float2( 0.0, -1.0), minBound, maxBound));
+        float3 sS = sampleRgb(clamp(coord + float2( 0.0,  1.0), minBound, maxBound));
+        float3 wS = sampleRgb(clamp(coord + float2(-1.0,  0.0), minBound, maxBound));
+        float3 eS = sampleRgb(clamp(coord + float2( 1.0,  0.0), minBound, maxBound));
+        float3 mn = min(rgb, min(min(nS, sS), min(wS, eS)));
+        float3 mx = max(rgb, max(max(nS, sS), max(wS, eS)));
+        float3 avg = (nS + sS + wS + eS) * 0.25;
+        rgb = clamp(rgb + (rgb - avg) * cas, mn, mx);
+    }
+
+    // 1. Fused volumetric soft-light highlight bloom (0 extra FBOs)
+    if (reconstructParams.x > 0.005) {
+        float bLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        float span = max(1.0 - reconstructParams.y, 0.05);
+        float gain = reconstructParams.x / span;
+        float3 h = clamp(gain * (0.70 * rgb + 0.30 * float3(bLuma) - float3(reconstructParams.y)), 0.0, 1.0);
+        rgb = clamp(rgb + h * (1.0 - rgb), 0.0, 1.0);
+    }
+
+    // 2. Unclamped vibrancy + piecewise-50% luminance-adaptive tone transfer
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float3 satRgb = float3(luma) + toneParams.w * (rgb - float3(luma));
+    float3 glass = clamp(float3(toneParams.x) + (toneParams.y + toneParams.z * luma) * satRgb, 0.0, 1.0);
+
+    // 3. Smooth broad-scale Light-mode 3D inner bevel (2.8..8dp band — well below 0.5x Nyquist)
+    float isDark = modeFlags.x;
+    if (isDark < 0.5) {
+        float2 halfSize = size * 0.5;
+        float2 centered = (coord - offset) - halfSize;
+        float r = radiusAt(centered, cornerRadii);
+        float sd = sdRoundedRect(centered, halfSize, r);
+        float dDp = max(-sd, 0.0) / max(density, 1.0);
+        float minHalf = min(halfSize.x, halfSize.y);
+        float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
+        float glassLuma = dot(glass, float3(0.2126, 0.7152, 0.0722));
+        float brightBg = smoothstep(0.60, 0.96, glassLuma);
+        float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+        float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
+        glass = clamp(glass - float3(0.025 * brightBg * topWeight * innerBand), 0.0, 1.0);
+    }
+
+    return half4(half3(glass), half(1.0));
+}
+"""
+
+    // Analytical 1.0x native-resolution specular rim + Dark press glow (drawn directly with BlendMode.Screen, 0 FBOs!)
+    private const val RIM_SPEC_AGSL = """
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float density;
+uniform float2 params; // (isDark, pressed)
+
+float radiusAt(float2 p, float4 radii) {
+    if (p.x >= 0.0) {
+        return (p.y <= 0.0) ? radii.y : radii.z;
+    } else {
+        return (p.y <= 0.0) ? radii.x : radii.w;
+    }
+}
+
+float sdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        float2 m = max(q, 0.0);
+        float len = max(length(m), 1e-4);
+        return sign(p) * (m / len);
+    } else {
+        float gx = step(q.y, q.x);
+        return sign(p) * float2(gx, 1.0 - gx);
+    }
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centered = coord - halfSize;
+    float r = radiusAt(centered, cornerRadii);
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float dPx = max(-sd, 0.0);
+    float dDp = dPx / max(density, 1.0);
+
+    float minHalf = min(halfSize.x, halfSize.y);
+    float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
+
+    float isDark = params.x;
+    float pressed = params.y;
+    float vertLobe = pow(abs(n.y), 2.3);
+    float topBias = (n.y < 0.0) ? 1.03 : 0.97;
+    float specSharp = exp(-dDp / 0.74);
+    float specCaustic = 0.16 * exp(-dDp / 2.20);
+    float cornerAmbient = (isDark > 0.5 ? 0.020 : 0.028) * exp(-dDp / 0.55);
+    float spec = (isDark > 0.5 ? 0.248 : 0.255) * vertLobe * topBias * (specSharp + specCaustic) + cornerAmbient;
+    spec *= (1.0 + 0.45 * pressed);
+    if (isDark > 0.5 && pressed > 0.001) {
+        spec += 0.08 * pressed;
+    }
+    float v = clamp(spec, 0.0, 1.0);
+    return half4(half(v), half(v), half(v), half(1.0));
+}
+"""
+
+    // Analytical 1.0x native-resolution boundary hairline contour + Light press dim (drawn with BlendMode.Multiply, 0 FBOs!)
+    private const val RIM_HAIR_AGSL = """
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float density;
+uniform float2 params; // (isDark, pressed)
+
+float radiusAt(float2 p, float4 radii) {
+    if (p.x >= 0.0) {
+        return (p.y <= 0.0) ? radii.y : radii.z;
+    } else {
+        return (p.y <= 0.0) ? radii.x : radii.w;
+    }
+}
+
+float sdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        float2 m = max(q, 0.0);
+        float len = max(length(m), 1e-4);
+        return sign(p) * (m / len);
+    } else {
+        float gx = step(q.y, q.x);
+        return sign(p) * float2(gx, 1.0 - gx);
+    }
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centered = coord - halfSize;
+    float r = radiusAt(centered, cornerRadii);
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float dPx = max(-sd, 0.0);
+    float dDp = dPx / max(density, 1.0);
+
+    float minHalf = min(halfSize.x, halfSize.y);
+    float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
+
+    float isDark = params.x;
+    float pressed = params.y;
+    float sideLobe = pow(abs(n.x), 1.5);
+    float boundaryHair = 1.0 - smoothstep(0.0, max(1.15, density * 0.72), dPx);
+    float hairAlpha = 0.19 * sideLobe
+                    + (1.0 - isDark) * (0.112 + 0.045 * sideLobe + 0.038 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    float outerDark = hairAlpha * boundaryHair;
+    float sideInner = (isDark > 0.5 ? 0.014 : 0.022) * sideLobe * exp(-dDp / 4.8);
+    float darkFactor = outerDark + sideInner + ((isDark < 0.5) ? 0.05 * pressed : 0.0);
+    float mul = clamp(1.0 - darkFactor, 0.0, 1.0);
+    return half4(half(mul), half(mul), half(mul), half(1.0));
 }
 """
 }

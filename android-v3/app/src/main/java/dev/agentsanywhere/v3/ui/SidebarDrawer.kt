@@ -6,10 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -19,50 +17,52 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.BackdropFreezeState
+import dev.agentsanywhere.v3.design.LocalBackdropFreeze
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSpinnersActive
-import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -77,15 +77,78 @@ data class SidebarSurface(
 val LocalSidebarSurface = staticCompositionLocalOf<SidebarSurface?> { null }
 
 /**
+ * Pure fling/settle decision for the phone slide-over drawer (unit-tested in `:app:testDebugUnitTest`):
+ * - Any brisk swipe exceeding [flingThresholdPxPerSec] commits immediately in the swipe direction
+ *   even if the finger only travelled a short distance (never bounces back on fast flicks).
+ * - Slow drags project momentum smoothly with gentle directional forgiveness (`38%` to open, `62%` to stay open).
+ */
+/**
+ * Combines Compose `VelocityTracker`'s quadratic estimate with direct recent-window and short-flick
+ * linear velocities so fast swipes (< 120ms, 2–4 samples, or duplicate zero-delta lift-off samples)
+ * NEVER have their velocity zeroed out or sign-flipped into a bounce-back.
+ */
+internal fun computeEffectiveDrawerVelocity(
+    trackerVelPxPerSec: Float,
+    recentDxPx: Float,
+    recentDtMs: Long,
+    totalDxPx: Float,
+    totalDtMs: Long,
+): Float {
+    val safeTracker = if (trackerVelPxPerSec.isFinite()) trackerVelPxPerSec else 0f
+    val recentVel = if (recentDtMs > 0L) (recentDxPx / recentDtMs) * 1000f else 0f
+    val totalVel = if (totalDtMs in 1L..220L) (totalDxPx / totalDtMs) * 1000f else 0f
+    val linearVel = when {
+        abs(recentVel) >= abs(totalVel) -> recentVel
+        else -> totalVel
+    }
+    if (abs(linearVel) < 1f) return safeTracker
+    // Respect intentional last-moment reversals when the user slows down and pulls back opposite `totalDx`
+    val recentMatchesTotal = (recentDxPx == 0f) || (recentDxPx * totalDxPx > 0f)
+    if (!recentMatchesTotal && abs(recentVel) > 60f) {
+        return if (safeTracker * recentVel > 0f && abs(safeTracker) > abs(recentVel)) safeTracker else recentVel
+    }
+    // Same-direction monotonic flick: prevent LsQ2 under-reporting or sign-flip on sparse fast samples
+    if (safeTracker * linearVel <= 0f || abs(safeTracker) < abs(linearVel) * 0.75f) {
+        return linearVel
+    }
+    return safeTracker
+}
+
+internal fun resolveDrawerTarget(
+    progress: Float,
+    velocityPxPerSec: Float,
+    revealPx: Float,
+    flingThresholdPxPerSec: Float,
+    wasOpen: Boolean,
+    cancelled: Boolean,
+): Boolean {
+    val p = progress.coerceIn(0f, 1f)
+    if (cancelled) return p >= 0.5f
+    if (velocityPxPerSec >= flingThresholdPxPerSec) return true
+    if (velocityPxPerSec <= -flingThresholdPxPerSec) return false
+    val projected = p + (velocityPxPerSec * 0.22f) / revealPx.coerceAtLeast(1f)
+    val threshold = if (wasOpen) 0.62f else 0.38f
+    return projected >= threshold
+}
+
+private enum class DrawerGestureMode {
+    NONE,
+    OPEN_EDGE,
+    CLOSE_CARD,
+    CLOSE_SIDEBAR,
+}
+
+/**
  * Capability-driven adaptive shell mirroring iOS `ShellViewController`:
- * - **Expanded / unfolded foldable** (`maxWidth >= 840.dp` or vertical `FoldingFeature` ≥ 600dp):
+ * - **Expanded / unfolded foldable** (`maxWidth >= 840.dp` or vertical `FoldingFeature` >= 600dp):
  *   collapsible 2-column split layout (`Sidebar` 312dp in iOS `#202020`/`#F3F3F5` grey, ZERO vertical
- *   divider line against `#000000`/`#FFFFFF` primary content), toggled smoothly via the leading Liquid
- *   Glass sidebar button or left-edge swipe when collapsed.
- * - **Compact** (phones / folded outer screen): pure `#000000`/`#FFFFFF` sidebar sits underneath (unchanged);
- *   opening slides the page card right by 75% with continuous screen corners and iOS-measured Gaussian shadow.
- *   - Pauses all sidebar spinners (`LocalSpinnersActive = false`) whenever closed or collapsed.
- *   - Tapping ANYWHERE on the shifted content strip closes the drawer immediately without firing buttons.
+ *   divider line against `#000000`/`#FFFFFF` primary content), animated with zero per-frame recompositions.
+ * - **Compact** (phones / folded outer screen): pure `#000000`/`#FFFFFF` sidebar underneath;
+ *   opening slides the page card right via pure GPU `graphicsLayer { translationX }` (zero per-frame
+ *   recompositions, zero per-frame layout passes, hardware RRect clip, and zero-allocation gradient edge shadow).
+ *   - Unified stationary root-coordinate gesture tracker prevents moving-node velocity corruption so
+ *     fast flicks ALWAYS commit smoothly without bouncing back.
+ *   - Pauses sidebar spinners and offscreen `sidebarBackdrop` completely when closed.
  */
 @Composable
 fun SidebarDrawer(
@@ -104,33 +167,54 @@ fun SidebarDrawer(
         val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         val density = LocalDensity.current
-        val spring = iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
+        val spring = remember {
+            iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
+        }
+
         if (isExpandedLayout) {
-            val tabletSurface = SidebarSurface(
-                background = c.sidebarBackground,
-                selectionFill = c.sidebarSelectionFill,
-                isElevatedGrey = true,
-            )
+            val tabletSurface = remember(c.sidebarBackground, c.sidebarSelectionFill) {
+                SidebarSurface(
+                    background = c.sidebarBackground,
+                    selectionFill = c.sidebarSelectionFill,
+                    isElevatedGrey = true,
+                )
+            }
             val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
             LaunchedEffect(splitSidebarOpen) {
                 splitProgress.animateTo(if (splitSidebarOpen) 1f else 0f, spring)
             }
             val sidebarWidth = 312.dp
             val sidebarWidthPx = with(density) { sidebarWidth.toPx() }
-            val p = splitProgress.value.coerceIn(0f, 1f)
-            val currentWidth = sidebarWidth * p
+            val showSplitSidebar by remember {
+                derivedStateOf { splitSidebarOpen || splitProgress.value > 0.002f }
+            }
+            val spinnersActive by remember(overlayCovering) {
+                derivedStateOf { !overlayCovering && splitProgress.value > 0.98f }
+            }
 
             Box(Modifier.fillMaxSize().background(c.background)) {
                 Row(Modifier.fillMaxSize()) {
-                    if (p > 0.002f) {
+                    if (showSplitSidebar) {
                         CompositionLocalProvider(
-                            LocalSpinnersActive provides (!overlayCovering && p > 0.05f),
+                            LocalSpinnersActive provides spinnersActive,
                             LocalSidebarSurface provides tabletSurface,
                         ) {
+                            // Measure width dynamically in the layout phase so `splitProgress` NEVER
+                            // recomposes `SidebarDrawer`, `sidebar()`, or `content(true)` per frame.
                             Box(
                                 Modifier
-                                    .width(currentWidth)
                                     .fillMaxHeight()
+                                    .layout { measurable, constraints ->
+                                        val w = (sidebarWidthPx * splitProgress.value.coerceIn(0f, 1f))
+                                            .roundToInt()
+                                            .coerceIn(0, constraints.maxWidth)
+                                        val placeable = measurable.measure(
+                                            constraints.copy(minWidth = w, maxWidth = w),
+                                        )
+                                        layout(w, placeable.height) {
+                                            placeable.place(0, 0)
+                                        }
+                                    }
                                     .clipToBounds()
                                     .background(c.sidebarBackground),
                             ) {
@@ -138,7 +222,9 @@ fun SidebarDrawer(
                                     Modifier
                                         .requiredWidth(sidebarWidth)
                                         .fillMaxHeight()
-                                        .offset { IntOffset((-sidebarWidthPx * (1f - p)).roundToInt(), 0) },
+                                        .graphicsLayer {
+                                            translationX = -sidebarWidthPx * (1f - splitProgress.value.coerceIn(0f, 1f))
+                                        },
                                 ) {
                                     sidebar()
                                 }
@@ -150,7 +236,7 @@ fun SidebarDrawer(
                     }
                 }
                 // Left-edge swipe right re-opens collapsed tablet sidebar cleanly.
-                if (gestureEnabled && !splitSidebarOpen && p < 0.01f) {
+                if (gestureEnabled && !splitSidebarOpen && !showSplitSidebar) {
                     val slop = LocalViewConfiguration.current.touchSlop
                     Box(
                         Modifier
@@ -187,175 +273,382 @@ fun SidebarDrawer(
             return@BoxWithConstraints
         }
 
+        // ── Compact Phone / Folded Slide-Over Drawer (120Hz zero-recomposition GPU slide) ──
         val progress = remember { Animatable(if (open) 1f else 0f) }
         var dragging by remember { mutableStateOf(false) }
+        var animJob by remember { mutableStateOf<Job?>(null) }
+        var gestureSettlingTarget by remember { mutableStateOf<Boolean?>(null) }
+        val backdropFreeze = remember { BackdropFreezeState() }
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
+        val currentOpen by rememberUpdatedState(open)
+        val currentGestureEnabled by rememberUpdatedState(gestureEnabled)
+        val currentOnOpenChange by rememberUpdatedState(onOpenChange)
 
-        LaunchedEffect(open) {
-            if (!dragging) progress.animateTo(if (open) 1f else 0f, spring)
-        }
-        BackHandler(enabled = open) { onOpenChange(false) }
-
-        // Cap slide-over drawer width on portrait tablets (`600..839dp`) so it never stretches to 540dp+.
         val revealDp = minOf(maxWidth * AAMetrics.sidebarRevealFraction, 340.dp)
         val revealPx = with(density) { revealDp.toPx() }
+        // Generous 72dp open activation zone lets users swipe right just inside Android's 24dp system-back bezel
+        // at ANY height, while the 44dp×200dp systemGestureExclusion protects edge swipes in the thumb band.
+        val edgeWidthPx = with(density) { 72.dp.toPx() }
+        val flingThresholdPxPerSec = with(density) { 360.dp.toPx() }
+        val shadowWidthDp = 28.dp
+        val shadowWidthPx = with(density) { shadowWidthDp.toPx() }
         val slop = LocalViewConfiguration.current.touchSlop
         val screenCorners = rememberScreenCornerShape()
-        val p = progress.value
-        val sidebarVisible = open || p > 0.002f
 
-        fun settle(velocityX: Float, cancelled: Boolean) {
-            val projected = progress.value + velocityX * AAMotion.drawerSpring.projectionSeconds / revealPx
-            val target = if ((if (cancelled) progress.value else projected) >= AAMotion.drawerSpring.threshold) 1f else 0f
-            val remaining = target - progress.value
-            val initial = if (abs(remaining) > 0.001f) (velocityX / revealPx) else 0f
-            if ((target == 1f) != open) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-            onOpenChange(target == 1f)
-            scope.launch {
-                progress.animateTo(target, spring, initial)
-                dragging = false
+        // Discrete visibility states — ZERO per-frame recompositions during drag or spring settle!
+        val drawerVisible by remember {
+            derivedStateOf { open || dragging || progress.value > 0.001f }
+        }
+        val drawerSliding by remember {
+            derivedStateOf { dragging || (progress.value > 0.001f && progress.value < 0.999f) }
+        }
+        // Pause sidebar spinners while the drawer is mid-slide so the sidebar RenderNode stays
+        // 100% static on GPU (zero per-frame `sidebarBackdrop` invalidation during open/close!).
+        val drawerSettledOpen by remember {
+            derivedStateOf { !dragging && progress.value > 0.98f }
+        }
+        LaunchedEffect(drawerSliding) {
+            backdropFreeze.frozen = drawerSliding
+        }
+        LaunchedEffect(drawerVisible) {
+            if (drawerVisible) {
+                backdropFreeze.openEpoch++
             }
         }
 
-        fun drag(opening: Boolean) = Modifier.pointerInput(opening, revealPx) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                var horizontal = false
-                var dx = 0f
-                var dy = 0f
-                val tracker = VelocityTracker()
-                tracker.addPosition(down.uptimeMillis, down.position)
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    tracker.addPosition(change.uptimeMillis, change.position)
-                    val delta = change.positionChange()
-                    if (!change.pressed) break
-                    if (!horizontal) {
-                        dx += delta.x
-                        dy += delta.y
-                        if (abs(dx) > slop && abs(dx) > abs(dy)) {
-                            if (if (opening) dx <= 0 else dx >= 0) return@awaitEachGesture
-                            horizontal = true
-                            dragging = true
-                            scope.launch { progress.stop() }
-                        } else if (abs(dy) > slop) return@awaitEachGesture
-                    }
-                    if (horizontal) {
-                        change.consume()
-                        val next = (progress.value + delta.x / revealPx).coerceIn(0f, 1f)
-                        scope.launch { progress.snapTo(next) }
+        // Programmatic open/close (hamburger button, Back key, selecting a chat):
+        // never interrupts an in-flight gesture settle spring that is already heading to `open`.
+        LaunchedEffect(open) {
+            if (dragging) return@LaunchedEffect
+            if (gestureSettlingTarget == open) return@LaunchedEffect
+            gestureSettlingTarget = null
+            animJob?.cancel()
+            val target = if (open) 1f else 0f
+            if (abs(progress.value - target) > 0.001f) {
+                if (open && !drawerVisible) backdropFreeze.openEpoch++
+                backdropFreeze.frozen = true
+            }
+            animJob = scope.launch {
+                try {
+                    progress.animateTo(target, spring)
+                } finally {
+                    if (!dragging) backdropFreeze.frozen = false
+                }
+            }
+        }
+        BackHandler(enabled = open) { onOpenChange(false) }
+        val phoneSurface = remember(c.background, dark) {
+            SidebarSurface(
+                background = c.background,
+                selectionFill = if (dark) Color(0xFF191919) else Color(0xFFE6E6E6),
+                isElevatedGrey = false,
+            )
+        }
+        // Gaussian-falloff 1D horizontal gradient edge shadow (zero allocations & <0.05ms GPU vs 18ms setShadowLayer).
+        val edgeShadowBrush = remember {
+            Brush.horizontalGradient(
+                0.00f to Color.Transparent,
+                0.32f to Color.Black.copy(alpha = 0.025f),
+                0.62f to Color.Black.copy(alpha = 0.075f),
+                0.84f to Color.Black.copy(alpha = 0.155f),
+                0.96f to Color.Black.copy(alpha = 0.225f),
+                1.00f to Color.Black.copy(alpha = 0.260f),
+            )
+        }
+
+        fun settle(targetOpen: Boolean, fromProgress: Float, velocityX: Float) {
+            val target = if (targetOpen) 1f else 0f
+            val remaining = target - fromProgress
+            val initialVel = if (abs(remaining) > 0.001f) {
+                (velocityX / revealPx.coerceAtLeast(1f)).coerceIn(-18f, 18f)
+            } else {
+                0f
+            }
+            if (targetOpen != currentOpen) {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            }
+            gestureSettlingTarget = targetOpen
+            currentOnOpenChange(targetOpen)
+            backdropFreeze.frozen = true
+            animJob?.cancel()
+            animJob = scope.launch {
+                try {
+                    progress.animateTo(target, spring, initialVel)
+                } finally {
+                    dragging = false
+                    backdropFreeze.frozen = false
+                    if (gestureSettlingTarget == targetOpen) {
+                        gestureSettlingTarget = null
                     }
                 }
-                if (horizontal) settle(tracker.calculateVelocity().x, cancelled = false)
             }
         }
 
-        val phoneSurface = SidebarSurface(
-            background = c.background,
-            selectionFill = if (dark) Color(0xFF191919) else Color(0xFFE6E6E6),
-            isElevatedGrey = false,
-        )
+        // Single stationary root gesture detector: coordinates NEVER shift with translationX/scaleX,
+        // eliminating local-coord velocity cancellation and fast-flick bounce-back completely.
+        val rootGestureModifier = Modifier.pointerInput(revealPx, edgeWidthPx, flingThresholdPxPerSec) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val startP = progress.value.coerceIn(0f, 1f)
+                val isOpenNow = currentOpen
+                val allowGesture = currentGestureEnabled
+                val splitX = revealPx * startP
 
-        Box(Modifier.fillMaxSize()) {
-            // Sidebar layer underneath — pause all spinners when closed OR covered by a modal sheet
-            // (zero offscreen GPU wakeups & prevents background RenderThread saturation).
+                val mode = when {
+                    !isOpenNow && startP < 0.5f -> {
+                        if (allowGesture && down.position.x <= edgeWidthPx) {
+                            DrawerGestureMode.OPEN_EDGE
+                        } else {
+                            DrawerGestureMode.NONE
+                        }
+                    }
+                    down.position.x >= splitX -> DrawerGestureMode.CLOSE_CARD
+                    else -> DrawerGestureMode.CLOSE_SIDEBAR
+                }
+                if (mode == DrawerGestureMode.NONE) return@awaitEachGesture
+
+                // Touch landed on the dimmed shifted card: block underlying WebView / button taps immediately.
+                if (mode == DrawerGestureMode.CLOSE_CARD) {
+                    down.consume()
+                }
+
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                var lastSampleX = down.position.x
+                var lastSampleY = down.position.y
+                var lastSampleMs = down.uptimeMillis
+                // Small ring of recent non-duplicate X samples for robust fast-flick linear velocity
+                val sampleX = FloatArray(16)
+                val sampleMs = LongArray(16)
+                sampleX[0] = down.position.x
+                sampleMs[0] = down.uptimeMillis
+                var sampleCount = 1
+
+                fun recordSample(timeMs: Long, x: Float, y: Float, isUp: Boolean) {
+                    val moved = abs(x - lastSampleX) > 0.5f || abs(y - lastSampleY) > 0.5f
+                    if (isUp && !moved) return // Never poison VelocityTracker with duplicate zero-delta UP sample!
+                    if (timeMs <= lastSampleMs && !moved) return
+                    tracker.addPosition(timeMs, androidx.compose.ui.geometry.Offset(x, y))
+                    lastSampleX = x
+                    lastSampleY = y
+                    lastSampleMs = timeMs
+                    val slot = sampleCount % sampleX.size
+                    sampleX[slot] = x
+                    sampleMs[slot] = timeMs
+                    sampleCount++
+                }
+
+                var horizontal = false
+                var startDragX = down.position.x
+                var trackedP = startP
+                var lastX = down.position.x
+                var lastMs = down.uptimeMillis
+
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val released = !change.pressed
+                    @Suppress("OPT_IN_USAGE")
+                    for (hist in change.historical) {
+                        recordSample(hist.uptimeMillis, hist.position.x, hist.position.y, isUp = false)
+                    }
+                    recordSample(change.uptimeMillis, change.position.x, change.position.y, isUp = released)
+                    lastX = change.position.x
+                    lastMs = change.uptimeMillis
+
+                    val totalDx = change.position.x - down.position.x
+                    val totalDy = change.position.y - down.position.y
+
+                    // Evaluate horizontal intent & drag progress BEFORE breaking on release so even a
+                    // super-fast 50–80ms flick coalesced into DOWN->UP opens/closes reliably!
+                    if (!horizontal) {
+                        if (change.isConsumed && mode != DrawerGestureMode.CLOSE_CARD) {
+                            return@awaitEachGesture
+                        }
+                        if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.1f) {
+                            val validDirection = when (mode) {
+                                DrawerGestureMode.OPEN_EDGE -> totalDx > 0f
+                                DrawerGestureMode.CLOSE_SIDEBAR -> totalDx < 0f
+                                DrawerGestureMode.CLOSE_CARD -> true
+                                DrawerGestureMode.NONE -> false
+                            }
+                            if (!validDirection) {
+                                if (mode == DrawerGestureMode.CLOSE_CARD) {
+                                    change.consume()
+                                    if (released) break
+                                    continue
+                                }
+                                return@awaitEachGesture
+                            }
+                            horizontal = true
+                            dragging = true
+                            if (!drawerVisible) backdropFreeze.openEpoch++
+                            backdropFreeze.frozen = true
+                            gestureSettlingTarget = null
+                            animJob?.cancel()
+                            animJob = null
+                            // Anchor at slop edge instead of `change.position.x` so fast-flick initial travel isn't lost!
+                            startDragX = down.position.x + (if (totalDx > 0f) slop else -slop)
+                            trackedP = startP
+                        } else if (!released && abs(totalDy) > slop) {
+                            if (mode == DrawerGestureMode.CLOSE_CARD) {
+                                change.consume()
+                                continue
+                            }
+                            return@awaitEachGesture
+                        } else if (mode == DrawerGestureMode.CLOSE_CARD) {
+                            change.consume()
+                        }
+                    }
+
+                    if (horizontal) {
+                        change.consume()
+                        trackedP = (startP + (change.position.x - startDragX) / revealPx).coerceIn(0f, 1f)
+                        if (!released) {
+                            // Synchronous snap on the calling frame avoids coroutine lag & dropped deltas.
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                progress.snapTo(trackedP)
+                            }
+                        }
+                    }
+
+                    if (released) break
+                }
+
+                if (horizontal) {
+                    val newestIdx = (sampleCount - 1) % sampleX.size
+                    val newestX = sampleX[newestIdx]
+                    val newestMs = sampleMs[newestIdx]
+                    val windowCount = minOf(sampleCount, sampleX.size)
+                    var anchorIdx = (sampleCount - windowCount) % sampleX.size
+                    for (k in 1 until windowCount) {
+                        val idx = (sampleCount - 1 - k) % sampleX.size
+                        anchorIdx = idx
+                        if (newestMs - sampleMs[idx] >= 80L) break
+                    }
+                    val recentDx = newestX - sampleX[anchorIdx]
+                    val recentDt = (newestMs - sampleMs[anchorIdx]).coerceAtLeast(1L)
+                    val totalDx = lastX - down.position.x
+                    val totalDt = (lastMs - down.uptimeMillis).coerceAtLeast(1L)
+                    val velocityX = computeEffectiveDrawerVelocity(
+                        trackerVelPxPerSec = tracker.calculateVelocity().x,
+                        recentDxPx = recentDx,
+                        recentDtMs = recentDt,
+                        totalDxPx = totalDx,
+                        totalDtMs = totalDt,
+                    )
+                    val targetOpen = resolveDrawerTarget(
+                        progress = trackedP,
+                        velocityPxPerSec = velocityX,
+                        revealPx = revealPx,
+                        flingThresholdPxPerSec = flingThresholdPxPerSec,
+                        wasOpen = isOpenNow,
+                        cancelled = false,
+                    )
+                    settle(targetOpen = targetOpen, fromProgress = trackedP, velocityX = velocityX)
+                } else if (mode == DrawerGestureMode.CLOSE_CARD) {
+                    settle(targetOpen = false, fromProgress = startP, velocityX = 0f)
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalBackdropFreeze provides backdropFreeze) {
+        Box(Modifier.fillMaxSize().then(rootGestureModifier)) {
+            // 1. Sidebar layer underneath — pauses spinners while sliding/closed and reuses frozen VRAM backdrop.
             CompositionLocalProvider(
-                LocalSpinnersActive provides (sidebarVisible && !overlayCovering),
+                LocalSpinnersActive provides (drawerSettledOpen && !overlayCovering),
                 LocalSidebarSurface provides phoneSurface,
+                LocalIsSidebarBackdropScope provides true,
             ) {
                 Box(
-                    Modifier.width(revealDp).fillMaxHeight()
+                    Modifier
+                        .width(revealDp)
+                        .fillMaxHeight()
                         .graphicsLayer {
+                            val p = progress.value
                             val s = AAMetrics.sidebarClosedScale + (1f - AAMetrics.sidebarClosedScale) * p
                             scaleX = s
                             scaleY = s
+                            alpha = if (p > 0.001f) 1f else 0f
                             transformOrigin = TransformOrigin(0f, 0.5f)
-                        }
-                        .then(if (sidebarVisible) drag(opening = false) else Modifier),
+                        },
                 ) {
                     sidebar()
                     Box(
-                        Modifier.fillMaxSize()
-                            .graphicsLayer { alpha = AAMetrics.sidebarOverlayOpacity * (1f - p) }
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = progress.value
+                                alpha = if (p > 0.001f) AAMetrics.sidebarOverlayOpacity * (1f - p) else 0f
+                            }
                             .background(c.background),
                     )
                 }
             }
 
-            // Sliding page card with iOS-calibrated shadow
-            val cardShape = if (p > 0.0005f) screenCorners else RectangleShape
-            if (p > 0.0005f) {
-                val shadowFill = AA.colors.background
+            // 2. Zero-allocation GPU gradient edge shadow strip attached strictly to the left edge of the sliding card.
+            if (drawerVisible) {
                 Box(
-                    Modifier.fillMaxSize()
-                        .offset { IntOffset((revealPx * p).roundToInt(), 0) }
-                        .drawBehind {
-                            val sigma = AAMetrics.sidebarCardShadowRadius.toPx()
-                            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                color = shadowFill.toArgb()
-                                setShadowLayer(
-                                    ((sigma - 0.5f) / 0.57735f).coerceAtLeast(1f),
-                                    AAMetrics.sidebarCardShadowX.toPx(),
-                                    0f,
-                                    Color.Black.copy(alpha = 0.28f * p).toArgb(),
-                                )
-                            }
-                            val path = Path().apply { addOutline(cardShape.createOutline(size, layoutDirection, this@drawBehind)) }
-                            drawIntoCanvas { it.nativeCanvas.drawPath(path.asAndroidPath(), paint) }
-                        },
+                    Modifier
+                        .width(shadowWidthDp)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val p = progress.value
+                            translationX = revealPx * p - shadowWidthPx
+                            alpha = p.coerceIn(0f, 1f)
+                        }
+                        .background(edgeShadowBrush),
                 )
             }
+
+            // 3. Sliding page card — pure GPU translationX + hardware-fast RoundedCornerShape clip (zero relayout!).
             Box(
-                Modifier.fillMaxSize()
-                    .offset { IntOffset((revealPx * p).roundToInt(), 0) }
+                Modifier
+                    .fillMaxSize()
                     .graphicsLayer {
-                        shape = cardShape
-                        clip = p > 0.0005f
+                        val p = progress.value
+                        translationX = revealPx * p
+                        val shifted = p > 0.0005f
+                        shape = if (shifted) screenCorners else RectangleShape
+                        clip = shifted
                     }
                     .background(AA.colors.background),
             ) {
-                content(false)
-                if (p > 0.0005f) {
+                CompositionLocalProvider(LocalSpinnersActive provides (!drawerSliding && !overlayCovering)) {
+                    content(false)
+                }
+                if (drawerVisible) {
                     Box(
-                        Modifier.fillMaxSize()
-                            .graphicsLayer { alpha = p }
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                             .background(AA.colors.drawerContentOverlay)
-                            .border(1.dp, AA.colors.drawerCardStroke, cardShape),
+                            .border(1.dp, AA.colors.drawerCardStroke, screenCorners),
                     )
                 }
             }
 
-            // Left-edge exclusion band (200 dp system limit) while drawer is closed
-            if (gestureEnabled && ((!open && p < 0.001f) || (dragging && !open))) {
+            // 4. Android system back-gesture exclusion zone in the natural thumb reach band when drawer is closed.
+            if (gestureEnabled && !open) {
                 Box(
-                    Modifier.align(Alignment.CenterStart)
-                        .offset(y = 80.dp)
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .offset(y = 40.dp)
                         .width(AAMetrics.sidebarEdgeActivationWidth)
                         .height(200.dp)
-                        .systemGestureExclusion()
-                        .then(drag(opening = true)),
+                        .systemGestureExclusion(),
                 )
             }
-
-            // Full-height scrim over shifted card: tapping ANYWHERE outside drawer closes cleanly without misfiring toolbar buttons.
-            if (open || p > 0.0005f) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .offset { IntOffset((revealPx * p).roundToInt(), 0) }
-                        .then(drag(opening = false))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClickLabel = "关闭侧栏",
-                        ) { onOpenChange(false) },
-                )
-            }
+        }
         }
     }
 }
 
+/**
+ * Hardware-fast `RoundedCornerShape` matching the device's physical screen corners so clipping a live
+ * `WebView` card uses Android HWUI's native rounded-rect clip (zero offscreen `Outline.Generic` stencil mask).
+ */
 @Composable
 private fun rememberScreenCornerShape(): Shape {
     val view = LocalView.current
@@ -369,14 +662,14 @@ private fun rememberScreenCornerShape(): Shape {
             return if (r <= 0) fallback else with(density) { r.toDp() }
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            continuousRect(
-                corner(RoundedCorner.POSITION_TOP_LEFT),
-                corner(RoundedCorner.POSITION_TOP_RIGHT),
-                corner(RoundedCorner.POSITION_BOTTOM_RIGHT),
-                corner(RoundedCorner.POSITION_BOTTOM_LEFT),
+            RoundedCornerShape(
+                topStart = corner(RoundedCorner.POSITION_TOP_LEFT),
+                topEnd = corner(RoundedCorner.POSITION_TOP_RIGHT),
+                bottomEnd = corner(RoundedCorner.POSITION_BOTTOM_RIGHT),
+                bottomStart = corner(RoundedCorner.POSITION_BOTTOM_LEFT),
             )
         } else {
-            continuousRect(fallback)
+            RoundedCornerShape(fallback)
         }
     }
 }

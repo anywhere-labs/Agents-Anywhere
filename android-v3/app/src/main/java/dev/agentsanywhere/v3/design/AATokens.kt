@@ -170,7 +170,8 @@ object AAMetrics {
     val touchTarget: Dp = 44.dp
     val controlDiameter: Dp = 48.dp
     val sendDiameter: Dp = 36.dp
-    val topEdgeBelowHeader: Dp = 44.dp
+    /** Exact iOS 27.2 `scrollEdgeEffectStyle(.soft)` skirt below bar (`H_edge = H_safe + H_bar + 40dp`). */
+    val topEdgeBelowHeader: Dp = 40.dp
     val topEdgeMaxBlur: Dp = 32.dp
     const val topEdgeVeil: Float = 0.85f
     val composerCollapsedHorizontalInset: Dp = 14.dp

@@ -55,7 +55,7 @@ class AppUpdateClient(
         currentVersion: String,
         allowPrerelease: Boolean,
         requireDirectApkAsset: Boolean,
-    ): UpdateCheckResult {
+    ): UpdateCheckResult = withContext(Dispatchers.Default) {
         val xml = fetchText(atomUrl)
         val entries = GitHubReleaseFeed.parseReleasesAtom(xml, releasesWebUrl = releasesWebUrl)
         val candidates = GitHubReleaseFeed.rankCandidateUpdates(
@@ -63,11 +63,11 @@ class AppUpdateClient(
             currentVersion = currentVersion,
             allowPrerelease = allowPrerelease,
         )
-        if (candidates.isEmpty()) return UpdateCheckResult.UpToDate
+        if (candidates.isEmpty()) return@withContext UpdateCheckResult.UpToDate
 
         if (!requireDirectApkAsset) {
             val best = candidates.first()
-            return UpdateCheckResult.UpdateAvailable(
+            return@withContext UpdateCheckResult.UpdateAvailable(
                 ResolvedUpdateCandidate(
                     entry = best,
                     apkAssetName = GitHubReleaseFeed.apkAssetName(best.version),
@@ -95,7 +95,7 @@ class AppUpdateClient(
             val sums = GitHubReleaseFeed.parseSha256Sums(sumsText)
             val expectedHash = sums[assetName]
             if (expectedHash != null) {
-                return UpdateCheckResult.UpdateAvailable(
+                return@withContext UpdateCheckResult.UpdateAvailable(
                     ResolvedUpdateCandidate(
                         entry = entry,
                         apkAssetName = assetName,
@@ -108,7 +108,7 @@ class AppUpdateClient(
         if (lastChecksumError != null) {
             throw lastChecksumError
         }
-        return UpdateCheckResult.UpToDate
+        UpdateCheckResult.UpToDate
     }
 
     /**

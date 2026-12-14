@@ -469,35 +469,53 @@ object SessionMerge {
     fun mergedSessions(
         state: SessionMergeState,
         sortMode: SessionSortMode = SessionSortMode.RECENT,
-    ): List<MergedSessionSummary> =
-        state.byDevice.values
-            .flatMap { slice ->
-                if (slice.titlePreviews.isEmpty()) {
-                    slice.sessions
-                } else {
-                    slice.sessions.map { session ->
-                        val preview = slice.titlePreviews[session.id]?.preview
-                        if (preview != null) session.copy(title = preview) else session
-                    }
+    ): List<MergedSessionSummary> {
+        val raw = ArrayList<MergedSessionSummary>()
+        for (slice in state.byDevice.values) {
+            if (slice.titlePreviews.isEmpty()) {
+                raw.addAll(slice.sessions)
+            } else {
+                for (session in slice.sessions) {
+                    val preview = slice.titlePreviews[session.id]?.preview
+                    raw.add(if (preview != null) session.copy(title = preview) else session)
                 }
             }
-            .sortedWith { a, b ->
-                if (a.pinned != b.pinned) return@sortedWith if (a.pinned) -1 else 1
-                val useManualKey = (sortMode == SessionSortMode.MANUAL) || a.pinned
-                if (useManualKey && !a.sortKey.isNullOrEmpty() && !b.sortKey.isNullOrEmpty() && a.sortKey != b.sortKey) {
-                    return@sortedWith a.sortKey.compareTo(b.sortKey)
-                }
-                val ta = parseInstantEpochMillis(a.updatedAt)
-                val tb = parseInstantEpochMillis(b.updatedAt)
-                if (ta != null && tb != null && ta != tb) {
-                    return@sortedWith tb.compareTo(ta)
-                }
-                val isoCmp = b.updatedAt.compareTo(a.updatedAt)
-                if (isoCmp != 0) return@sortedWith isoCmp
-                val devCmp = a.deviceId.compareTo(b.deviceId)
-                if (devCmp != 0) return@sortedWith devCmp
-                a.id.compareTo(b.id)
+        }
+        if (raw.size <= 1) return raw
+        // Pre-parse RFC-3339 timestamps ONCE in O(N) instead of O(N log N) inside TimSort comparator
+        // (eliminates thousands of `Instant.parse` calls on the main thread during startup & watch updates!).
+        val indexed = Array(raw.size) { i ->
+            val s = raw[i]
+            IndexedMergedSession(s, parseInstantEpochMillisFast(s.updatedAt))
+        }
+        java.util.Arrays.sort(indexed) { a, b ->
+            val sa = a.session
+            val sb = b.session
+            if (sa.pinned != sb.pinned) return@sort if (sa.pinned) -1 else 1
+            val useManualKey = (sortMode == SessionSortMode.MANUAL) || sa.pinned
+            if (useManualKey && !sa.sortKey.isNullOrEmpty() && !sb.sortKey.isNullOrEmpty() && sa.sortKey != sb.sortKey) {
+                return@sort sa.sortKey.compareTo(sb.sortKey)
             }
+            val ta = a.epochMillis
+            val tb = b.epochMillis
+            if (ta != Long.MIN_VALUE && tb != Long.MIN_VALUE && ta != tb) {
+                return@sort tb.compareTo(ta)
+            }
+            val isoCmp = sb.updatedAt.compareTo(sa.updatedAt)
+            if (isoCmp != 0) return@sort isoCmp
+            val devCmp = sa.deviceId.compareTo(sb.deviceId)
+            if (devCmp != 0) return@sort devCmp
+            sa.id.compareTo(sb.id)
+        }
+        return ArrayList<MergedSessionSummary>(indexed.size).apply {
+            for (entry in indexed) add(entry.session)
+        }
+    }
+
+    private class IndexedMergedSession(
+        val session: MergedSessionSummary,
+        val epochMillis: Long,
+    )
 
     fun mergedProjects(state: SessionMergeState): List<MergedProject> {
         val seen = HashSet<String>()
@@ -514,6 +532,80 @@ object SessionMerge {
         return out.sortedWith(compareBy<MergedProject> { it.name }.thenBy { it.deviceId })
     }
 
-    private fun parseInstantEpochMillis(raw: String): Long? =
-        runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
+    /**
+     * Zero-allocation fast parser for standard RFC-3339 instants (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`),
+     * falling back to `Instant.parse` only for non-standard inputs. Returns [Long.MIN_VALUE] if unparseable.
+     */
+    private fun parseInstantEpochMillisFast(raw: String): Long {
+        val n = raw.length
+        if (n >= 20 && raw[4] == '-' && raw[7] == '-' && (raw[10] == 'T' || raw[10] == 't') && raw[13] == ':' && raw[16] == ':') {
+            val year = parseDigits(raw, 0, 4)
+            val month = parseDigits(raw, 5, 2)
+            val day = parseDigits(raw, 8, 2)
+            val hour = parseDigits(raw, 11, 2)
+            val minute = parseDigits(raw, 14, 2)
+            val second = parseDigits(raw, 17, 2)
+            if (year >= 0 && month in 1..12 && day in 1..31 && hour in 0..23 && minute in 0..59 && second in 0..59) {
+                var idx = 19
+                var millis = 0
+                if (idx < n && raw[idx] == '.') {
+                    idx++
+                    var scale = 100
+                    var fracDigits = 0
+                    while (idx < n) {
+                        val d = raw[idx] - '0'
+                        if (d !in 0..9) break
+                        if (scale > 0) {
+                            millis += d * scale
+                            scale /= 10
+                        }
+                        fracDigits++
+                        idx++
+                    }
+                    if (fracDigits == 0) idx = -1
+                }
+                if (idx in 19 until n) {
+                    val tzChar = raw[idx]
+                    var tzOffsetSeconds = Int.MIN_VALUE
+                    if ((tzChar == 'Z' || tzChar == 'z') && idx + 1 == n) {
+                        tzOffsetSeconds = 0
+                    } else if ((tzChar == '+' || tzChar == '-') && idx + 6 == n && raw[idx + 3] == ':') {
+                        val offH = parseDigits(raw, idx + 1, 2)
+                        val offM = parseDigits(raw, idx + 4, 2)
+                        if (offH in 0..18 && offM in 0..59) {
+                            val sign = if (tzChar == '+') 1 else -1
+                            tzOffsetSeconds = sign * (offH * 3600 + offM * 60)
+                        }
+                    }
+                    if (tzOffsetSeconds != Int.MIN_VALUE) {
+                        val epochDays = daysFromCivil(year, month, day)
+                        val epochSeconds = epochDays * 86_400L + hour * 3600L + minute * 60L + second - tzOffsetSeconds
+                        return epochSeconds * 1000L + millis
+                    }
+                }
+            }
+        }
+        return runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(Long.MIN_VALUE)
+    }
+
+    private fun parseDigits(s: String, start: Int, len: Int): Int {
+        var acc = 0
+        for (i in start until start + len) {
+            val d = s[i] - '0'
+            if (d !in 0..9) return -1
+            acc = acc * 10 + d
+        }
+        return acc
+    }
+
+    /** Howard Hinnant's branchless civil-date to Unix epoch-day conversion (exact for Gregorian calendar). */
+    private fun daysFromCivil(yRaw: Int, m: Int, d: Int): Long {
+        val y = (if (m <= 2) yRaw - 1 else yRaw).toLong()
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val mp = m + (if (m > 2) -3 else 9)
+        val doy = (153 * mp + 2) / 5 + d - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
 }

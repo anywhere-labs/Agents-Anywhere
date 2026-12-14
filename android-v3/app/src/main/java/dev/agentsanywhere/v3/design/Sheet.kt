@@ -50,12 +50,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +68,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -323,21 +328,10 @@ private fun AASheetOverlay(
 
         BackHandler(enabled = visible) { onDismiss() }
 
-        // 1:1 iOS `AppSheetPresentation.swift` on tablets (`horizontalSizeClass == .regular`):
-        // centered floating page/form modal card, all 4 corners rounded, no bottom drag grabber.
+        // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
+        // centered floating rounded card that SLIDES UP FROM THE BOTTOM (and dismisses back down
+        // off the bottom — including interactive swipe-down from header or scrolled-to-top content).
         if (isTabletCard) {
-            val cardProgress = remember { Animatable(0f) }
-            val modalSpec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.001f)
-            LaunchedEffect(visible) {
-                if (visible) {
-                    cardProgress.animateTo(1f, modalSpec)
-                } else {
-                    cardProgress.animateTo(0f, iosSpring(0.20f, 1.0f, 0.001f))
-                    shown = false
-                    onHidden()
-                }
-            }
-            val p = cardProgress.value.coerceIn(0f, 1f)
             val cardShape = RoundedCornerShape(28.dp)
             val isWideSheet = tabletWide || !allowsMedium
             val safeW = (maxWidth - 64.dp).coerceAtLeast(360.dp)
@@ -346,13 +340,148 @@ private fun AASheetOverlay(
             // (~76% × 92% on a 1280×800dp landscape tablet); compact forms/pickers cap at 660dp × 740dp.
             val cardWidth = if (isWideSheet) safeW.coerceAtMost(980.dp) else safeW.coerceAtMost(660.dp)
             val cardHeight = if (isWideSheet) safeH.coerceAtMost(920.dp) else (safeH * 0.88f).coerceAtMost(740.dp)
+            val cardHeightPx = with(density) { cardHeight.toPx() }.coerceAtLeast(1f)
+            val offscreenY = with(density) { ((maxHeight + cardHeight) * 0.5f + 32.dp).toPx() }.coerceAtLeast(1f)
+            val maxRubberBandUpPx = with(density) { 36.dp.toPx() }
+            val flickVelocityPx = with(density) { 1100.dp.toPx() }
+
+            // Separate synchronous `dragDeltaY` from spring `animOffsetY` so pointer/nested-scroll
+            // moves NEVER launch racing `snapTo()` coroutines that could cancel the exit `animateTo()`.
+            val animOffsetY = remember { Animatable(offscreenY) }
+            var dragDeltaY by remember { mutableFloatStateOf(0f) }
+            var dismissing by remember { mutableStateOf(false) }
+            var settlingBack by remember { mutableStateOf(false) }
+            var wasVisible by remember { mutableStateOf(visible) }
+            if (visible && !wasVisible) {
+                dismissing = false
+                settlingBack = false
+            }
+            wasVisible = visible
+
+            val shouldBeOpen = visible && !dismissing
+            val latestShouldBeOpen by rememberUpdatedState(shouldBeOpen)
+            val latestOnDismiss by rememberUpdatedState(onDismiss)
+            val scope = rememberCoroutineScope()
+            var pendingExitVelocity by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(shouldBeOpen) {
+                if (shouldBeOpen) {
+                    pendingExitVelocity = 0f
+                    settlingBack = false
+                    val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
+                    animOffsetY.snapTo(startY)
+                    dragDeltaY = 0f
+                    animOffsetY.animateTo(0f, spec)
+                } else {
+                    settlingBack = false
+                    val startY = (animOffsetY.value + dragDeltaY).coerceIn(0f, offscreenY)
+                    val v = pendingExitVelocity
+                    pendingExitVelocity = 0f
+                    animOffsetY.snapTo(startY)
+                    dragDeltaY = 0f
+                    try {
+                        animOffsetY.animateTo(offscreenY, spec, initialVelocity = v)
+                    } finally {
+                        if (!latestShouldBeOpen) {
+                            shown = false
+                            onHidden()
+                        }
+                    }
+                }
+            }
+
+            fun applyDragDelta(delta: Float): Float {
+                if (!latestShouldBeOpen) return 0f
+                settlingBack = false
+                val cur = animOffsetY.value + dragDeltaY
+                val next = if (cur + delta < 0f) {
+                    (cur + delta * 0.18f).coerceAtLeast(-maxRubberBandUpPx)
+                } else {
+                    (cur + delta).coerceAtMost(offscreenY)
+                }
+                dragDeltaY = next - animOffsetY.value
+                return next - cur
+            }
+
+            fun settleTablet(velocityPxPerSec: Float) {
+                if (!latestShouldBeOpen) return
+                val currentY = animOffsetY.value + dragDeltaY
+                val projected = currentY + velocityPxPerSec * 0.18f
+                val dismissThresholdPx = cardHeightPx * 0.28f
+                if (projected > dismissThresholdPx || velocityPxPerSec > flickVelocityPx) {
+                    pendingExitVelocity = velocityPxPerSec.coerceAtLeast(0f)
+                    dismissing = true
+                    latestOnDismiss()
+                } else {
+                    settlingBack = true
+                    scope.launch {
+                        try {
+                            if (!latestShouldBeOpen) return@launch
+                            val startY = animOffsetY.value + dragDeltaY
+                            animOffsetY.snapTo(startY)
+                            dragDeltaY = 0f
+                            animOffsetY.animateTo(0f, spec, initialVelocity = velocityPxPerSec)
+                        } finally {
+                            settlingBack = false
+                        }
+                    }
+                }
+            }
+
+            val tabletDrag = rememberDraggableState { delta ->
+                applyDragDelta(delta)
+            }
+            val tabletHeaderDrag = remember(tabletDrag, cardHeightPx, offscreenY) {
+                SheetHeaderDragController(drag = tabletDrag, onDragStopped = { settleTablet(it) })
+            }
+            val tabletNested = remember(cardHeightPx, offscreenY) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (!latestShouldBeOpen) return Offset.Zero
+                        val cur = animOffsetY.value + dragDeltaY
+                        if (available.y < 0f && cur > 0.5f) {
+                            settlingBack = false
+                            val next = (cur + available.y).coerceAtLeast(0f)
+                            dragDeltaY = next - animOffsetY.value
+                            return Offset(0f, next - cur)
+                        }
+                        return Offset.Zero
+                    }
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (!latestShouldBeOpen) return Offset.Zero
+                        if (available.y > 0f && source == NestedScrollSource.UserInput) {
+                            settlingBack = false
+                            val cur = animOffsetY.value + dragDeltaY
+                            val next = (cur + available.y).coerceAtMost(offscreenY)
+                            dragDeltaY = next - animOffsetY.value
+                            return Offset(0f, next - cur)
+                        }
+                        return Offset.Zero
+                    }
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        val cur = animOffsetY.value + dragDeltaY
+                        if (latestShouldBeOpen && cur > 0.5f) {
+                            settleTablet(available.y)
+                            return available
+                        }
+                        return Velocity.Zero
+                    }
+                }
+            }
 
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = p * 0.85f }
+                    .graphicsLayer {
+                        val cur = animOffsetY.value + dragDeltaY
+                        val p = (1f - (cur / offscreenY)).coerceIn(0f, 1f)
+                        alpha = p * 0.85f
+                    }
                     .background(c.sheetScrim)
-                    .clickable(remember { MutableInteractionSource() }, null) { onDismiss() },
+                    .clickable(remember { MutableInteractionSource() }, null) {
+                        dismissing = true
+                        latestOnDismiss()
+                    },
             )
             Column(
                 Modifier
@@ -360,12 +489,7 @@ private fun AASheetOverlay(
                     .padding(top = statusTopDp + 16.dp, bottom = navBottomDp + 16.dp)
                     .width(cardWidth)
                     .height(cardHeight)
-                    .graphicsLayer {
-                        val s = 0.94f + 0.06f * cardProgress.value
-                        scaleX = s
-                        scaleY = s
-                        alpha = p
-                    }
+                    .graphicsLayer { translationY = animOffsetY.value + dragDeltaY }
                     .iosDropShadow(
                         shape = cardShape,
                         radius = if (dark) 26.dp else 24.dp,
@@ -375,12 +499,35 @@ private fun AASheetOverlay(
                     )
                     .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, cardShape)
                     .border(0.75.dp, rimColor, cardShape)
-                    .clip(cardShape),
+                    .clip(cardShape)
+                    .nestedScroll(tabletNested)
+                    // Passive safety net: if a nested scroll or pointer sequence ends/cancels
+                    // without delivering `onPreFling` / `onDragStopped`, settle on the next frame
+                    // so the card can never stay stranded mid-screen.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                if (event.changes.none { it.pressed } &&
+                                    latestShouldBeOpen &&
+                                    !settlingBack &&
+                                    abs(dragDeltaY) > 0.5f
+                                ) {
+                                    scope.launch {
+                                        withFrameNanos { }
+                                        if (latestShouldBeOpen && !settlingBack && abs(dragDeltaY) > 0.5f) {
+                                            settleTablet(0f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
             ) {
                 CompositionLocalProvider(
                     LocalWebBackdrop provides null,
                     LocalNestedGlass provides false,
-                    LocalSheetHeaderDrag provides null,
+                    LocalSheetHeaderDrag provides tabletHeaderDrag,
                     LocalSheetIsTabletCard provides true,
                 ) {
                     Column(Modifier.fillMaxSize()) { content() }
@@ -398,28 +545,45 @@ private fun AASheetOverlay(
         val maxOpenHeight = if (allowsLarge || !effectiveAllowsMedium) large else medium * 1.04f
         val targetOpenHeight = if (initialLarge || !effectiveAllowsMedium) large else medium
         val height = remember { Animatable(0f) }
+        var phoneDismissing by remember { mutableStateOf(false) }
+        var phoneWasVisible by remember { mutableStateOf(visible) }
+        if (visible && !phoneWasVisible) {
+            phoneDismissing = false
+        }
+        phoneWasVisible = visible
+        val phoneShouldBeOpen = visible && !phoneDismissing
+        val latestPhoneOpen by rememberUpdatedState(phoneShouldBeOpen)
+        val latestPhoneOnDismiss by rememberUpdatedState(onDismiss)
         val scope = rememberCoroutineScope()
 
-        LaunchedEffect(visible, effectiveAllowsMedium) {
-            if (visible) {
+        LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
+            if (phoneShouldBeOpen) {
                 height.animateTo(targetOpenHeight, spec)
             } else {
-                height.animateTo(0f, spec)
-                shown = false
-                onHidden()
+                try {
+                    height.animateTo(0f, spec)
+                } finally {
+                    if (!latestPhoneOpen) {
+                        shown = false
+                        onHidden()
+                    }
+                }
             }
         }
         fun settle(velocity: Float) {
+            if (!latestPhoneOpen) return
             val projected = height.value - velocity * 0.22f
             val target = when {
                 !effectiveAllowsMedium -> if (projected < large * 0.72f) 0f else large
                 allowsLarge -> listOf(0f, medium, large).minBy { abs(it - projected) }
                 else -> listOf(0f, medium).minBy { abs(it - projected) }
             }
-            scope.launch {
-                if (target == 0f) {
-                    onDismiss()
-                } else {
+            if (target == 0f) {
+                phoneDismissing = true
+                latestPhoneOnDismiss()
+            } else {
+                scope.launch {
+                    if (!latestPhoneOpen) return@launch
                     if (effectiveAllowsMedium && allowsLarge) {
                         onDetentChanged?.invoke(abs(target - large) < abs(target - medium))
                     }
@@ -428,7 +592,12 @@ private fun AASheetOverlay(
             }
         }
         val drag = rememberDraggableState { delta ->
-            scope.launch { height.snapTo((height.value - delta).coerceIn(0f, maxOpenHeight)) }
+            if (!latestPhoneOpen) return@rememberDraggableState
+            scope.launch {
+                if (latestPhoneOpen) {
+                    height.snapTo((height.value - delta).coerceIn(0f, maxOpenHeight))
+                }
+            }
         }
         val headerDragController = remember(drag, effectiveAllowsMedium, allowsLarge, medium, large) {
             SheetHeaderDragController(drag = drag, onDragStopped = { settle(it) })
@@ -436,24 +605,27 @@ private fun AASheetOverlay(
         val nested = remember(medium, large, effectiveAllowsMedium, allowsLarge) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (!latestPhoneOpen) return Offset.Zero
                     // Pull up: grow to large before the content scrolls.
                     if (available.y < 0 && allowsLarge && height.value < large - 0.5f) {
                         val next = (height.value - available.y).coerceAtMost(large)
                         val used = next - height.value
-                        scope.launch { height.snapTo(next) }
+                        scope.launch { if (latestPhoneOpen) height.snapTo(next) }
                         return Offset(0f, -used)
                     }
                     return Offset.Zero
                 }
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (!latestPhoneOpen) return Offset.Zero
                     // Content at its top and still pulling down: the sheet follows.
                     if (available.y > 0 && source == NestedScrollSource.UserInput) {
-                        scope.launch { height.snapTo((height.value - available.y).coerceAtLeast(0f)) }
+                        scope.launch { if (latestPhoneOpen) height.snapTo((height.value - available.y).coerceAtLeast(0f)) }
                         return Offset(0f, available.y)
                     }
                     return Offset.Zero
                 }
                 override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (!latestPhoneOpen) return Velocity.Zero
                     val h = height.value
                     val atStop = (effectiveAllowsMedium && abs(h - medium) < 0.5f) ||
                         ((allowsLarge || !effectiveAllowsMedium) && abs(h - large) < 0.5f)
@@ -470,7 +642,10 @@ private fun AASheetOverlay(
         }
         val scrimAlpha = progress * lerp(0.60f, 1f, toLarge)
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrimAlpha }.background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) { onDismiss() })
+            .clickable(remember { MutableInteractionSource() }, null) {
+                phoneDismissing = true
+                latestPhoneOnDismiss()
+            })
         val panelH = maxOf(height.value, minOpenHeight)
         val panelHDp = with(density) { panelH.toDp() }
         val shape = RoundedCornerShape(

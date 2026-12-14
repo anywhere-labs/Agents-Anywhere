@@ -71,4 +71,17 @@ class LiquidGlassOpticsTest {
             assertTrue(sheetShadow.color.alpha > ctrlShadow.color.alpha)
         }
     }
+
+    @Test
+    fun opticalSampleScaleDownsamplesHighDpiNormalAndSheetGlassWhileKeepingClearSharp() {
+        // High-DPI phones (420dpi = 2.625, 480dpi = 3.0): 0.50x (1/4 pixel area!) for default/frosted & sheets
+        assertEquals(0.50f, IOSLiquidGlass.opticalSampleScale(density = 2.625f, frost = 0.50f, isSheet = false), 1e-4f)
+        assertEquals(0.50f, IOSLiquidGlass.opticalSampleScale(density = 3.0f, frost = 1.00f, isSheet = false), 1e-4f)
+        assertEquals(0.50f, IOSLiquidGlass.opticalSampleScale(density = 2.625f, frost = 0.00f, isSheet = true), 1e-4f)
+        // Ultra-clear glass (< 20% frost) uses 0.75x to preserve fine bevel refraction crispness
+        assertEquals(0.75f, IOSLiquidGlass.opticalSampleScale(density = 2.625f, frost = 0.00f, isSheet = false), 1e-4f)
+        // Lower-DPI screens never over-downsample
+        assertEquals(0.75f, IOSLiquidGlass.opticalSampleScale(density = 1.75f, frost = 0.50f, isSheet = false), 1e-4f)
+        assertEquals(1.00f, IOSLiquidGlass.opticalSampleScale(density = 1.0f, frost = 0.50f, isSheet = false), 1e-4f)
+    }
 }

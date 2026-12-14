@@ -244,7 +244,7 @@ fun ConversationScreen(
             // Floating Liquid Glass buttons sample `LocalWebBackdrop` (`backdrop`) directly so scrolled
             // text, code blocks, and images refract crisply through the toolbar capsules without double-scrimming.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader)
+                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, safeInset = statusTop)
                 Column(Modifier.fillMaxWidth()) {
                     run {
                         Row(
