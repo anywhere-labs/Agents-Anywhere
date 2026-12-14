@@ -23,10 +23,12 @@ export const enHelp = {
   "help.groupWorkflows": "Workflows & help",
   "help.page.overview": "Overview",
   "help.page.gettingStarted": "Quickstart & modes",
+  "help.page.mobile": "iOS & Android apps",
   "help.page.settings": "Settings",
   "help.page.proxies": "Network proxies",
   "help.page.security": "Security & encryption",
-  "help.page.agents": "Agents & models",
+  "help.page.agents": "Agents & updates",
+  "help.page.credentials": "Model Credentials",
   "help.page.agentsClaude": "Claude Code",
   "help.page.agentsCodex": "Codex",
   "help.page.agentsAntigravity": "Antigravity",
@@ -36,6 +38,7 @@ export const enHelp = {
   "help.page.workspace": "Workspace & shortcuts",
   "help.page.orches": "Orches & @ mentions",
   "help.page.sharing": "Sharing & troubleshooting",
+  "help.learnMore": "Learn more…",
   "help.footerNote": "Agents Anywhere Help Center",
 } as const
 

@@ -10,6 +10,7 @@ import { useEffect, useId, useState, type FormEvent } from "react"
 import { AlertTriangleIcon, CheckIcon, LoaderCircleIcon, LockIcon, MinusIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -267,7 +268,10 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
           <DialogTitle className="text-lg font-semibold tracking-tight">
             {t("desktop.enrollTitle")}
           </DialogTitle>
-          <DialogDescription>{t("desktop.enrollDesc")}</DialogDescription>
+          <DialogDescription>
+            {t("desktop.enrollDesc")}
+            <HelpLearnMoreLink href="/help/security#protection-levels" />
+          </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={(e) => void handleEnrollSubmit(e)} className="flex flex-col gap-5">

@@ -66,16 +66,36 @@ class _FakeAclDev:
 
 @service("aap.v1.Sessions", targeted=True)
 class _FakeAclSessions:
-    """Fake sessions service for collaborator router ACL tests."""
+    """Fake sessions service using the real `aap.v1.Sessions` wire method names for collaborator router ACL tests."""
 
     @query
     async def get_sessions(self) -> _AclOkOut:
         """Allowed for collaborators."""
         return _AclOkOut(ok=True)
 
+    @query
+    async def watch(self) -> _AclOkOut:
+        """Allowed for collaborators (actual wire method for watching a single session)."""
+        return _AclOkOut(ok=True)
+
+    @mutates
+    async def create(self) -> _AclOkOut:
+        """Allowed for collaborators (actual wire method for creating a session)."""
+        return _AclOkOut(ok=True)
+
+    @mutates
+    async def rename(self) -> _AclOkOut:
+        """Allowed for collaborators (actual wire method for renaming a session)."""
+        return _AclOkOut(ok=True)
+
+    @mutates
+    async def set_selections(self) -> _AclOkOut:
+        """Allowed for collaborators (model / effort / permission mode selection)."""
+        return _AclOkOut(ok=True)
+
     @mutates(destructive=True)
-    async def delete_session(self) -> _AclOkOut:
-        """Owner-only hard delete."""
+    async def delete(self) -> _AclOkOut:
+        """Owner-only hard delete (actual wire method `aap.v1.Sessions/delete`)."""
         return _AclOkOut(ok=True)
 
 
@@ -337,7 +357,7 @@ async def test_shared_device_visibility_watch_fanout_and_restricted_tunnels(
     pong = await app.state.device_service.ping_device(user_id=guest_id, device_id=dev_id)
     assert pong.ok is True
 
-    # Guest opens tunnel -> scoped principal + exact method allowlist (no Logs, no delete_session, no update_settings).
+    # Guest opens tunnel -> scoped principal + exact method allowlist (no Logs, no delete, no update_settings).
     guest_tunnel = await app.state.tunnel_service.open_tunnel(
         user_id=guest_id,
         client_id="web_guest",
@@ -354,7 +374,11 @@ async def test_shared_device_visibility_watch_fanout_and_restricted_tunnels(
     assert guest_open_rec["principal"] == f"share:{share_id}/user:{guest_id}/client:web_guest"
     assert guest_open_rec["service_methods"] == COLLABORATOR_TUNNEL_SERVICE_METHODS
     assert "aa.v3.Logs" not in guest_open_rec["service_methods"]
-    assert "delete_session" not in guest_open_rec["service_methods"]["aap.v1.Sessions"]
+    sessions_methods = guest_open_rec["service_methods"]["aap.v1.Sessions"]
+    for required in ("watch", "create", "rename", "fork", "rewind", "run_action", "set_selections"):
+        assert required in sessions_methods
+    for stale in ("watch_session", "create_session", "rename_session", "archive_session", "fork_session", "rewind_session", "run_session_action", "delete"):
+        assert stale not in sessions_methods
     assert "authenticate" not in guest_open_rec["service_methods"]["aap.v1.Agents"]
     assert "update_settings" not in guest_open_rec["service_methods"]["aa.v3.Device"]
     assert owner_open_rec["service_methods"] is None
@@ -898,6 +922,11 @@ async def test_real_meshcall_router_enforces_collaborator_method_allowlist(
                                     "aap.v1.Sessions", "get_sessions", EmptyRequest(), _AclOkOut, instance=dev_id
                                 )
                                 assert sess.ok is True
+                                for allowed_method in ("watch", "create", "rename", "set_selections"):
+                                    res = await tun_mesh.call_unary(
+                                        "aap.v1.Sessions", allowed_method, EmptyRequest(), _AclOkOut, instance=dev_id
+                                    )
+                                    assert res.ok is True, allowed_method
 
                                 # Denied methods & denied services MUST be rejected by MeshCall Router!
                                 with pytest.raises(MeshCallError):
@@ -906,7 +935,7 @@ async def test_real_meshcall_router_enforces_collaborator_method_allowlist(
                                     )
                                 with pytest.raises(MeshCallError):
                                     await tun_mesh.call_unary(
-                                        "aap.v1.Sessions", "delete_session", EmptyRequest(), _AclOkOut, instance=dev_id
+                                        "aap.v1.Sessions", "delete", EmptyRequest(), _AclOkOut, instance=dev_id
                                     )
                                 with pytest.raises(MeshCallError):
                                     await tun_mesh.call_unary(

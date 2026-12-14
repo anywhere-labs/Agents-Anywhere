@@ -15,6 +15,7 @@ import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -66,10 +67,12 @@ export function DeviceSharePanel({
   deviceId,
   encrypted,
   onRevokedMember,
+  onNavigateHelp,
 }: {
   deviceId: string
   encrypted: boolean
   onRevokedMember?: () => void
+  onNavigateHelp?: () => void
 }) {
   const { t, locale } = useI18n()
   const { activeAccount, getFreshAccessToken } = useWorkbench()
@@ -247,9 +250,16 @@ export function DeviceSharePanel({
     }
   }
 
+  const shareDesc = (
+    <>
+      {t("sharing.desc")}
+      <HelpLearnMoreLink href="/help/sharing#device-sharing" onNavigate={onNavigateHelp} />
+    </>
+  )
+
   if (!activeAccount) {
     return (
-      <Group title={t("sharing.title")} description={t("sharing.desc")}>
+      <Group title={t("sharing.title")} description={shareDesc}>
         <Card>
           <Note>{t("sharing.signInRequired")}</Note>
         </Card>
@@ -259,7 +269,7 @@ export function DeviceSharePanel({
 
   return (
     <>
-      <Group title={t("sharing.title")} description={t("sharing.desc")}>
+      <Group title={t("sharing.title")} description={shareDesc}>
         {encrypted && (
           <div className="flex items-start gap-2.5 rounded-2xl bg-card px-4 py-3 text-xs leading-relaxed text-muted-foreground">
             <LockIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />

@@ -548,6 +548,7 @@ class AuthConfigResponse(BaseModel):
     oauth_enabled: bool
     oauth_provider_label: str | None = None
     oidc: OidcPublicConfig | None = None
+    web_origin: str | None = None
     terms_url: str | None = None
     privacy_url: str | None = None
     server_time: str

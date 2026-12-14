@@ -34,7 +34,12 @@ import {
 } from "../runtime/agents/agent-catalog.js";
 import {
   AGENT_UPDATE_CACHE_TTL_MS,
+  buildCodexDaemonStopCommand,
+  buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
+  detectCodexExternalManagerFromOutput,
+  isWindowsFileLockOutput,
+  prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
   runAgentUpdatePlan,
   type AgentUpdateInfo,
@@ -487,7 +492,10 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
       return;
     }
     const windows = process.platform === "win32";
-    const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
+    const child = spawn(
+      windows ? "powershell.exe" : "sh",
+      windows ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command] : ["-c", command],
+      {
       stdio: ["ignore", "pipe", "pipe"],
       env: compactEnv(env ?? inheritedEnv()),
       detached: !windows,
@@ -545,6 +553,10 @@ export interface AgentsServiceOptions {
   signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   platform?: AgentPlatform;
   now?: () => number;
+  /** Windows handle-release delay after stopping an agent before updating (default 400ms; injectable for tests). */
+  windowsUpdateSettleMs?: number;
+  /** Windows retry delay when an update hits a transient file lock (default 1200ms; injectable for tests). */
+  windowsUpdateRetryDelayMs?: number;
 }
 
 function platformOf(): AgentPlatform {
@@ -639,6 +651,8 @@ export class AgentsService {
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
+  private readonly windowsUpdateSettleMs: number;
+  private readonly windowsUpdateRetryDelayMs: number;
   private readonly installing = new Set<string>();
   private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
   private readonly usageGeneration = new Map<string, number>();
@@ -697,6 +711,8 @@ export class AgentsService {
       });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
+    this.windowsUpdateSettleMs = options.windowsUpdateSettleMs ?? 400;
+    this.windowsUpdateRetryDelayMs = options.windowsUpdateRetryDelayMs ?? 1200;
   }
 
   /** Clients only: MCP and the control plane never reach agent operations. Client calls are device activity. */
@@ -1307,7 +1323,8 @@ export class AgentsService {
     this.installing.add(agent_id);
     try {
       const env = await this.buildServiceProxyEnv();
-      const result = await this.installRunner(chosen.command, {
+      const command = prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform);
+      const result = await this.installRunner(command, {
         timeoutMs: INSTALL_TIMEOUT_MS,
         signal: ctx.signal,
         env,
@@ -1439,21 +1456,91 @@ export class AgentsService {
     const wasRunning =
       runtimeBefore.enabled && (runtimeBefore.status === "running" || runtimeBefore.status === "starting");
     const mustStopBeforeSwap = Boolean(plan.stagedBinary) || this.platform === "windows";
+    const shouldDropBeforeSwap = mustStopBeforeSwap && (wasRunning || (this.platform === "windows" && runtimeBefore.status !== "disabled"));
     let stoppedBeforeUpdate = false;
 
+    const sleepBrief = async (ms: number): Promise<void> => {
+      if (ms <= 0 || ctx.signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        ctx.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    };
+
+    const stopCodexDaemonIfWindows = async (env: NodeJS.ProcessEnv): Promise<void> => {
+      if (this.platform !== "windows" || agent_id !== "codex" || ctx.signal.aborted) return;
+      try {
+        await this.installRunner(buildCodexDaemonStopCommand(program, "windows"), {
+          timeoutMs: 5_000,
+          signal: ctx.signal,
+          env,
+        });
+      } catch {
+        // Older Codex builds lack `app-server daemon stop`; ignore best-effort failures.
+      }
+    };
+
     try {
-      if (wasRunning && mustStopBeforeSwap) {
+      if (shouldDropBeforeSwap) {
         await this.hub.dropRuntime(agent_id);
         stoppedBeforeUpdate = true;
       }
       const env = await this.buildServiceProxyEnv();
-      const result = await runAgentUpdatePlan(plan, {
+      if (this.platform === "windows") {
+        await stopCodexDaemonIfWindows(env);
+        if (stoppedBeforeUpdate || agent_id === "codex") {
+          await sleepBrief(this.windowsUpdateSettleMs);
+        }
+      }
+      let effectiveMethod = plan.method;
+      let result = await runAgentUpdatePlan(plan, {
         runner: this.installRunner,
         timeoutMs: INSTALL_TIMEOUT_MS,
         signal: ctx.signal,
         env,
         platform: this.platform,
       });
+      if (
+        this.platform === "windows" &&
+        !ctx.signal.aborted &&
+        (result.exitCode !== 0 || result.error !== undefined) &&
+        isWindowsFileLockOutput(result)
+      ) {
+        await stopCodexDaemonIfWindows(env);
+        await sleepBrief(this.windowsUpdateRetryDelayMs);
+        result = await runAgentUpdatePlan(plan, {
+          runner: this.installRunner,
+          timeoutMs: INSTALL_TIMEOUT_MS,
+          signal: ctx.signal,
+          env,
+          platform: this.platform,
+        });
+      }
+      if (
+        agent_id === "codex" &&
+        plan.method === "native" &&
+        !ctx.signal.aborted &&
+        (result.exitCode !== 0 || result.error !== undefined)
+      ) {
+        const detectedManager = detectCodexExternalManagerFromOutput(result.output);
+        if (detectedManager) {
+          const fallbackCmd = buildExternalNodeManagerUpgradeCommand(
+            detectedManager,
+            "@openai/codex@latest",
+            this.platform,
+          );
+          effectiveMethod = "npm";
+          result = await this.installRunner(fallbackCmd, {
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            env,
+          });
+        }
+      }
       const succeeded = result.exitCode === 0 && result.error === undefined;
       this.cacheDb.invalidateAgentsScan();
       this.cacheDb.invalidateAgentCaps(agent_id);
@@ -1474,7 +1561,7 @@ export class AgentsService {
 
       return {
         agent_id,
-        method: plan.method,
+        method: effectiveMethod,
         state: succeeded ? ("succeeded" as const) : ("failed" as const),
         exit_code: result.exitCode,
         error: result.error ?? null,

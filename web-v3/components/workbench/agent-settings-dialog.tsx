@@ -25,6 +25,7 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyButton } from "@/components/copy-button"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -879,7 +880,18 @@ function AgentSettingsBody({
                 </Card>
               </Group>
               {managed && entry && (
-                <Group title={t("agent.proxyTitle")} description={t("agent.proxyDesc")}>
+                <Group
+                  title={t("agent.proxyTitle")}
+                  description={
+                    <>
+                      {t("agent.proxyDesc")}
+                      <HelpLearnMoreLink
+                        href="/help/proxies#why-isolated"
+                        onNavigate={() => onOpenChange(false)}
+                      />
+                    </>
+                  }
+                >
                   {loadingSettings && !loadedSettings ? (
                     <Card>
                       <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">

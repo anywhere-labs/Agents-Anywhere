@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
+import type { AapHandler } from "@anywhere-labs/aap";
+import { createAapMeshServices } from "@anywhere-labs/aap/meshcall";
 import {
   MeshCallError,
   UnauthenticatedError,
+  contractEntry,
   generateE2EKey,
   type E2EPeer,
   type RpcContext,
@@ -22,7 +26,7 @@ import {
   parseSharePrincipal,
 } from "../src/common/caller.js";
 import { computeSasCommit } from "../src/common/crockford.js";
-import { DeviceGate, SasPairingManager } from "../src/security/index.js";
+import { COLLABORATOR_ALLOWED_METHODS, DeviceGate, SasPairingManager } from "../src/security/index.js";
 import { DeviceAdminService } from "../src/services/device-admin-service.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { PreviewsService } from "../src/services/previews-service.js";
@@ -178,9 +182,9 @@ test("DeviceGate enforces collaborator ACL in normal mode and aborts in-flight s
     ["aa.v3.Device", "revoke_paired_client"],
     ["aa.v3.Device", "delete_project"],
     ["aa.v3.Device", "reorder_project"],
-    ["aap.v1.Sessions", "delete_session"],
+    ["aap.v1.Sessions", "delete"],
     ["aap.v1.Agents", "authenticate"],
-    ["aa.v3.Agents", "set_settings"],
+    ["aa.v3.Agents", "update_settings"],
     ["aa.v3.Agents", "install"],
   ];
   for (const [service, method] of forbiddenCases) {
@@ -205,7 +209,7 @@ test("DeviceGate enforces collaborator ACL in normal mode and aborts in-flight s
     started = resolve;
   });
   const inflight = interceptor(
-    makeRpcContext({ service: "aap.v1.Sessions", method: "watch_session", tunnel: collabTunnel }),
+    makeRpcContext({ service: "aap.v1.Sessions", method: "watch", tunnel: collabTunnel }),
     {},
     async () => {
       started();
@@ -309,7 +313,7 @@ test("DeviceGate pins E2EE collaborator role locally (prevents server privilege 
   const collabCall = interceptor(
     makeRpcContext({
       service: "aap.v1.Sessions",
-      method: "watch_session",
+      method: "watch",
       tunnel: {
         id: "tun_collab_e2e",
         principal: "share:dsh_e2e_1/user:usr_bob/client:web",
@@ -603,4 +607,62 @@ test("DeviceAdmin/revoke_collaborator_clients forwards shrink-only revocation an
     makeRpcContext({ service: "aa.v3.Previews", method: "open" }),
   );
   assert.deepEqual(openedVisibilities, ["private"]);
+});
+
+test("COLLABORATOR_ALLOWED_METHODS references only real registered RPC methods and mirrors server-v3 1:1", () => {
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const connectorRoot = path.resolve(testDir, "..", "..");
+  const repoRoot = path.resolve(connectorRoot, "..");
+
+  // 1. Collect every real method name from generated connector contract + live AAP MeshCall services.
+  const contract = JSON.parse(
+    readFileSync(path.join(connectorRoot, "generated/aa-v3-connector.meshcall.json"), "utf8"),
+  ) as { services: Array<{ name: string; methods: Array<{ name: string }> }> };
+  const realMethods = new Map<string, Set<string>>();
+  for (const svc of contract.services) {
+    realMethods.set(svc.name, new Set(svc.methods.map((m) => m.name)));
+  }
+  const [aapAgentsSvc, aapSessionsSvc] = createAapMeshServices({} as unknown as AapHandler);
+  for (const svcObj of [aapAgentsSvc, aapSessionsSvc]) {
+    const entry = contractEntry(svcObj) as { name: string; methods: Array<{ name: string }> };
+    realMethods.set(entry.name, new Set(entry.methods.map((m) => m.name)));
+  }
+
+  for (const [svcName, allowedMethods] of COLLABORATOR_ALLOWED_METHODS.entries()) {
+    const actual = realMethods.get(svcName);
+    assert.ok(actual, `collaborator allowlist references unknown service: ${svcName}`);
+    for (const method of allowedMethods) {
+      if (method === "*") continue;
+      assert.ok(
+        actual.has(method),
+        `collaborator allowlist contains nonexistent method ${svcName}/${method} (actual: ${[...actual].sort().join(", ")})`,
+      );
+    }
+  }
+
+  // Spot-check critical conversation methods are allowed while hard delete stays denied.
+  const sessionMethods = COLLABORATOR_ALLOWED_METHODS.get("aap.v1.Sessions")!;
+  for (const m of ["watch", "create", "rename", "fork", "rewind", "run_action", "set_selections", "send", "interact"]) {
+    assert.ok(sessionMethods.has(m), `expected aap.v1.Sessions/${m} to be allowed for collaborators`);
+  }
+  assert.equal(sessionMethods.has("delete"), false, "aap.v1.Sessions/delete must stay owner-only");
+
+  // 2. Assert 1:1 parity with server-v3/aa_control/core/sharing.py (`COLLABORATOR_TUNNEL_SERVICE_METHODS`).
+  const serverSharingPy = readFileSync(path.join(repoRoot, "server-v3/aa_control/core/sharing.py"), "utf8");
+  const dictMatch = /COLLABORATOR_TUNNEL_SERVICE_METHODS[\s\S]*?=\s*\{([\s\S]*?)\n\}/u.exec(serverSharingPy);
+  assert.ok(dictMatch?.[1], "failed to locate COLLABORATOR_TUNNEL_SERVICE_METHODS in server-v3");
+  const serverMap = new Map<string, Set<string>>();
+  for (const entry of dictMatch[1].matchAll(/"([^"]+)":\s*\(([\s\S]*?)\)/gu)) {
+    const svcName = entry[1]!;
+    const methods = [...entry[2]!.matchAll(/"([^"]+)"/gu)].map((m) => m[1]!);
+    serverMap.set(svcName, new Set(methods));
+  }
+  assert.deepEqual([...serverMap.keys()].sort(), [...COLLABORATOR_ALLOWED_METHODS.keys()].sort());
+  for (const [svcName, connMethods] of COLLABORATOR_ALLOWED_METHODS.entries()) {
+    assert.deepEqual(
+      [...(serverMap.get(svcName) ?? [])].sort(),
+      [...connMethods].sort(),
+      `server-v3 vs connector-v3 collaborator allowlist mismatch for ${svcName}`,
+    );
+  }
 });
