@@ -355,6 +355,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #routerToken: { token: string; expiresAtMs: number } | null = null;
   #pushCooldowns = new Map<string, number>();
   #pushMethodMissingLogged = false;
+  #pushServerRejectsActorRole = false;
 
   #connection: Connection = "offline";
   #lastError: string | null = null;
@@ -2240,18 +2241,23 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     }
 
     const deviceName = this.#activeDeviceName();
+    const includeActorRole = event.actorRole !== undefined && !this.#pushServerRejectsActorRole;
     const payload: Record<string, unknown> =
       binding.mode === "encrypted"
         ? {
             // Encrypted-mode redline: never send session_id, title, or body off the device.
+            // `actor_role` ("owner" | "collaborator") carries no message/session content and lets
+            // the control plane honor the owner's collaborator notification preference.
             device_id: binding.deviceId,
             event_type: event.eventType,
+            ...(includeActorRole ? { actor_role: event.actorRole } : {}),
           }
         : {
             device_id: binding.deviceId,
             event_type: event.eventType,
             session_id: event.sessionId,
             ...(event.agentId ? { agent_id: event.agentId } : {}),
+            ...(includeActorRole ? { actor_role: event.actorRole } : {}),
             title: formatSessionPushTitle(event),
             body: `${event.agentName} · ${deviceName}`.slice(0, 512),
           };
@@ -2269,6 +2275,28 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           this.#log("warn", `control plane does not implement ${CONTROL_SERVICE}/notify_push yet`);
         }
         return;
+      }
+      if (
+        payload.actor_role !== undefined &&
+        (error instanceof InvalidArgumentError || (error instanceof MeshCallError && error.code === "invalid_argument"))
+      ) {
+        this.#pushServerRejectsActorRole = true;
+        this.#log(
+          "info",
+          `control plane rejected actor_role on ${CONTROL_SERVICE}/notify_push; retrying without it for backward compatibility`,
+        );
+        const { actor_role: _drop, ...legacyPayload } = payload;
+        void _drop;
+        try {
+          await mesh.unary(CONTROL_SERVICE, "notify_push", legacyPayload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
+          return;
+        } catch (retryError) {
+          this.#log(
+            "warn",
+            `push notification dispatch failed after legacy retry: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
+          );
+          return;
+        }
       }
       this.#log("warn", `push notification dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -2289,6 +2317,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteProfileId = null;
     this.#remoteMode = null;
     this.#routerToken = null;
+    this.#pushServerRejectsActorRole = false;
     await presence?.stop().catch(() => undefined);
     await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);

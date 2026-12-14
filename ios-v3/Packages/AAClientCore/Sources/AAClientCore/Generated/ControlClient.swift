@@ -766,14 +766,16 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
     public var agentID: String?
     public var title: String?
     public var body: String?
+    public var actorRole: String?
 
-    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil) {
+    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil) {
         self.deviceID = deviceID
         self.eventType = eventType
         self.sessionID = sessionID
         self.agentID = agentID
         self.title = title
         self.body = body
+        self.actorRole = actorRole
     }
 
     enum CodingKeys: String, CodingKey {
@@ -783,6 +785,7 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         case agentID = "agent_id"
         case title
         case body
+        case actorRole = "actor_role"
     }
 }
 
@@ -904,7 +907,7 @@ public struct ControlClient: Sendable {
     }
 
     /// Enqueue a push notification for the device owner (strips content for encrypted devices).
-    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
-        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body), as: PushNotificationAck.self, options: options)
+    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
+        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body, actorRole: actorRole), as: PushNotificationAck.self, options: options)
     }
 }

@@ -149,4 +149,17 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert {"device_shares", "device_share_invites"} <= set(inspect(conn).get_table_names())
 
+        # Incremental v3_9 -> v3_10 -> v3_9 -> head check (users.notify_shared_activity).
+        command.downgrade(cfg, "v3_9")
+        assert "notify_shared_activity" not in {col["name"] for col in inspect(conn).get_columns("users")}
+
+        command.upgrade(cfg, "v3_10")
+        assert "notify_shared_activity" in {col["name"] for col in inspect(conn).get_columns("users")}
+
+        command.downgrade(cfg, "v3_9")
+        assert "notify_shared_activity" not in {col["name"] for col in inspect(conn).get_columns("users")}
+
+        command.upgrade(cfg, "head")
+        assert "notify_shared_activity" in {col["name"] for col in inspect(conn).get_columns("users")}
+
     sync_engine.dispose()

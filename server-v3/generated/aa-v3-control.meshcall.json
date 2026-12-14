@@ -3102,6 +3102,22 @@
                   ],
                   "default": null,
                   "title": "Body"
+                },
+                "actor_role": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Actor Role"
                 }
               },
               "required": [
@@ -3118,7 +3134,8 @@
             "session_id",
             "agent_id",
             "title",
-            "body"
+            "body",
+            "actor_role"
           ],
           "response": {
             "module": "aa_control.core.models",

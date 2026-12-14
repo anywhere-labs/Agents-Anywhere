@@ -3561,6 +3561,16 @@
       },
       "DeviceShareMemberView": {
         "properties": {
+          "active_connections": {
+            "default": 0,
+            "title": "Active Connections",
+            "type": "integer"
+          },
+          "connected": {
+            "default": false,
+            "title": "Connected",
+            "type": "boolean"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -5648,6 +5658,17 @@
         "title": "PushConfigResponse",
         "type": "object"
       },
+      "PushPreferencesResponse": {
+        "properties": {
+          "notify_shared_activity": {
+            "default": false,
+            "title": "Notify Shared Activity",
+            "type": "boolean"
+          }
+        },
+        "title": "PushPreferencesResponse",
+        "type": "object"
+      },
       "PutAssistantConversationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6136,6 +6157,17 @@
           "platform"
         ],
         "title": "PutMobilePushTokenResponse",
+        "type": "object"
+      },
+      "PutPushPreferencesRequest": {
+        "properties": {
+          "notify_shared_activity": {
+            "default": false,
+            "title": "Notify Shared Activity",
+            "type": "boolean"
+          }
+        },
+        "title": "PutPushPreferencesRequest",
         "type": "object"
       },
       "PutUserProviderRequest": {
@@ -14901,6 +14933,114 @@
           }
         },
         "summary": "Put Live Activity Token",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/preferences": {
+      "get": {
+        "description": "Return synced notification preferences for this user (e.g., whether collaborator/shared activity notifies).",
+        "operationId": "get_push_preferences_push_preferences_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushPreferencesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Push Preferences",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Update synced notification preferences for this user.",
+        "operationId": "put_push_preferences_push_preferences_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPushPreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushPreferencesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Push Preferences",
         "tags": [
           "push"
         ]

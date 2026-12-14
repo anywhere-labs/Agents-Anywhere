@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import secrets
 from collections.abc import AsyncIterator, Coroutine
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from meshcall import (
     InvalidArgumentError as MeshInvalidArgumentError,
@@ -551,6 +551,7 @@ class ControlRpcService:
         agent_id: str | None = None,
         title: str | None = None,
         body: str | None = None,
+        actor_role: Literal["owner", "collaborator"] | None = None,
     ) -> PushNotificationAck:
         """Enqueue a push notification for the device owner (strips content for encrypted devices)."""
         device = _require_device(ctx)
@@ -562,6 +563,7 @@ class ControlRpcService:
                 agent_id=agent_id,
                 title=title,
                 body=body,
+                actor_role=actor_role,
             )
             return await self._on_app_loop(
                 self._push.notify_from_device(

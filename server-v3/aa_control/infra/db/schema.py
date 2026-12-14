@@ -34,6 +34,7 @@ users = Table(
     Column("entitlements_json", Text),
     Column("entitlements_synced_at", Text),
     Column("announcement_read_at", Text),
+    Column("notify_shared_activity", Integer, nullable=False, server_default="0"),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Index("idx_users_email", "email", unique=True),

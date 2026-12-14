@@ -494,3 +494,98 @@ async def test_rpc_register_client_push_token_enforces_authenticated_client_id(a
     assert stored is not None
     assert stored.user_id == uid
     assert stored.push_token == "apns-token-1"
+
+
+async def test_push_preferences_and_collaborator_push_filtering(app, http_client) -> None:
+    from aa_control.core.models import PushNotificationRequest
+
+    reg = (
+        await http_client.post(
+            "/auth/register",
+            json={"email": "push-pref@example.test", "password": "password-1234", "display_name": "Push Owner"},
+        )
+    ).json()
+    hdr = {"Authorization": f"Bearer {reg['access_token']}"}
+
+    # Register a mobile push token so notifications would queue when allowed.
+    put_tok = await http_client.put(
+        "/push/token",
+        headers=hdr,
+        json={"client_id": "ios_owner_1", "platform": "ios", "push_token": "apns-tok-owner-1234"},
+    )
+    assert put_tok.status_code == 200
+
+    # Register owned device.
+    dev_res = (
+        await http_client.post(
+            "/devices/register",
+            headers=hdr,
+            json={"name": "Owner Mac", "platform": "macos", "connector_version": "3.0.0", "mode_hint": "normal"},
+        )
+    ).json()
+    dev_id = dev_res["device"]["id"]
+
+    # Default preference: notify_shared_activity is False (silent by default).
+    pref_get = await http_client.get("/push/preferences", headers=hdr)
+    assert pref_get.status_code == 200
+    assert pref_get.json() == {"notify_shared_activity": False}
+
+    # Collaborator-triggered push is suppressed while notify_shared_activity is False.
+    ack_suppressed = await app.state.push_service.notify_from_device(
+        authenticated_device_id=dev_id,
+        req=PushNotificationRequest(
+            device_id=dev_id,
+            event_type="activity",
+            session_id="claude:s1",
+            title="Done",
+            body="Claude · Owner Mac",
+            actor_role="collaborator",
+        ),
+    )
+    assert ack_suppressed.queued == 0
+
+    # Backward compatibility: older Connector omitting actor_role (and owner actor_role) still delivers!
+    ack_legacy = await app.state.push_service.notify_from_device(
+        authenticated_device_id=dev_id,
+        req=PushNotificationRequest(
+            device_id=dev_id,
+            event_type="activity",
+            session_id="claude:s2",
+            title="Legacy Done",
+            body="Claude · Owner Mac",
+        ),
+    )
+    assert ack_legacy.queued == 1
+
+    # Forward compatibility: PushNotificationRequest ignores unknown future fields.
+    req_future = PushNotificationRequest.model_validate(
+        {
+            "device_id": dev_id,
+            "event_type": "approval",
+            "actor_role": "owner",
+            "future_v4_flag": True,
+        }
+    )
+    assert req_future.actor_role == "owner"
+
+    # Opt-in to shared/collaborator notifications -> collaborator pushes now queue!
+    pref_put = await http_client.put(
+        "/push/preferences",
+        headers=hdr,
+        json={"notify_shared_activity": True, "unknown_future_pref": 123},
+    )
+    assert pref_put.status_code == 200
+    assert pref_put.json() == {"notify_shared_activity": True}
+
+    ack_allowed = await app.state.push_service.notify_from_device(
+        authenticated_device_id=dev_id,
+        req=PushNotificationRequest(
+            device_id=dev_id,
+            event_type="approval",
+            session_id="claude:s3",
+            title="Approve",
+            body="Claude · Owner Mac",
+            actor_role="collaborator",
+        ),
+    )
+    assert ack_allowed.queued == 1

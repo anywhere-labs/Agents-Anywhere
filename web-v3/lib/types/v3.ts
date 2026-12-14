@@ -239,6 +239,9 @@ export interface DeviceShareMemberView {
   role: ShareRole
   status: ShareStatus
   created_at: string
+  /** Optional for backward compatibility with older `server-v3` instances. */
+  connected?: boolean
+  active_connections?: number
 }
 
 export interface DeviceShareInviteView {
@@ -326,6 +329,12 @@ export interface SessionSummary {
   /** The side panel layout saved with this conversation on the device (null when none was saved). */
   layout?: SessionLayout | null
   sort_key?: string
+  /** Role of the caller who last sent/interacted on this session (additive from Connector `aa/last_actor_role`). */
+  last_actor_role?: "owner" | "collaborator" | null
+  /** Account user id of the caller who last sent/interacted on this session (`aa/last_actor_user_id`). */
+  last_actor_user_id?: string | null
+  /** Set when the session's latest active turn was manually interrupted (`aa/last_interrupted_at`). */
+  last_interrupted_at?: string | null
   updated_at: Instant
 }
 

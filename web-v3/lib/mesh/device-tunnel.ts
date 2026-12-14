@@ -16,6 +16,7 @@
 import { Mesh, Router, UnavailableError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
+import { clearSessionInterrupted, markSessionInterrupted } from "@/lib/notifications/dispatcher"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import {
   AapClientError,
@@ -1371,6 +1372,7 @@ export class DeviceTunnelManager {
       file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
     }
   ): Promise<{ message_id: string; session_id: string; delivered: "started" | "steered" | "queued" }> {
+    clearSessionInterrupted(device.id, payload.id)
     const parts = buildAapContentParts(payload)
 
     return this.withRefresh(device, async (mesh) => {
@@ -1423,6 +1425,8 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string
   ): Promise<{ ok: true }> {
+    // Arm local suppression BEFORE the RPC returns so fast `running -> idle` events stay silent.
+    markSessionInterrupted(device.id, id)
     return this.withRefresh(device, (mesh) =>
       connectAapWeb(mesh, { instance: device.id }).interrupt(id)
     )
