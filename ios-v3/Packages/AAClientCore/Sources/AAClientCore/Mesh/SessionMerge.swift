@@ -25,6 +25,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var archived: Bool
     public var hidden: Bool
     public var sortKey: String?
+    public var lastActorRole: String?
+    public var lastActorUserID: String?
+    public var lastInterruptedAt: String?
     public var updatedAt: String
 
     /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
@@ -36,6 +39,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         case id, title, agent, cwd, state, unread, pinned, archived, hidden
         case deviceID = "device_id"
         case sortKey = "sort_key"
+        case lastActorRole = "last_actor_role"
+        case lastActorUserID = "last_actor_user_id"
+        case lastInterruptedAt = "last_interrupted_at"
         case updatedAt = "updated_at"
     }
 
@@ -51,6 +57,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         archived: Bool = false,
         hidden: Bool = false,
         sortKey: String? = nil,
+        lastActorRole: String? = nil,
+        lastActorUserID: String? = nil,
+        lastInterruptedAt: String? = nil,
         updatedAt: String
     ) {
         self.id = id
@@ -64,6 +73,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.archived = archived
         self.hidden = hidden
         self.sortKey = sortKey
+        self.lastActorRole = lastActorRole
+        self.lastActorUserID = lastActorUserID
+        self.lastInterruptedAt = lastInterruptedAt
         self.updatedAt = updatedAt
     }
 
@@ -80,6 +92,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
         sortKey = try c.decodeIfPresent(String.self, forKey: .sortKey)
+        lastActorRole = try c.decodeIfPresent(String.self, forKey: .lastActorRole)
+        lastActorUserID = try c.decodeIfPresent(String.self, forKey: .lastActorUserID)
+        lastInterruptedAt = try c.decodeIfPresent(String.self, forKey: .lastInterruptedAt)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
@@ -96,6 +111,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             archived: summary.archived ?? false,
             hidden: summary.hidden ?? false,
             sortKey: nil,
+            lastActorRole: nil,
+            lastActorUserID: nil,
+            lastInterruptedAt: nil,
             updatedAt: summary.updatedAt
         )
     }
@@ -113,6 +131,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             archived: aapSession.isArchived,
             hidden: aapSession.isHidden,
             sortKey: aapSession.sortKey,
+            lastActorRole: aapSession.lastActorRole,
+            lastActorUserID: aapSession.lastActorUserID,
+            lastInterruptedAt: aapSession.lastInterruptedAt,
             updatedAt: aapSession.updatedAt
         )
     }

@@ -224,6 +224,12 @@ class PushService:
             raise ValidationError("activity_id must be non-empty")
         return await self._redis.delete_live_activity(user_id=user_id, activity_id=cleaned)
 
+    async def get_preferences(self, *, user_id: str) -> bool:
+        return await self._repo.get_user_notify_shared_activity(user_id)
+
+    async def set_preferences(self, *, user_id: str, notify_shared_activity: bool) -> bool:
+        return await self._repo.set_user_notify_shared_activity(user_id, notify_shared_activity)
+
     async def notify_from_device(
         self,
         *,
@@ -239,6 +245,13 @@ class PushService:
         presence = await self._redis.get_presence(device.id)
         effective_mode = presence.mode_hint if presence is not None else device.mode_hint
         is_encrypted = effective_mode == "encrypted"
+
+        # Suppress collaborator-triggered pushes to the device owner unless explicitly opted in.
+        # Backward compatibility: older Connectors omit `actor_role` (`None`), which continues to notify normally.
+        if req.actor_role == "collaborator":
+            allow_shared = await self._repo.get_user_notify_shared_activity(device.user_id)
+            if not allow_shared:
+                return PushNotificationAck(queued=0, content_stripped=is_encrypted)
 
         device_color = resolve_device_color_id(device.id, device.color)
         if is_encrypted:

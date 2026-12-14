@@ -27,6 +27,7 @@ from aa_control.core.models import (
     UserView,
     WatchDevicesEvent,
 )
+from aa_control.core.sharing import parse_share_principal
 from aa_control.core.utc import unix_ms_to_iso
 from aa_control.infra.db.repositories import (
     ControlRepository,
@@ -44,7 +45,12 @@ MAX_ACTIVE_SHARES_PER_DEVICE = 20
 MAX_ACTIVE_INVITES_PER_DEVICE = 20
 
 
-def _to_member_view(row: DeviceShareMemberRow) -> DeviceShareMemberView:
+def _to_member_view(
+    row: DeviceShareMemberRow,
+    *,
+    active_connections: int = 0,
+) -> DeviceShareMemberView:
+    count = max(0, int(active_connections))
     return DeviceShareMemberView(
         share_id=row.share.id,
         device_id=row.share.device_id,
@@ -55,6 +61,8 @@ def _to_member_view(row: DeviceShareMemberRow) -> DeviceShareMemberView:
         role=row.share.role,  # type: ignore[arg-type]
         status=row.share.status,  # type: ignore[arg-type]
         created_at=row.share.created_at,
+        connected=count > 0,
+        active_connections=count,
     )
 
 
@@ -96,9 +104,35 @@ class ShareService:
         device = await self._require_owned_device(user_id=user_id, device_id=device_id)
         shares = await self._repo.list_active_shares_for_device(device.id)
         invites = await self._repo.list_active_share_invites_for_device(device.id)
+        connections_by_share: dict[str, int] = {}
+        connections_by_guest: dict[str, int] = {}
+        if shares and await self._redis.get_presence(device.id) is not None:
+            try:
+                tunnels = await self._routers.list_tunnels()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("list_tunnels failed while listing shares for device={}: {}", device.id, exc)
+                tunnels = []
+            for tunnel in tunnels:
+                if tunnel.instance_id != device.id or not tunnel.online or tunnel.connections <= 0:
+                    continue
+                parsed = parse_share_principal(tunnel.principal)
+                if parsed is None:
+                    continue
+                share_id, guest_user_id, _client_id = parsed
+                connections_by_share[share_id] = connections_by_share.get(share_id, 0) + tunnel.connections
+                connections_by_guest[guest_user_id] = connections_by_guest.get(guest_user_id, 0) + tunnel.connections
         return DeviceSharesListResponse(
             device_id=device.id,
-            shares=[_to_member_view(s) for s in shares],
+            shares=[
+                _to_member_view(
+                    s,
+                    active_connections=connections_by_share.get(
+                        s.share.id,
+                        connections_by_guest.get(s.share.guest_user_id, 0),
+                    ),
+                )
+                for s in shares
+            ],
             invites=[_to_invite_view(i) for i in invites],
         )
 

@@ -7,7 +7,14 @@ import test from "node:test";
 import type { RpcContext } from "meshcall";
 
 import { applyTerminalProxyEnv, type DetectedSystemProxy } from "../src/common/network-proxy.js";
-import { AGENT_CATALOG, findCatalogAgent, type AgentScanEntry } from "../src/runtime/agents/agent-catalog.js";
+import {
+  AGENT_CATALOG,
+  clearBadExecutableCache,
+  findCatalogAgent,
+  verifyExecutableHealth,
+  verifyInstalledAgentBinary,
+  type AgentScanEntry,
+} from "../src/runtime/agents/agent-catalog.js";
 import {
   buildCodexDaemonStopCommand,
   checkAgentUpdate,
@@ -693,6 +700,90 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
     const fallbackUpd = await nativeService.update("codex", fakeCtx());
     assert.equal(fallbackUpd.state, "succeeded");
     assert.equal(fallbackUpd.method, "npm");
+
+    // 5. Post-update binary verification catches a truncated Windows claude.exe behind claude.cmd
+    //    and fails the update instead of reporting success or restarting a corrupted binary.
+    clearBadExecutableCache();
+    const claudeDir = path.join(dir, "nvm4w", "nodejs");
+    const claudeExe = path.join(claudeDir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+    fs.mkdirSync(path.dirname(claudeExe), { recursive: true });
+    // Build a synthetically truncated PE32+ image whose `.bun` section extends past EOF.
+    const truncatedPe = Buffer.alloc(0x1000);
+    truncatedPe[0] = 0x4d;
+    truncatedPe[1] = 0x5a;
+    truncatedPe.writeUInt32LE(0x80, 0x3c);
+    truncatedPe.write("PE\0\0", 0x80, "ascii");
+    truncatedPe.writeUInt16LE(1, 0x80 + 6);
+    truncatedPe.writeUInt16LE(0xf0, 0x80 + 20);
+    const secOff = 0x80 + 24 + 0xf0;
+    truncatedPe.write(".bun", secOff, "ascii");
+    truncatedPe.writeUInt32LE(0x2000, secOff + 16); // rawSize > remaining file size
+    truncatedPe.writeUInt32LE(0x600, secOff + 20);
+    fs.writeFileSync(claudeExe, truncatedPe);
+    const claudeCmd = path.join(claudeDir, "claude.cmd");
+    fs.writeFileSync(
+      claudeCmd,
+      [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+        '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*',
+        "",
+      ].join("\r\n"),
+    );
+
+    const health = verifyExecutableHealth(claudeCmd, { platform: "win32" });
+    assert.equal(health.ok, false);
+    if (!health.ok) {
+      assert.equal(health.resolvedCommand, claudeExe);
+      assert.match(health.reason, /truncated PE section \.bun/i);
+    }
+    const verified = await verifyInstalledAgentBinary(claudeCmd, { platform: "win32" });
+    assert.equal(verified.ok, false);
+
+    let claudeRestartCalls = 0;
+    const claudeScanEntry: AgentScanEntry = {
+      agent_id: "claude",
+      name: "Claude Code",
+      kind: "builtin",
+      protocol: "aap",
+      installed: true,
+      program: claudeCmd,
+      missing: null,
+      version: null,
+      website: "https://docs.anthropic.com/en/docs/claude-code",
+      login: null,
+      install_methods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code", needs: "npm", available: true }],
+    };
+    const corruptClaudeService = new AgentsService({
+      hub: {
+        ...fakeHub,
+        isKnownAgent: (id: string) => id === "claude",
+        lastScanEntries: () => [claudeScanEntry],
+        scan: async () => [claudeScanEntry],
+        restartAgent: async () => {
+          claudeRestartCalls += 1;
+        },
+      } as unknown as MultiAgentAapHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+      platform: "windows",
+      windowsUpdateSettleMs: 0,
+      windowsUpdateRetryDelayMs: 0,
+      installRunner: async () => ({ exitCode: 0, output: "added 1 package" }),
+    });
+    const corruptUpd = await corruptClaudeService.update("claude", fakeCtx());
+    assert.equal(corruptUpd.state, "failed");
+    assert.match(corruptUpd.error ?? "", /corrupted or incomplete.*truncated PE section \.bun/i);
+    assert.equal(corruptUpd.restarted, false);
+    assert.equal(claudeRestartCalls, 0);
   } finally {
     cacheDb.close();
     stateDb.close();

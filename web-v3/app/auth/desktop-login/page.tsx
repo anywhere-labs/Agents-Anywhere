@@ -53,11 +53,13 @@ function DesktopLoginInner() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [switchBusy, setSwitchBusy] = useState(false)
   const startedKeyRef = useRef<string | null>(null)
+  const upgradingSameAccountRef = useRef(false)
   const finalizedRef = useRef(false)
 
   const completeApproved = useCallback(async () => {
     if (finalizedRef.current) return
     finalizedRef.current = true
+    upgradingSameAccountRef.current = false
     setPhase("approved")
     if (bridge && parsed) {
       try {
@@ -124,18 +126,31 @@ function DesktopLoginInner() {
     startedKeyRef.current = key
 
     let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
+    void (async () => {
       if (status.logged_in && status.user) {
         const sameUser = status.user.id === parsed.userId
         const sameServer =
           normalizeServerUrlForCompare(status.server_url) ===
           normalizeServerUrlForCompare(parsed.serverUrl)
-        setPhase(sameUser && sameServer ? "same_account" : "confirm_switch")
+        if (sameUser && sameServer) {
+          const authStatus = await bridge.auth.status().catch(() => null)
+          if (cancelled) return
+          if (authStatus?.access_level === "full") {
+            setPhase("same_account")
+            return
+          }
+          // Existing local session is device-tier (e.g. from CLI `aa-connector login`).
+          // Run Web-to-Desktop handoff to upgrade in place to a full-access user session.
+          upgradingSameAccountRef.current = true
+          await beginHandoff()
+          return
+        }
+        if (!cancelled) setPhase("confirm_switch")
         return
       }
-      void beginHandoff()
-    })
+      upgradingSameAccountRef.current = false
+      if (!cancelled) await beginHandoff()
+    })()
     return () => {
       cancelled = true
     }
@@ -144,22 +159,27 @@ function DesktopLoginInner() {
   // Observe live Desktop status updates in case ConnectorSupervisor's login_watch completes first.
   useEffect(() => {
     if (phase !== "waiting" && phase !== "starting") return
+    if (!bridge || !parsed) return
     const status = desktopState?.status
-    if (!status?.logged_in || !parsed) return
+    if (!status?.logged_in) return
     if (
       status.user?.id === parsed.userId &&
       normalizeServerUrlForCompare(status.server_url) ===
         normalizeServerUrlForCompare(parsed.serverUrl)
     ) {
       let cancelled = false
-      queueMicrotask(() => {
-        if (!cancelled) void completeApproved()
-      })
+      void (async () => {
+        if (upgradingSameAccountRef.current) {
+          const authStatus = await bridge.auth.status().catch(() => null)
+          if (cancelled || authStatus?.access_level !== "full") return
+        }
+        if (!cancelled) await completeApproved()
+      })()
       return () => {
         cancelled = true
       }
     }
-  }, [completeApproved, desktopState?.status, parsed, phase])
+  }, [bridge, completeApproved, desktopState?.status, parsed, phase])
 
   // Poll `bridge.auth.loginPoll()` while waiting for the browser tab to approve/decline.
   useEffect(() => {
@@ -187,6 +207,7 @@ function DesktopLoginInner() {
         if (res.status === "none") {
           if (
             res.auth?.logged_in &&
+            res.auth.access_level === "full" &&
             res.auth.user?.id === parsed.userId &&
             normalizeServerUrlForCompare(res.auth.server_url) ===
               normalizeServerUrlForCompare(parsed.serverUrl)

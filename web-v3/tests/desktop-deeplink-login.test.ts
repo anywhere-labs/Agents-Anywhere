@@ -93,5 +93,10 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     expect(pageSrc).toContain("loginHandoffStart")
     expect(pageSrc).toContain("confirm_switch")
     expect(pageSrc).toContain("same_account")
+    expect(pageSrc).toContain('access_level === "full"')
+
+    const qrDialogSrc = readFileSync(path.join(root, "components/workbench/mobile-login-qr-dialog.tsx"), "utf8")
+    expect(qrDialogSrc).toContain('err.code === "full_access_required"')
+    expect(qrDialogSrc).toContain("mobileLogin.upgradeFullAccessAction")
   })
 })

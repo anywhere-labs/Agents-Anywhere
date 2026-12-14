@@ -70,6 +70,17 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 - **数据库**：schema 变化需要新增 Alembic 迁移 `server/migrations/versions/v2_N.py`，编号接着现有最大值递增，不要修改已发布的迁移。并行 PR 撞号时，后合入的 PR 改号，步骤见[开发指南](docs/development.md#并行-pr-的数据库迁移)。
 - 多端功能（例如排队消息、计划审阅）通常要同时修改 Web、Desktop、Android、iOS。如果只修改了其中一部分，要在 PR 中写明哪些端还没有跟进。
 
+### v3 向后兼容与演进红线（强约束）
+
+v3 已进入多端生产运行期（Desktop / Web / Connector / Server / iOS / Android 可能长期处于不同次版本混跑状态），所有改动必须保证「稍旧版本不会因升级而崩溃或失灵」：
+
+- **响应与事件只增不改，新增字段一律可选**：向任何 HTTP JSON 响应、SSE/Watch 事件或 MeshCall RPC 返回体新增字段时，Zod/Pydantic 契约必须标记 `.optional()` 或提供安全默认值；强类型客户端（Swift `Codable`、Kotlin `kotlinx.serialization`，且保持 `ignoreUnknownKeys = true`）必须按可选解码并在缺失时自然降级，绝不把新字段设为必填导致连接旧端时报 `keyNotFound`。
+- **请求体向前容错与旧端降级**：控制面与设备端 RPC/HTTP 入参模型避免对新版本扩展字段硬性拒绝（或新版客户端发送扩展字段遇到旧端 `INVALID_ARGUMENT` 时自动剥离新字段重试一次）；新版客户端调用旧端尚不存在的新 RPC 方法时，必须捕获 `UNIMPLEMENTED` / `method_not_found` 并优雅隐藏或降级功能，不得阻断页面。
+- **严禁破坏性字段变更**：禁止直接删除、重命名、更改已有协议字段类型/枚举语义，或把既有可选入参收紧为必填。
+- **数据库迁移严格 Expand-First（先扩后缩）**：`server-v3/migrations/versions/v3_N.py` 仅允许新增表或可空 / 带默认值的列，保证滚动发布与旧实例平滑过渡。
+- **更新链路与本地状态前向兼容**：保持 `beta*.yml` / `latest*.yml` / Atom Feed 及本地配置文件、SQLite/IndexedDB 缓存前向兼容，确保旧版客户端随时可平滑检出并升级到新版。
+- **兼容回归单测**：每次向跨端协议新增可选字段时，补充一条「旧版缺失该字段的 payload 仍能正常解码/工作」的单测。
+
 ## 版本号
 
 遵循[版本号规则](docs/versioning.md)：`2.0.x` 是各端独立的小版本更新，`2.x.0` 是接口更新，`x.0.0` 是架构变更。只有 PATCH 允许各端不同；修改跨端接口时不能只升 PATCH，并且升 MINOR 或 MAJOR 时要更新**所有端**的版本号（文件位置见该文档）。

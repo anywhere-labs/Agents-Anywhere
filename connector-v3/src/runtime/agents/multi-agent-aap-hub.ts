@@ -59,7 +59,7 @@ import {
   type WatchEvent,
 } from "@anywhere-labs/aap";
 
-import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
+import { getCurrentCaller, type CallerIdentity, type CallerRole } from "../../common/caller.js";
 import {
   allocateScratchWorkspaceSync,
   canonicalizePath,
@@ -220,6 +220,9 @@ export const AA_EXT = {
   authorPlatform: "aa/author_platform",
   authorUserId: "aa/author_user_id",
   authorName: "aa/author_name",
+  lastActorRole: "aa/last_actor_role",
+  lastActorUserId: "aa/last_actor_user_id",
+  lastInterruptedAt: "aa/last_interrupted_at",
   resolvedBy: "aa/resolved_by",
   sleeping: "aa/sleeping",
   processStatus: "aa/process_status",
@@ -262,6 +265,8 @@ export interface SessionNotificationEvent {
   agentName: string;
   title: string;
   activeWatchers: number;
+  actorRole?: CallerRole;
+  actorUserId?: string;
 }
 
 export interface MultiAgentAapHubOptions {
@@ -392,6 +397,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
   private readonly recentlyInterrupted = new Map<string, number>();
+  private readonly lastInterruptedAtBySession = new Map<string, string>();
+  private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -1049,6 +1056,7 @@ export class MultiAgentAapHub implements AapHandler {
     const agentName = rt.lastDescriptor?.title?.trim() || this.agentName(rt.id);
     const title = s.title?.trim() || agentName;
     const activeWatchers = this.sessionWatchers.get(composite) ?? 0;
+    const actor = this.resolveSessionActor(composite);
     try {
       this.onSessionNotification({
         eventType,
@@ -1057,6 +1065,7 @@ export class MultiAgentAapHub implements AapHandler {
         agentName,
         title,
         activeWatchers,
+        ...(actor ? { actorRole: actor.role, ...(actor.userId ? { actorUserId: actor.userId } : {}) } : {}),
       });
     } catch {
       // notification hooks must never disrupt the session hub
@@ -1069,22 +1078,31 @@ export class MultiAgentAapHub implements AapHandler {
     const composite = this.composite(rt.id, s.id);
     const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
     const isActive = s.status === "running" || s.status === "waiting_interaction";
+    if (!wasActive && isActive) {
+      // A brand-new turn started (via AA or native CLI) — clear any previous manual-interrupt marker.
+      this.lastInterruptedAtBySession.delete(composite);
+    }
+    const interruptedAt = this.recentlyInterrupted.get(composite);
+    const wasRecentlyInterrupted = interruptedAt !== undefined && this.now() - interruptedAt < 15_000;
     this.persistChildSession(rt.id, s);
     if (wasActive && !isActive) {
-      if ((this.sessionWatchers.get(composite) ?? 0) === 0) this.stateDb.updateSessionMeta(composite, { unread: true });
+      if (interruptedAt !== undefined) {
+        this.recentlyInterrupted.delete(composite);
+      }
+      if (!wasRecentlyInterrupted && (this.sessionWatchers.get(composite) ?? 0) === 0) {
+        this.stateDb.updateSessionMeta(composite, { unread: true });
+      }
       this.scheduleTurnEndRefresh(rt);
     }
     if (!opts?.fromSnapshot) {
       if (s.status === "waiting_interaction" && before?.status !== "waiting_interaction") {
         this.emitSessionNotification(rt, s, "approval");
       } else if (s.status === "error" && before?.status !== "error") {
-        this.emitSessionNotification(rt, s, "error");
-      } else if (wasActive && s.status === "idle") {
-        const interruptedAt = this.recentlyInterrupted.get(composite);
-        if (interruptedAt !== undefined) {
-          this.recentlyInterrupted.delete(composite);
+        if (!wasRecentlyInterrupted) {
+          this.emitSessionNotification(rt, s, "error");
         }
-        if (interruptedAt === undefined || this.now() - interruptedAt >= 10_000) {
+      } else if (wasActive && s.status === "idle") {
+        if (!wasRecentlyInterrupted) {
           this.emitSessionNotification(rt, s, "activity");
         }
       }
@@ -1437,6 +1455,8 @@ export class MultiAgentAapHub implements AapHandler {
     const { forked_from: _drop, ...rest } = s;
     void _drop;
     const updatedAt = meta?.updated_at && meta.updated_at > s.updated_at ? meta.updated_at : s.updated_at;
+    const actor = this.resolveSessionActor(composite);
+    const lastInterruptedAt = this.lastInterruptedAtBySession.get(composite);
     return {
       ...rest,
       id: composite,
@@ -1459,6 +1479,13 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.layout]: meta?.layout ?? null,
         [AA_EXT.archived]: meta?.archived ?? false,
         [AA_EXT.hidden]: meta?.hidden ?? false,
+        ...(actor
+          ? {
+              [AA_EXT.lastActorRole]: actor.role,
+              ...(actor.userId ? { [AA_EXT.lastActorUserId]: actor.userId } : {}),
+            }
+          : {}),
+        ...(lastInterruptedAt ? { [AA_EXT.lastInterruptedAt]: lastInterruptedAt } : {}),
       },
     };
   }
@@ -1466,6 +1493,7 @@ export class MultiAgentAapHub implements AapHandler {
   /** A session of an agent that is not running, from what `state.db` kept. */
   private sessionFromMeta(meta: ReturnType<StateDb["getSessionMeta"]> & object): Session {
     const agentId = meta.agent_id;
+    const actor = this.resolveSessionActor(meta.id);
     return {
       id: meta.id,
       agent: { id: agentId, title: this.agentName(agentId) },
@@ -1487,6 +1515,12 @@ export class MultiAgentAapHub implements AapHandler {
         [AA_EXT.layout]: meta.layout,
         [AA_EXT.archived]: meta.archived,
         [AA_EXT.hidden]: meta.hidden,
+        ...(actor
+          ? {
+              [AA_EXT.lastActorRole]: actor.role,
+              ...(actor.userId ? { [AA_EXT.lastActorUserId]: actor.userId } : {}),
+            }
+          : {}),
       },
     };
   }
@@ -1521,6 +1555,8 @@ export class MultiAgentAapHub implements AapHandler {
     this.interactionIndex.delete(composite);
     this.lastViewJson.delete(composite);
     this.lastSummaryViewJson.delete(composite);
+    this.lastInterruptedAtBySession.delete(composite);
+    this.lastActorBySession.delete(composite);
     this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
     this.metaBus.emit({ composite, session: null });
   }
@@ -1895,13 +1931,53 @@ export class MultiAgentAapHub implements AapHandler {
     }
   }
 
+  private recordSessionActor(composite: string, caller = this.resolveCaller()): void {
+    if (!caller) return;
+    const role: CallerRole = caller.role === "collaborator" ? "collaborator" : "owner";
+    const entry: { role: CallerRole; userId?: string } = {
+      role,
+      ...(caller.userId ? { userId: caller.userId } : {}),
+    };
+    this.lastActorBySession.delete(composite);
+    this.lastActorBySession.set(composite, entry);
+    if (this.lastActorBySession.size > 500) {
+      const oldest = this.lastActorBySession.keys().next().value;
+      if (oldest !== undefined) this.lastActorBySession.delete(oldest);
+    }
+  }
+
+  private resolveSessionActor(composite: string): { role: CallerRole; userId?: string } | undefined {
+    const cached = this.lastActorBySession.get(composite);
+    if (cached) return cached;
+    const items = this.stateDb.listSidecarItems(composite);
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const extra = items[i]?.extra;
+      const rawRole = extra?.["author_role"];
+      const rawUserId = extra?.["author_user_id"];
+      const role: CallerRole | undefined =
+        rawRole === "collaborator" || rawRole === "owner" ? rawRole : undefined;
+      if (!role) continue;
+      const userId = typeof rawUserId === "string" && rawUserId.trim() ? rawUserId.trim() : undefined;
+      const entry = { role, ...(userId ? { userId } : {}) };
+      this.lastActorBySession.set(composite, entry);
+      if (this.lastActorBySession.size > 500) {
+        const oldest = this.lastActorBySession.keys().next().value;
+        if (oldest !== undefined) this.lastActorBySession.delete(oldest);
+      }
+      return entry;
+    }
+    return undefined;
+  }
+
   private recordSidecar(composite: string, input: { itemKey: string; kind: string; clientMsgId?: string; extra?: Record<string, unknown> }): void {
     const caller = this.resolveCaller();
+    this.recordSessionActor(composite, caller);
     if (!this.stateDb.getSessionMeta(composite)) return;
     if (input.clientMsgId && this.stateDb.findSidecarByClientMsgId(composite, input.clientMsgId)) return;
     const mergedExtra: Record<string, unknown> = {
       ...(input.extra ?? {}),
       ...(caller?.clientPlatform ? { author_platform: caller.clientPlatform } : {}),
+      ...(caller ? { author_role: caller.role === "collaborator" ? "collaborator" : "owner" } : {}),
       ...(caller?.userId ? { author_user_id: caller.userId } : {}),
       ...(caller?.userDisplayName ? { author_name: caller.userDisplayName } : {}),
     };
@@ -2125,6 +2201,7 @@ export class MultiAgentAapHub implements AapHandler {
     rt.aligned.add(childId);
     rt.childSessions.set(childId, initialSession);
     this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
+    this.recordSessionActor(composite);
     // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
     if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
       this.stateDb.setSessionCustomTitle(composite, title);
@@ -2318,6 +2395,7 @@ export class MultiAgentAapHub implements AapHandler {
       rt.aligned.add(res.session.id);
       rt.childSessions.set(res.session.id, res.session);
       this.persistChildSession(rt.id, res.session);
+      this.recordSessionActor(this.composite(rt.id, res.session.id));
       this.broadcastSession(rt.id, res.session);
       return { session: this.mapSession(rt.id, res.session) };
     });
@@ -2558,6 +2636,7 @@ export class MultiAgentAapHub implements AapHandler {
   ): Promise<SendResult> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       this.recentlyInterrupted.delete(params.session_id);
+      this.lastInterruptedAtBySession.delete(params.session_id);
       const sentNow = new Date(this.now()).toISOString();
       this.ensureMeta(rt, params.session_id, childId);
       // Record caller identity & source platform BEFORE `handler.send` so live `turn_upsert`/`item_upsert`
@@ -2571,9 +2650,9 @@ export class MultiAgentAapHub implements AapHandler {
       this.ensureMeta(rt, params.session_id, childId);
       // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
       const existing = this.stateDb.getSessionMeta(params.session_id);
+      const cached = rt.childSessions.get(childId);
       if (existing && existing.updated_at < sentNow) {
         this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
-        const cached = rt.childSessions.get(childId);
         if (cached) {
           const bumped = this.normalizeSessionTimestamps(cached, sentNow);
           rt.childSessions.set(childId, bumped);
@@ -2585,6 +2664,8 @@ export class MultiAgentAapHub implements AapHandler {
           });
           this.broadcastSession(rt.id, bumped);
         }
+      } else if (cached) {
+        this.broadcastSession(rt.id, cached);
       }
       return result;
     });
@@ -2605,7 +2686,16 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   async interrupt(params: { session_id: ID; slot_id?: ID }, ctx: CallOptions): Promise<{ ok: true }> {
-    this.recentlyInterrupted.set(params.session_id, this.now());
+    if (!params.slot_id) {
+      const nowMs = this.now();
+      this.recentlyInterrupted.set(params.session_id, nowMs);
+      this.lastInterruptedAtBySession.delete(params.session_id);
+      this.lastInterruptedAtBySession.set(params.session_id, new Date(nowMs).toISOString());
+      if (this.lastInterruptedAtBySession.size > 500) {
+        const oldest = this.lastInterruptedAtBySession.keys().next().value;
+        if (oldest !== undefined) this.lastInterruptedAtBySession.delete(oldest);
+      }
+    }
     return this.scoped(params.session_id, (handler, childId) => handler.interrupt({ ...params, session_id: childId }, ctx));
   }
 
@@ -2637,6 +2727,9 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<{ resolved: boolean }> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
+      this.recentlyInterrupted.delete(params.session_id);
+      this.lastInterruptedAtBySession.delete(params.session_id);
+      this.recordSessionActor(params.session_id);
       const res = await handler.interact({ ...params, session_id: childId }, ctx);
       if (res.resolved) {
         this.ensureMeta(rt, params.session_id, childId);
@@ -2646,6 +2739,8 @@ export class MultiAgentAapHub implements AapHandler {
           kind: "interaction",
           extra: { interaction_id: params.interaction_id, action_id: params.action_id, ...(itemId ? { item_id: itemId } : {}) },
         });
+        const cached = rt.childSessions.get(childId);
+        if (cached) this.broadcastSession(rt.id, cached);
       }
       return res;
     });

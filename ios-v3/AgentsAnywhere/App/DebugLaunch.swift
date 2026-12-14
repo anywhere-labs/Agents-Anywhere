@@ -43,6 +43,12 @@ enum DebugLaunch {
            let parsedDetail = ChatStepDetail(rawValue: rawDetail) {
             model.chatDetail = parsedDetail
         }
+        if let updateVersion = env["AA_DEBUG_UPDATE_VERSION"], !updateVersion.isEmpty {
+            model.applyDebugUpdatePreview(
+                version: updateVersion,
+                openSheet: env["AA_DEBUG_OPEN_UPDATE_SHEET"] == "1"
+            )
+        }
         if env["AA_DEBUG_SIGN_OUT"] == "1" {
             await model.signOut()
             scheduleSampleNotificationIfRequested()
@@ -92,6 +98,12 @@ enum DebugLaunch {
         }
         if env["AA_DEBUG_OPEN_SETTINGS"] == "1" {
             model.showingSettings = true
+        }
+        if let updateVersion = env["AA_DEBUG_UPDATE_VERSION"], !updateVersion.isEmpty {
+            model.applyDebugUpdatePreview(
+                version: updateVersion,
+                openSheet: env["AA_DEBUG_OPEN_UPDATE_SHEET"] == "1"
+            )
         }
         if let devSettingsSpec = env["AA_DEBUG_OPEN_DEVICE_SETTINGS"], !devSettingsSpec.isEmpty {
             let parts = devSettingsSpec.split(separator: ":", maxSplits: 1).map(String.init)

@@ -10,10 +10,12 @@ from aa_control.core.models import (
     DeleteMobilePushTokenResponse,
     DeleteWebPushSubscriptionResponse,
     PushConfigResponse,
+    PushPreferencesResponse,
     PutLiveActivityTokenRequest,
     PutLiveActivityTokenResponse,
     PutMobilePushTokenRequest,
     PutMobilePushTokenResponse,
+    PutPushPreferencesRequest,
     PutWebPushSubscriptionRequest,
     PutWebPushSubscriptionResponse,
     UserView,
@@ -36,6 +38,30 @@ async def get_push_config(
         vapid_public_key=push.vapid_public_key,
         apns_live_activity_enabled=push.apns_live_activity_enabled,
     )
+
+
+@router.get("/preferences", response_model=PushPreferencesResponse)
+async def get_push_preferences(
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PushPreferencesResponse:
+    """Return synced notification preferences for this user (e.g., whether collaborator/shared activity notifies)."""
+    enabled = await push.get_preferences(user_id=user.id)
+    return PushPreferencesResponse(notify_shared_activity=enabled)
+
+
+@router.put("/preferences", response_model=PushPreferencesResponse)
+async def put_push_preferences(
+    body: PutPushPreferencesRequest,
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PushPreferencesResponse:
+    """Update synced notification preferences for this user."""
+    enabled = await push.set_preferences(
+        user_id=user.id,
+        notify_shared_activity=bool(body.notify_shared_activity),
+    )
+    return PushPreferencesResponse(notify_shared_activity=enabled)
 
 
 @router.get("/vapid-public-key", response_model=WebPushVapidKeyResponse)

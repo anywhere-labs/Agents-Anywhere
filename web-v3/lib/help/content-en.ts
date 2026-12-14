@@ -449,7 +449,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default step detail level (Minimal / Compact / Standard / Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
+              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
               "**Notifications**: Completion and approval alerts, notification sounds, and web/system push settings.",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",

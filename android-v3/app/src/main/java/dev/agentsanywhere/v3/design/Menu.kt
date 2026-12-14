@@ -58,7 +58,11 @@ class MenuRequest(val items: List<MenuItem>, val anchor: Rect, val alignEnd: Boo
  * right, group separators, scaling in from the anchor. Tapping outside or Back closes it.
  */
 @Composable
-fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
+fun AAMenuHost(
+    request: MenuRequest?,
+    onDismiss: () -> Unit,
+    dismissOnAction: Boolean = true,
+) {
     var current by remember { mutableStateOf<MenuRequest?>(null) }
     val appear = remember { Animatable(0f) }
     LaunchedEffect(request) {
@@ -132,7 +136,10 @@ fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit) {
                 val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
                 Row(
                     Modifier.fillMaxWidth().height(AAMetrics.menuRowHeight)
-                        .pressable(Press.None, enabled = item.enabled) { onDismiss(); item.action() }
+                        .pressable(Press.None, enabled = item.enabled) {
+                            if (dismissOnAction) onDismiss()
+                            item.action()
+                        }
                         .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

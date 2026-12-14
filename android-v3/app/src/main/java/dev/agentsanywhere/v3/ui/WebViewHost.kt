@@ -14,6 +14,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,7 +58,17 @@ fun WebViewHost(
     //    every letter, causing `TopEdge` variable blur and Liquid Glass capsules (`Composer`, `[+]`,
     //    `[↓ 到底部]`, toolbar buttons) to composite semi-transparently and leak the sharp live WebView
     //    straight through!
-    Box(modifier) {
+    Box(
+        modifier.onGloballyPositioned { coords ->
+            if (bridge.host == owner) {
+                val pos = coords.positionInRoot()
+                val next = pos.x to pos.y
+                if (bridge.hostOriginInRootPx != next) {
+                    bridge.hostOriginInRootPx = next
+                }
+            }
+        },
+    ) {
         Box(
             Modifier
                 .fillMaxSize()

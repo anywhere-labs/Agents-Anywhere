@@ -21,7 +21,7 @@ from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
 from aa_control.infra.db.engine import create_engine
 from aa_control.infra.db.schema import metadata
 from aa_control.infra.push import PushDeliveryEnvelope
-from aa_control.infra.router_pool import OpenedRouterTunnel
+from aa_control.infra.router_pool import ActiveRouterTunnel, OpenedRouterTunnel
 
 
 @dataclass
@@ -41,6 +41,7 @@ class FakeRouterPool:
         self.calls: list[RecordedCall] = []
         self.opened_tunnels: list[dict[str, Any]] = []
         self.revoked_tunnels: list[str] = []
+        self.active_tunnels: list[ActiveRouterTunnel] = []
         self.rpc_handlers: dict[str, Any] = {}
         self.admin_handlers: dict[str, Any] = {}
         self.offline_devices: set[str] = set()
@@ -126,7 +127,11 @@ class FakeRouterPool:
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool:
         self.revoked_tunnels.append(tunnel_id)
+        self.active_tunnels = [t for t in self.active_tunnels if t.tunnel_id != tunnel_id]
         return True
+
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
+        return list(self.active_tunnels)
 
     async def call_device_admin(
         self,

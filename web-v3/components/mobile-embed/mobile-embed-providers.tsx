@@ -304,6 +304,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     const offPrefs = bridge.on("chrome.prefs", (msg) => {
       const patch: Partial<WorkbenchLocalPrefs> = {}
       if (msg.detail !== undefined) patch.detail = msg.detail
+      if (msg.subagent_detail !== undefined) patch.subagentDetail = msg.subagent_detail
       if (msg.send_while_running !== undefined) patch.sendWhileRunning = msg.send_while_running
       if (msg.auto_reorder_session_on_send !== undefined) {
         patch.autoReorderSessionOnSend = Boolean(msg.auto_reorder_session_on_send)

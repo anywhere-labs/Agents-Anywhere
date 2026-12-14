@@ -109,7 +109,10 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { DesktopUpdateBanner } from "@/components/desktop/desktop-update-provider"
+import {
+  DesktopUpdateFooterIndicator,
+  useDesktopUpdateIndicatorVisible,
+} from "@/components/desktop/desktop-update-provider"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
@@ -265,6 +268,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const pathname = usePathname()
   const router = useRouter()
   const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
+  const updateIndicatorVisible = useDesktopUpdateIndicatorVisible()
   const {
     openMobileLoginQr,
     openPalette,
@@ -2872,106 +2876,118 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {/* Bottom Footer Account Switcher (or Offline Desktop Menu) */}
       {!activeAccount && (
         <SidebarFooter className="p-2">
-          <DesktopUpdateBanner />
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  data-multiline=""
-                  className="h-auto w-full justify-start gap-2.5 rounded-[16px] px-3 py-2 hover:bg-sidebar-accent"
-                />
-              }
-            >
-              <CloudIcon className="size-4 shrink-0 text-muted-foreground" />
-              <div className="flex min-w-0 flex-1 flex-col text-left leading-tight">
-                <span className="truncate text-sm font-medium text-sidebar-foreground">
-                  {t("signIn.title")}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">{t("desktop.offlineMode")}</span>
-              </div>
-              <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-64">
-              <DropdownMenuItem
-                onClick={() => {
-                  closeOnMobile()
-                  openSettings()
-                }}
+          <div className="relative flex items-center">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    data-multiline=""
+                    className="h-auto w-full justify-start gap-2.5 rounded-[16px] px-3 py-2 hover:bg-sidebar-accent"
+                  />
+                }
               >
-                <SettingsIcon />
-                <span className="flex-1">{t("shell.navSettings")}</span>
-                <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-sidebar-help=""
-                onClick={() => {
-                  closeOnMobile()
-                  rememberHelpReturnPath(pathname || "/")
-                  go("/help")
-                }}
-              >
-                <BookOpenIcon />
-                <span>{t("shell.navHelp")}</span>
-              </DropdownMenuItem>
-              {desktopMode && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    data-sidebar-device-settings=""
-                    disabled={!localDeviceId}
-                    onClick={() => {
-                      if (!localDeviceId) return
-                      closeOnMobile()
-                      go(deviceHref(localDeviceId))
-                    }}
-                  >
-                    <LaptopIcon />
-                    <span>{t("shell.openDeviceSettings")}</span>
-                  </DropdownMenuItem>
-                </>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                data-sidebar-signin=""
-                onClick={() => {
-                  closeOnMobile()
-                  openSignIn()
-                }}
-              >
-                <CloudIcon />
-                <span>{t("signIn.title")}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                <CloudIcon className="size-4 shrink-0 text-muted-foreground" />
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-col text-left leading-tight",
+                    updateIndicatorVisible && "pr-8"
+                  )}
+                >
+                  <span className="truncate text-sm font-medium text-sidebar-foreground">
+                    {t("signIn.title")}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">{t("desktop.offlineMode")}</span>
+                </div>
+                <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-64">
+                <DropdownMenuItem
+                  onClick={() => {
+                    closeOnMobile()
+                    openSettings()
+                  }}
+                >
+                  <SettingsIcon />
+                  <span className="flex-1">{t("shell.navSettings")}</span>
+                  <kbd className="font-sans text-xs text-muted-foreground">{isMacPlatform() ? "⌘," : "Ctrl+,"}</kbd>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-sidebar-help=""
+                  onClick={() => {
+                    closeOnMobile()
+                    rememberHelpReturnPath(pathname || "/")
+                    go("/help")
+                  }}
+                >
+                  <BookOpenIcon />
+                  <span>{t("shell.navHelp")}</span>
+                </DropdownMenuItem>
+                {desktopMode && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      data-sidebar-device-settings=""
+                      disabled={!localDeviceId}
+                      onClick={() => {
+                        if (!localDeviceId) return
+                        closeOnMobile()
+                        go(deviceHref(localDeviceId))
+                      }}
+                    >
+                      <LaptopIcon />
+                      <span>{t("shell.openDeviceSettings")}</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-sidebar-signin=""
+                  onClick={() => {
+                    closeOnMobile()
+                    openSignIn()
+                  }}
+                >
+                  <CloudIcon />
+                  <span>{t("signIn.title")}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <DesktopUpdateFooterIndicator className="absolute top-1/2 right-9 z-10 -translate-y-1/2" />
+          </div>
         </SidebarFooter>
       )}
       {activeAccount && (
         <SidebarFooter className="p-2">
-          <DesktopUpdateBanner />
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  data-multiline=""
-                  className="h-auto w-full justify-start gap-2.5 rounded-[16px] px-3 py-2 hover:bg-sidebar-accent"
-                />
-              }
-            >
-              <UserAvatar user={activeAccount.user} className="size-6 text-xs" />
-              <div className="flex min-w-0 flex-1 flex-col text-left leading-tight">
-                <span className="truncate text-sm font-medium text-sidebar-foreground">
-                  {activeAccount.user.display_name || activeAccount.user.email}
-                </span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {activeAccount.user.email ?? activeAccount.user.id}
-                </span>
-              </div>
-              <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-64">
+          <div className="relative flex items-center">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    data-multiline=""
+                    className="h-auto w-full justify-start gap-2.5 rounded-[16px] px-3 py-2 hover:bg-sidebar-accent"
+                  />
+                }
+              >
+                <UserAvatar user={activeAccount.user} className="size-6 text-xs" />
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-col text-left leading-tight",
+                    updateIndicatorVisible && "pr-8"
+                  )}
+                >
+                  <span className="truncate text-sm font-medium text-sidebar-foreground">
+                    {activeAccount.user.display_name || activeAccount.user.email}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {activeAccount.user.email ?? activeAccount.user.id}
+                  </span>
+                </div>
+                <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-64">
               <DropdownMenuGroup>
                 <DropdownMenuLabel>{t("shell.accountsLabel")}</DropdownMenuLabel>
                 {accounts.map((acct) => (
@@ -3104,6 +3120,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               )}
             </DropdownMenuContent>
           </DropdownMenu>
+          <DesktopUpdateFooterIndicator className="absolute top-1/2 right-9 z-10 -translate-y-1/2" />
+          </div>
         </SidebarFooter>
       )}
 

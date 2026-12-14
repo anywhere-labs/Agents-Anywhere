@@ -87,6 +87,9 @@ import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
 import dev.agentsanywhere.v3.core.push.LiveUpdateArbitrator
 import dev.agentsanywhere.v3.core.push.LiveUpdateCandidate
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
+import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
+import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
+import dev.agentsanywhere.v3.core.push.NotificationPolicy
 import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.PushSyncState
@@ -358,6 +361,8 @@ class AppState(
     var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); private set
     var keepAliveTimedOut by mutableStateOf(false); private set
     var pushEnabled by mutableStateOf(prefs.getBoolean("push_enabled", true))
+    var notifySharedActivity by mutableStateOf(false); private set
+    var notifySharedActivitySaving by mutableStateOf(false); private set
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
@@ -428,6 +433,9 @@ class AppState(
     private val slicePersistJobs = ConcurrentHashMap<String, Job>()
     private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     private val revokingDeviceIds = ConcurrentHashMap.newKeySet<String>()
+    private val manualInterrupts = ManualInterruptTracker()
+    private val lastObservedSessionStates = ConcurrentHashMap<String, String>()
+    private var pushPrefSyncedScopeKey: String? = null
     private var tunnelRevokedUnsub: (() -> Unit)? = null
     private val syncStateMachine = ConversationSyncStateMachine()
     private var conversationWatchGeneration: Long = 0L
@@ -616,6 +624,11 @@ class AppState(
                 unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
                 revokingDeviceIds.clear()
+                manualInterrupts.clearAll()
+                lastObservedSessionStates.clear()
+                pushPrefSyncedScopeKey = null
+                notifySharedActivity = false
+                notifySharedActivitySaving = false
                 deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
@@ -672,6 +685,11 @@ class AppState(
                 unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
                 revokingDeviceIds.clear()
+                manualInterrupts.clearAll()
+                lastObservedSessionStates.clear()
+                pushPrefSyncedScopeKey = null
+                notifySharedActivity = loadNotifySharedActivity(accountScope)
+                notifySharedActivitySaving = false
                 activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
                 deviceWatchUnsupported.clear()
                 trustStoreRevision += 1
@@ -688,6 +706,7 @@ class AppState(
                 startControlPlaneSync()
                 syncAccountProfile(force = false)
                 syncPush()
+                syncPushPreferencesFromServer(force = true)
                 pendingShareInviteToken?.let { token ->
                     pendingShareInviteToken = null
                     shareAcceptToken = token
@@ -802,8 +821,13 @@ class AppState(
     private fun currentKeepAliveSnapshot(): KeepAliveSnapshot {
         val activeRunning = activeSession?.status == "running"
         val activeWaiting = activeInteractions.any { it.blocking } || activeSession?.status == "waiting_interaction"
-        val mergedRunning = visibleMergedSessions.any { it.state == "running" }
-        val mergedWaiting = visibleMergedSessions.any { it.state == "waiting" || it.state == "waiting_interaction" }
+        val mergedRunning = visibleMergedSessions.any {
+            it.state == "running" && !isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
+        }
+        val mergedWaiting = visibleMergedSessions.any {
+            (it.state == "waiting" || it.state == "waiting_interaction") &&
+                !isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
+        }
         return KeepAliveSnapshot(
             userEnabled = backgroundKeepAliveEnabled,
             signedIn = !debugDemoActive && authState is AuthState.SignedIn,
@@ -932,6 +956,7 @@ class AppState(
         prepareConversationForForegroundResume(awayDurationMs)
         evaluateBackgroundKeepAlive()
         syncAccountProfile(force = false)
+        syncPushPreferencesFromServer(force = false)
         scope.launch {
             recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
         }
@@ -1632,6 +1657,7 @@ class AppState(
                     if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
                         attempt = 0
                     }
+                    observeWatchSessionNotification(deviceId, ev)
                     val res = SessionMerge.applyWatchEventTracked(mergeState, deviceId, ev)
                     mergeState = res.state
                     if (res.changed) {
@@ -2260,7 +2286,7 @@ class AppState(
     }
 
     fun markAllSessionsRead() {
-        val unreadList = visibleMergedSessions.filter { it.unread }
+        val unreadList = visibleMergedSessions.filter { isSessionUnreadVisible(it) }
         if (unreadList.isEmpty()) return
         var nextMerge = mergeState
         val touchedDevices = LinkedHashSet<String>()
@@ -2328,6 +2354,7 @@ class AppState(
     fun openConversation(deviceId: String, sessionId: String) {
         activeMenu = null
         drawerOpen = false
+        liveUpdates.cancelSessionEvent(deviceId, sessionId)
         activateEncryptedDevice(deviceId)
         destination = PrimaryDestination.Conversation(deviceId, sessionId)
         val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
@@ -2913,6 +2940,7 @@ class AppState(
             showToast("演示模式下已模拟发送", "success")
             return
         }
+        manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             isSendingMessage = true
             try {
@@ -2955,6 +2983,7 @@ class AppState(
 
     fun executeSlashCommand(command: AapCommand, args: String? = null) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
                 tunnelPool.withAapSessions(conv.deviceId) {
@@ -2969,6 +2998,7 @@ class AppState(
     fun compactActiveContext() {
         val conv = destination as? PrimaryDestination.Conversation ?: return
         val compactAction = activeSession?.actions?.firstOrNull { it.id == "compact" } ?: return
+        manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
                 tunnelPool.withAapSessions(conv.deviceId) {
@@ -3094,6 +3124,8 @@ class AppState(
 
     fun interruptActiveTurn() {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        // Record immediately before RPC returns so rapid `running -> idle|error` upserts stay silent.
+        manualInterrupts.markInterrupted(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
                 tunnelPool.withAapSessions(conv.deviceId) { it.interrupt(conv.sessionId) }
@@ -3332,11 +3364,19 @@ class AppState(
 
     private fun syncLiveUpdateFromActive(deviceId: String, sessionId: String) {
         val session = activeSession ?: return
+        if (isSessionSilencedBySharedPref(deviceId, session.lastActorRole, session.lastActorUserId)) {
+            syncLiveUpdateFromMerged()
+            return
+        }
         val dev = devices.firstOrNull { it.id == deviceId }
+        val suppressedError = session.status == "error" && (
+            manualInterrupts.isRecentlyInterrupted(deviceId, sessionId) ||
+                !session.lastInterruptedAt.isNullOrBlank()
+            )
         val phase = when {
             activeInteractions.any { it.blocking } -> LiveUpdatePhase.WAITING_APPROVAL
             session.status == "running" -> LiveUpdatePhase.RUNNING
-            session.status == "error" -> LiveUpdatePhase.ERROR
+            session.status == "error" && !suppressedError -> LiveUpdatePhase.ERROR
             else -> LiveUpdatePhase.COMPLETED
         }
         if (phase == LiveUpdatePhase.COMPLETED && !activeInteractions.any { it.blocking }) {
@@ -3369,6 +3409,9 @@ class AppState(
     private fun syncLiveUpdateFromMerged() {
         val activeConv = destination as? PrimaryDestination.Conversation
         val candidates = visibleMergedSessions.mapNotNull { s ->
+            if (isSessionSilencedBySharedPref(s.deviceId, s.lastActorRole, s.lastActorUserId)) {
+                return@mapNotNull null
+            }
             val phase = when (s.state) {
                 "waiting", "waiting_interaction" -> LiveUpdatePhase.WAITING_APPROVAL
                 "running" -> LiveUpdatePhase.RUNNING
@@ -3382,7 +3425,7 @@ class AppState(
                 isForegroundObserved = activeConv?.deviceId == s.deviceId && activeConv.sessionId == s.id,
             )
         }
-        val winner = LiveUpdateArbitrator.selectPrimary(candidates) ?: run {
+        val winner = LiveUpdateArbitrator.selectPrimary(candidates, pinnedKey = pinnedLiveUpdateKey) ?: run {
             liveUpdates.dismiss(
                 keepForegroundNotification = LiveKeepAliveService.isActive,
                 hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
@@ -4070,6 +4113,181 @@ class AppState(
         pushEnabled = enabled
         prefs.edit().putBoolean("push_enabled", enabled).apply()
         syncPush()
+    }
+
+    private fun notifySharedPrefKey(accountScope: String): String = "notify_shared_activity:$accountScope"
+
+    private fun loadNotifySharedActivity(accountScope: String): Boolean =
+        prefs.getBoolean(notifySharedPrefKey(accountScope), false)
+
+    private fun persistNotifySharedActivity(enabled: Boolean) {
+        val accountScope = activeAccountScopeKey ?: auth.accountScopeKey()
+        prefs.edit().putBoolean(notifySharedPrefKey(accountScope), enabled).apply()
+    }
+
+    fun isDeviceSharedWithMe(deviceId: String): Boolean =
+        devices.firstOrNull { it.id == deviceId }?.let(DeviceSync::isSharedDevice) == true
+
+    fun isSessionSharedActivity(
+        deviceId: String,
+        lastActorRole: String?,
+        lastActorUserId: String?,
+    ): Boolean = NotificationPolicy.isSharedActivitySession(
+        isSharedDevice = isDeviceSharedWithMe(deviceId),
+        lastActorRole = lastActorRole,
+        lastActorUserId = lastActorUserId,
+        currentUserId = auth.currentUser?.id,
+    )
+
+    fun isSessionSilencedBySharedPref(
+        deviceId: String,
+        lastActorRole: String?,
+        lastActorUserId: String?,
+    ): Boolean = NotificationPolicy.shouldSuppressForSharedPreference(
+        notifySharedActivity = notifySharedActivity,
+        isSharedDevice = isDeviceSharedWithMe(deviceId),
+        lastActorRole = lastActorRole,
+        lastActorUserId = lastActorUserId,
+        currentUserId = auth.currentUser?.id,
+    )
+
+    fun isSessionUnreadVisible(session: MergedSessionSummary): Boolean =
+        session.unread && !isSessionSilencedBySharedPref(
+            deviceId = session.deviceId,
+            lastActorRole = session.lastActorRole,
+            lastActorUserId = session.lastActorUserId,
+        )
+
+    /**
+     * Hydrates `GET /push/preferences` into local state (silently keeping local cache when
+     * connected to an older control plane returning 404/405 or when temporarily offline).
+     */
+    fun syncPushPreferencesFromServer(force: Boolean = false) {
+        if (debugDemoActive || authState !is AuthState.SignedIn) return
+        val accountScope = activeAccountScopeKey ?: auth.accountScopeKey()
+        if (!force && pushPrefSyncedScopeKey == accountScope) return
+        pushPrefSyncedScopeKey = accountScope
+        scope.launch {
+            try {
+                val remote = pushCoordinator.fetchPreferences() ?: return@launch
+                if (activeAccountScopeKey != accountScope) return@launch
+                notifySharedActivity = remote.notifySharedActivity
+                persistNotifySharedActivity(remote.notifySharedActivity)
+                refreshLiveUpdatesForDeviceChange()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                if (pushPrefSyncedScopeKey == accountScope) {
+                    pushPrefSyncedScopeKey = null
+                }
+                Log.d(TAG, "Background /push/preferences sync skipped: ${err.message}")
+            }
+        }
+    }
+
+    /**
+     * Optimistically toggles 「接收共享与协作通知」 locally and syncs `PUT /push/preferences`.
+     * Older servers returning 404/405 degrade silently to local-only persistence without errors.
+     */
+    fun updateNotifySharedActivity(enabled: Boolean) {
+        val previous = notifySharedActivity
+        notifySharedActivity = enabled
+        persistNotifySharedActivity(enabled)
+        refreshLiveUpdatesForDeviceChange()
+        if (debugDemoActive || authState !is AuthState.SignedIn) return
+        notifySharedActivitySaving = true
+        scope.launch {
+            try {
+                val updated = pushCoordinator.updatePreferences(enabled)
+                if (updated != null) {
+                    notifySharedActivity = updated.notifySharedActivity
+                    persistNotifySharedActivity(updated.notifySharedActivity)
+                    refreshLiveUpdatesForDeviceChange()
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                Log.w(TAG, "Failed updating /push/preferences: ${err.message}")
+                notifySharedActivity = previous
+                persistNotifySharedActivity(previous)
+                refreshLiveUpdatesForDeviceChange()
+                showToast("保存共享通知偏好失败，请稍后重试。", "danger")
+            } finally {
+                notifySharedActivitySaving = false
+            }
+        }
+    }
+
+    private fun observeWatchSessionNotification(deviceId: String, ev: dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent) {
+        when (ev.type) {
+            "sessions_snapshot" -> {
+                val prefix = "$deviceId::"
+                val seenKeys = HashSet<String>()
+                for (session in ev.sessions.orEmpty()) {
+                    val key = "$prefix${session.id}"
+                    seenKeys.add(key)
+                    val state = NotificationPolicy.normalizeState(session.status) ?: session.status
+                    lastObservedSessionStates[key] = state
+                }
+                for (existingKey in lastObservedSessionStates.keys.toList()) {
+                    if (existingKey.startsWith(prefix) && existingKey !in seenKeys) {
+                        lastObservedSessionStates.remove(existingKey)
+                    }
+                }
+            }
+            "session_deleted" -> {
+                val sid = ev.sessionId ?: return
+                lastObservedSessionStates.remove("$deviceId::$sid")
+                manualInterrupts.clear(deviceId, sid)
+            }
+            "session_upsert" -> {
+                val session = ev.session ?: return
+                val key = "$deviceId::${session.id}"
+                val nextState = NotificationPolicy.normalizeState(session.status) ?: session.status
+                val prevState = lastObservedSessionStates.put(key, nextState)
+                val wasActive = prevState == "running" || prevState == "waiting"
+                val isActive = nextState == "running" || nextState == "waiting"
+                if (!wasActive && isActive) {
+                    // A fresh turn started (locally or from another client) — clear any stale interrupt marker.
+                    manualInterrupts.clear(deviceId, session.id)
+                }
+                val kind = NotificationPolicy.detectSessionTransition(prevState, nextState) ?: return
+                val locallyInterrupted = if (kind == LocalSessionNotificationKind.COMPLETE || kind == LocalSessionNotificationKind.ERROR) {
+                    manualInterrupts.consumeRecentInterrupt(deviceId, session.id)
+                } else {
+                    false
+                }
+                val activeConv = destination as? PrimaryDestination.Conversation
+                val isViewingTarget = activeConv?.deviceId == deviceId && activeConv.sessionId == session.id
+                val shouldDeliver = NotificationPolicy.shouldDeliverLocalNotification(
+                    notificationsEnabled = pushEnabled,
+                    notifySharedActivity = notifySharedActivity,
+                    kind = kind,
+                    isAppForegrounded = isAppForegrounded,
+                    isViewingTarget = isViewingTarget,
+                    isSharedDevice = isDeviceSharedWithMe(deviceId),
+                    lastActorRole = session.lastActorRole,
+                    lastActorUserId = session.lastActorUserId,
+                    currentUserId = auth.currentUser?.id,
+                    locallyInterrupted = locallyInterrupted,
+                    lastInterruptedAt = session.lastInterruptedAt,
+                )
+                if (!shouldDeliver) return
+                val dev = devices.firstOrNull { it.id == deviceId }
+                val mergedTitle = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == session.id }?.title
+                liveUpdates.notifySessionEvent(
+                    deviceId = deviceId,
+                    deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
+                    deviceColor = resolveDeviceColor(deviceId),
+                    sessionId = session.id,
+                    agentId = session.agent.id,
+                    agentName = session.agent.title,
+                    encrypted = tunnelPool.requiresE2ee(deviceId),
+                    kind = kind,
+                    rawTitle = SessionTitles.conversationTitle(session.title, mergedTitle).orEmpty(),
+                )
+            }
+        }
     }
 
     fun grantPrivacyConsent() {

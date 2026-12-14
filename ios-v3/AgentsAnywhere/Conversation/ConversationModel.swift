@@ -944,6 +944,7 @@ final class ConversationModel {
 
             let finalParts = parts
             let targetSessionID = sessionID
+            appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: targetSessionID)
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.send(
                     sessionID: targetSessionID,
@@ -1010,6 +1011,7 @@ final class ConversationModel {
     }
 
     func interrupt() async {
+        appModel.markSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
             try await withFreshTunnelRetry { sessions in
                 try await sessions.interrupt(sessionID: sessionID)
@@ -1086,6 +1088,7 @@ final class ConversationModel {
     }
 
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
+        appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
             _ = try await withFreshTunnelRetry { sessions in
                 try await sessions.interact(

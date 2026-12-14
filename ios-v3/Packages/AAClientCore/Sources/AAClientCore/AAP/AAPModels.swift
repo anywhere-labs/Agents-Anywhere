@@ -289,6 +289,27 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
     public var isArchived: Bool { ext?["aa/archived"]?.boolValue ?? false }
     public var isHidden: Bool { ext?["aa/hidden"]?.boolValue ?? false }
 
+    /// Optional additive attribution / interrupt overlays projected by Connector v3 (>= beta.8).
+    /// All stay `nil` when talking to older Connectors (<= beta.7).
+    public var lastActorRole: String? {
+        guard let raw = ext?["aa/last_actor_role"]?.stringValue else { return nil }
+        return (raw == "owner" || raw == "collaborator") ? raw : nil
+    }
+
+    public var lastActorUserID: String? {
+        guard let raw = ext?["aa/last_actor_user_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
+    public var lastInterruptedAt: String? {
+        guard let raw = ext?["aa/last_interrupted_at"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
     }

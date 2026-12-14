@@ -111,7 +111,7 @@ export const SidePanel = memo(function SidePanel({
   messages,
   control,
   threadEnv,
-  detail = "normal",
+  detail = "verbose",
   tabs,
   activeId,
   onActivate,
@@ -142,7 +142,7 @@ export const SidePanel = memo(function SidePanel({
   messages: Message[]
   control: Control | null
   threadEnv?: ThreadEnv
-  /** Mirrors the main conversation's step-detail preference for SubagentPanelView. */
+  /** Step-detail preference for SubagentPanelView (defaults to `"verbose"`). */
   detail?: DetailMode
   tabs: readonly PanelTabSpec[]
   activeId: string | null

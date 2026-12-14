@@ -10,11 +10,11 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+import { inspectWindowsPeExecutable, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
@@ -488,10 +488,141 @@ export function findProgram(
   return findExecutable(names, options);
 }
 
+interface BadExecutableRecord {
+  mtimeMs: number;
+  size: number;
+  reason: string;
+}
+
+const badExecutableCache = new Map<string, BadExecutableRecord>();
+
+/** Clears the stat-keyed cache of known-corrupted agent binaries (called before post-install/update rescans). */
+export function clearBadExecutableCache(): void {
+  badExecutableCache.clear();
+}
+
+export function isCorruptedExecutableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as NodeJS.ErrnoException;
+  if (err.code === "ENOEXEC" || err.errno === 193 || err.errno === -4042) return true;
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /not a valid Win32 application|ENOEXEC|Exec format error|ERROR_BAD_EXE_FORMAT/iu.test(msg);
+}
+
+function safeFileStamp(filePath: string): { mtimeMs: number; size: number } | null {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    return { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether a resolved executable on Windows has a corrupted or truncated PE image before
+ * spawning it. Returns `{ ok: true }` on non-Windows platforms, non-`.exe` targets, or missing files.
+ */
+export function verifyExecutableHealth(
+  program: string,
+  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): { ok: true; resolvedCommand: string } | { ok: false; resolvedCommand: string; reason: string } {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env, platform });
+  if (platform === "win32" && /\.exe$/iu.test(resolved.command) && existsSync(resolved.command)) {
+    const pe = inspectWindowsPeExecutable(resolved.command);
+    if (!pe.valid) {
+      return { ok: false, resolvedCommand: resolved.command, reason: pe.reason };
+    }
+  }
+  return { ok: true, resolvedCommand: resolved.command };
+}
+
+function recordBadExecutable(targetPath: string, reason: string): void {
+  const stamp = safeFileStamp(targetPath);
+  if (!stamp) return;
+  badExecutableCache.set(targetPath, { ...stamp, reason });
+}
+
+function getCachedBadExecutable(targetPath: string): string | null {
+  const cached = badExecutableCache.get(targetPath);
+  if (!cached) return null;
+  const current = safeFileStamp(targetPath);
+  if (!current || current.mtimeMs !== cached.mtimeMs || current.size !== cached.size) {
+    badExecutableCache.delete(targetPath);
+    return null;
+  }
+  return cached.reason;
+}
+
+/**
+ * Verifies that an installed/updated agent executable is not corrupted (e.g. truncated Windows PE
+ * download or `ENOEXEC` / Win32 Error 193). Healthy binaries that simply exit non-zero on `--version`
+ * still pass.
+ */
+export async function verifyInstalledAgentBinary(
+  program: string,
+  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const platform = options.platform ?? process.platform;
+  const childEnv = inheritedEnv(options.env ?? process.env);
+  const health = verifyExecutableHealth(program, { env: childEnv, platform });
+  if (!health.ok) {
+    recordBadExecutable(health.resolvedCommand, health.reason);
+    return { ok: false, reason: health.reason };
+  }
+  if (platform !== process.platform || !existsSync(health.resolvedCommand)) {
+    return { ok: true };
+  }
+  const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv, platform });
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        resolved.command,
+        resolved.args,
+        {
+          timeout: 3000,
+          env: childEnv,
+          windowsHide: true,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        (error) => {
+          if (error && isCorruptedExecutableError(error)) {
+            const reason = error.message || "invalid executable format";
+            recordBadExecutable(resolved.command, reason);
+            resolve({ ok: false, reason });
+            return;
+          }
+          resolve({ ok: true });
+        },
+      );
+    } catch (err) {
+      if (isCorruptedExecutableError(err)) {
+        const reason = err instanceof Error ? err.message : String(err);
+        recordBadExecutable(resolved.command, reason);
+        resolve({ ok: false, reason });
+        return;
+      }
+      resolve({ ok: true });
+    }
+  });
+}
+
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
     const childEnv = inheritedEnv(env);
     const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv });
+    if (getCachedBadExecutable(resolved.command) !== null) {
+      resolve(null);
+      return;
+    }
+    const health = verifyExecutableHealth(program, { env: childEnv });
+    if (!health.ok) {
+      recordBadExecutable(health.resolvedCommand, health.reason);
+      resolve(null);
+      return;
+    }
     try {
       execFile(
         resolved.command,
@@ -504,6 +635,9 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
         },
         (error, stdout) => {
           if (error) {
+            if (isCorruptedExecutableError(error)) {
+              recordBadExecutable(resolved.command, error.message || "invalid executable format");
+            }
             resolve(null);
             return;
           }
@@ -511,7 +645,10 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
           resolve(line ? line.trim().slice(0, 120) : null);
         },
       );
-    } catch {
+    } catch (err) {
+      if (isCorruptedExecutableError(err)) {
+        recordBadExecutable(resolved.command, err instanceof Error ? err.message : String(err));
+      }
       resolve(null);
     }
   });

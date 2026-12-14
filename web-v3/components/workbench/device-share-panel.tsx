@@ -7,7 +7,7 @@
 //     the device's 20-collaborator cap during its validity window; accepted collaborators never auto-expire).
 //   - Active collaborators list with per-member removal, and active share links list with revocation.
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link2Icon, LoaderCircleIcon, LockIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -41,6 +41,8 @@ import type { DeviceShareInviteView, DeviceShareMemberView } from "@/lib/types/v
 
 /** Matches `server-v3`'s `MAX_ACTIVE_SHARES_PER_DEVICE` so links remain reusable throughout their validity window. */
 const REUSABLE_INVITE_MAX_USES = 20
+/** Silent polling cadence for live collaborator connection badges while the Share panel is visible. */
+const SHARE_STATUS_POLL_MS = 10_000
 
 function formatShortDate(iso: string, locale: string): string {
   const ms = Date.parse(iso)
@@ -98,27 +100,43 @@ export function DeviceSharePanel({
   const [removeTarget, setRemoveTarget] = useState<DeviceShareMemberView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
 
-  const load = useCallback(async () => {
-    if (!activeAccount) {
-      setLoading(false)
-      setLoaded(true)
-      return
-    }
-    setLoading(true)
-    setLoadError(null)
-    try {
-      const token = await getFreshAccessToken()
-      const res = await listDeviceShares(activeAccount.serverUrl, token, deviceId)
-      setShares(res.shares)
-      setInvites(res.invites)
-      setLoaded(true)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [activeAccount, deviceId, getFreshAccessToken])
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const silent = opts?.silent === true
+      const seq = ++loadSeqRef.current
+      if (!activeAccount) {
+        if (!silent) {
+          setLoading(false)
+          setLoaded(true)
+        }
+        return
+      }
+      if (!silent) {
+        setLoading(true)
+        setLoadError(null)
+      }
+      try {
+        const token = await getFreshAccessToken()
+        const res = await listDeviceShares(activeAccount.serverUrl, token, deviceId)
+        if (seq !== loadSeqRef.current) return
+        setShares(res.shares)
+        setInvites(res.invites)
+        setLoaded(true)
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return
+        if (!silent) {
+          setLoadError(err instanceof Error ? err.message : String(err))
+        }
+      } finally {
+        if (!silent && seq === loadSeqRef.current) {
+          setLoading(false)
+        }
+      }
+    },
+    [activeAccount, deviceId, getFreshAccessToken]
+  )
 
   useEffect(() => {
     setUserEnabled(false)
@@ -127,6 +145,28 @@ export function DeviceSharePanel({
     setCreatedShareUrl(null)
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (!activeAccount || !loaded) return
+    const shouldPoll = () =>
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      !disabling &&
+      !removing &&
+      !creating &&
+      !revokingInviteId
+    const timer = window.setInterval(() => {
+      if (shouldPoll()) void load({ silent: true })
+    }, SHARE_STATUS_POLL_MS)
+    const onVisibility = () => {
+      if (shouldPoll()) void load({ silent: true })
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [activeAccount, creating, disabling, load, loaded, removing, revokingInviteId])
 
   const hasActive = shares.length > 0 || invites.length > 0
   const sharingOn = hasActive || userEnabled
@@ -343,7 +383,7 @@ export function DeviceSharePanel({
                     <Row
                       key={member.share_id}
                       label={
-                        <span className="inline-flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                           <UserAvatar
                             user={{
                               display_name: name,
@@ -357,6 +397,31 @@ export function DeviceSharePanel({
                             <UsersIcon className="size-3" />
                             {t("sharing.memberRoleCollaborator")}
                           </Badge>
+                          {typeof member.connected === "boolean" && (
+                            <span
+                              className={
+                                member.connected
+                                  ? "inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground"
+                                  : "inline-flex shrink-0 items-center gap-1.5 text-xs font-normal text-muted-foreground"
+                              }
+                            >
+                              <span
+                                className={
+                                  member.connected
+                                    ? "size-1.5 rounded-full bg-success"
+                                    : "size-1.5 rounded-full bg-muted-foreground/45"
+                                }
+                                aria-hidden="true"
+                              />
+                              {member.connected
+                                ? (member.active_connections ?? 0) > 1
+                                  ? t("sharing.memberConnectedCount", {
+                                      count: member.active_connections ?? 0,
+                                    })
+                                  : t("sharing.memberConnected")
+                                : t("sharing.memberDisconnected")}
+                            </span>
+                          )}
                         </span>
                       }
                       hint={hintParts.join(" · ")}

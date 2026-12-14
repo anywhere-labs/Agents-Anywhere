@@ -295,6 +295,25 @@ public struct DeleteMobilePushTokenResponse: Codable, Sendable, Hashable {
     public var removed: Bool
 }
 
+/// Account-wide synced push notification preferences (`GET` / `PUT /push/preferences`).
+/// Uses optional decoding with safe defaults so older or partial server payloads never fail decoding.
+public struct PushPreferencesResponse: Codable, Sendable, Hashable {
+    public var notifySharedActivity: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case notifySharedActivity = "notify_shared_activity"
+    }
+
+    public init(notifySharedActivity: Bool = false) {
+        self.notifySharedActivity = notifySharedActivity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.notifySharedActivity = try c.decodeIfPresent(Bool.self, forKey: .notifySharedActivity) ?? false
+    }
+}
+
 public struct ProxiedHTTPResponse: Sendable, Hashable {
     public let status: Int
     public let headers: [String: String]

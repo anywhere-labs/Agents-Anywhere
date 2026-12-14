@@ -279,16 +279,41 @@ struct AccountSettingsSheet: View {
                     .accessibilityIdentifier("settings.helpCenter")
 
                     NavigationLink(value: SettingsSubpageRoute.about) {
-                        SettingsRow(
-                            title: "关于",
-                            symbol: "info.circle",
-                            value: SettingsAboutPage.version
-                        )
+                        HStack(spacing: 12) {
+                            AppSymbol("info.circle", size: 18)
+                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                .frame(width: 22, alignment: .center)
+                            Text("关于")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            if model.updateState.hasUnignoredUpdate,
+                               let latest = model.updateState.latestRelease {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(AppUpdateCopy.indicatorColor)
+                                        .frame(width: 7, height: 7)
+                                    Text("发现 v\(latest.version)")
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                            } else {
+                                Text(AppModel.currentAppVersion)
+                                    .font(.subheadline.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
+                    .accessibilityIdentifier("settings.about")
                 } header: {
                     Text("此应用")
                 } footer: {
-                    Text("Agents Anywhere · \(SettingsAboutPage.version)")
+                    Text("Agents Anywhere · \(AppModel.currentAppVersion)")
                         .font(.footnote)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 16)
@@ -373,7 +398,7 @@ struct AccountSettingsSheet: View {
                     PrivacyPolicyContent()
                         .settingsPage(PrivacyPolicyCopy.title)
                 case .about:
-                    SettingsAboutPage()
+                    SettingsAboutPage(model: model)
                 }
             }
             .refreshable {
@@ -1389,6 +1414,7 @@ private struct NotificationsSettingsPage: View {
     var onRequestPushPermission: () -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
@@ -1503,6 +1529,39 @@ private struct NotificationsSettingsPage: View {
             }
 
             Section {
+                Toggle(
+                    isOn: Binding(
+                        get: { model.notifySharedActivity },
+                        set: { newValue in
+                            Task { await model.setNotifySharedActivity(newValue) }
+                        }
+                    )
+                ) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 16, weight: .regular))
+                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                            .frame(width: 22, alignment: .center)
+                        Text("接收共享与协作通知")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if model.isSavingNotifySharedActivity {
+                            WebSpinner(size: 13, color: .secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .disabled(model.isSavingNotifySharedActivity)
+                .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
+            } header: {
+                Text("共享与协作")
+            } footer: {
+                Text("协作者使用你的设备，或他人共享给你的设备产生动态时提醒。")
+            }
+
+            Section {
                 Button {
                     Task {
                         try? await LocalNotificationDispatcher.postTestNotification(from: model)
@@ -1533,6 +1592,7 @@ private struct NotificationsSettingsPage: View {
         .settingsPage("通知")
         .task {
             await refreshAuthorizationStatus()
+            await model.hydratePushPreferences()
         }
     }
 
@@ -2205,14 +2265,79 @@ private struct EncryptionAndTrustSettingsPage: View {
 // MARK: - 6. 关于与更新子页面 (`about` / `changelog`)
 
 private struct SettingsAboutPage: View {
+    @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showingFullReleaseSheet = false
+
+    private var updateState: AppUpdateState { model.updateState }
+
+    private var allowPrereleaseBinding: Binding<Bool> {
+        Binding(
+            get: { model.updateState.allowPrerelease },
+            set: { newValue in
+                Task { await model.setAllowPrereleaseUpdates(newValue) }
+            }
+        )
+    }
+
     var body: some View {
         WebAlignedList {
             Section {
-                LabeledContent("版本", value: Self.version)
-                LabeledContent(
-                    "构建号",
-                    value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-                )
+                LabeledContent("当前版本") {
+                    Text("v\(updateState.currentVersion)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("构建号") {
+                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                updateStatusRow
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { await model.checkForAppUpdates(manual: true) }
+                } label: {
+                    HStack(spacing: 10) {
+                        if updateState.status == .checking {
+                            WebSpinner(size: 16, color: .secondary)
+                                .frame(width: 22, alignment: .center)
+                        } else {
+                            AppSymbol("arrow.clockwise", size: 17)
+                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                .frame(width: 22, alignment: .center)
+                        }
+                        Text(updateState.status == .checking ? "正在检查更新…" : "检查更新")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        if let checkedLabel = AppUpdateCopy.lastCheckedLabel(from: updateState.lastCheckedAt),
+                           updateState.status != .checking {
+                            Text(checkedLabel)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .disabled(updateState.status == .checking)
+                .accessibilityIdentifier("settings.about.checkUpdates")
+
+                Toggle(isOn: allowPrereleaseBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("接收测试版更新")
+                            .font(.body)
+                        Text("包含 Alpha、Beta 与 RC 测试版本提醒")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("settings.about.prereleaseToggle")
+            } header: {
+                Text("版本与更新")
             }
 
             Section("v3 新特性概览") {
@@ -2251,6 +2376,152 @@ private struct SettingsAboutPage: View {
             }
         }
         .settingsPage("关于")
+        .sheet(isPresented: $showingFullReleaseSheet) {
+            AppUpdateSheet(model: model)
+                .tint(.primary)
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusRow: some View {
+        switch updateState.status {
+        case .available:
+            if let release = updateState.latestRelease {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Circle()
+                            .fill(updateState.isIgnored ? AppTheme.mutedForeground(colorScheme) : AppUpdateCopy.indicatorColor)
+                            .frame(width: 7, height: 7)
+                        Text("发现新版本 v\(release.version)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                        if UpdateVersion.isPrerelease(release.version) {
+                            Text("测试版")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(AppTheme.secondaryFill(colorScheme))
+                                )
+                        }
+                        if updateState.isIgnored {
+                            Text("已忽略")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                    }
+
+                    if let dateLabel = AppUpdateCopy.releaseDateLabel(from: release.releaseDate) {
+                        Text(dateLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !release.releaseNoteBlocks.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ReleaseNotesContentView(blocks: release.releaseNoteBlocks, maxBlocks: 6)
+                            if release.releaseNoteBlocks.count > 6 {
+                                Button {
+                                    showingFullReleaseSheet = true
+                                } label: {
+                                    Text("查看完整更新说明")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(AppTheme.mutedFill(colorScheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
+                        )
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            model.openAppUpdateDestination(for: release)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("前往更新")
+                                    .font(.subheadline.weight(.medium))
+                                AppSymbol("arrow.up.right", size: 13)
+                            }
+                            .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(AppTheme.primaryControlBackground(colorScheme))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.about.goToUpdate")
+
+                        if !updateState.isIgnored {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task { await model.ignoreLatestAppUpdate() }
+                            } label: {
+                                Text("忽略此版本")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(AppTheme.secondaryFill(colorScheme))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.about.ignoreVersion")
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    Text(AppUpdateCopy.destinationHint(for: model.installChannel, appStoreURL: AppModel.configuredAppStoreURL))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            }
+
+        case .upToDate:
+            HStack(spacing: 8) {
+                AppSymbol("checkmark.circle", size: 16)
+                    .foregroundStyle(AppUpdateCopy.indicatorColor)
+                Text("已是最新版本")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+        case .error:
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    AppSymbol("exclamationmark.circle", size: 15)
+                        .foregroundStyle(.red)
+                    Text(updateState.errorMessage ?? "暂时无法检查更新，请检查网络后重试。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+
+        case .idle, .checking:
+            EmptyView()
+        }
     }
 
     private func aboutHighlight(title: String, detail: String) -> some View {
@@ -2266,10 +2537,7 @@ private struct SettingsAboutPage: View {
     }
 
     static var version: String {
-        if let display = Bundle.main.object(forInfoDictionaryKey: "AADisplayVersion") as? String, !display.isEmpty {
-            return display
-        }
-        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0-beta.5"
+        AppModel.currentAppVersion
     }
 
     private var lucideLicense: String {
