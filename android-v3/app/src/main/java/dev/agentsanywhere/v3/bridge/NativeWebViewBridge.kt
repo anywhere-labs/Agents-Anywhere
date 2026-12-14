@@ -77,6 +77,8 @@ class NativeWebViewBridge(
     var webView by mutableStateOf<WebView?>(null); private set
     var generation by mutableIntStateOf(0); private set
     var host by mutableStateOf<Any?>(null)
+    /** Root-window pixel origin of the active [WebViewHost] container so WebView CSS anchors map cleanly to root overlays. */
+    var hostOriginInRootPx by mutableStateOf(0f to 0f)
 
     var onMessage: (WebToNativeMessage) -> Unit = {}
     var onReady: () -> Unit = {}
