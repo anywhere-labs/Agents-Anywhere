@@ -52,7 +52,7 @@ import type {
   DeviceMode,
 } from "../shared/bridge.js";
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.6";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.7";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -106,7 +106,7 @@ export interface ConnectorSupervisorOptions {
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
   env: () => NodeJS.ProcessEnv;
-  /** Expected Connector version for attach compatibility (default `3.0.0-beta.6`). */
+  /** Expected Connector version for attach compatibility (default `3.0.0-beta.7`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];
@@ -158,8 +158,8 @@ function parseSemver(version: string): ParsedSemver | null {
  * Compatible iff both parse as semver with matching `major.minor` AND:
  * - both are stable releases (`3.0.x` <-> `3.0.y`), OR
  * - `found` is a stable release with `patch >= expected.patch` (`3.0.4` satisfies `3.0.0-alpha.1`), OR
- * - both are prereleases with the exact same `patch` and prerelease tag (`3.0.0-beta.6 === 3.0.0-beta.6`).
- * Distinct prereleases (e.g. `3.0.0-beta.5` vs `3.0.0-beta.6`) are NEVER treated as compatible so Desktop
+ * - both are prereleases with the exact same `patch` and prerelease tag (`3.0.0-beta.7 === 3.0.0-beta.7`).
+ * Distinct prereleases (e.g. `3.0.0-beta.6` vs `3.0.0-beta.7`) are NEVER treated as compatible so Desktop
  * does not silently attach to a stale pre-release Connector missing newer RPCs/policies.
  */
 export function isCompatibleConnectorVersion(found: string, expected: string): boolean {

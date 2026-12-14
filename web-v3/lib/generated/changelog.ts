@@ -10,9 +10,21 @@ export interface CompiledChangelogEntry {
   readonly localizedTitles?: Readonly<Record<string, string>>
 }
 
-export const COMPILED_APP_VERSION = "3.0.0-beta.6" as const
+export const COMPILED_APP_VERSION = "3.0.0-beta.7" as const
 
 export const COMPILED_CHANGELOG: readonly CompiledChangelogEntry[] = [
+  {
+    "version": "3.0.0-beta.7",
+    "date": "2026-12-14",
+    "title": "共享设备会话修复、流式背压自愈、Windows 更新修复与帮助中心完善",
+    "markdown": "### 修复\n\n- **共享设备打开与操作对话修复**：修复协作者在共享设备上打开对话、新建、重命名、分叉、回溯对话或切换模型与推理强度时报错「Outside this tunnel's scope」的问题；同时继续严格禁止协作者彻底删除会话、查看运行日志或修改设备设置（需服务端控制面与宿主机桌面端/Connector 均升级至 `3.0.0-beta.7` 后完整生效）。\n- **流式订阅背压与弱网状态自愈**：修复弱网、移动端切网或高频大输出场景下实时订阅可能丢弃工具完成态、审批关闭态或导致内存与 CPU 持续升高的问题；全面启用按实体合并、背压传导与超限自动重推完整快照自愈，并为 Antigravity、ACP 及 Codex 终端输出补齐流式攒批节流，连接恢复后界面状态完整一致不再卡死转圈。\n- **Windows 一键更新 Codex 与 npm 作用域 Agent 修复**：修复 Windows 环境下安装或更新 Codex 等 `@scope/pkg` Agent 时因 PowerShell 执行策略、参数转义或后台进程占用文件而必然失败的问题，补全常见 Node/pnpm/bun 目录与 `.cmd` 垫片识别，并在更新前自动停止后台守护进程与重试瞬时文件锁。\n- **Codex 预览标题与附件顺序修复**：修复 Codex 首轮未正常结束或尚未生成自动标题时，带附件或工作区引用的对话标题回退显示本机绝对路径的问题；统一清洗预览标题中的路径前缀并在自动命名时过滤原始路径，iOS 端同步调整为先发送正文再附附件。\n- **历史同名自定义 Agent 升级兼容**：修复曾手动添加与新内置 Agent（如 WorkBuddy）同名自定义记录的设备升级后无法读取 Agent 列表的问题，内置 Agent 现自动优先并完成去重。\n\n### 体验与完善\n\n- **工具与步骤展开动画恢复**：恢复 Web、桌面端与移动端对话中工具调用、思考过程与步骤分组的平滑展开/收起动画，修复外层步骤组误将内层工具过渡时长压为 `0s` 的问题。\n- **帮助中心扩充与上下文直达**：帮助中心扩展至 17 页中英双语文档，新增独立的「模型凭据」与「iOS / Android 原生客户端」指南，补全设备共享权限边界、远程桌面应用更新、Codex 自动标题与写锁只读接管、Kilo Code / Goose 目录与更新后的真实深浅色截图；在设置页关键选项旁新增「了解更多…」直达锚点链接。\n- **Android 与 iOS 原生端打磨**：原生「设置 › 此应用」与登录页新增「帮助中心」入口（自动打开当前所连服务的 `/help` 页面）；对话与新对话输入框在就绪态按单行宽度自动切换四档完整占位提示，并显著优化大量历史会话与中文输入法组词下的 `@` 引用菜单流畅度。",
+    "localized": {
+      "en": "### Fixes\n\n- **Shared Device Session Access**: Fixed collaborators encountering `Outside this tunnel's scope` when opening, creating, renaming, forking, rewinding sessions, or changing models/effort on a shared device, while continuing to block session deletion, log access, and device setting changes (requires both control plane and host Desktop/Connector updated to `3.0.0-beta.7`).\n- **Streaming Backpressure & Slow-Consumer Self-Healing**: Replaced unbounded/blind-drop subscription queues with bounded per-entity coalescing, credit backpressure propagation, and automatic fresh-snapshot resync on overflow, plus 40ms streaming delta batching across ACP, AGY, Codex, and Claude adapters so weak networks or high-output bursts never leave stuck spinners or stale approval prompts.\n- **Windows Codex & Scoped npm Agent Updates**: Fixed 100% failure when installing or updating Codex and other `@scope/pkg` Agents on Windows by bypassing PowerShell execution policy, properly quoting scoped specs/arguments, recognizing common Node/pnpm/bun `.cmd` shims, stopping background `codex app-server daemon`, and retrying transient file locks (`EBUSY`/`EPERM`).\n- **Codex Preview Titles & Attachment Order**: Prevented Codex conversations whose first turn ends early from falling back to raw local workspace or attachment paths as the title, sanitized preview titles and auto-title sampling, and aligned iOS message submission to send text ahead of attachments.\n- **Built-in Catalog Precedence**: Fixed devices with legacy custom Agent entries sharing an ID with newly added built-in Agents (such as WorkBuddy) failing to load their Agent list after upgrading.\n\n### Polish\n\n- **Tool & Step Expand Animation Restored**: Restored smooth expand/collapse transitions for tool steps, thinking blocks, and step groups across Web, Desktop, and mobile after removing the descendant `[data-instant]` rule that zeroed out nested transitions.\n- **Help Center Expansion & Context Links**: Expanded the bilingual Help Center to 17 pages with dedicated **Model Credentials** and **iOS & Android Apps** guides, refreshed real light/dark screenshots, corrected settings navigation paths, fuller sharing/Codex/agent coverage, and quiet **Learn more…** links in Settings pointing directly to relevant Help sections.\n- **iOS & Android Refinements**: Added native **Help Center** links in Settings and Sign-In (opening `<webOrigin>/help` in the system browser), added adaptive tiered single-line composer placeholders that degrade cleanly without awkward truncation, and eliminated `@` mention picker lag across large session histories and CJK IME composition."
+    },
+    "localizedTitles": {
+      "en": "Shared Device Session Fix, Streaming Backpressure Self-Healing, Windows Updates & Help Center Polish"
+    }
+  },
   {
     "version": "3.0.0-beta.6",
     "date": "2026-12-14",
