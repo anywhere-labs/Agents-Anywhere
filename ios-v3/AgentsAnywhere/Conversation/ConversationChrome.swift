@@ -397,6 +397,7 @@ struct PageLeadingTitleView: View {
 enum ChromeRegion {
     static let space = "aa.chrome"
     static let bottomBar = "layout.bottomBar"
+    static let composerPopover = "layout.composerPopover"
 
     struct Key: PreferenceKey {
         static let defaultValue: [String: CGRect] = [:]
@@ -404,6 +405,14 @@ enum ChromeRegion {
             value.merge(nextValue()) { $1 }
         }
     }
+}
+
+struct ConversationBottomBarMetrics: Equatable {
+    let barFrame: CGRect
+    /// Persistent `ChatComposer` height excluding floating slash/mention popovers (`nil` when replaced by a blocking dock).
+    let composerHeight: CGFloat?
+    let composerExpanded: Bool
+    let hasBlockingInteraction: Bool
 }
 
 extension View {
@@ -444,11 +453,12 @@ struct ConversationChromeOverlay: View {
     let onScrollToBottom: () -> Void
     let onOpenURL: (_ url: URL) -> Void
     let onOpenSlot: (_ slotID: String) -> Void
-    let onRegionsChanged: (_ regions: [CGRect], _ bottomBarFrame: CGRect?) -> Void
+    let onRegionsChanged: (_ regions: [CGRect], _ metrics: ConversationBottomBarMetrics?) -> Void
 
     @Namespace private var dockGlass
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var imageIntake = AttachmentImageIntakeCoordinator()
     @State private var activeSheet: ConversationOverlaySheet?
     @State private var isTodoExpanded = false
     @State private var busyQueueActionKey: String?
@@ -521,9 +531,28 @@ struct ConversationChromeOverlay: View {
         .animation(composerMorphAnimation, value: isComposerExpanded)
         .coordinateSpace(.named(ChromeRegion.space))
         .onPreferenceChange(ChromeRegion.Key.self) { map in
-            let barFrame = map[ChromeRegion.bottomBar]
-            let hitRegions = map.filter { $0.key != ChromeRegion.bottomBar }.map(\.value)
-            onRegionsChanged(hitRegions, barFrame)
+            let hitRegions = map.filter { !$0.key.hasPrefix("layout.") }.map(\.value)
+            let popoverExtra: CGFloat = map[ChromeRegion.composerPopover].map { $0.height + 8 } ?? 0
+            let hasBlocking = effectiveBlockingInteraction != nil
+            let metrics: ConversationBottomBarMetrics? = map[ChromeRegion.bottomBar].map { rawBar in
+                let persistentHeight = max(0, rawBar.height - popoverExtra)
+                let adjustedBar = CGRect(
+                    x: rawBar.minX,
+                    y: rawBar.minY + popoverExtra,
+                    width: rawBar.width,
+                    height: persistentHeight
+                )
+                let composerH: CGFloat? = hasBlocking
+                    ? nil
+                    : map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                return ConversationBottomBarMetrics(
+                    barFrame: adjustedBar,
+                    composerHeight: composerH,
+                    composerExpanded: conversation.draft.isExpanded,
+                    hasBlockingInteraction: hasBlocking
+                )
+            }
+            onRegionsChanged(hitRegions, metrics)
         }
         .tint(AppTheme.primaryControlBackground(colorScheme))
         .onChange(of: presentation.showsModelSheet) { _, show in
@@ -608,17 +637,27 @@ struct ConversationChromeOverlay: View {
                     }
                 }
             case .previewAttachment(let att):
-                DraftAttachmentPreviewSheet(attachment: att) {
-                    conversation.draft.attachments.removeAll { $0.id == att.id }
-                }
+                DraftAttachmentPreviewSheet(
+                    attachment: att,
+                    onRemove: {
+                        conversation.draft.attachments.removeAll { $0.id == att.id }
+                    },
+                    onReplace: { converted in
+                        if let idx = conversation.draft.attachments.firstIndex(where: { $0.id == att.id }) {
+                            conversation.draft.attachments[idx] = converted
+                        }
+                    }
+                )
             }
         }
         .fullScreenCover(
             isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
         ) {
             CameraPickerView { data, filename in
-                conversation.draft.attachments.append(
-                    DraftAttachment(filename: filename, mimeType: "image/jpeg", data: data, thumbnailData: data)
+                imageIntake.ingest(
+                    [RawAttachmentInput(data: data, filename: filename, mimeType: "image/jpeg", normalizeExtensionFromContent: true)],
+                    onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
+                    onError: { conversation.errorBanner = $0 }
                 )
             }
             .ignoresSafeArea()
@@ -635,22 +674,27 @@ struct ConversationChromeOverlay: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
+                var rawInputs: [RawAttachmentInput] = []
                 for url in urls {
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                     if let data = try? Data(contentsOf: url) {
                         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                        let isImage = mime?.hasPrefix("image/") == true
-                        conversation.draft.attachments.append(
-                            DraftAttachment(
+                        rawInputs.append(
+                            RawAttachmentInput(
+                                data: data,
                                 filename: url.lastPathComponent,
                                 mimeType: mime,
-                                data: data,
-                                thumbnailData: isImage ? data : nil
+                                normalizeExtensionFromContent: false
                             )
                         )
                     }
                 }
+                imageIntake.ingest(
+                    rawInputs,
+                    onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
+                    onError: { conversation.errorBanner = $0 }
+                )
             }
         }
         .onChange(of: pickedPhotos) { _, items in
@@ -658,20 +702,28 @@ struct ConversationChromeOverlay: View {
             let captured = items
             pickedPhotos = []
             Task {
+                let ts = Int(Date().timeIntervalSince1970)
+                var rawInputs: [RawAttachmentInput] = []
                 for (index, item) in captured.enumerated() {
                     if let data = try? await item.loadTransferable(type: Data.self) {
-                        conversation.draft.attachments.append(
-                            DraftAttachment(
-                                filename: "photo-\(Int(Date().timeIntervalSince1970))-\(index + 1).jpg",
-                                mimeType: "image/jpeg",
+                        rawInputs.append(
+                            RawAttachmentInput(
                                 data: data,
-                                thumbnailData: data
+                                filename: "photo-\(ts)-\(index + 1).jpg",
+                                mimeType: nil,
+                                normalizeExtensionFromContent: true
                             )
                         )
                     }
                 }
+                imageIntake.ingest(
+                    rawInputs,
+                    onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
+                    onError: { conversation.errorBanner = $0 }
+                )
             }
         }
+        .imageCompatibilityAlert(coordinator: imageIntake)
         #if DEBUG
         .onAppear {
             let env = ProcessInfo.processInfo.environment

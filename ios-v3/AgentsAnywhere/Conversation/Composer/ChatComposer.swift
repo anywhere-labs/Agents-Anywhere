@@ -176,6 +176,7 @@ struct ChatComposer: View {
                     handleSlashPick(cmd)
                 }
                 .padding(.horizontal, expandedHorizontalInset)
+                .chromeRegion(ChromeRegion.composerPopover)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if isMentionPickerOpen, let appModel = mentionAppModel, let trigger = draft.activeAtTrigger {
                 MentionPickerPopover(
@@ -198,6 +199,7 @@ struct ChatComposer: View {
                     }
                 )
                 .padding(.horizontal, expandedHorizontalInset)
+                .chromeRegion(ChromeRegion.composerPopover)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -823,6 +825,10 @@ struct ChatComposer: View {
                                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                                         .lineLimit(1)
                                     HStack(spacing: 4) {
+                                        if att.hasCompatibilityWarning {
+                                            AppSymbol("exclamationmark.triangle", size: 10)
+                                                .foregroundStyle(.orange)
+                                        }
                                         if att.transfersViaCloudDrive {
                                             AppSymbol("cloud", size: 10)
                                                 .foregroundStyle(AppTheme.secondaryText(colorScheme))

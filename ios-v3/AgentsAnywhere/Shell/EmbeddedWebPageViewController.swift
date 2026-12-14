@@ -89,10 +89,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var bannerHosting: UIHostingController<ConversationBannerOverlay>?
     private var deviceRecoveryBannerHosting: UIHostingController<DeviceRecoveryBannerOverlay>?
     private var deviceRecoveryBannerDeviceID: String?
-    private var bottomBarFrame: CGRect?
-    private var restingCollapsedBarHeight: CGFloat?
+    private var bottomBarMetrics: ConversationBottomBarMetrics?
+    private var barHeightModel = ConversationBottomBarHeightModel()
     private var currentKeyboardOverlap: CGFloat = 0
     private var insetSyncTask: Task<Void, Never>?
+    private var barInsetSyncTask: Task<Void, Never>?
+    private var keyboardAnimatingWatchdogTask: Task<Void, Never>?
     private var isKeyboardAnimating = false
     private var lastSyncedInsets: BridgeInsets?
     private var lastPushedTheme: BridgeTheme?
@@ -780,15 +782,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     terminalID: nil
                 ))
             },
-            onRegionsChanged: { [weak self] regions, barFrame in
+            onRegionsChanged: { [weak self] regions, metrics in
                 guard let self else { return }
                 if self.chromeLayer.regions != regions {
                     self.chromeLayer.regions = regions
                 }
-                if self.bottomBarFrame != barFrame {
-                    self.bottomBarFrame = barFrame
+                if self.bottomBarMetrics != metrics {
+                    self.bottomBarMetrics = metrics
+                    self.observeBottomBarBaselinesIfNeeded()
                     if !self.isKeyboardAnimating {
-                        self.syncConversationDynamicBottomInset(duration: 0.25, curveOptions: .curveEaseOut, allowOffsetFollow: true)
+                        self.scheduleCoalescedBarInsetSync()
                     }
                 }
             }
@@ -962,7 +965,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
         bannerLayer.regions = []
         bannerLayer.isHidden = true
-        bottomBarFrame = nil
+        bottomBarMetrics = nil
+        barInsetSyncTask?.cancel()
+        barInsetSyncTask = nil
+        keyboardAnimatingWatchdogTask?.cancel()
+        keyboardAnimatingWatchdogTask = nil
         currentKeyboardOverlap = 0
         isKeyboardAnimating = false
         webHost.resetDynamicBottomInset()
@@ -1682,7 +1689,30 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func restingConversationBarHeight() -> CGFloat {
-        restingCollapsedBarHeight ?? 66.0
+        CGFloat(barHeightModel.resolvedCollapsedComposerHeight)
+    }
+
+    private func observeBottomBarBaselinesIfNeeded() {
+        guard case .conversation = currentDestination, let metrics = bottomBarMetrics else { return }
+        let conv = conversationModel
+        let hasUpperDockOrBlocking =
+            metrics.hasBlockingInteraction ||
+            !(conv?.interactions.isEmpty ?? true) ||
+            !(conv?.queued.isEmpty ?? true)
+        let isDraftEmptySingleLine =
+            !(conv?.draft.hasVisualContent ?? false) &&
+            (conv?.draft.attachments.isEmpty ?? true)
+        let collapsedChanged = barHeightModel.observeRestingMeasurement(
+            barHeight: Double(metrics.barFrame.height),
+            composerHeight: metrics.composerHeight.map { Double($0) },
+            keyboardOverlap: Double(currentKeyboardOverlap),
+            composerExpanded: metrics.composerExpanded,
+            isDraftEmptySingleLine: isDraftEmptySingleLine,
+            hasUpperDockOrBlocking: hasUpperDockOrBlocking
+        )
+        if collapsedChanged {
+            scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
+        }
     }
 
     private func computeConversationDynamicBottomInset(
@@ -1690,45 +1720,51 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         expectExpandedComposer: Bool? = nil
     ) -> CGFloat {
         guard case .conversation = currentDestination else { return 0 }
-        let safeBottom = view.safeAreaInsets.bottom
-        let measuredBarH = bottomBarFrame?.height ?? restingConversationBarHeight()
-
-        // Capture exact resting collapsed bar height once (no keyboard, collapsed composer, no queue/approval dock)
-        // so CSS `--aa-inset-bottom` stays rock-steady and dynamic overhang tracks exact deltas above resting height.
+        observeBottomBarBaselinesIfNeeded()
         let conv = conversationModel
-        let isRestingCollapsed =
-            keyboardOverlap <= 0.5 &&
-            !(conv?.draft.isExpanded ?? false) &&
-            (conv?.interactions.isEmpty ?? true) &&
-            (conv?.queued.isEmpty ?? true) &&
-            measuredBarH >= 48 &&
-            measuredBarH <= 96
-        if isRestingCollapsed {
-            let rounded = measuredBarH.rounded()
-            if restingCollapsedBarHeight != rounded {
-                restingCollapsedBarHeight = rounded
-                scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
-            }
-        }
+        let metrics = bottomBarMetrics
+        let hasBlocking = metrics?.hasBlockingInteraction ?? false
+        let hasUpperDockOrBlocking =
+            hasBlocking ||
+            !(conv?.interactions.isEmpty ?? true) ||
+            !(conv?.queued.isEmpty ?? true)
+        let dynamic = barHeightModel.computeDynamicBottomInset(
+            safeBottom: Double(view.safeAreaInsets.bottom),
+            keyboardOverlap: Double(keyboardOverlap),
+            measuredBarHeight: metrics.map { Double($0.barFrame.height) },
+            measuredComposerHeight: metrics?.composerHeight.map { Double($0) },
+            measuredComposerExpanded: metrics?.composerExpanded ?? (conv?.draft.isExpanded ?? false),
+            hasUpperDockOrBlocking: hasUpperDockOrBlocking,
+            hasBlockingInteraction: hasBlocking,
+            expectExpandedComposer: expectExpandedComposer
+        )
+        return CGFloat(dynamic)
+    }
 
-        let baseBarH = restingConversationBarHeight()
-        let restingTotal = safeBottom + baseBarH
-        let expectedBarH: CGFloat = {
-            if let expectExpanded = expectExpandedComposer {
-                if expectExpanded {
-                    return max(measuredBarH, baseBarH + 44.0)
-                }
-                // Collapsing back to 1-row pill (keep queue/dock height if still mounted).
-                let hasDock = !(conv?.interactions.isEmpty ?? true) || !(conv?.queued.isEmpty ?? true)
-                return hasDock ? measuredBarH : baseBarH
-            }
-            return measuredBarH
-        }()
-        let liveTotal = max(safeBottom, keyboardOverlap) + expectedBarH
-        return max(0, (liveTotal - restingTotal).rounded())
+    /// Coalesces composer / dock height updates by a brief window (~40ms) so focus/blur composer morphs
+    /// never fire a premature `.curveEaseOut` scroll animation 1ms before `keyboardWillChangeFrame`
+    /// arrives with the real UIKit keyboard curve.
+    private func scheduleCoalescedBarInsetSync() {
+        barInsetSyncTask?.cancel()
+        guard case .conversation = currentDestination, !isKeyboardAnimating else { return }
+        barInsetSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard let self, !Task.isCancelled, !self.isKeyboardAnimating else { return }
+            self.barInsetSyncTask = nil
+            self.syncConversationDynamicBottomInset(
+                duration: 0.18,
+                curveOptions: .curveEaseOut,
+                allowOffsetFollow: true
+            )
+        }
     }
 
     private func handleKeyboardWillChangeFrame(endFrameScreen: CGRect?, duration: Double, curveRaw: Int) {
+        barInsetSyncTask?.cancel()
+        barInsetSyncTask = nil
+        keyboardAnimatingWatchdogTask?.cancel()
+        keyboardAnimatingWatchdogTask = nil
+
         guard let endFrameScreen else {
             isKeyboardAnimating = true
             insetSyncTask?.cancel()
@@ -1748,12 +1784,24 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             return
         }
 
-        isKeyboardAnimating = duration > 0
-        webHost.isKeyboardTransitioning = duration > 0
+        let animating = duration > 0
+        isKeyboardAnimating = animating
+        webHost.isKeyboardTransitioning = animating
         insetSyncTask?.cancel()
 
+        if animating {
+            let watchdogDelayMs = Int(((duration + 0.25) * 1000).rounded())
+            keyboardAnimatingWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(watchdogDelayMs))
+                guard let self, !Task.isCancelled, self.isKeyboardAnimating else { return }
+                self.handleKeyboardDidChangeFrame()
+            }
+        }
+
         let conv = conversationModel
-        let hasDraftContent = !(conv?.draft.text.isEmpty ?? true) || !(conv?.draft.attachments.isEmpty ?? true)
+        let hasDraftContent =
+            (conv?.draft.hasVisualContent ?? false) ||
+            !(conv?.draft.attachments.isEmpty ?? true)
         let expectExpanded = overlap > 0 || hasDraftContent
         let targetDynamic = computeConversationDynamicBottomInset(
             keyboardOverlap: overlap,
@@ -1769,13 +1817,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func handleKeyboardDidChangeFrame() {
+        keyboardAnimatingWatchdogTask?.cancel()
+        keyboardAnimatingWatchdogTask = nil
+        barInsetSyncTask?.cancel()
+        barInsetSyncTask = nil
         isKeyboardAnimating = false
         guard case .conversation = currentDestination else {
             webHost.refreshEndButtonAfterKeyboardTransition()
             scheduleInsetOnlySync(delayNanoseconds: 40_000_000)
             return
         }
-        // Reconcile any 1–2pt difference between predicted and actual settled bar height without jarring jumps.
+        // Reconcile any residual difference between predicted and actual settled bar height.
         let settledDynamic = computeConversationDynamicBottomInset(keyboardOverlap: currentKeyboardOverlap)
         if abs(settledDynamic - webHost.dynamicBottomInset) >= 2 {
             webHost.applyDynamicBottomInset(

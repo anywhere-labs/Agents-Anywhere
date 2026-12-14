@@ -45,7 +45,6 @@ import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.claimTouches
 
 /**
@@ -76,7 +75,6 @@ fun EmbeddedWebPage(
     val config = LocalConfiguration.current
     val bridge = state.webPool.main
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-    val topBarBackdrop = rememberLayerBackdrop()
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -121,9 +119,9 @@ fun EmbeddedWebPage(
 
             if (!bridge.chromeModalOpen) {
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, exportTo = topBarBackdrop)
+                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, safeInset = statusTop)
                     Column(Modifier.fillMaxWidth()) {
-                        OnGlass(topBarBackdrop) {
+                        run {
                             Row(
                                 Modifier
                                     .fillMaxWidth()

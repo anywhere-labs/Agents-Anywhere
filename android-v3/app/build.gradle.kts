@@ -141,6 +141,7 @@ dependencies {
     implementation("io.github.kyant0:shapes:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 // Guard Release builds against accidentally shipping the placeholder HTML without building web-v3 out-mobile/.
