@@ -397,6 +397,7 @@ struct PageLeadingTitleView: View {
 enum ChromeRegion {
     static let space = "aa.chrome"
     static let bottomBar = "layout.bottomBar"
+    static let composerPopover = "layout.composerPopover"
 
     struct Key: PreferenceKey {
         static let defaultValue: [String: CGRect] = [:]
@@ -404,6 +405,14 @@ enum ChromeRegion {
             value.merge(nextValue()) { $1 }
         }
     }
+}
+
+struct ConversationBottomBarMetrics: Equatable {
+    let barFrame: CGRect
+    /// Persistent `ChatComposer` height excluding floating slash/mention popovers (`nil` when replaced by a blocking dock).
+    let composerHeight: CGFloat?
+    let composerExpanded: Bool
+    let hasBlockingInteraction: Bool
 }
 
 extension View {
@@ -444,7 +453,7 @@ struct ConversationChromeOverlay: View {
     let onScrollToBottom: () -> Void
     let onOpenURL: (_ url: URL) -> Void
     let onOpenSlot: (_ slotID: String) -> Void
-    let onRegionsChanged: (_ regions: [CGRect], _ bottomBarFrame: CGRect?) -> Void
+    let onRegionsChanged: (_ regions: [CGRect], _ metrics: ConversationBottomBarMetrics?) -> Void
 
     @Namespace private var dockGlass
     @State private var pickerKind: PickerKind?
@@ -521,9 +530,28 @@ struct ConversationChromeOverlay: View {
         .animation(composerMorphAnimation, value: isComposerExpanded)
         .coordinateSpace(.named(ChromeRegion.space))
         .onPreferenceChange(ChromeRegion.Key.self) { map in
-            let barFrame = map[ChromeRegion.bottomBar]
-            let hitRegions = map.filter { $0.key != ChromeRegion.bottomBar }.map(\.value)
-            onRegionsChanged(hitRegions, barFrame)
+            let hitRegions = map.filter { !$0.key.hasPrefix("layout.") }.map(\.value)
+            let popoverExtra: CGFloat = map[ChromeRegion.composerPopover].map { $0.height + 8 } ?? 0
+            let hasBlocking = effectiveBlockingInteraction != nil
+            let metrics: ConversationBottomBarMetrics? = map[ChromeRegion.bottomBar].map { rawBar in
+                let persistentHeight = max(0, rawBar.height - popoverExtra)
+                let adjustedBar = CGRect(
+                    x: rawBar.minX,
+                    y: rawBar.minY + popoverExtra,
+                    width: rawBar.width,
+                    height: persistentHeight
+                )
+                let composerH: CGFloat? = hasBlocking
+                    ? nil
+                    : map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                return ConversationBottomBarMetrics(
+                    barFrame: adjustedBar,
+                    composerHeight: composerH,
+                    composerExpanded: conversation.draft.isExpanded,
+                    hasBlockingInteraction: hasBlocking
+                )
+            }
+            onRegionsChanged(hitRegions, metrics)
         }
         .tint(AppTheme.primaryControlBackground(colorScheme))
         .onChange(of: presentation.showsModelSheet) { _, show in
