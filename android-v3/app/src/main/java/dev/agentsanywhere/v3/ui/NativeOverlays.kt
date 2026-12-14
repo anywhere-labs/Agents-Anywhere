@@ -197,6 +197,7 @@ private fun NativeConfirmDialog(
                 .widthIn(max = 340.dp)
                 .fillMaxWidth()
                 .glass(continuousRect(28.dp), GlassKind.Sheet)
+                .clickable(remember { MutableInteractionSource() }, null) {}
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -318,15 +319,16 @@ private fun NativeMenuSheet(
     val anchor = ov.anchor
     if (anchor != null && anchor.width > 0.0 && anchor.height > 0.0) {
         val density = LocalDensity.current
+        val (originX, originY) = ov.bridge.hostOriginInRootPx
         val pxRect = with(density) {
             Rect(
-                left = anchor.x.toFloat().dp.toPx(),
-                top = anchor.y.toFloat().dp.toPx(),
-                right = (anchor.x + anchor.width).toFloat().dp.toPx(),
-                bottom = (anchor.y + anchor.height).toFloat().dp.toPx(),
+                left = originX + anchor.x.toFloat().dp.toPx(),
+                top = originY + anchor.y.toFloat().dp.toPx(),
+                right = originX + (anchor.x + anchor.width).toFloat().dp.toPx(),
+                bottom = originY + (anchor.y + anchor.height).toFloat().dp.toPx(),
             )
         }
-        val req = remember(ov.reqId) {
+        val req = remember(ov.reqId, pxRect) {
             MenuRequest(
                 anchor = pxRect,
                 alignEnd = true,
@@ -341,7 +343,9 @@ private fun NativeMenuSheet(
                 },
             )
         }
-        AAMenuHost(request = req, onDismiss = { onResolve(null) })
+        // `dismissOnAction = false` prevents `onDismiss` (`onResolve(null)`) from firing before
+        // `item.action()` (`onResolve(opt.id)`) and prematurely cancelling the WebView `ui.menu` promise.
+        AAMenuHost(request = req, onDismiss = { onResolve(null) }, dismissOnAction = false)
         return
     }
 
@@ -403,6 +407,7 @@ fun NativeRenameDialog(
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
                 .glass(continuousRect(28.dp), GlassKind.Sheet)
+                .clickable(remember { MutableInteractionSource() }, null) {}
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -464,6 +469,7 @@ private fun NativePromptDialog(
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
                 .glass(continuousRect(28.dp), GlassKind.Sheet)
+                .clickable(remember { MutableInteractionSource() }, null) {}
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
