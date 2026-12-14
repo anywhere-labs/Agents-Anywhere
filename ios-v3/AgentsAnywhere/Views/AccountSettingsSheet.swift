@@ -1414,6 +1414,7 @@ private struct NotificationsSettingsPage: View {
     var onRequestPushPermission: () -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
@@ -1528,6 +1529,39 @@ private struct NotificationsSettingsPage: View {
             }
 
             Section {
+                Toggle(
+                    isOn: Binding(
+                        get: { model.notifySharedActivity },
+                        set: { newValue in
+                            Task { await model.setNotifySharedActivity(newValue) }
+                        }
+                    )
+                ) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 16, weight: .regular))
+                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                            .frame(width: 22, alignment: .center)
+                        Text("接收共享与协作通知")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if model.isSavingNotifySharedActivity {
+                            WebSpinner(size: 13, color: .secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .disabled(model.isSavingNotifySharedActivity)
+                .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
+            } header: {
+                Text("共享与协作")
+            } footer: {
+                Text("协作者使用你的设备，或他人共享给你的设备产生动态时提醒。")
+            }
+
+            Section {
                 Button {
                     Task {
                         try? await LocalNotificationDispatcher.postTestNotification(from: model)
@@ -1558,6 +1592,7 @@ private struct NotificationsSettingsPage: View {
         .settingsPage("通知")
         .task {
             await refreshAuthorizationStatus()
+            await model.hydratePushPreferences()
         }
     }
 

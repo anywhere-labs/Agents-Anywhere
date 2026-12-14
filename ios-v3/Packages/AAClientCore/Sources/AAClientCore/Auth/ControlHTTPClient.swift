@@ -34,6 +34,18 @@ public enum ControlHTTPError: Error, LocalizedError, Sendable, Hashable {
         if case .unauthorized = self { return true }
         return false
     }
+
+    /// True when an older server returns HTTP 404 or 405 for a newly introduced endpoint.
+    public var isEndpointUnsupported: Bool {
+        switch self {
+        case .notFound:
+            return true
+        case .serverError(let status, _, _):
+            return status == 404 || status == 405
+        default:
+            return false
+        }
+    }
 }
 
 /// Typed HTTP transport for `server-v3` (`/auth/*`, `/push/*`) plus a strict relative-path proxy
@@ -350,6 +362,40 @@ public struct ControlHTTPClient: Sendable {
 
     public func pushConfig() async throws -> PushConfigResponse {
         try await requestJSON(method: "GET", path: "/push/config", as: PushConfigResponse.self)
+    }
+
+    /// Fetches account-wide push preferences (`GET /push/preferences`).
+    /// Returns `nil` when the connected control plane does not implement this endpoint yet (HTTP 404/405).
+    public func fetchPushPreferences(accessToken: String) async throws -> PushPreferencesResponse? {
+        do {
+            return try await requestJSON(
+                method: "GET",
+                path: "/push/preferences",
+                accessToken: accessToken,
+                as: PushPreferencesResponse.self
+            )
+        } catch let err as ControlHTTPError where err.isEndpointUnsupported {
+            return nil
+        }
+    }
+
+    /// Updates account-wide push preferences (`PUT /push/preferences`).
+    /// Returns `nil` when the connected control plane does not implement this endpoint yet (HTTP 404/405).
+    public func updatePushPreferences(
+        accessToken: String,
+        notifySharedActivity: Bool
+    ) async throws -> PushPreferencesResponse? {
+        do {
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/preferences",
+                accessToken: accessToken,
+                body: PushPreferencesResponse(notifySharedActivity: notifySharedActivity),
+                as: PushPreferencesResponse.self
+            )
+        } catch let err as ControlHTTPError where err.isEndpointUnsupported {
+            return nil
+        }
     }
 
     /// Fallback for servers that have not deployed `GET /push/config` yet: reads the public

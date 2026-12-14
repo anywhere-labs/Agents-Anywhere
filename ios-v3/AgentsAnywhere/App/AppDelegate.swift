@@ -59,6 +59,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return [.banner, .list, .sound, .badge]
             }
             guard model.pushEnabledByUser else { return [] }
+            if !model.notifySharedActivity,
+               let deviceID = parsedDest?.deviceID,
+               model.isSharedDevice(deviceID) {
+                return []
+            }
             if model.notifyOnlyWhenBackground {
                 return [.badge, .list]
             }

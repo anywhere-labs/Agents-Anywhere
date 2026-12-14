@@ -33,6 +33,10 @@ public struct DeviceShareMemberView: Codable, Sendable, Hashable, Identifiable {
     public var role: String
     public var status: String
     public var createdAt: String
+    /// Live collaborator tunnel connection indicator (additive from newer `server-v3`; `nil` on older servers).
+    public var connected: Bool?
+    /// Active concurrent connections for this collaborator (additive from newer `server-v3`; `nil` on older servers).
+    public var activeConnections: Int?
 
     enum CodingKeys: String, CodingKey {
         case shareID = "share_id"
@@ -44,6 +48,8 @@ public struct DeviceShareMemberView: Codable, Sendable, Hashable, Identifiable {
         case role
         case status
         case createdAt = "created_at"
+        case connected
+        case activeConnections = "active_connections"
     }
 
     public init(
@@ -55,7 +61,9 @@ public struct DeviceShareMemberView: Codable, Sendable, Hashable, Identifiable {
         guestAvatar: String? = nil,
         role: String = "collaborator",
         status: String = "active",
-        createdAt: String
+        createdAt: String,
+        connected: Bool? = nil,
+        activeConnections: Int? = nil
     ) {
         self.shareID = shareID
         self.deviceID = deviceID
@@ -66,6 +74,23 @@ public struct DeviceShareMemberView: Codable, Sendable, Hashable, Identifiable {
         self.role = role
         self.status = status
         self.createdAt = createdAt
+        self.connected = connected
+        self.activeConnections = activeConnections
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        shareID = try c.decode(String.self, forKey: .shareID)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        guestUserID = try c.decode(String.self, forKey: .guestUserID)
+        guestEmail = try c.decodeIfPresent(String.self, forKey: .guestEmail)
+        guestDisplayName = try c.decodeIfPresent(String.self, forKey: .guestDisplayName) ?? ""
+        guestAvatar = try c.decodeIfPresent(String.self, forKey: .guestAvatar)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "collaborator"
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "active"
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        connected = try c.decodeIfPresent(Bool.self, forKey: .connected)
+        activeConnections = try c.decodeIfPresent(Int.self, forKey: .activeConnections)
     }
 }
 

@@ -112,7 +112,9 @@ final class LiveActivityCoordinator {
         devices: [ListDevicesResponseDeviceRecord],
         mergedSessions: [MergedSessionItem],
         currentDestination: MainDestination,
-        observedConversation: ConversationModel?
+        observedConversation: ConversationModel?,
+        notifySharedActivity: Bool = false,
+        currentUserID: String? = nil
     ) {
         guard enabled else {
             pinnedSessionKey = nil
@@ -125,6 +127,7 @@ final class LiveActivityCoordinator {
         if isDemoActivity { return }
 
         let now = Date().timeIntervalSince1970
+        let sharedDeviceIDs = Set(devices.filter(\.isShared).map(\.id))
         var candidates: [LiveActivityCandidate] = []
         var seenKeys = Set<String>()
 
@@ -148,6 +151,15 @@ final class LiveActivityCoordinator {
         for item in mergedSessions {
             let key = "\(item.deviceID):\(item.sessionID)"
             if seenKeys.contains(key) { continue }
+            if !notifySharedActivity && pinnedSessionKey != key {
+                let isShared = SessionNotificationPolicy.isSharedActivitySession(
+                    isSharedDevice: sharedDeviceIDs.contains(item.deviceID),
+                    lastActorRole: item.lastActorRole,
+                    lastActorUserID: item.lastActorUserID,
+                    currentUserID: currentUserID
+                )
+                if isShared { continue }
+            }
             guard let phase = phaseFromSummaryState(item.state) else { continue }
             seenKeys.insert(key)
             let updatedAt = parseISOEpoch(item.updatedAt) ?? now
