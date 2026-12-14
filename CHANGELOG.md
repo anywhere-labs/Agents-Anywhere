@@ -16,6 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 Windows 上一键安装或更新 Codex 及其他 npm 作用域包 Agent 必定失败的问题：PowerShell 执行安装/更新命令时启用 `-ExecutionPolicy Bypass`、改用 `npm.cmd`/`pnpm.cmd` 并对 `@scope/pkg@latest` 与含逗号参数做单引号转义避免触发 PowerShell `@` 展开语法报错；同时补全 Windows 下 `nvm4w`/`nodejs`/自定义全局目录/`pnpm`/`bun` 及 `.cmd` shim 识别，更新 Codex 前自动停止后台 `codex app-server daemon` 并在遇到瞬时文件锁（`EBUSY`/`EPERM`）时自动重试。（[#1081](https://github.com/anywhere-labs/Agents-Anywhere/pull/1081)）
 - 修复使用共享设备打开对话、新建/重命名/分叉/回溯对话或切换模型与推理强度时报错「Outside this tunnel's scope」的问题：修正服务端协作者隧道作用域与设备端权限白名单中的会话方法名映射（仍严格禁止协作者执行彻底删除会话、查看运行日志与修改设备设置）。（[#1080](https://github.com/anywhere-labs/Agents-Anywhere/pull/1080)）
 - 修复曾手动添加与新内置 Agent（如 `workbuddy`）同名自定义 Agent 的设备升级后无法读取 Agent 列表的问题：内置 Agent 现自动优先于历史同名自定义记录并完成扫描去重，不再触发主键冲突或劫持内置适配器。
 - 新增独立「帮助中心」（`/help`，共 17 页，中英双语），可在工作台左下角菜单、登录界面、`⌘K` 命令面板，以及设置页中标准保护与端到端加密、同步加密（PIN）、三处网络代理、设备共享和模型凭据旁的「了解更多…」链接直接打开（移动端在系统浏览器中直达对应章节）；支持离线站内搜索与深浅色真实界面配图，系统涵盖入门与运行模式、iOS / Android 原生客户端特性（含系统版本要求、灵动岛实时活动与后台连接说明）、设置分工与远程桌面应用更新、三处独立网络代理、安全加密与配对、内置 Agent 版本检测与一键更新、模型凭据工作台与统一应用矩阵、设备共享权限边界与排障，并为 Claude Code、Codex（含自动标题、异步提问与写锁冲突只读接管）、Antigravity、DeepSeek Harness、WorkBuddy 以及含 Kilo Code / Goose 在内的更多 ACP / 原生 AAP Agent 分别撰写独立指南。（[#1078](https://github.com/anywhere-labs/Agents-Anywhere/pull/1078)）
