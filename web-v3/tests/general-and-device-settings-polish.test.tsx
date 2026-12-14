@@ -68,8 +68,10 @@ describe("General & Device settings polish contracts", () => {
     expect(onboarding).not.toContain("{activeAccount.serverUrl}")
 
     const enroll = fs.readFileSync(path.join(ROOT, "components/desktop/device-enrollment-dialog.tsx"), "utf8")
-    expect(enroll).not.toContain("DeviceColorSwatchGroup")
-    expect(enroll).not.toContain("desktop.enrollIdentityLabel")
+    expect(enroll).toContain("skipIdentityRow = false")
+    expect(enroll).toContain("!skipIdentityRow && localDeviceId")
+    expect(enroll).toContain("DeviceColorSwatchGroup")
+    expect(enroll).toContain("desktop.enrollIdentityLabel")
   })
 
   it("keeps DeviceSettingsDialog offline/loading states explicit and shows formatted key fingerprints", () => {

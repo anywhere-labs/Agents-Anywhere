@@ -1,26 +1,30 @@
 "use client"
 
-// Signing in to an agent on a device (`aa.v3.Agents/sign_in` + `aap.v1.Agents/get_agents`):
-// merges runtime AAP auth methods (oauth_url, device_code, api_key with FormField[], external_cli)
-// with catalog terminal login commands, handles `pending_external` instructions/codes/URLs with explicit
-// post-sign-in verification, and attaches `TerminalView` for `terminal` sign-ins.
+// Signing in or configuring credentials for an agent on a device:
+// Two clean sections matching the device Agents page UX:
+//   Section 1 · Command-line sign-in (`aa.v3.Agents/sign_in` + `aap.v1.Agents/get_agents` -> terminal / OAuth / form)
+//   Section 2 · Model credentials (Tokens Anywhere one-click connect/apply + Manage credentials -> Settings › Providers)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
+import { ArrowRightIcon, ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyableValue } from "@/components/console/copyable-value"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
+import { TokensConnectDialog } from "@/components/orches/tokens-connect-controls"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { Card, Row } from "@/components/workbench/settings-parts"
+import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import type { FormField } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, SignInResult } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge } from "@/lib/platform/desktop"
+import { applyProfileToDeviceAgent } from "@/lib/providers/gateway"
+import { useAssistant } from "@/lib/state/assistant-context"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { DeviceRecord, SignInMethod, TerminalInfo } from "@/lib/types/v3"
@@ -32,6 +36,22 @@ export interface SignInTarget {
   id: string
   name: string
   methods: SignInMethod[]
+  /** True when the agent supports Model Credentials (Section 2). */
+  supportsCredentials?: boolean
+  /** Optional command display hint (e.g. `codex login`, `claude auth login`). */
+  loginCommandHint?: string | null
+  /** Optional executable path or program name used to format terminal login hints (e.g. `/usr/local/bin/codex`). */
+  programName?: string | null
+}
+
+function formatTerminalLoginCommand(target: SignInTarget, methodName: string): string | null {
+  if (target.loginCommandHint?.trim()) return target.loginCommandHint.trim()
+  const raw = methodName.trim()
+  if (!raw || raw === target.name) return null
+  const progRaw = (target.programName ?? target.id).trim()
+  const progBase = progRaw.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.(exe|cmd|bat)$/i, "") || target.id
+  if (raw === progBase || raw.startsWith(`${progBase} `)) return raw
+  return `${progBase} ${raw}`
 }
 
 export function AgentSignInDialog({
@@ -79,6 +99,8 @@ function SignInBody({
   onSignedIn: (agent: string) => void
 }) {
   const { t } = useI18n()
+  const { openSettings } = useWorkbenchUi()
+  const { tokensStatus, tokensProfile } = useAssistant()
   const [methods, setMethods] = useState<SignInMethod[]>(target.methods)
   const [loadingMethods, setLoadingMethods] = useState(true)
   const [selectedFormMethod, setSelectedFormMethod] = useState<SignInMethod | null>(null)
@@ -88,6 +110,9 @@ function SignInBody({
   const [verifying, setVerifying] = useState(false)
   const [terminal, setTerminal] = useState<TerminalInfo | null>(null)
   const [opening, setOpening] = useState(false)
+  const [applyingTokens, setApplyingTokens] = useState(false)
+  const [tokensConnectOpen, setTokensConnectOpen] = useState(false)
+  const [pendingTokensApply, setPendingTokensApply] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const open = useRef(true)
   const waitingRef = useRef(false)
@@ -96,11 +121,41 @@ function SignInBody({
   const label = useMemo(() => clientLabel(navigator.userAgent), [])
   const transport = useMemo(() => createMeshTerminalTransport(tunnelManager, device), [device, tunnelManager])
 
-  const done = useCallback(() => {
-    toast.success(t("agentSignIn.done", { agent: target.name }))
-    onSignedIn(target.id)
-    onClose()
-  }, [onClose, onSignedIn, t, target])
+  const done = useCallback(
+    (customToast?: string) => {
+      toast.success(customToast ?? t("agentSignIn.done", { agent: target.name }))
+      onSignedIn(target.id)
+      onClose()
+    },
+    [onClose, onSignedIn, t, target]
+  )
+
+  const applyTokensProfileNow = useCallback(async () => {
+    if (!tokensProfile || applyingTokens) return
+    setFailure(null)
+    setApplyingTokens(true)
+    try {
+      await applyProfileToDeviceAgent(tunnelManager, device, target.id, tokensProfile, {
+        switchAfter: true,
+      })
+      if (!open.current) return
+      done(t("agentSignIn.tokensApplied", { agent: target.name }))
+    } catch (err) {
+      if (!open.current) return
+      setFailure(inspectRpcError(err).message)
+    } finally {
+      if (open.current) setApplyingTokens(false)
+    }
+  }, [applyingTokens, device, done, t, target.id, target.name, tokensProfile, tunnelManager])
+
+  // If the user started Tokens Anywhere sign-in from this dialog, apply once connected & profile ready.
+  useEffect(() => {
+    if (!pendingTokensApply || !tokensStatus?.connected || !tokensProfile) return
+    queueMicrotask(() => {
+      setPendingTokensApply(false)
+      void applyTokensProfileNow()
+    })
+  }, [applyTokensProfileNow, pendingTokensApply, tokensProfile, tokensStatus?.connected])
 
   // Merge live runtime auth methods from `aap.v1.Agents/get_agents` (including `api_key` fields).
   useEffect(() => {
@@ -115,7 +170,7 @@ function SignInBody({
         }
       })
       .catch((err) => {
-        if (alive && target.methods.length === 0) {
+        if (alive && target.methods.length === 0 && !target.supportsCredentials) {
           setFailure(inspectRpcError(err).message)
         }
       })
@@ -125,7 +180,7 @@ function SignInBody({
     return () => {
       alive = false
     }
-  }, [device, target.id, target.methods, tunnelManager])
+  }, [device, target.id, target.methods, target.supportsCredentials, tunnelManager])
 
   const openExternalUrl = (url: string) => {
     const bridge = getDesktopBridge()
@@ -236,13 +291,17 @@ function SignInBody({
     setVerifying(true)
     setFailure(null)
     try {
+      const auth = await tunnelManager.getAgentAuthStatus(device, target.id).catch(() => null)
+      if (auth?.status === "authenticated") {
+        done()
+        return
+      }
       const agents = await tunnelManager.getAapAgents(device).catch(() => [])
       const desc = agents.find((a) => a.id === target.id)
       if (desc?.auth?.status === "authenticated") {
         done()
         return
       }
-      // Fallback verification: try preparing context (succeeds once authenticated).
       await tunnelManager.prepareSession(device, { agent: target.id })
       done()
     } catch (err) {
@@ -348,15 +407,35 @@ function SignInBody({
     )
   }
 
+  const tokensReady = Boolean(tokensStatus?.connected && tokensProfile)
+
+  const handleTokensAction = () => {
+    if (tokensReady) {
+      void applyTokensProfileNow()
+      return
+    }
+    setPendingTokensApply(true)
+    setTokensConnectOpen(true)
+  }
+
+  const handleOpenCredentialsManager = () => {
+    onClose()
+    openSettings("providers")
+  }
+
+  const dialogHeading = target.supportsCredentials
+    ? t("agentSignIn.dialogTitle", { agent: target.name })
+    : t("agentSignIn.title", { agent: target.name })
+
   return (
     <>
       <DialogHeader className="flex-row items-center gap-3 border-b border-border px-6 py-4 text-left">
         <AgentIcon agent={target.id} name={target.name} className="size-6 shrink-0" />
-        <DialogTitle className="min-w-0 truncate">{t("agentSignIn.title", { agent: target.name })}</DialogTitle>
-        <DialogDescription className="sr-only">{t("agentSignIn.title", { agent: target.name })}</DialogDescription>
+        <DialogTitle className="min-w-0 truncate">{dialogHeading}</DialogTitle>
+        <DialogDescription className="sr-only">{dialogHeading}</DialogDescription>
       </DialogHeader>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
         {failure && <p className="text-sm break-words text-destructive">{failure}</p>}
 
         {terminal ? (
@@ -416,34 +495,91 @@ function SignInBody({
             <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
             <p className="min-w-0 flex-1 text-sm text-foreground">{t("agentSignIn.waiting")}</p>
           </div>
-        ) : loadingMethods && methods.length === 0 ? (
+        ) : loadingMethods && methods.length === 0 && !target.supportsCredentials ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <LoaderCircleIcon className="size-4 animate-spin" />
             {t("common.loading")}
           </p>
-        ) : methods.length === 0 ? (
+        ) : methods.length === 0 && !target.supportsCredentials ? (
           <Card>
             <p className="py-3 text-sm text-muted-foreground">{t("agentSignIn.empty")}</p>
           </Card>
         ) : (
-          <Card>
-            {methods.map((method) => (
-              <Row key={method.id} label={method.name} hint={method.description}>
-                {method.kind === "agent" ? (
-                  <Button variant="outline" size="sm" disabled={opening} onClick={() => startMethod(method)}>
-                    {t("agentSignIn.action")}
-                  </Button>
-                ) : (
-                  <Button variant="outline" size="sm" disabled={opening} onClick={() => startMethod(method)}>
-                    {opening ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <TerminalIcon className="size-3.5" />}
-                    {t("agentSignIn.terminal")}
-                  </Button>
-                )}
-              </Row>
-            ))}
-          </Card>
+          <div className="space-y-5">
+            {/* Section 1: Command-line / official sign-in */}
+            {methods.length > 0 && (
+              <Group title={t("agentSignIn.sectionCli")}>
+                <Card>
+                  {methods.map((method) => {
+                    const isTerminal = method.kind === "terminal"
+                    const cmdText = isTerminal ? formatTerminalLoginCommand(target, method.name) : null
+                    const rowLabel = isTerminal ? t("agentSignIn.cliRowTitle") : method.name
+                    const rowHint = isTerminal
+                      ? cmdText
+                        ? t("agentSignIn.cliRowHintWithCmd", { command: cmdText })
+                        : t("agentSignIn.cliRowHintGeneric")
+                      : method.description
+                    return (
+                      <Row key={method.id} label={rowLabel} hint={rowHint}>
+                        {method.kind === "agent" ? (
+                          <Button variant="outline" size="sm" disabled={opening} onClick={() => startMethod(method)}>
+                            {t("agentSignIn.action")}
+                          </Button>
+                        ) : (
+                          <Button variant="outline" size="sm" disabled={opening} onClick={() => startMethod(method)}>
+                            {opening ? (
+                              <LoaderCircleIcon className="size-3.5 animate-spin" />
+                            ) : (
+                              <TerminalIcon className="size-3.5" />
+                            )}
+                            {t("agentSignIn.openTerminalLogin")}
+                          </Button>
+                        )}
+                      </Row>
+                    )
+                  })}
+                </Card>
+              </Group>
+            )}
+
+            {/* Section 2: Model credentials (Tokens Anywhere + Manage credentials) */}
+            {target.supportsCredentials && (
+              <Group title={t("agentSignIn.sectionCredentials")}>
+                <Card>
+                  <Row
+                    label={t("agentSignIn.tokensTitle")}
+                    hint={t("agentSignIn.tokensDesc", { agent: target.name })}
+                  >
+                    <Button size="sm" disabled={applyingTokens} onClick={handleTokensAction}>
+                      {applyingTokens && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                      {tokensReady ? t("agentSignIn.tokensApplyAction") : t("agentSignIn.tokensAction")}
+                    </Button>
+                  </Row>
+                  <Row
+                    label={t("agentSignIn.manageCredentialsTitle")}
+                    hint={t("agentSignIn.manageCredentialsDesc")}
+                  >
+                    <Button variant="outline" size="sm" onClick={handleOpenCredentialsManager}>
+                      <span>{t("agentSignIn.manageCredentialsAction")}</span>
+                      <ArrowRightIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </Row>
+                </Card>
+              </Group>
+            )}
+          </div>
         )}
       </div>
+
+      <TokensConnectDialog
+        open={tokensConnectOpen}
+        onOpenChange={(next) => {
+          setTokensConnectOpen(next)
+          if (!next && !tokensStatus?.connected) {
+            setPendingTokensApply(false)
+          }
+        }}
+      />
     </>
   )
 }

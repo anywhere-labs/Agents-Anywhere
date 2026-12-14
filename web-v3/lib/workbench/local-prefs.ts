@@ -69,6 +69,14 @@ export interface WorkbenchLocalPrefs {
   projectOrder?: string[]
   /** Cross-device manual ordering of pinned sidebar project keys (`${deviceId}:${cwd}`). */
   pinnedProjectOrder?: string[]
+  /** Master toggle for subtle bottom hints on `/new` (defaults to true). */
+  showHints?: boolean
+  /** Hint IDs permanently dismissed by the user. */
+  dismissedHints?: string[]
+  /** Epoch ms of the most recent hint dismissal (enforces 24h anti-spam cooldown). */
+  lastHintDismissedAt?: number
+  /** Local counter of conversations started from this client (combined with live session count for progressive hints). */
+  startedConversationsCount?: number
 }
 
 const DEFAULTS: WorkbenchLocalPrefs = {

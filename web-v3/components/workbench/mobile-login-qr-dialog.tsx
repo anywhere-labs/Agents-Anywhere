@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  ArrowUpRightIcon,
   CheckCircle2Icon,
   ExternalLinkIcon,
   LoaderCircleIcon,
@@ -9,6 +10,8 @@ import {
   SmartphoneIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+
+import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -39,9 +42,12 @@ const POLL_INTERVAL_MS = 1500
 export function MobileLoginQrDialog({
   open,
   onOpenChange,
+  postEnrollDeviceName,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** When set, shows the Step-2 post-enrollment wording ("Scan to continue on your phone") with app download link. */
+  postEnrollDeviceName?: string | null
 }) {
   const { t, locale } = useI18n()
   const { activeAccount, getFreshAccessToken, refreshDesktopState } = useWorkbench()
@@ -316,8 +322,14 @@ export function MobileLoginQrDialog({
     >
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>{t("mobileLogin.dialogTitle")}</DialogTitle>
-          <DialogDescription>{t("mobileLogin.dialogDesc")}</DialogDescription>
+          <DialogTitle>
+            {postEnrollDeviceName ? t("mobileLogin.postEnrollTitle") : t("mobileLogin.dialogTitle")}
+          </DialogTitle>
+          <DialogDescription>
+            {postEnrollDeviceName
+              ? t("mobileLogin.postEnrollDesc", { device: postEnrollDeviceName })
+              : t("mobileLogin.dialogDesc")}
+          </DialogDescription>
         </DialogHeader>
 
         {loading && !qrRecord ? (
@@ -424,6 +436,29 @@ export function MobileLoginQrDialog({
                 {t("mobileLogin.refreshQr")}
               </Button>
             </div>
+            {postEnrollDeviceName && (
+              <div className="mt-1 w-full space-y-1.5 rounded-xl bg-muted/50 px-3.5 py-3 text-xs text-muted-foreground">
+                <p>1. {t("mobileLogin.step1")}</p>
+                <p>2. {t("mobileLogin.step2")}</p>
+                <p className="pt-1">
+                  {t("mobileLogin.noAppYet")}{" "}
+                  <a
+                    href={DESKTOP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => {
+                      if (!bridge) return
+                      e.preventDefault()
+                      void bridge.openExternal(DESKTOP_DOWNLOAD_URL).catch(() => undefined)
+                    }}
+                    className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+                  >
+                    {t("mobileLogin.downloadApps")}
+                    <ArrowUpRightIcon className="size-3" aria-hidden="true" />
+                  </a>
+                </p>
+              </div>
+            )}
           </div>
         )}
 
@@ -446,6 +481,13 @@ export function MobileLoginQrDialog({
               {t("mobileLogin.approveAction")}
             </Button>
           </DialogFooter>
+        ) : postEnrollDeviceName ? (
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="text-xs text-muted-foreground">{t("mobileLogin.laterInSettings")}</span>
+            <Button type="button" size="sm" onClick={() => onOpenChange(false)}>
+              {t("mobileLogin.doneAction")}
+            </Button>
+          </div>
         ) : (
           <DialogFooter showCloseButton />
         )}

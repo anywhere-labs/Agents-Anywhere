@@ -23,6 +23,7 @@ import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
+import { MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
 import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
@@ -825,7 +826,11 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
   const probeTool: ProbeTool =
     options.probeTool ??
-    (async (tool, { env: e }) => (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined);
+    (async (tool, { env: e }) => {
+      // Built-in managed npm runtime handles `npm` installs into `~/.agents-anywhere/tools/` even without system Node/npm.
+      if (tool === "npm") return true;
+      return (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined;
+    });
   const platform = options.platform ?? platformOf();
   // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
   const catalogIds = new Set(options.catalog.map((a) => a.id));
@@ -862,6 +867,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
 
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) => {
+      const agentFolders = [...(agent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS];
       const probed =
         !options.probeBinary && agent.native === "dsh"
           ? await probeDshBridgeInstallation({
@@ -874,12 +880,12 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
                 env,
                 platform: nodePlatformOf(platform),
               }).catch(() => ({ path: undefined, version: null }))
-            : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
+            : await probe(agent.programs, { folders: agentFolders, env }).catch(() => ({ path: undefined }));
       let missingServerProgram: string | null = null;
       if (!options.probeBinary && probed.path !== undefined && agent.serverPrograms && agent.serverPrograms.length > 0) {
         const companion = await resolveCompanionExecutableAsync(agent.serverPrograms, {
           program: probed.path,
-          folders: agent.folders ?? [],
+          folders: agentFolders,
           env,
           platform: nodePlatformOf(platform),
           dirCache,
