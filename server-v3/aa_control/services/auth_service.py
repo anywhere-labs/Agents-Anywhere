@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from loguru import logger
@@ -132,6 +132,17 @@ def _user_view(
     )
 
 
+def _effective_web_origin(settings: ControlSettings) -> str | None:
+    if settings.web_origin:
+        return settings.web_origin.rstrip("/")
+    parsed = urlsplit(settings.public_origin)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return None
+
+
 class AuthService:
     def __init__(
         self,
@@ -168,6 +179,7 @@ class AuthService:
         return self._settings.registration_open
 
     async def auth_config(self) -> AuthConfigResponse:
+        web_origin = _effective_web_origin(self._settings)
         if self._settings.auth_mode == "oidc":
             assert self._settings.oidc_auth is not None
             assert self._oidc is not None
@@ -178,6 +190,7 @@ class AuthService:
                 oauth_enabled=True,
                 oauth_provider_label=self._settings.oidc_auth.provider_label,
                 oidc=await self._oidc.public_config(),
+                web_origin=web_origin,
                 terms_url=self._settings.terms_url,
                 privacy_url=self._settings.privacy_url,
                 server_time=utc_now_iso(),
@@ -191,6 +204,7 @@ class AuthService:
             oauth_enabled=provider is not None,
             oauth_provider_label=provider.label if provider is not None else None,
             oidc=None,
+            web_origin=web_origin,
             terms_url=self._settings.terms_url,
             privacy_url=self._settings.privacy_url,
             server_time=utc_now_iso(),

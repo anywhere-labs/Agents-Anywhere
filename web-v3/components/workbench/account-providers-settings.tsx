@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { TokensConnectDialog } from "@/components/orches/tokens-connect-controls"
 import { Badge } from "@/components/ui/badge"
@@ -60,6 +61,7 @@ export type ProviderEditorMode = null | { kind: "new-custom" } | { kind: "edit";
 
 export function AccountProvidersSettings({
   onOpenSyncPin,
+  onNavigateHelp,
   editorMode: controlledEditorMode,
   onEditorModeChange,
   hideEditorHeader = false,
@@ -67,6 +69,7 @@ export function AccountProvidersSettings({
   editorActionRef,
 }: {
   onOpenSyncPin?: () => void
+  onNavigateHelp?: () => void
   /** When defined (including `null` when paired with `onEditorModeChange`), delegates editor navigation to the host (e.g. native iOS NavigationStack). */
   editorMode?: ProviderEditorMode
   onEditorModeChange?: (next: ProviderEditorMode, meta?: { title?: string; replace?: boolean }) => void
@@ -353,7 +356,12 @@ export function AccountProvidersSettings({
       {/* Unified Model Credentials Profile Grid */}
       <Group
         title={t("providers.poolTitle")}
-        description={t("providers.poolDesc")}
+        description={
+          <>
+            {t("providers.poolDesc")}
+            <HelpLearnMoreLink href="/help/credentials" onNavigate={onNavigateHelp} />
+          </>
+        }
         action={
           <div className="flex shrink-0 items-center gap-1.5">
             {syncStatusBadge}

@@ -22,6 +22,17 @@ async def root(request: Request):
     return {"ok": True, "service": "aa-control-plane", "version": APP_VERSION}
 
 
+@router.get("/help", include_in_schema=False)
+@router.get("/help/{rest:path}", include_in_schema=False)
+async def help_redirect(request: Request, rest: str = ""):
+    """Forward direct control-origin `/help` visits (e.g. mobile clients) to the Web Help Center when configured."""
+    web_origin = request.app.state.settings.web_origin
+    if web_origin:
+        suffix = f"/{rest.lstrip('/')}" if rest else ""
+        return RedirectResponse(f"{web_origin}/help{suffix}", status_code=307)
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+
 @router.get("/healthz")
 async def healthz(request: Request) -> dict:
     payload: dict = {

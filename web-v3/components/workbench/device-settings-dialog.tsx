@@ -31,6 +31,7 @@ import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -800,7 +801,18 @@ export function DeviceSettingsDialog({
                 </Card>
               </Group>
               {!isShared && settings && (
-                <Group title={t("proxy.terminalTitle")} description={t("proxy.terminalDesc")}>
+                <Group
+                  title={t("proxy.terminalTitle")}
+                  description={
+                    <>
+                      {t("proxy.terminalDesc")}
+                      <HelpLearnMoreLink
+                        href="/help/proxies#why-isolated"
+                        onNavigate={() => onOpenChange(false)}
+                      />
+                    </>
+                  }
+                >
                   <ProxyConfigCard
                     idPrefix={`device-${device?.id ?? "current"}-terminal`}
                     mode={termProxyMode}
@@ -918,9 +930,15 @@ export function DeviceSettingsDialog({
                     <Row
                       label={t("device.protectionLevel")}
                       hint={
-                        effectiveLocalMode === "encrypted"
-                          ? t("device.protectionEncryptedHint")
-                          : t("device.protectionStandardHint")
+                        <>
+                          {effectiveLocalMode === "encrypted"
+                            ? t("device.protectionEncryptedHint")
+                            : t("device.protectionStandardHint")}
+                          <HelpLearnMoreLink
+                            href="/help/security#protection-levels"
+                            onNavigate={() => onOpenChange(false)}
+                          />
+                        </>
                       }
                     >
                       <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
@@ -1072,7 +1090,17 @@ export function DeviceSettingsDialog({
           )}
 
           {shown === "encryption" && !(isLocal && localBridge) && !encrypted && (
-            <Group description={t("e2ee.offDesc")}>
+            <Group
+              description={
+                <>
+                  {t("e2ee.offDesc")}
+                  <HelpLearnMoreLink
+                    href="/help/security#protection-levels"
+                    onNavigate={() => onOpenChange(false)}
+                  />
+                </>
+              }
+            >
               <Card>
                 <Row label={t("e2ee.offTitle")} hint={t("e2ee.offHow")} />
               </Card>
@@ -1081,7 +1109,17 @@ export function DeviceSettingsDialog({
 
           {shown === "encryption" && !(isLocal && localBridge) && encrypted && (
             <>
-              <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
+              <Group
+                description={
+                  <>
+                    {t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}
+                    <HelpLearnMoreLink
+                      href="/help/security#pairing"
+                      onNavigate={() => onOpenChange(false)}
+                    />
+                  </>
+                }
+              >
                 <Card>
                   <Row
                     label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
@@ -1296,6 +1334,7 @@ export function DeviceSettingsDialog({
               deviceId={device.id}
               encrypted={encrypted}
               onRevokedMember={() => void loadPaired()}
+              onNavigateHelp={() => onOpenChange(false)}
             />
           )}
 

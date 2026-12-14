@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Group } from "@/components/workbench/settings-parts"
@@ -19,7 +20,7 @@ interface SavedProxyState {
 
 const DEFAULT_SAVED: SavedProxyState = { mode: "system", url: "", noProxy: "" }
 
-export function DesktopServiceProxyGroup() {
+export function DesktopServiceProxyGroup({ onNavigateHelp }: { onNavigateHelp?: () => void } = {}) {
   const { t } = useI18n()
   const bridge = getDesktopBridge()
   const [loaded, setLoaded] = useState(false)
@@ -122,7 +123,15 @@ export function DesktopServiceProxyGroup() {
         : t("proxy.serviceHintCustom")
 
   return (
-    <Group title={t("proxy.serviceTitle")} description={t("proxy.serviceDesc")}>
+    <Group
+      title={t("proxy.serviceTitle")}
+      description={
+        <>
+          {t("proxy.serviceDesc")}
+          <HelpLearnMoreLink href="/help/proxies#why-isolated" onNavigate={onNavigateHelp} />
+        </>
+      }
+    >
       <ProxyConfigCard
         idPrefix="desktop-service"
         mode={mode}
