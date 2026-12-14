@@ -136,6 +136,8 @@ jobs:
                 .github/actions/setup-yarn/action.yml)
                   plugin=true; web=true; desktop=true
                   connector_v3=true; web_v3=true; desktop_v3=true ;;
+                contracts/aa-v3/*)
+                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; ios_v3=true; orches_cli=true ;;
                 .github/workflows/*|.github/actions/*|contracts/*)
                   run_everything "shared file changed: $path"
                   ;;
