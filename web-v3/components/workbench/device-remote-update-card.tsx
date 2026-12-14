@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AnnouncementMarkdown } from "@/components/announcements/announcement-markdown"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -324,8 +325,16 @@ export function DeviceRemoteUpdateCard({
                     {t("updates.releaseNotes")}
                   </button>
                   {showNotes && (
-                    <div className="max-h-36 overflow-y-auto rounded-xl bg-background px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap text-foreground-secondary">
-                      {state.release_notes}
+                    <div
+                      data-remote-update-release-notes=""
+                      className="max-h-48 overflow-y-auto rounded-xl border border-border/60 bg-background px-3.5 py-2.5 text-foreground"
+                    >
+                      <AnnouncementMarkdown
+                        text={state.release_notes}
+                        size="compact"
+                        animate={false}
+                        className="text-[13px] leading-[1.6]"
+                      />
                     </div>
                   )}
                 </div>

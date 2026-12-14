@@ -510,3 +510,144 @@ async def test_mobile_login_works_in_oidc_mode_and_blocks_banned_user_at_exchang
         )
         assert ex_ban.status_code == 403
         assert ex_ban.json()["code"] == "account_disabled"
+
+
+async def test_desktop_handoff_session_has_full_access_for_mobile_qr_login_and_refresh(
+    http_client: httpx.AsyncClient,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    router_pool,
+    push_provider,
+) -> None:
+    """A Desktop signed in via Web-to-Desktop deep-link handoff MUST hold full user permissions
+    (including creating/confirming mobile QR sign-ins, both before and after token refresh, in local & OIDC modes)."""
+
+    async def _assert_desktop_handoff_can_authorize_mobile_qr(
+        client: httpx.AsyncClient,
+        web_hdr: dict[str, str],
+    ) -> None:
+        # 1. Web initiates Desktop deep-link handoff token.
+        handoff_qr = (await client.post("/auth/mobile-login/qr", headers=web_hdr)).json()
+        user_id = handoff_qr["user_id"]
+        handoff_req = (
+            await client.post(
+                "/auth/mobile-login/request",
+                json={
+                    "user_id": user_id,
+                    "login_token": handoff_qr["login_token"],
+                    "device_name": "Workstation Desktop",
+                    "client_platform": "desktop",
+                },
+            )
+        ).json()
+        assert (
+            await client.post(
+                "/auth/mobile-login/confirm",
+                json={"login_token": handoff_qr["login_token"], "approved": True},
+                headers=web_hdr,
+            )
+        ).status_code == 200
+        desktop_ex = await client.post(
+            "/auth/mobile-login/exchange",
+            json={
+                "user_id": user_id,
+                "login_token": handoff_qr["login_token"],
+                "request_secret": handoff_req["request_secret"],
+            },
+        )
+        assert desktop_ex.status_code == 200, desktop_ex.text
+        desktop_tokens = desktop_ex.json()
+        assert desktop_tokens["access_level"] == "full"
+        desktop_hdr = {"Authorization": f"Bearer {desktop_tokens['access_token']}"}
+
+        # 2. Desktop uses its handoff-issued session to authorize a phone via Mobile QR login.
+        phone_qr_res = await client.post("/auth/mobile-login/qr", headers=desktop_hdr)
+        assert phone_qr_res.status_code == 200, phone_qr_res.text
+        phone_qr = phone_qr_res.json()
+        phone_req = (
+            await client.post(
+                "/auth/mobile-login/request",
+                json={
+                    "user_id": user_id,
+                    "login_token": phone_qr["login_token"],
+                    "device_name": "Phone App",
+                    "client_platform": "ios",
+                },
+            )
+        ).json()
+        desktop_status = await client.post(
+            "/auth/mobile-login/status",
+            json={"login_token": phone_qr["login_token"]},
+            headers=desktop_hdr,
+        )
+        assert desktop_status.status_code == 200, desktop_status.text
+        assert desktop_status.json()["status"] == "pending_web_confirm"
+
+        desktop_confirm = await client.post(
+            "/auth/mobile-login/confirm",
+            json={"login_token": phone_qr["login_token"], "approved": True},
+            headers=desktop_hdr,
+        )
+        assert desktop_confirm.status_code == 200, desktop_confirm.text
+        assert desktop_confirm.json()["status"] == "approved"
+
+        phone_ex = await client.post(
+            "/auth/mobile-login/exchange",
+            json={
+                "user_id": user_id,
+                "login_token": phone_qr["login_token"],
+                "request_secret": phone_req["request_secret"],
+            },
+        )
+        assert phone_ex.status_code == 200, phone_ex.text
+        assert phone_ex.json()["access_level"] == "full"
+
+        # 3. After refresh rotation, Desktop still holds `full` permissions and can mint QR codes.
+        refreshed = await client.post(
+            "/auth/refresh",
+            json={"refresh_token": desktop_tokens["refresh_token"]},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        refreshed_body = refreshed.json()
+        assert refreshed_body["access_level"] == "full"
+        refreshed_hdr = {"Authorization": f"Bearer {refreshed_body['access_token']}"}
+        assert (await client.post("/auth/mobile-login/qr", headers=refreshed_hdr)).status_code == 200
+
+    # Local auth mode
+    local_web = await _register(http_client, "desktop-handoff@example.test")
+    await _assert_desktop_handoff_can_authorize_mobile_qr(
+        http_client,
+        {"Authorization": f"Bearer {local_web['access_token']}"},
+    )
+
+    # OIDC auth mode
+    oidc_stub = _StubOidcVerifier()
+    cfg = ControlSettings(
+        database_url="sqlite+aiosqlite:///:memory:",
+        redis_url="redis://localhost:6379/0",
+        secret_key="oidc-desktop-handoff-secret",
+        auth_mode="oidc",
+        oidc_auth=OidcAuthConfig(
+            issuer="https://account.agents-anywhere.com",
+            client_id="aa-v3",
+            status_sync_endpoint="https://account.agents-anywhere.com/internal/status",
+        ),
+    )
+    oidc_app = create_app(
+        settings=cfg,
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        push_provider=push_provider,
+        oidc_verifier=oidc_stub,
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+        start_analytics_prewarm_worker=False,
+    )
+    transport = httpx.ASGITransport(app=oidc_app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://api.v3.example.test") as oidc_client:
+        await _assert_desktop_handoff_can_authorize_mobile_qr(
+            oidc_client,
+            {"Authorization": "Bearer oidc-web-jwt"},
+        )

@@ -21,7 +21,17 @@ function isSafeExternalUrl(raw: string): boolean {
  * Renders `<Markdown>` outside a conversation thread with a real `ThreadEnvContext`
  * so links open safely (via Desktop `openExternal` or `_blank` with `noopener`) and code copy works.
  */
-export function AnnouncementMarkdown({ text }: { text: string }) {
+export function AnnouncementMarkdown({
+  text,
+  size = "reading",
+  animate = true,
+  className,
+}: {
+  text: string
+  size?: "reading" | "compact"
+  animate?: boolean
+  className?: string
+}) {
   const { t } = useI18n()
 
   const env = useMemo<ThreadEnv>(
@@ -52,7 +62,9 @@ export function AnnouncementMarkdown({ text }: { text: string }) {
 
   return (
     <ThreadEnvContext.Provider value={env}>
-      <Markdown>{text}</Markdown>
+      <Markdown size={size} animate={animate} className={className}>
+        {text}
+      </Markdown>
     </ThreadEnvContext.Provider>
   )
 }
