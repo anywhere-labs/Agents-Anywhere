@@ -2,7 +2,19 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
 
-import { buildEasedScrimGradient, buildProgressiveBlurLayers } from "@/components/ui/progressive-blur"
+import {
+  SOFT_EDGE_CORE_BLUR_PX,
+  SOFT_EDGE_HALO_BLUR_PX,
+  SOFT_EDGE_HALO_MAX_WEIGHT,
+  SOFT_EDGE_TOP_SCRIM_BLUR_ON,
+  TOP_SOFT_EDGE_FADE_PX,
+  buildSoftEdgeBlurLayers,
+  buildSoftEdgeScrimGradient,
+  softEdgeCoreMaskAlpha,
+  softEdgeCosine,
+  softEdgeHaloMaskAlpha,
+  softEdgeScrimOpacityPct,
+} from "@/components/ui/progressive-blur"
 import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
 
 function parseBlurPx(value: string | undefined): number {
@@ -10,66 +22,128 @@ function parseBlurPx(value: string | undefined): number {
   return match ? Number(match[1]) : NaN
 }
 
-describe("buildProgressiveBlurLayers", () => {
-  it("produces full-height edge-anchored monotonically attenuating top blur layers with smootherstep masks", () => {
-    const layers = buildProgressiveBlurLayers({
-      height: 128,
-      layerCount: 10,
-      maxBlur: 5.5,
-      minBlur: 0.25,
-      overlap: 20,
-      gamma: 1.9,
+describe("iOS 27.2 dual-scale soft edge optical curves", () => {
+  it("evaluates the C(u) = cos²(πu/2) S-curve and calibrated dual-scale weights", () => {
+    expect(softEdgeCosine(0)).toBeCloseTo(1, 6)
+    expect(softEdgeCosine(0.5)).toBeCloseTo(0.5, 6)
+    expect(softEdgeCosine(1)).toBeCloseTo(0, 6)
+    expect(softEdgeCosine(-0.2)).toBe(1)
+    expect(softEdgeCosine(1.5)).toBe(0)
+
+    // Core mask clamps to 1 near the top edge and stays crisp in the skirt (u > 0.55).
+    expect(softEdgeCoreMaskAlpha(0)).toBe(1)
+    expect(softEdgeCoreMaskAlpha(0.6)).toBeLessThan(0.45)
+    expect(softEdgeCoreMaskAlpha(1)).toBe(0)
+
+    // Halo weights match calibrated Light (0.66) and Dark (0.52) peaks and midpoints.
+    expect(softEdgeHaloMaskAlpha(0, SOFT_EDGE_HALO_MAX_WEIGHT.light)).toBeCloseTo(0.66, 3)
+    expect(softEdgeHaloMaskAlpha(0, SOFT_EDGE_HALO_MAX_WEIGHT.dark)).toBeCloseTo(0.52, 3)
+    expect(softEdgeHaloMaskAlpha(0.5, SOFT_EDGE_HALO_MAX_WEIGHT.light)).toBeCloseTo(0.297, 2)
+    expect(softEdgeHaloMaskAlpha(0.5, SOFT_EDGE_HALO_MAX_WEIGHT.dark)).toBeCloseTo(0.234, 2)
+    expect(softEdgeHaloMaskAlpha(1, SOFT_EDGE_HALO_MAX_WEIGHT.light)).toBe(0)
+
+    // S-curve scrim peaks match Light (45%, γ=0.86) and Dark (56%, γ=0.90).
+    expect(
+      softEdgeScrimOpacityPct(
+        0,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.maxOpacityPct,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.gamma
+      )
+    ).toBeCloseTo(45, 3)
+    expect(
+      softEdgeScrimOpacityPct(
+        0.5,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.maxOpacityPct,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.gamma
+      )
+    ).toBeCloseTo(24.8, 1)
+    expect(
+      softEdgeScrimOpacityPct(
+        0,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.dark.maxOpacityPct,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.dark.gamma
+      )
+    ).toBeCloseTo(56, 3)
+    expect(
+      softEdgeScrimOpacityPct(
+        0.5,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.dark.maxOpacityPct,
+        SOFT_EDGE_TOP_SCRIM_BLUR_ON.dark.gamma
+      )
+    ).toBeCloseTo(30.0, 1)
+  })
+
+  it("builds exactly two constant-radius blur layers (2.5px core + 30px halo) with safe-area plateaus", () => {
+    const layers = buildSoftEdgeBlurLayers({
       direction: "top",
+      fadeHeightPx: TOP_SOFT_EDGE_FADE_PX,
     })
 
-    expect(layers).toHaveLength(10)
-    expect(layers[0]?.style.top).toBe("0px")
-    expect(layers[0]?.style.bottom).toBeUndefined()
-    expect(layers[0]?.style.height).toBe("128px")
-    expect(layers[0]?.style.maskImage).toContain("to bottom, black 0.0%")
-    expect(layers.at(-1)?.style.maskImage).toContain("transparent 100.0%")
+    expect(layers).toHaveLength(2)
+    expect(TOP_SOFT_EDGE_FADE_PX).toBe(92)
 
-    const blurs = layers.map((layer) => parseBlurPx(layer.style.backdropFilter as string))
-    expect(blurs[0]).toBeCloseTo(5.5, 2)
-    expect(blurs.at(-1)).toBeCloseTo(0.25, 2)
-    for (let i = 1; i < blurs.length; i += 1) {
-      expect(blurs[i]).toBeLessThan(blurs[i - 1]!)
-      expect(blurs[i]).toBeGreaterThan(0)
-    }
-    for (const layer of layers) {
-      expect(layer.style.top).toBe("0px")
-      expect(layer.style.height).toBe("128px")
-      expect(layer.style.backdropFilter).toBe(layer.style.WebkitBackdropFilter)
-      expect(layer.style.maskImage).toBe(layer.style.WebkitMaskImage)
-    }
+    const [core, halo] = layers
+    expect(core?.role).toBe("core")
+    expect(parseBlurPx(core?.style.backdropFilter as string)).toBeCloseTo(SOFT_EDGE_CORE_BLUR_PX, 2)
+    expect(core?.style.backdropFilter).toBe(core?.style.WebkitBackdropFilter)
+    expect(core?.style.maskImage).toBe(core?.style.WebkitMaskImage)
+    expect(core?.style.maskImage).toContain("linear-gradient(to bottom, black 0px, black env(safe-area-inset-top, 0px),")
+    expect(core?.style.maskImage).toContain("calc(env(safe-area-inset-top, 0px) + 49.1px)")
+    expect(core?.style.maskImage).toContain("transparent 100%")
+
+    expect(halo?.role).toBe("halo")
+    expect(parseBlurPx(halo?.style.backdropFilter as string)).toBeCloseTo(SOFT_EDGE_HALO_BLUR_PX, 2)
+    expect(halo?.style.backdropFilter).toBe(halo?.style.WebkitBackdropFilter)
+    expect(halo?.style.maskImage).toBe("var(--soft-edge-halo-mask, var(--soft-edge-halo-mask-light))")
+    expect(halo?.style.WebkitMaskImage).toBe(halo?.style.maskImage)
+    expect(halo?.style["--soft-edge-halo-mask-light"]).toContain(
+      "linear-gradient(to bottom, rgb(0 0 0 / 0.660) 0px, rgb(0 0 0 / 0.660) env(safe-area-inset-top, 0px),"
+    )
+    expect(halo?.style["--soft-edge-halo-mask-dark"]).toContain(
+      "linear-gradient(to bottom, rgb(0 0 0 / 0.520) 0px, rgb(0 0 0 / 0.520) env(safe-area-inset-top, 0px),"
+    )
+    expect(halo?.style["--soft-edge-halo-mask-light"]).toContain("transparent 100%")
+    expect(halo?.style["--soft-edge-halo-mask-dark"]).toContain("transparent 100%")
   })
 
-  it("anchors bottom blur layers to the bottom edge with upward smootherstep masks", () => {
-    const layers = buildProgressiveBlurLayers({
-      height: 112,
-      layerCount: 8,
-      maxBlur: 4.5,
-      minBlur: 0.25,
-      overlap: 18,
-      gamma: 1.9,
+  it("supports bottom-anchored gradients with safe-area-inset-bottom plateau", () => {
+    const bottomScrim = buildSoftEdgeScrimGradient({
       direction: "bottom",
+      maxOpacityPct: 88,
+      gamma: 1.15,
+      fadeHeightPx: 96,
+      safeAreaInset: "env(safe-area-inset-bottom, 0px)",
     })
-
-    expect(layers).toHaveLength(8)
-    expect(layers[0]?.style.bottom).toBe("0px")
-    expect(layers[0]?.style.top).toBeUndefined()
-    expect(layers[0]?.style.height).toBe("112px")
-    expect(layers[0]?.style.maskImage).toContain("to top, black 0.0%")
-    expect(layers.at(-1)?.style.maskImage).toContain("transparent 100.0%")
-    expect(parseBlurPx(layers[0]?.style.backdropFilter as string)).toBeCloseTo(4.5, 2)
+    expect(bottomScrim).toContain(
+      "linear-gradient(to top, color-mix(in srgb, var(--background) 88.0%, transparent) 0px, color-mix(in srgb, var(--background) 88.0%, transparent) env(safe-area-inset-bottom, 0px),"
+    )
+    expect(bottomScrim).toContain("transparent 100%")
+    expect(bottomScrim).not.toContain("in oklab")
   })
 
-  it("builds a smooth 12-stop eased oklab scrim tapering to transparent 100%", () => {
-    const topScrim = buildEasedScrimGradient("top", 86, 2.65)
-    expect(topScrim).toContain("linear-gradient(to bottom,")
-    expect(topScrim).toContain("86.0%, transparent) 0%")
-    expect(topScrim).toContain("transparent 100%")
-    expect(topScrim.split(",").length).toBeGreaterThanOrEqual(12)
+  it("builds a 16-stop standard sRGB S-curve scrim tapering smoothly to transparent 100%", () => {
+    const lightScrim = buildSoftEdgeScrimGradient({
+      direction: "top",
+      maxOpacityPct: SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.maxOpacityPct,
+      gamma: SOFT_EDGE_TOP_SCRIM_BLUR_ON.light.gamma,
+      fadeHeightPx: 92,
+      safeAreaInset: "env(safe-area-inset-top, 0px)",
+    })
+    expect(lightScrim).toContain("linear-gradient(to bottom,")
+    expect(lightScrim).toContain("color-mix(in srgb, var(--background) 45.0%, transparent) 0px")
+    expect(lightScrim).toContain("transparent 100%")
+    expect(lightScrim).not.toContain("in oklab")
+    expect(lightScrim.match(/color-mix\(/g)?.length).toBe(16)
+  })
+
+  it("switches halo mask and scrim tokens cleanly between light and .dark in globals.css", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "app/globals.css"), "utf8")
+    expect(css).toContain('[data-slot="progressive-blur"] [data-soft-edge-layer="halo"]')
+    expect(css).toContain('.dark [data-slot="progressive-blur"] [data-soft-edge-layer="halo"]')
+    expect(css).toContain("--soft-edge-halo-mask: var(--soft-edge-halo-mask-dark);")
+    expect(css).toContain('[data-slot="progressive-blur"] [data-soft-edge-layer="scrim"]')
+    expect(css).toContain('.dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"]')
+    expect(css).toContain("--soft-edge-scrim: var(--soft-edge-scrim-dark);")
   })
 })
 
