@@ -1227,7 +1227,11 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   const viaAgent = await unary<{ status: string }>(clientMesh, "sign_in", { agent_id: "claude", method_id: "mock-login" });
   assert.equal(viaAgent.status, "authenticated");
   assert.equal(h.instances.claude!.at(-1)!.callsOf("authenticate").at(-1)!.methodId, "mock-login");
-  await expectCode(unary(clientMesh, "sign_in", { agent_id: "pi" }), "invalid_argument", "method_required");
+  // `pi` launches an interactive terminal (`/login`), while desktop-app `dsh` has no CLI sign-in command.
+  const piTerminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "pi" });
+  assert.equal(piTerminal.status, "terminal");
+  assert.deepEqual(piTerminal.terminal?.args, []);
+  await expectCode(unary(clientMesh, "sign_in", { agent_id: "dsh" }), "invalid_argument", "method_required");
 
   // subscription usage: 60s TTL in cache.db
   const u1 = await unary<{ supported: boolean; cached: boolean; usage: { plan: string; windows: Array<{ used_percent: number }> } | null }>(clientMesh, "subscription_usage", { agent_id: "claude" });

@@ -2015,8 +2015,11 @@ if (!app.requestSingleInstanceLock()) {
     platform: process.platform,
     isInstallingUpdate: () => updates?.getState().status === "installing",
     confirmQuit: async () => {
-      const ownership = supervisor?.getState().ownership ?? "stopped";
-      const options = buildQuitDialogContent(tr, ownership);
+      const state = supervisor?.getState();
+      const ownership = state?.ownership ?? "stopped";
+      const options = buildQuitDialogContent(tr, ownership, {
+        modelGatewayManaged: Boolean(state?.status?.model_gateway_managed),
+      });
       // A hidden window must not own a tray-triggered confirmation dialog.
       const result =
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()

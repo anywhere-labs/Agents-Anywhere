@@ -100,6 +100,8 @@ export const LocalAdminStatusSchema = z
     last_error: z.string().nullable(),
     /** Monotonic counter incremented whenever this device is signed out remotely (credentials revoked/deleted). */
     remote_logout_seq: z.number().int().nonnegative(),
+    /** True when this Connector is currently supervising a local `magpie serve` model gateway process. */
+    model_gateway_managed: z.boolean().optional(),
   })
   .meta({ id: "LocalAdminStatus" });
 

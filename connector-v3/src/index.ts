@@ -28,6 +28,7 @@ export * from "./services/local-admin-service.js";
 export * from "./runtime/agents/agent-catalog.js";
 export * from "./runtime/agents/agent-process.js";
 export * from "./runtime/agents/cc-switch.js";
+export * from "./runtime/magpie/index.js";
 export * from "./runtime/agents/multi-agent-aap-hub.js";
 export * from "./runtime/agents/subscription-usage.js";
 export * from "./runtime/mcp/local-mcp-server.js";

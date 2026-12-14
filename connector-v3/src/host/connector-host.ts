@@ -49,6 +49,7 @@ import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-mana
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../runtime/agents/cc-switch.js";
+import { MagpieGatewayManager, type MagpieGatewayManagerOptions } from "../runtime/magpie/index.js";
 import {
   MultiAgentAapHub,
   type MultiAgentAapHubOptions,
@@ -159,6 +160,10 @@ export interface ConnectorHostOptions {
   httpCorsOrigins?: string[];
   frpcRunner?: FrpcRunner;
   ccSwitchDir?: string;
+  /** Optional Magpie model gateway manager overrides (for isolated tests / custom binary). */
+  magpieOptions?: MagpieGatewayManagerOptions;
+  /** Skip background `magpie.autoStartIfWired()` during host startup (tests). */
+  skipMagpieAutoStart?: boolean;
   cloudClient?: CloudClient;
   fetchImpl?: typeof fetch;
   /** Used by `login_start` when the caller gives no `server_url` and no profile is active. */
@@ -318,6 +323,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #terminals!: TerminalManager;
   #previews!: PreviewManager;
   #ccSwitch!: CcSwitchStore;
+  #magpie!: MagpieGatewayManager;
   #cloud!: CloudClient;
   #hub!: MultiAgentAapHub;
   #router!: LocalRouterHost;
@@ -483,6 +489,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         }
         this.#cloud = this.options.cloudClient ?? new CloudClient({ fetchImpl: this.#serviceFetch });
         this.#ccSwitch = new CcSwitchStore(this.options.ccSwitchDir);
+        this.#magpie = new MagpieGatewayManager({
+          logStore: this.#logStore,
+          fetchImpl: this.#serviceFetch,
+          onOwnershipChanged: () => this.#emitStatus(),
+          ...(this.options.magpieOptions ?? {}),
+        });
         this.#sas = new SasPairingManager({ stateDb: this.#stateDb, ...(this.options.sasOptions ?? {}) });
         this.#gate = new DeviceGate({ stateDb: this.#stateDb });
         this.#terminals = new TerminalManager();
@@ -512,6 +524,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           dataDir: this.dataDir,
           logStore: this.#logStore,
           ccSwitch: this.#ccSwitch,
+          magpie: this.#magpie,
           catalog: AGENT_CATALOG,
           onSessionNotification: (event) => {
             void this.#handleSessionNotification(event);
@@ -587,6 +600,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#log("info", "connector ready", { mode: this.hostMode });
 
         void this.#maybeAutoConnectRemote();
+        if (!this.options.skipMagpieAutoStart) {
+          void this.#magpie.autoStartIfWired();
+        }
         return this.#readyPayload;
       } catch (error) {
         this.#stopRequested = true;
@@ -670,6 +686,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#releaseGlobalProxyAgents?.();
     this.#releaseGlobalProxyAgents = null;
     await quiet(() => this.#previews?.disposeAll());
+    await quiet(() => this.#magpie?.dispose());
     await quiet(() => this.#terminals?.disposeAll());
     await quiet(() => this.#hub?.dispose());
     await quiet(() => this.#unmountLocalBusiness());
@@ -698,6 +715,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       cacheDb: this.#cacheDb,
       catalog: AGENT_CATALOG,
       ccSwitch: this.#ccSwitch,
+      magpie: this.#magpie,
       resolveCaller,
     });
     const terminals = new TerminalsService({ terminals: this.#terminals, stateDb: this.#stateDb, resolveCaller });
@@ -1090,6 +1108,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       connection: this.#connection,
       last_error: this.#lastError,
       remote_logout_seq: this.#getRemoteLogoutSeq(),
+      model_gateway_managed: this.#magpie?.isManagedRunning() ?? false,
     } as LocalAdminStatus;
   }
 
