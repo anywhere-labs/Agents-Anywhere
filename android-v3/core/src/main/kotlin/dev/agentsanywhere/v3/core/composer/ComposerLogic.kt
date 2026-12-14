@@ -18,12 +18,88 @@ import kotlinx.serialization.json.encodeToJsonElement
 
 /**
  * Pure JVM logic for the v3 Composer:
+ * - Width-adaptive ready placeholder tiers (1:1 with iOS `ComposerPlaceholderPolicy`)
+ * - Session read-only access classification (1:1 with iOS `ConversationModel.isSessionReadOnly`)
  * - Selection partitioning (model / thought / permission mode / overflow) & clean model names
  * - Responsive chip layout solver (fold Permission icon before folding Model)
  * - `/` slash command matcher + `@` file mention token extraction
  * - Queued message recall back into composer preserving both text and attachments (`6a2e873cd`)
  * - Markdown & pretty-JSON session context export
  */
+
+object ComposerPlaceholderPolicy {
+    const val TIER_1 = "@ 添加上下文，/调用技能与指令"
+    const val TIER_2 = "@ 添加上下文，/调用指令"
+    const val TIER_3 = "@ 上下文，/指令"
+    const val DEFAULT_FALLBACK = "发消息…"
+
+    /**
+     * Width-adaptive placeholder candidates when the composer is ready for input,
+     * ordered from fullest to shortest so narrow phones, collapsed pills, and larger
+     * font scales step down cleanly without awkwardly clipping mid-phrase.
+     */
+    fun readyCandidates(agentLabel: String?): List<String> {
+        val trimmed = agentLabel?.trim().orEmpty()
+        val shortest = if (trimmed.isEmpty()) DEFAULT_FALLBACK else "$trimmed…"
+        return listOf(TIER_1, TIER_2, TIER_3, shortest)
+    }
+
+    /**
+     * Picks the first candidate whose single-line measured width fits within [availableWidthPx].
+     * Falls back to the shortest candidate (rendered with ellipsis if even Tier 4 overflows).
+     */
+    fun selectFitting(
+        candidates: List<String>,
+        availableWidthPx: Float,
+        measureWidthPx: (String) -> Float,
+    ): String = selectFittingIndexed(candidates, availableWidthPx) { idx ->
+        measureWidthPx(candidates[idx])
+    }
+
+    /**
+     * Indexed variant so Compose can reuse a pre-measured `FloatArray` across layout/animation
+     * frames with zero `TextMeasurer` invocations per frame.
+     */
+    fun selectFittingIndexed(
+        candidates: List<String>,
+        availableWidthPx: Float,
+        measureWidthPxAt: (Int) -> Float,
+    ): String {
+        if (candidates.isEmpty()) return DEFAULT_FALLBACK
+        if (candidates.size == 1 || availableWidthPx <= 0f) return candidates.last()
+        for (i in 0 until candidates.lastIndex) {
+            if (measureWidthPxAt(i) <= availableWidthPx) return candidates[i]
+        }
+        return candidates.last()
+    }
+}
+
+object ComposerSessionAccess {
+    /**
+     * 1:1 with iOS `ConversationModel.isSessionReadOnly` and Web v3 `session-lock.ts`:
+     * Running (`turn_running`) and pending approvals (`waiting_interaction`) are NOT read-only states.
+     * A session is read-only only when `send` is unsupported, locked by another writer, or unavailable
+     * for a non-transient reason.
+     */
+    fun isSessionReadOnly(
+        session: AapSession?,
+        isRunning: Boolean,
+        isWaitingInteraction: Boolean,
+        canQueue: Boolean,
+        canSteer: Boolean,
+    ): Boolean {
+        val current = session ?: return false
+        val sendCap = current.capabilities["send"] ?: return false
+        if (sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer") {
+            return true
+        }
+        if (!sendCap.supported) return true
+        if (sendCap.isAvailable) return false
+        if (sendCap.reason == "waiting_interaction" || isWaitingInteraction) return false
+        if (sendCap.reason == "turn_running" || (isRunning && (canQueue || canSteer))) return false
+        return true
+    }
+}
 
 enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Boolean = false) {
     READ("Eye"),

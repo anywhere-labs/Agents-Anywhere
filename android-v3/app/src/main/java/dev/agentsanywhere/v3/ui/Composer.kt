@@ -19,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,8 +60,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -69,7 +73,9 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -79,10 +85,12 @@ import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapUsageSummary
+import dev.agentsanywhere.v3.core.composer.AtTriggerMatch
 import dev.agentsanywhere.v3.core.composer.CompilePromptContext
 import dev.agentsanywhere.v3.core.composer.ComposerMention
 import dev.agentsanywhere.v3.core.composer.ComposerMentions
 import dev.agentsanywhere.v3.core.composer.ComposerModeLevel
+import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.composer.ComposerSegment
 import dev.agentsanywhere.v3.core.composer.ComposerSelectionPartition
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
@@ -104,6 +112,7 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.resolveUiFontFamily
 import dev.agentsanywhere.v3.design.style
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -152,7 +161,7 @@ fun Composer(
     agentId: String? = null,
     cwd: String? = null,
     draftKey: String? = null,
-    placeholder: String = "询问 Agents…",
+    placeholderCandidates: List<String> = ComposerPlaceholderPolicy.readyCandidates(agentLabel),
     disabledPlaceholder: String = "设备离线",
     modifier: Modifier = Modifier,
 ) {
@@ -193,9 +202,12 @@ fun Composer(
     var contextRingAnchor by remember { mutableStateOf(Rect.Zero) }
     var sendActionAnchor by remember { mutableStateOf(Rect.Zero) }
 
+    val isComposing = textValue.composition != null
+
     // Persist structured draft (plain-text & v1 mention envelope compatible) per conversation/new-session.
-    LaunchedEffect(draftKey, textValue.text, mentions) {
-        if (draftKey.isNullOrBlank()) return@LaunchedEffect
+    // Skip while IME is composing so Pinyin/CJK composition never triggers disk serialization churn.
+    LaunchedEffect(draftKey, textValue.text, isComposing, mentions) {
+        if (draftKey.isNullOrBlank() || isComposing) return@LaunchedEffect
         delay(220L)
         val encoded = ComposerMentions.encodeComposerDraft(
             ComposerMentions.segmentsFromTokenText(textValue.text, mentions),
@@ -256,9 +268,21 @@ fun Composer(
     val plainTextForSlash = remember(currentSegments, mentions) {
         if (mentions.isNotEmpty()) "" else ComposerMentions.segmentsToPlainText(currentSegments)
     }
-    val activeSlashCommands = remember(expanded, plainTextForSlash, mentions, commands, slashMenuForced) {
-        if (!expanded || commands.isEmpty() || mentions.isNotEmpty()) emptyList()
-        else {
+    var lastCommittedSlashCommands by remember(draftKey) { mutableStateOf<List<AapCommand>>(emptyList()) }
+    val activeSlashCommands = remember(
+        expanded,
+        isComposing,
+        plainTextForSlash,
+        mentions,
+        commands,
+        slashMenuForced,
+        lastCommittedSlashCommands,
+    ) {
+        if (!expanded || commands.isEmpty() || mentions.isNotEmpty()) {
+            emptyList()
+        } else if (isComposing) {
+            lastCommittedSlashCommands
+        } else {
             val q = SlashCommandMatcher.activeQuery(plainTextForSlash)
             when {
                 q != null -> SlashCommandMatcher.filter(commands, q)
@@ -268,19 +292,43 @@ fun Composer(
         }
     }
 
-    val activeAtTrigger = remember(expanded, textValue.text, textValue.selection, state) {
-        if (!expanded || state == null) null
-        else ComposerMentions.detectAtTriggerInTokenText(textValue.text, textValue.selection.start)
+    var lastCommittedAtTrigger by remember(draftKey) { mutableStateOf<AtTriggerMatch?>(null) }
+    val activeAtTrigger = remember(expanded, isComposing, textValue.text, textValue.selection, state, lastCommittedAtTrigger) {
+        if (!expanded || state == null) {
+            null
+        } else if (isComposing) {
+            // Hold previous committed trigger while IME is composing so typing Pinyin (`at` -> `@`)
+            // never stalls candidate commit or flickers the mention popover.
+            lastCommittedAtTrigger
+        } else {
+            ComposerMentions.detectAtTriggerInTokenText(textValue.text, textValue.selection.start)
+        }
+    }
+    SideEffect {
+        if (!expanded) {
+            if (lastCommittedAtTrigger != null) lastCommittedAtTrigger = null
+            if (lastCommittedSlashCommands.isNotEmpty()) lastCommittedSlashCommands = emptyList()
+        } else if (!isComposing) {
+            lastCommittedAtTrigger = activeAtTrigger
+            lastCommittedSlashCommands = activeSlashCommands
+        }
     }
 
     fun applyInsertedMention(mention: ComposerMention, fromTrigger: Boolean) {
+        val triggerForInsert = if (fromTrigger) {
+            ComposerMentions.detectAtTriggerInTokenText(textValue.text, textValue.selection.start)
+                ?: activeAtTrigger
+        } else {
+            null
+        }
         val next = ComposerMentions.insertMentionAtTrigger(
             currentText = textValue.text,
             currentMentions = mentions,
-            trigger = if (fromTrigger) activeAtTrigger else null,
+            trigger = triggerForInsert,
             fallbackCaret = textValue.selection.start,
             mention = mention,
         )
+        lastCommittedAtTrigger = null
         mentions = next.mentions
         textValue = TextFieldValue(next.text, selection = TextRange(next.caret))
     }
@@ -615,33 +663,40 @@ fun Composer(
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (textValue.text.isEmpty() && mentions.isEmpty()) {
-                            val activePlaceholder = if (disabled) disabledPlaceholder else placeholder
-                            AAText(
-                                text = activePlaceholder,
-                                font = AAFonts.body,
+                            AdaptiveComposerPlaceholder(
+                                disabled = disabled,
+                                disabledPlaceholder = disabledPlaceholder,
+                                candidates = placeholderCandidates,
                                 color = c.controlSecondaryLabel,
-                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         BasicTextField(
                             value = textValue,
                             onValueChange = { incoming ->
-                                val (sanitizedText, nextMentions) = ComposerMentions.reconcileTokenEdit(
-                                    oldText = textValue.text,
-                                    oldMentions = mentions,
-                                    newText = incoming.text,
-                                )
-                                mentions = nextMentions
-                                textValue = if (sanitizedText == incoming.text) {
-                                    incoming
+                                val incomingComposing = incoming.composition != null
+                                if (incomingComposing && countTokenChars(incoming.text) == countTokenChars(textValue.text)) {
+                                    // Skip token reconciliation mid-IME-composition so Pinyin/CJK input
+                                    // commits cleanly without dropping composing spans or stalling.
+                                    textValue = incoming
                                 } else {
-                                    incoming.copy(
-                                        text = sanitizedText,
-                                        selection = TextRange(
-                                            incoming.selection.start.coerceIn(0, sanitizedText.length),
-                                            incoming.selection.end.coerceIn(0, sanitizedText.length),
-                                        ),
+                                    val (sanitizedText, nextMentions) = ComposerMentions.reconcileTokenEdit(
+                                        oldText = textValue.text,
+                                        oldMentions = mentions,
+                                        newText = incoming.text,
                                     )
+                                    mentions = nextMentions
+                                    textValue = if (sanitizedText == incoming.text) {
+                                        incoming
+                                    } else {
+                                        incoming.copy(
+                                            text = sanitizedText,
+                                            selection = TextRange(
+                                                incoming.selection.start.coerceIn(0, sanitizedText.length),
+                                                incoming.selection.end.coerceIn(0, sanitizedText.length),
+                                            ),
+                                        )
+                                    }
                                 }
                                 if (slashMenuForced) slashMenuForced = false
                             },
@@ -1205,5 +1260,81 @@ private class MentionTokenVisualTransformation(
                 transToOrigList[offset.coerceIn(0, transToOrigList.lastIndex)]
         }
         return TransformedText(transformed, mapping)
+    }
+}
+
+private fun countTokenChars(text: String): Int {
+    var count = 0
+    for (i in 0 until text.length) {
+        if (text[i] == ComposerMentions.MENTION_TOKEN) count++
+    }
+    return count
+}
+
+/**
+ * Width-adaptive single-line composer placeholder:
+ * - Disabled / special states render [disabledPlaceholder] directly (offline / unpaired / downgraded /
+ *   read-only / creating / loading).
+ * - Ready states pre-measure each candidate's natural single-line width ONCE per `(candidates, font,
+ *   density, fontScale, layoutDirection)` using `TextMeasurer`, then pick the longest candidate that
+ *   fits inside `BoxWithConstraints` `constraints.maxWidth` without clipping mid-phrase (0 TextMeasurer
+ *   calls during `endPad` expand/collapse animations).
+ */
+@Composable
+private fun AdaptiveComposerPlaceholder(
+    disabled: Boolean,
+    disabledPlaceholder: String,
+    candidates: List<String>,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    if (disabled) {
+        AAText(
+            text = disabledPlaceholder,
+            font = AAFonts.body,
+            color = color,
+            maxLines = 1,
+            modifier = modifier,
+        )
+        return
+    }
+    val textMeasurer = rememberTextMeasurer(cacheSize = 16)
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val uiFontFamily = resolveUiFontFamily(AAFonts.body.weight)
+    val measureStyle = remember(uiFontFamily) { AAFonts.body.style() }
+    val measuredWidths = remember(candidates, measureStyle, density.density, density.fontScale, layoutDirection) {
+        FloatArray(candidates.size) { idx ->
+            if (idx == candidates.lastIndex) {
+                0f
+            } else {
+                textMeasurer.measure(
+                    text = candidates[idx],
+                    style = measureStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Visible,
+                ).size.width.toFloat()
+            }
+        }
+    }
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.CenterStart) {
+        val availableWidthPx = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth.toFloat()
+        } else {
+            Float.POSITIVE_INFINITY
+        }
+        val resolvedText = remember(candidates, measuredWidths, availableWidthPx) {
+            ComposerPlaceholderPolicy.selectFittingIndexed(candidates, availableWidthPx) { idx ->
+                // Add 1px safety buffer for subpixel glyph rounding so the chosen tier never ellipsizes.
+                measuredWidths[idx] + 1f
+            }
+        }
+        AAText(
+            text = resolvedText,
+            font = AAFonts.body,
+            color = color,
+            maxLines = 1,
+        )
     }
 }
