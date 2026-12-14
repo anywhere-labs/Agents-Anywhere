@@ -45,6 +45,7 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteRequest
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
+import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
@@ -440,6 +441,8 @@ class AppState(
     private var activeAccountScopeKey: String? = null
     private var lastProfileSyncAccountKey: String? = null
     private var lastProfileSyncAtMs: Long = 0L
+    private var probedWebOriginServerUrl: String? = null
+    var serverWebOrigin by mutableStateOf<String?>(null); private set
     @Volatile private var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
 
@@ -449,6 +452,33 @@ class AppState(
 
     fun resolveAvatarUrl(raw: String?): String? =
         resolveUserAvatarUrl(raw, (authState as? AuthState.SignedIn)?.serverUrl)
+
+    fun recordServerWebOrigin(serverUrl: String, webOrigin: String?) {
+        probedWebOriginServerUrl = serverUrl
+        serverWebOrigin = webOrigin?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun ensureServerWebOriginLoaded(serverUrl: String) {
+        if (debugDemoActive || probedWebOriginServerUrl == serverUrl) return
+        val probed = runCatching { auth.probeConfig(serverUrl) }.getOrNull() ?: return
+        probedWebOriginServerUrl = serverUrl
+        if ((authState as? AuthState.SignedIn)?.serverUrl == serverUrl) {
+            serverWebOrigin = probed.webOrigin?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    fun resolveHelpCenterUrl(): String {
+        val signedIn = authState as? AuthState.SignedIn
+        val activeWebOrigin = if (signedIn != null && probedWebOriginServerUrl == signedIn.serverUrl) {
+            serverWebOrigin
+        } else {
+            null
+        }
+        return HelpCenterUrls.resolveHelpUrl(
+            serverUrl = signedIn?.serverUrl,
+            webOrigin = activeWebOrigin,
+        )
+    }
 
     /**
      * Syncs the active account's profile (avatar, display name, plan, entitlements) from `GET /auth/me`.
@@ -555,6 +585,8 @@ class AppState(
         when (next) {
             AuthState.SignedOut -> {
                 activeAccountScopeKey = null
+                probedWebOriginServerUrl = null
+                serverWebOrigin = null
                 backgroundIdleCloseJob?.cancel()
                 backgroundIdleCloseJob = null
                 keepAliveGraceStopJob?.cancel()
