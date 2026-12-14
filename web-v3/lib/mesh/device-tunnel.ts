@@ -385,6 +385,19 @@ export function slugAgentId(name: string): string {
   return slug || `custom-${randomUuid().slice(0, 8)}`
 }
 
+export function isUnsupportedSlotsMethodError(err: unknown): boolean {
+  if (err instanceof AapClientError) {
+    if (err.meshCode === "method_not_found" || err.code === "unsupported_capability") {
+      return true
+    }
+    if (/unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(err.message)) {
+      return true
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  return /unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(msg)
+}
+
 export class DeviceTunnelManager {
   private readonly accountId: string
   private readonly control: ControlPlaneClient | null
@@ -1596,10 +1609,7 @@ export class DeviceTunnelManager {
         )
         return res.slots
       } catch (err) {
-        if (
-          err instanceof AapClientError &&
-          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-        ) {
+        if (isUnsupportedSlotsMethodError(err)) {
           return []
         }
         throw err
@@ -1628,11 +1638,14 @@ export class DeviceTunnelManager {
         yield ev
       }
     } catch (err) {
-      if (
-        err instanceof AapClientError &&
-        (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-      ) {
-        // Older Connector without `watch_slots` already delivered all slots on `watchSession`.
+      if (isUnsupportedSlotsMethodError(err)) {
+        // Older Connector or legacy DSH bridge without `watch_slots`: keep the generator open until
+        // the caller aborts so panel overview does not treat EOF as a disconnect reconnect loop.
+        if (signal && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
         return
       }
       throw err

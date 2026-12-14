@@ -17,6 +17,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 DeepSeek Harness（DSH）会话打开右侧工作区「新标签页」时持续转圈并报错 `Unknown method aap.v1.Sessions.watch_slots` 的问题（兼容旧版 DSH 插件并保持计划文档与待办清单实时同步），同时在设备端为所有 AAP / ACP Agent 的实时流式输出增加统一的合并与节流保护（首字零延迟、高频输出自动合并、审批与回合结束即时送达），避免未做节流适配的 Agent 服务淹没通道或拖慢界面。
 - 内置支持 Qoder CLI：设备页可自动发现本机已安装的 `qodercli` 或一键通过官方脚本 / npm 安装，支持账号登录状态查询、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 Qoder 图标、默认临时目录及帮助中心说明。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
 - 改进 Antigravity 与 Claude Code 的上下文压缩进度展示：Claude Code 在压缩期间立即显示「正在压缩上下文」并在完成后原地过渡为含压缩前 token 数的摘要卡片；Antigravity 手动执行 `/compact` 时明确展示进行中、完成、失败或取消状态，自动压缩触发完成后在当前回合实时呈现带 token 变化与可展开摘要的压缩卡片，无需刷新重进对话。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
 - 在「设备设置 › 分享 › 协作者」实时显示每位协作者当前是否连接到这台电脑（「已连接」绿点与活跃连接数 / 「未连接」灰点，标准保护与端到端加密设备均支持，面板打开时自动静默刷新）；并在「设置 › 通知 › 共享与协作」新增默认关闭的「接收共享与协作通知」开关（跨设备同步，关闭时静默协作者在你设备上触发的端侧提醒、云端推送与未读角标，同时静默他人共享给你的设备在本机产生的提醒与角标）；此外，手动点击停止/打断导致的对话或 Orches 回合结束不再弹出完成通知或标记未读。（[#1093](https://github.com/anywhere-labs/Agents-Anywhere/pull/1093)）

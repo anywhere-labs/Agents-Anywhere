@@ -36,7 +36,7 @@ import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { isUnsupportedSlotsMethodError, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message } from "@/lib/types/v3"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
@@ -894,6 +894,16 @@ function SessionOverview({
           if (outcome === "woken") attempt = 0
         } catch (err) {
           if (abort.signal.aborted) return
+          if (isUnsupportedSlotsMethodError(err)) {
+            setPanelSlotsState((prev) => ({
+              key: slotsKey,
+              slots: prev.key === slotsKey ? prev.slots : current,
+              error: null,
+              reconnecting: false,
+              attempt: 0,
+            }))
+            return
+          }
           const msg = err instanceof Error ? err.message : String(err)
           if (isTerminalStreamError(err)) {
             setPanelSlotsState((prev) => ({

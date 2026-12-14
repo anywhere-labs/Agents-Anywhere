@@ -27,7 +27,13 @@ import {
 } from "../../common/network-proxy.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
-import { DshAgentAdapter, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
+import {
+  DshAgentAdapter,
+  defaultDshBridgeHome,
+  isUnknownAapMethodError,
+  resolveDshStartupTimeoutMs,
+  waitForAbort,
+} from "./dsh-bridge.js";
 import { WorkBuddyAgentAdapter } from "./workbuddy/index.js";
 
 export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
@@ -65,14 +71,6 @@ export interface AgentHandlerFactory {
   (input: AgentHandlerFactoryInput): Promise<AgentHandle>;
   /** Optional per-spec startup timeout override when the caller did not pin an explicit timeout. */
   resolveStartupTimeoutMs?: (spec: AgentLaunchSpec, defaultMs: number) => Promise<number> | number;
-}
-
-function isUnknownAapMethodError(err: unknown): boolean {
-  if (!(err instanceof AapError)) return false;
-  return (
-    err.code === "unsupported_capability" ||
-    (err.code === "invalid_argument" && /unknown (?:unary|stream) method/i.test(err.message))
-  );
 }
 
 /** Wraps an `AapClient` (native AAP child over stdio) as the `AapHandler` the hub expects. */
@@ -129,10 +127,12 @@ export function aapClientToHandler(c: AapClient): AapHandler {
         if (!isUnknownAapMethodError(err)) throw err;
         const snap = await c.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
         const kindSet = p.kinds ? new Set(p.kinds) : null;
+        if (ctx.signal?.aborted) return;
         yield {
           type: "slots_snapshot",
           slots: kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots,
         };
+        await waitForAbort(ctx.signal);
       }
     },
     getSlot: (p, ctx) => c.getSlot(p, ctx),
