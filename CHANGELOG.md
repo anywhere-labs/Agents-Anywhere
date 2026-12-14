@@ -16,6 +16,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复使用共享设备打开对话、新建/重命名/分叉/回溯对话或切换模型与推理强度时报错「Outside this tunnel's scope」的问题：修正服务端协作者隧道作用域与设备端权限白名单中的会话方法名映射（仍严格禁止协作者执行彻底删除会话、查看运行日志与修改设备设置）。（[#1080](https://github.com/anywhere-labs/Agents-Anywhere/pull/1080)）
 - 修复曾手动添加与新内置 Agent（如 `workbuddy`）同名自定义 Agent 的设备升级后无法读取 Agent 列表的问题：内置 Agent 现自动优先于历史同名自定义记录并完成扫描去重，不再触发主键冲突或劫持内置适配器。
 - 新增独立「帮助中心」（`/help`），可在工作台左下角菜单、登录界面与 `⌘K` 命令面板直接打开，离线可用并支持站内关键词搜索；提供深浅色真实界面配图，系统说明设置功能分工、三处独立网络代理、标准保护与端到端加密（及官方云隐私承诺）、设备共享与常见排障，并为 Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy 以及更多 ACP / 原生 AAP Agent 分别撰写独立指南。
 - 重构 Orches 页面为面向日常用户的「一键安装并启用」与 `@` 协同互动教程：点一次即可同时安装命令并同步 Agent Skill，通过「@对话 接力」「@电脑 派活」「多 Agent 互审」「跨电脑取文件」四个对话示例直观演示 `@` 引用胶囊用法，无界面服务器命令收进折叠问答。
