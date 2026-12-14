@@ -5,16 +5,16 @@
  * agent's settings so `aa.v3.Agents/list` never spawns extra CLI processes.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import type { AgentDescriptor } from "@anywhere-labs/aap";
-import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import { inheritedEnv } from "../../common/child-env.js";
-import { agentCanSignOut, type CatalogAgent } from "./agent-catalog.js";
+import { agentCanSignOut, resolveCompanionExecutable, type CatalogAgent } from "./agent-catalog.js";
 import { readSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { readWorkBuddyAccountViaWbipc } from "./workbuddy/index.js";
 
@@ -55,7 +55,27 @@ export interface ReadAgentAuthStatusOptions {
   execCommand?: AuthExecCommand | undefined;
   readTextFile?: ((filePath: string) => Promise<string | undefined>) | undefined;
   readUsage?: ((command?: string) => Promise<SubscriptionUsage>) | undefined;
+  probeCodeBuddyAuthStatus?:
+    | ((options: {
+        command: string;
+        env: NodeJS.ProcessEnv;
+        timeoutMs: number;
+        signal?: AbortSignal;
+      }) => Promise<CodeBuddyAcpAuthStatus | null>)
+    | undefined;
   signal?: AbortSignal | undefined;
+}
+
+export interface CodeBuddyAcpAuthStatus {
+  state?: string;
+  accounts?: Array<{
+    name?: string | null;
+    email?: string | null;
+    organization?: string | null;
+    type?: string | null;
+    active?: boolean | null;
+  }>;
+  error?: string | null;
 }
 
 export interface RunAgentSignOutOptions {
@@ -305,6 +325,140 @@ function parseQoderStatus(
   return { status: "unknown", account_label: null, auth_method: null, error: res.error ?? (rawAll || null) };
 }
 
+function parseCodeBuddyAcpAuthStatus(
+  res: CodeBuddyAcpAuthStatus | null,
+): Pick<AgentAuthStatus, "status" | "account_label" | "auth_method" | "error"> {
+  if (!res) {
+    return { status: "unknown", account_label: null, auth_method: null, error: null };
+  }
+  if (res.state === "authenticated") {
+    const accounts = Array.isArray(res.accounts) ? res.accounts : [];
+    const active = accounts.find((a) => a?.active) ?? accounts[0];
+    const label =
+      nonEmptyString(active?.email) ??
+      nonEmptyString(active?.name) ??
+      nonEmptyString(active?.organization) ??
+      "CodeBuddy";
+    const method = nonEmptyString(active?.type) ?? "codebuddy";
+    return { status: "authenticated", account_label: label, auth_method: method, error: null };
+  }
+  if (res.state === "unauthenticated") {
+    return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
+  }
+  return { status: "unknown", account_label: null, auth_method: null, error: nonEmptyString(res.error) };
+}
+
+function defaultProbeCodeBuddyAuthStatus(options: {
+  command: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<CodeBuddyAcpAuthStatus | null> {
+  return new Promise((resolve) => {
+    const resolved = resolveWindowsSpawnCommand(options.command, [], { env: options.env });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(resolved.command, resolved.args, {
+        env: options.env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
+    } catch (err) {
+      resolve({ error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+
+    let settled = false;
+    let buf = "";
+    let stderr = "";
+    const finish = (value: CodeBuddyAcpAuthStatus | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      try {
+        killChildProcessTree(child, { signal: "SIGTERM" });
+      } catch {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
+      resolve(value);
+    };
+
+    const onAbort = () => finish(null);
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => finish({ error: "Timed out querying CodeBuddy auth/status" }), options.timeoutMs);
+    timer.unref?.();
+
+    const send = (payload: Record<string, unknown>) => {
+      try {
+        child.stdin?.write(`${JSON.stringify(payload)}\n`);
+      } catch {
+        finish(null);
+      }
+    };
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/u);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) continue;
+        let msg: { id?: unknown; result?: unknown; error?: { message?: unknown } };
+        try {
+          msg = JSON.parse(trimmed) as { id?: unknown; result?: unknown; error?: { message?: unknown } };
+        } catch {
+          continue;
+        }
+        if (msg.id === 1) {
+          if (msg.error) {
+            finish({ error: nonEmptyString(msg.error.message) ?? "CodeBuddy initialize failed" });
+            return;
+          }
+          send({ jsonrpc: "2.0", id: 2, method: "auth/status", params: {} });
+        } else if (msg.id === 2) {
+          if (msg.error) {
+            finish({ error: nonEmptyString(msg.error.message) ?? "CodeBuddy auth/status failed" });
+            return;
+          }
+          const result =
+            msg.result && typeof msg.result === "object" && !Array.isArray(msg.result)
+              ? (msg.result as CodeBuddyAcpAuthStatus)
+              : null;
+          finish(result);
+          return;
+        }
+      }
+    });
+
+    child.on("error", (err) => finish({ error: err.message }));
+    child.on("exit", () => finish(stderr.trim() ? { error: stderr.trim().slice(0, 200) } : null));
+
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: 1,
+        clientInfo: { name: "agents-anywhere", version: "3.0" },
+        clientCapabilities: {
+          auth: { terminal: true },
+          elicitation: { form: {}, url: {} },
+        },
+      },
+    });
+  });
+}
+
 function formatProviderNames(keys: string[]): string {
   if (keys.length <= 3) return keys.join(", ");
   return `${keys.slice(0, 3).join(", ")} +${keys.length - 3}`;
@@ -318,7 +472,7 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
   const env = mergedProcessEnv(options.env);
   const prog = effectiveProgram(catalogAgent, options.program);
   const runtimeAuth = runtimeDescriptor?.auth;
-  const canSignIn = Boolean((catalogAgent?.login && catalogAgent.login.length > 0) || (runtimeAuth?.methods && runtimeAuth.methods.length > 0));
+  const canSignIn = Boolean(catalogAgent?.login !== undefined || (runtimeAuth?.methods && runtimeAuth.methods.length > 0));
   const canSignOut = installed && agentCanSignOut(catalogAgent ? [catalogAgent] : [], agentId);
 
   const finish = (partial: Pick<AgentAuthStatus, "status" | "account_label" | "auth_method" | "error">): AgentAuthStatus => ({
@@ -386,6 +540,40 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
   if (agentId === "qoder" && prog) {
     const res = await execCommand(prog, ["status", "-o", "json"], { env, timeoutMs: STATUS_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
     return finish(parseQoderStatus(res, env));
+  }
+
+  if (agentId === "codebuddy") {
+    if (nonEmptyString(env.CODEBUDDY_AUTH_TOKEN)) {
+      return finish({ status: "authenticated", account_label: "OAuth Token", auth_method: "auth_token", error: null });
+    }
+    if (nonEmptyString(env.CODEBUDDY_API_KEY)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    if (runtimeAuth?.status === "authenticated" && runtimeAuth.account_label) {
+      return finish({ status: "authenticated", account_label: runtimeAuth.account_label, auth_method: "codebuddy", error: null });
+    }
+    const serverCmd = catalogAgent?.serverPrograms?.length
+      ? resolveCompanionExecutable(catalogAgent.serverPrograms, {
+          program: prog,
+          folders: catalogAgent.folders ?? [],
+          env,
+        })
+      : undefined;
+    const probeTarget = serverCmd ?? (options.probeCodeBuddyAuthStatus ? catalogAgent?.serverPrograms?.[0] : undefined);
+    if (probeTarget) {
+      const probeFn = options.probeCodeBuddyAuthStatus ?? defaultProbeCodeBuddyAuthStatus;
+      const result = await probeFn({
+        command: probeTarget,
+        env,
+        timeoutMs: STATUS_TIMEOUT_MS,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return finish(parseCodeBuddyAcpAuthStatus(result));
+    }
+    if (runtimeAuth?.status === "unauthenticated") {
+      return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
+    }
+    return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
   }
 
   if (agentId === "opencode") {

@@ -380,7 +380,7 @@ export function createDefaultAgentHandlerFactory(
           agentId: spec.agentId,
           agentTitle: title,
           defaultCwd,
-          preferredVersion: "auto",
+          preferredVersion: spec.acpPreferredVersion ?? "auto",
           strictHardGate: true,
           ...(initialCatalog ? { initialCatalog } : {}),
         });

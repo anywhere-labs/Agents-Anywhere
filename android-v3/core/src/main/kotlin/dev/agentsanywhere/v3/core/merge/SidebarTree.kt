@@ -106,6 +106,7 @@ object SidebarTree {
         "goose" to listOf("~/.config/goose"),
         "kilo" to listOf("~/.kilocode"),
         "qoder" to listOf("~/.qoder"),
+        "codebuddy" to listOf("~/.codebuddy"),
         "workbuddy" to listOf("~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"),
     )
 

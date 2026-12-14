@@ -97,6 +97,7 @@ export function AgentInstallBody({
   const lastAutoRecheckRef = useRef(0)
   const installing = pending === "install" || isInstalling(job)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
+  const isExternalLauncher = Boolean(entry.missing && Object.hasOwn(LAUNCHERS, entry.missing))
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
   const installed = isInstalled(entry)
   const isDshPluginSetup = !launcher && !method && entry.id === "dsh"
@@ -222,7 +223,9 @@ export function AgentInstallBody({
           <div className="space-y-3 rounded-2xl bg-card p-4">
             <div className="space-y-1">
               <p className="text-sm text-foreground">{t("install.missing", { agent: entry.name, program: entry.missing ?? "" })}</p>
-              <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              {(isExternalLauncher || !method) && (
+                <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {launcher.href && (
@@ -244,7 +247,7 @@ export function AgentInstallBody({
           </div>
         )}
 
-        {!launcher && method && (
+        {!isExternalLauncher && method && (
           <Group
             title={t("install.command")}
             action={

@@ -316,10 +316,12 @@ ${swiftAgentMarkEntries}
         }
         if let direct = all[raw] { return direct }
         if raw.hasPrefix("claude") { return all["claude"] }
+        if raw.hasPrefix("codebuddy") || raw == "cbc" { return all["codebuddy"] }
         if raw.hasPrefix("codex") { return all["codex"] }
         if raw.hasPrefix("antigravity") || raw == "agy" { return all["antigravity"] }
         if raw.hasPrefix("dsh") || raw == "deepseek" || raw == "deepseekharness" { return all["dsh"] }
         if raw.hasPrefix("minimax") || raw == "mcode" { return all["minimax"] }
+        if raw.hasPrefix("qoder") { return all["qoder"] }
         if raw.hasPrefix("workbuddy") || raw == "wb" { return all["workbuddy"] }
         if raw.hasPrefix("pi-") { return all["pi"] }
         return nil

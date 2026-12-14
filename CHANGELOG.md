@@ -17,6 +17,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 内置支持 CodeBuddy CLI：设备页可自动发现本机已安装的 `codebuddy` 与配套 `codebuddy-acp-server`（若缺少 `codebuddy-acp-server` 会提示并提供一键 npm `@tencent-ai/codebuddy-code` 安装），默认以 ACP v1 协议启动并支持模型、权限模式、思考强度与内置斜杠命令，提供环境变量与 ACP 登录状态检查、终端交互式登录、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 CodeBuddy 图标、默认临时目录及帮助中心说明。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 DeepSeek Harness（DSH）会话打开右侧工作区「新标签页」时持续转圈并报错 `Unknown method aap.v1.Sessions.watch_slots` 的问题，新增对运行中后台命令日志任务的「停止」按钮（配合新版 DSH 插件同时支持按 DSH 语言显示权限与模式名称、在对话内直接定位子代理并实时查看/停止后台任务），并在设备端为所有 AAP / ACP Agent 的实时流式输出增加统一的合并与节流保护。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 Pi、MiniMax Code 等 ACP Agent 历史对话在设备端重启后更新时间全部被覆写为重启时间（如统一显示「2 小时」）的问题，现有异常记录会在下次刷新时自动恢复为真实历史时间。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 MiniMax Code 切换或更新模型凭据（如 Tokens Anywhere）后新建对话仍报错「managed OAuth bearer is not synced for provider "minimax"」的问题：切换或编辑当前模型凭据时自动清除旧模型记忆并重启运行中进程，自动忽略与当前托管凭据不匹配的旧官方模型记忆，并将已配置的托管凭据模型排在模型选择器最前。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）

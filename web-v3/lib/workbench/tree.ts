@@ -50,6 +50,9 @@ const KNOWN_AGENTS: Record<string, string> = {
   mcode: "MiniMax Code",
   qoder: "Qoder",
   qodercli: "Qoder",
+  codebuddy: "CodeBuddy",
+  "codebuddy-code": "CodeBuddy",
+  cbc: "CodeBuddy",
   workbuddy: "WorkBuddy",
   wb: "WorkBuddy",
 }
@@ -121,6 +124,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
   qoder: ["~/.qoder"],
+  codebuddy: ["~/.codebuddy"],
   workbuddy: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
 }
 

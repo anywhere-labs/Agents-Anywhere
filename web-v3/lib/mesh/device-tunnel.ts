@@ -235,11 +235,11 @@ export function mapGeneratedAgentToEntry(
   settings?: GeneratedAgentSettings | null
 ): AgentEntry {
   const signIn: SignInMethod[] | undefined =
-    info.login && info.login.length > 0
+    info.login !== null && info.login !== undefined
       ? [
           {
             id: "aa:program",
-            name: info.login.join(" "),
+            name: info.login.length > 0 ? info.login.join(" ") : info.name,
             kind: "terminal",
           },
         ]
