@@ -1081,6 +1081,27 @@ class DriveDownloadUrlResponse(BaseModel):
     download: PresignedHttpTarget
 
 
+class CreateDriveShareLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    expires_in_seconds: int | None = Field(default=None, ge=300, le=30 * 86400)
+
+
+class DriveShareLinkView(BaseModel):
+    id: str
+    file_id: str
+    code: str
+    url: str
+    expires_at: str
+    download_count: int = 0
+    last_downloaded_at: str | None = None
+    created_at: str
+
+
+class ListDriveShareLinksResponse(BaseModel):
+    links: list[DriveShareLinkView]
+
+
 class ListDriveFilesResponse(BaseModel):
     files: list[DriveFileView]
     quota: DriveQuotaView

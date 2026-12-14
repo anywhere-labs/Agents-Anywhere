@@ -32,11 +32,13 @@ import type {
   DrivePurpose,
   DriveQuotaView,
   DriveResolveResponse,
+  DriveShareLinkView,
   DriveTransferProgressPhase,
   DriveTransferSourceKind,
   DriveTransferSseEvent,
   DriveTransferTaskView,
   ListAssistantConversationsResponse,
+  ListDriveShareLinksResponse,
   ListDriveTransfersResponse,
   ListUserProvidersResponse,
   McpAuthorizeApproveResponse,
@@ -1225,6 +1227,53 @@ export function fetchDriveDownloadUrl(
     serverUrl,
     `/drive/files/${encodeURIComponent(fileId)}/download-url`,
     { token }
+  )
+}
+
+export function listDriveShareLinks(
+  serverUrl: string,
+  token: string,
+  fileId: string
+): Promise<ListDriveShareLinksResponse> {
+  return requestJson<ListDriveShareLinksResponse>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links`,
+    { token }
+  )
+}
+
+export function createDriveShareLink(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  opts?: { expiresInSeconds?: number | null }
+): Promise<DriveShareLinkView> {
+  const body =
+    opts?.expiresInSeconds != null ? { expires_in_seconds: opts.expiresInSeconds } : {}
+  return requestJson<DriveShareLinkView>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links`,
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }
+  )
+}
+
+export function revokeDriveShareLink(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  linkId: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links/${encodeURIComponent(linkId)}`,
+    {
+      method: "DELETE",
+      token,
+    }
   )
 }
 

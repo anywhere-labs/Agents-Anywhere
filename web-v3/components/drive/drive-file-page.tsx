@@ -3,7 +3,7 @@
 // One drive file's page (the drive's `?file=<id>`): its name, download and preview (the preview opens in a window),
 // the other actions behind ⋯, and its details: size, type, modified, expiry, encryption and its `drive:/…` reference.
 
-import { CopyIcon, DownloadIcon, EyeIcon } from "lucide-react"
+import { CopyIcon, DownloadIcon, EyeIcon, Link2Icon } from "lucide-react"
 
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { RowIcon, RowMenu, driveRowLabel, type DriveRowHandlers } from "@/components/drive/drive-entry-list"
@@ -88,6 +88,10 @@ export function DriveFilePage({
           <Button size="sm" disabled={row.encrypted} onClick={() => handlers.onDownload(row)}>
             <DownloadIcon className="size-4" />
             {t("drive.download")}
+          </Button>
+          <Button variant="outline" size="sm" disabled={row.encrypted} onClick={() => handlers.onShareLink(row)}>
+            <Link2Icon className="size-4" />
+            {t("drive.copyDownloadLink")}
           </Button>
           <Button variant="outline" size="sm" disabled={!canPreview} onClick={onPreview}>
             <EyeIcon className="size-4" />

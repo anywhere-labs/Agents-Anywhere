@@ -86,6 +86,7 @@ export function driveRows(listing: Pick<DriveEntriesResponse, "folders" | "files
 export interface DriveRowActions {
   open: boolean
   download: boolean
+  shareLink: boolean
   rename: boolean
   move: boolean
   copyRef: boolean
@@ -99,11 +100,12 @@ export interface DriveRowActions {
 export function driveRowActions(row: DriveRow): DriveRowActions {
   if (row.kind === "folder") {
     const fixed = row.system !== null || row.managed
-    return { open: true, download: false, rename: !fixed, move: !fixed, copyRef: true, delete: true }
+    return { open: true, download: false, shareLink: false, rename: !fixed, move: !fixed, copyRef: true, delete: true }
   }
   return {
     open: false,
     download: !row.encrypted,
+    shareLink: !row.encrypted,
     rename: !row.managed && !row.encrypted,
     move: !row.managed,
     copyRef: true,

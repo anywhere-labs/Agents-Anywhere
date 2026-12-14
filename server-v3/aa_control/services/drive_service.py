@@ -36,6 +36,7 @@ from aa_control.core.errors import (
     ForbiddenError,
     NotFoundError,
     PayloadTooLargeError,
+    RateLimitError,
     UpstreamUnavailableError,
     ValidationError,
 )
@@ -43,6 +44,7 @@ from aa_control.core.models import (
     AdminDrivePolicyResponse,
     CompleteDriveUploadRequest,
     CreateDriveFolderRequest,
+    CreateDriveShareLinkRequest,
     CreateDriveUploadRequest,
     CreateDriveUploadResponse,
     DriveConflictPolicy,
@@ -56,9 +58,11 @@ from aa_control.core.models import (
     DrivePurpose,
     DriveQuotaView,
     DriveResolveResponse,
+    DriveShareLinkView,
     DriveTransferSourceKind,
     DriveTransferTaskView,
     ListDriveFilesResponse,
+    ListDriveShareLinksResponse,
     ListDriveTransfersResponse,
     MoveDriveEntryRequest,
     ReportDriveTransferProgressRequest,
@@ -70,6 +74,7 @@ from aa_control.infra.db.repositories import (
     DriveFileRow,
     DriveFolderRow,
     DrivePolicyRow,
+    DriveShareLinkRow,
 )
 from aa_control.infra.object_store import ObjectStorePort
 from aa_control.infra.redis_store import (
@@ -141,6 +146,30 @@ def _managed_error(path: str) -> ConflictError:
 
 # Objects removed right away after a delete; anything beyond waits for the cleanup worker.
 _IMMEDIATE_PURGE_LIMIT = 100
+MAX_ACTIVE_SHARE_LINKS_PER_FILE = 10
+_SHORT_CODE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_SHORT_CODE_LENGTH = 12
+
+
+def _generate_short_code() -> str:
+    return "".join(secrets.choice(_SHORT_CODE_ALPHABET) for _ in range(_SHORT_CODE_LENGTH))
+
+
+def _is_valid_short_code(code: str) -> bool:
+    return 8 <= len(code) <= 32 and all(ch in _SHORT_CODE_ALPHABET for ch in code)
+
+
+def _share_link_view(row: DriveShareLinkRow, *, base_url: str) -> DriveShareLinkView:
+    return DriveShareLinkView(
+        id=row.id,
+        file_id=row.file_id,
+        code=row.code,
+        url=f"{base_url.rstrip('/')}/d/{row.code}",
+        expires_at=unix_ms_to_iso(row.expires_at * 1000),
+        download_count=row.download_count,
+        last_downloaded_at=row.last_downloaded_at,
+        created_at=row.created_at,
+    )
 
 
 def _policy_override_view(row: DrivePolicyRow | None) -> DrivePolicyOverrideView | None:
@@ -662,6 +691,164 @@ class DriveService:
             expires_seconds=self._settings.drive.download_url_ttl_seconds,
         )
         return DriveDownloadUrlResponse(file=_file_view(row), download=target)
+
+    def _short_link_base(self, origin_fallback: str) -> str:
+        return (self._settings.web_origin or self._settings.public_origin or origin_fallback).rstrip("/")
+
+    async def list_share_links(
+        self,
+        *,
+        caller: DriveCaller,
+        file_id: str,
+        origin_fallback: str,
+    ) -> ListDriveShareLinksResponse:
+        now = self._now()
+        row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
+        if row.status != "ready" or row.expires_at <= now:
+            raise NotFoundError(f"file {file_id} is unavailable or expired")
+        links = await self._repo.list_active_drive_share_links(
+            user_id=caller.user_id,
+            file_id=row.id,
+            now_ts=now,
+        )
+        base = self._short_link_base(origin_fallback)
+        return ListDriveShareLinksResponse(links=[_share_link_view(link, base_url=base) for link in links])
+
+    async def create_share_link(
+        self,
+        *,
+        caller: DriveCaller,
+        file_id: str,
+        req: CreateDriveShareLinkRequest,
+        origin_fallback: str,
+    ) -> DriveShareLinkView:
+        self._require_store()
+        now = self._now()
+        row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
+        if row.status != "ready" or row.expires_at <= now:
+            raise NotFoundError(f"file {file_id} is unavailable or expired")
+        if row.encryption_mode != "none":
+            raise ValidationError(
+                "encrypted drive files cannot have public download links",
+                code="drive_encrypted_file_no_public_link",
+            )
+        existing = await self._repo.list_active_drive_share_links(
+            user_id=caller.user_id,
+            file_id=row.id,
+            now_ts=now,
+        )
+        if len(existing) >= MAX_ACTIVE_SHARE_LINKS_PER_FILE:
+            raise ForbiddenError(
+                f"maximum {MAX_ACTIVE_SHARE_LINKS_PER_FILE} active download links allowed per file",
+                code="drive_share_link_limit_reached",
+            )
+
+        effective_expires_at = (
+            row.expires_at
+            if req.expires_in_seconds is None
+            else min(row.expires_at, now + int(req.expires_in_seconds))
+        )
+        if effective_expires_at <= now:
+            raise ValidationError("file expires too soon to create a download link", code="drive_file_expired")
+
+        created: DriveShareLinkRow | None = None
+        last_exc: Exception | None = None
+        for _ in range(5):
+            code = _generate_short_code()
+            try:
+                created = await self._repo.create_drive_share_link(
+                    file_id=row.id,
+                    user_id=caller.user_id,
+                    code=code,
+                    expires_at=effective_expires_at,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                existing_code = await self._repo.get_drive_share_link_by_code(code)
+                if existing_code is not None:
+                    continue
+                raise
+        if created is None:
+            raise ConflictError("failed to allocate unique short link code") from last_exc
+
+        await self._repo.record_audit(
+            user_id=caller.user_id,
+            actor=caller.actor,
+            action="drive.share_link_create",
+            device_id=caller.device_id,
+            metadata={
+                "file_id": row.id,
+                "link_id": created.id,
+                "expires_at": created.expires_at,
+            },
+        )
+        return _share_link_view(created, base_url=self._short_link_base(origin_fallback))
+
+    async def revoke_share_link(
+        self,
+        *,
+        caller: DriveCaller,
+        file_id: str,
+        link_id: str,
+    ) -> bool:
+        row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
+        revoked = await self._repo.revoke_drive_share_link(
+            link_id=link_id,
+            file_id=row.id,
+            user_id=caller.user_id,
+        )
+        if not revoked:
+            raise NotFoundError(f"download link {link_id} not found", code="drive_share_link_not_found")
+        await self._repo.record_audit(
+            user_id=caller.user_id,
+            actor=caller.actor,
+            action="drive.share_link_revoke",
+            device_id=caller.device_id,
+            metadata={"file_id": row.id, "link_id": link_id},
+        )
+        return True
+
+    async def resolve_public_download_link(
+        self,
+        *,
+        code: str,
+        client_ip: str,
+        increment_count: bool = True,
+    ) -> str:
+        allowed = await self._redis.check_rate_limit(
+            bucket=f"drive-public-dl:{client_ip or 'unknown'}",
+            limit=60,
+            window_seconds=60,
+        )
+        if not allowed:
+            raise RateLimitError("too many download link requests; please try again shortly")
+
+        cleaned = code.strip()
+        if not _is_valid_short_code(cleaned):
+            raise NotFoundError("download link not found or expired", code="drive_share_link_invalid")
+
+        store = self._require_store()
+        now = self._now()
+        link = await self._repo.get_drive_share_link_by_code(cleaned)
+        if link is None or link.revoked_at is not None or link.expires_at <= now:
+            raise NotFoundError("download link not found or expired", code="drive_share_link_invalid")
+
+        row = await self._repo.get_drive_file(link.file_id)
+        if row is None or row.status != "ready" or row.expires_at <= now or row.encryption_mode != "none":
+            raise NotFoundError("download link not found or expired", code="drive_share_link_invalid")
+
+        remaining = max(30, min(link.expires_at, row.expires_at) - now)
+        presign_ttl = min(self._settings.drive.download_url_ttl_seconds, remaining)
+        target = await store.presign_download(
+            object_key=row.object_key,
+            filename=row.filename,
+            content_type=row.mime_type or "application/octet-stream",
+            expires_seconds=presign_ttl,
+        )
+        if increment_count:
+            await self._repo.record_drive_share_link_download(link.id)
+        return target.url
 
     async def delete_file(
         self,

@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 云盘可撤销短下载链接需要 Server v3 执行 `v3_11` 数据库迁移（仅新增 `drive_share_links` 表，不改写已有数据，兼容旧版客户端），并需在自托管反向代理（如 `docker/v3/Caddyfile`）将 `/d/*` 转发至控制面以启用根路径短链。
 - 共享与协作通知偏好同步需要 Server v3 执行 `v3_10` 数据库迁移（仅在 `users` 表新增默认值为关闭的 `notify_shared_activity` 列，不改写已有数据，兼容旧版客户端与 Connector）。
 - 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
 - v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
@@ -17,6 +18,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 云盘新增「复制下载链接」功能：可在文件列表菜单、右键菜单、文件详情页及预览窗口为非加密文件生成 12 位短码公开下载链接（形如 `https://<域名>/d/<短码>`），支持自选有效期（1 小时 / 24 小时 / 7 天 / 随文件过期）、查看实时下载次数、随时再次复制或一键撤销，打开短链无需登录即可直接触发下载，文件删除、到期或链接撤销后立即失效（端到端加密文件不允许生成公开下载链接）。
 - 内置支持 CodeBuddy CLI：设备页可自动发现本机已安装的 `codebuddy` 与配套 `codebuddy-acp-server`（若缺少 `codebuddy-acp-server` 会提示并提供一键 npm `@tencent-ai/codebuddy-code` 安装），默认以 ACP v1 协议启动并支持模型、权限模式、思考强度与内置斜杠命令，提供环境变量与 ACP 登录状态检查、终端交互式登录、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 CodeBuddy 图标、默认临时目录及帮助中心说明。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 DeepSeek Harness（DSH）会话打开右侧工作区「新标签页」时持续转圈并报错 `Unknown method aap.v1.Sessions.watch_slots` 的问题，新增对运行中后台命令日志任务的「停止」按钮（配合新版 DSH 插件同时支持按 DSH 语言显示权限与模式名称、在对话内直接定位子代理并实时查看/停止后台任务），并在设备端为所有 AAP / ACP Agent 的实时流式输出增加统一的合并与节流保护。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 Pi、MiniMax Code 等 ACP Agent 历史对话在设备端重启后更新时间全部被覆写为重启时间（如统一显示「2 小时」）的问题，现有异常记录会在下次刷新时自动恢复为真实历史时间。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
