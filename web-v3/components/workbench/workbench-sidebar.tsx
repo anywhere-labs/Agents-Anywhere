@@ -17,6 +17,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
   BarChart3Icon,
   BookOpenIcon,
@@ -3061,7 +3062,31 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
       {/* Bottom Footer Account Switcher (or Offline Desktop Menu) */}
       {!activeAccount && (
-        <SidebarFooter className="p-2">
+        <SidebarFooter className="gap-1.5 p-2">
+          {desktopMode && (
+            <button
+              type="button"
+              data-sidebar-continue-mobile=""
+              onClick={() => {
+                closeOnMobile()
+                openSignIn()
+              }}
+              className="group flex w-full items-center gap-2.5 rounded-[16px] bg-sidebar-accent/70 px-3 py-2.5 text-left ring-1 ring-border/60 transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+            >
+              <div className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="truncate text-sm font-medium text-sidebar-foreground">
+                  {t("sidebar.continueOnMobile")}
+                </span>
+                <span className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {t("sidebar.continueOnMobileDesc")}
+                </span>
+              </div>
+              <ArrowRightIcon
+                className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                aria-hidden="true"
+              />
+            </button>
+          )}
           <div className="relative flex items-center">
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -3074,7 +3099,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   />
                 }
               >
-                <CloudIcon className="size-4 shrink-0 text-muted-foreground" />
+                {desktopMode ? (
+                  <SettingsIcon className="size-4 shrink-0 text-muted-foreground" />
+                ) : (
+                  <CloudIcon className="size-4 shrink-0 text-muted-foreground" />
+                )}
                 <div
                   className={cn(
                     "flex min-w-0 flex-1 flex-col text-left leading-tight",
@@ -3082,11 +3111,19 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   )}
                 >
                   <span className="truncate text-sm font-medium text-sidebar-foreground">
-                    {t("signIn.title")}
+                    {desktopMode ? t("sidebar.settingsAndHelp") : t("signIn.title")}
                   </span>
-                  <span className="truncate text-xs text-muted-foreground">{t("desktop.offlineMode")}</span>
+                  {!desktopMode && (
+                    <span className="truncate text-xs text-muted-foreground">{t("desktop.offlineMode")}</span>
+                  )}
                 </div>
-                <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+                {desktopMode ? (
+                  <kbd className="font-sans text-xs text-muted-foreground">
+                    {isMacPlatform() ? "⌘," : "Ctrl+,"}
+                  </kbd>
+                ) : (
+                  <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+                )}
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="w-64">
                 <DropdownMenuItem

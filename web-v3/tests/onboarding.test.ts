@@ -44,22 +44,31 @@ describe("v2-style onboarding flow", () => {
     expect(window.localStorage.getItem(ONBOARDING_STORAGE_KEY)).toBe("1")
   })
 
-  it("defines welcome, device identity (name + color), agent setup, account sign-in, and complete steps with full i18n", () => {
-    expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual(["welcome", "identity", "device", "account", "complete"])
+  it("defines System Setup 5-step flow (welcome → agents → account → identity → complete) with full bilingual i18n", () => {
+    expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual(["welcome", "agents", "account", "identity", "complete"])
     for (const step of ONBOARDING_STEPS) {
       expect(messages.en[step.labelKey]).toBeTruthy()
       expect(messages["zh-CN"][step.labelKey]).toBeTruthy()
     }
+    // Slide 1 welcome copy must not mention "无需注册账号"
+    expect(messages["zh-CN"]["onboarding.welcomeDesc"]).not.toContain("无需注册")
+    expect(messages["zh-CN"]["onboarding.completeTitle"]).toBe("一切就绪，\n开始使用吧")
+    expect(messages.en["onboarding.completeTitle"]).toBe("All set.\nReady to start.")
   })
 
-  it("matches sidebar wordmark placement/size and omits welcome agent list, step-1 preview, and connected text pill", () => {
+  it("uses unified top backAction, 0ms pre-scan, curated 4 agents, single-button SignInDialog trigger, and bilingual complete title", () => {
     const onboardingSrc = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
     expect(onboardingSrc).toContain("desktop-mac-sidebar-header")
     expect(onboardingSrc).not.toContain("desktop-mac-standalone-header")
     expect(onboardingSrc).toContain('<BrandWordmark size="sm"')
-    expect(onboardingSrc).not.toContain("agent-list")
-    expect(onboardingSrc).not.toContain("onboarding.identityPreviewLabel")
-    expect(onboardingSrc).not.toContain("onboarding.step2Connected")
+    expect(onboardingSrc).toContain("shown: Boolean(tunnelDevice)")
+    expect(onboardingSrc).toContain('["claude", "codex", "dsh", "antigravity"]')
+    expect(onboardingSrc).toContain("onRequestSignIn?.()")
+    expect(onboardingSrc).not.toContain("SignInFlowBody")
+    expect(onboardingSrc).not.toContain("You are\\nall set.")
+    expect(onboardingSrc).not.toContain("englishTitle")
+    expect(onboardingSrc).toContain('t("onboarding.completeTitle")')
+    expect(onboardingSrc).toContain("backAction={renderBackButton(")
     expect(onboardingSrc).toContain('data-slot="onboarding-signed-in-check"')
   })
 

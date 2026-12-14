@@ -4,8 +4,8 @@
 // stop, settings. The ones the Connector knows that are not installed are apart from them, folded into one line until
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
-import { useEffect, useState } from "react"
-import { ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -15,11 +15,12 @@ import { AddAgentDialog } from "@/components/workbench/add-agent-dialog"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
+import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
+import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
@@ -65,14 +66,22 @@ export function DeviceAgents({
   const { t } = useI18n()
   const [unfolded, setUnfolded] = useState<boolean | null>(null)
   const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
+  const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null)
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [restarting, setRestarting] = useState<string | null>(null)
+  const [authByAgentId, setAuthByAgentId] = useState<Record<string, AgentAuthStatus>>({})
+  const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
+  const authProbedKeyRef = useRef<string>("")
 
   const { usable, more } = splitAgents(agents)
   const open = unfolded ?? usable.length === 0
   const shownMore = open ? more : more.filter((a) => isInstalling(a.entry?.install?.job))
   const updatesSnap = useDeviceAgentUpdates(device?.id)
+  const installedIdsKey = usable
+    .filter((a) => a.installed && !a.entry?.missing)
+    .map((a) => a.id)
+    .join(",")
 
   // Silent background agent update check (6-hour device-side cache on Connector).
   useEffect(() => {
@@ -82,8 +91,53 @@ export function DeviceAgents({
     void agentUpdatesStore.checkDevice(tunnelManager, device)
   }, [device, loading, online, readOnly, state.managed, tunnelManager, updatesSnap.checkedOnce, updatesSnap.checkingAll, usable.length])
 
+  // On-demand auth status probe for installed agents on the Device Agents page (the sole place unauthenticated status appears).
+  useEffect(() => {
+    if (!online || loading || readOnly || !state.managed || !tunnelManager || !device || !installedIdsKey) return
+    const runKey = `${device.id}|${installedIdsKey}|${authRefreshNonce}`
+    if (authProbedKeyRef.current === runKey) return
+    authProbedKeyRef.current = runKey
+
+    const ids = installedIdsKey.split(",").filter(Boolean)
+    const abort = new AbortController()
+    let cursor = 0
+    const worker = async () => {
+      while (!abort.signal.aborted) {
+        const idx = cursor
+        cursor += 1
+        if (idx >= ids.length) break
+        const id = ids[idx]!
+        try {
+          const res = await tunnelManager.getAgentAuthStatus(device, id)
+          if (!abort.signal.aborted) {
+            setAuthByAgentId((prev) => ({ ...prev, [id]: res }))
+          }
+        } catch {
+          // Older Connector without auth_status stays gracefully silent.
+        }
+      }
+    }
+    const concurrency = Math.min(4, ids.length)
+    void Promise.all(Array.from({ length: concurrency }, () => worker()))
+    return () => {
+      abort.abort()
+    }
+  }, [authRefreshNonce, device, installedIdsKey, loading, online, readOnly, state.managed, tunnelManager])
+
+  const refreshSingleAgentAuth = useCallback(
+    (id: string) => {
+      if (!tunnelManager || !device || !online) return
+      void tunnelManager
+        .getAgentAuthStatus(device, id)
+        .then((res) => setAuthByAgentId((prev) => ({ ...prev, [id]: res })))
+        .catch(() => undefined)
+    },
+    [device, online, tunnelManager]
+  )
+
   const handleRefresh = () => {
     onRefresh()
+    setAuthRefreshNonce((n) => n + 1)
     if (online && !readOnly && state.managed && tunnelManager && device) {
       void agentUpdatesStore.checkDevice(tunnelManager, device, { force: true })
     }
@@ -201,13 +255,14 @@ export function DeviceAgents({
       ) : usable.length === 0 ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{more.length > 0 ? t("device.noInstalledAgents") : t("newConv.noAgents")}</p>
       ) : (
-        <ul className="flex flex-col">
+        <ul className="flex flex-col gap-1">
           {usable.map((a) => (
             <UsableAgent
               key={a.id}
               agent={a}
               online={online}
               restarting={restarting === a.id}
+              authStatus={authByAgentId[a.id] ?? null}
               updateInfo={updatesSnap.updates[a.id] ?? null}
               updating={Boolean(updatesSnap.updatingAgentIds[a.id])}
               readOnly={readOnly}
@@ -215,6 +270,16 @@ export function DeviceAgents({
                 if (readOnly) return
                 if (a.entry?.missing) setInstallId(a.id)
                 else setSettings({ id: a.id, name: a.name })
+              }}
+              onConfigureAuth={() => {
+                if (readOnly) return
+                setSignInTarget({
+                  id: a.id,
+                  name: a.name,
+                  methods: a.entry?.sign_in ?? [],
+                  supportsCredentials: Boolean(a.entry?.cc_switch),
+                  programName: a.entry?.program ?? a.entry?.command ?? null,
+                })
               }}
               onSettings={() => {
                 if (!readOnly) setSettings({ id: a.id, name: a.name })
@@ -269,7 +334,11 @@ export function DeviceAgents({
         <AgentSettingsDialog
           open
           onOpenChange={(next) => {
-            if (!next) setSettings(null)
+            if (!next) {
+              const closedId = settings.id
+              setSettings(null)
+              refreshSingleAgentAuth(closedId)
+            }
           }}
           tunnelManager={tunnelManager}
           device={device}
@@ -284,7 +353,18 @@ export function DeviceAgents({
             if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
           }}
         />
-      )}      <AgentInstallDialog
+      )}
+      <AgentSignInDialog
+        target={signInTarget}
+        onClose={() => setSignInTarget(null)}
+        tunnelManager={tunnelManager}
+        device={device}
+        onSignedIn={(agentId) => {
+          refreshSingleAgentAuth(agentId)
+          void state.load()
+        }}
+      />
+      <AgentInstallDialog
         open={installId !== null}
         onOpenChange={(next) => {
           if (!next) setInstallId(null)
@@ -340,15 +420,17 @@ function AgentListSkeleton() {
   )
 }
 
-/** An agent that is there: its state, settings, a restart and its switch. */
+/** An agent that is there: its state, auth badge, update pill, settings, restart and switch. */
 function UsableAgent({
   agent: a,
   online,
   restarting,
+  authStatus,
   updateInfo,
   updating,
   readOnly = false,
   onOpen,
+  onConfigureAuth,
   onSettings,
   onRestart,
   onUpdate,
@@ -357,10 +439,12 @@ function UsableAgent({
   agent: ListedAgent
   online: boolean
   restarting: boolean
+  authStatus: AgentAuthStatus | null
   updateInfo: AgentUpdateInfo | null
   updating: boolean
   readOnly?: boolean
   onOpen: () => void
+  onConfigureAuth: () => void
   onSettings: () => void
   onRestart: () => void
   onUpdate: () => void
@@ -373,12 +457,19 @@ function UsableAgent({
   const needsRestart = Boolean(entry?.restart_required && a.enabled)
   const hasUpdate = Boolean(updateInfo?.update_available && updateInfo.latest_version)
   const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
+  const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
+  const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
+  const canOpenAuthConfig = Boolean(isUnauthenticated && (authStatus?.can_sign_in || entry?.cc_switch || (entry?.sign_in?.length ?? 0) > 0))
+  const shortAuthLabel =
+    authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
+
   const meta = [
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
       : !a.installed
         ? [t("device.agentNotFound", { command: entry?.command ?? "" })]
         : []),
+    ...(isUnauthenticated ? [t("device.agentNeedsAuthHint")] : []),
     ...(status === "starting" ? [t("device.agentStarting")] : []),
     ...(entry?.sleeping ? [t("device.agentSleeping")] : []),
     ...(isError ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
@@ -433,7 +524,8 @@ function UsableAgent({
               ])
       }
       className={cn(
-        "group flex min-h-12 items-center gap-1 rounded-lg pr-2",
+        "group flex min-h-12 items-center gap-1 rounded-xl pr-2",
+        isUnauthenticated && "bg-warning/5 ring-1 ring-warning/30",
         !readOnly && "transition-colors hover:bg-surface-hover"
       )}
     >
@@ -441,7 +533,7 @@ function UsableAgent({
         <div
           title={isError && entry?.last_error ? entry.last_error : meta || undefined}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left",
+            "flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pl-2 text-left",
             (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
@@ -463,16 +555,34 @@ function UsableAgent({
       ) : (
         <button
           type="button"
-          onClick={onOpen}
+          onClick={canOpenAuthConfig ? onConfigureAuth : onOpen}
           title={isError && entry?.last_error ? entry.last_error : meta || undefined}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
-            (!a.enabled || !a.installed) && "opacity-60"
+            "flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+            (!a.enabled || !a.installed) && !isUnauthenticated && "opacity-60"
           )}
         >
           <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{a.name}</span>
+              {isAuthenticated && (
+                <span className="inline-flex max-w-44 shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                  <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                  <span className="truncate">
+                    {shortAuthLabel
+                      ? t("device.agentAuthSignedInWith", { label: shortAuthLabel })
+                      : t("device.agentAuthSignedIn")}
+                  </span>
+                </span>
+              )}
+              {isUnauthenticated && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+                  <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <span>{t("device.agentAuthUnconfigured")}</span>
+                </span>
+              )}
+            </span>
             {meta && (
               <span
                 className={cn(
@@ -489,6 +599,19 @@ function UsableAgent({
       {!readOnly && (
         <>
           <div className="flex shrink-0 items-center gap-1">
+            {canOpenAuthConfig && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={!online}
+                onClick={onConfigureAuth}
+                className="h-7 gap-1 rounded-lg border-warning/40 bg-warning/10 px-2.5 text-xs font-medium text-warning hover:bg-warning/15 hover:text-warning"
+              >
+                <span>{t("device.agentAuthConfigureAction")}</span>
+                <ArrowRightIcon className="size-3" aria-hidden="true" />
+              </Button>
+            )}
             {hasUpdate && updateInfo?.latest_version && (
               canOneClickUpdate ? (
                 <Button

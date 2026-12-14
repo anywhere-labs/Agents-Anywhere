@@ -563,6 +563,8 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
+      offlineProvidersMergedCount: 0,
+      dismissOfflineProvidersMergedNotice: () => undefined,
       providersSyncing,
       providersSyncError,
       saveAccountProvider,

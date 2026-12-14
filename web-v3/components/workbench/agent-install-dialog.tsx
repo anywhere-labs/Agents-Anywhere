@@ -17,6 +17,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, InstallAgentResponse } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
+import { openExternalUrl, resolveDshDownloadUrl } from "@/lib/workbench/dsh-download"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -443,6 +444,23 @@ export function DshPluginInstallSection({
       }
     >
       <div className="space-y-4 rounded-2xl bg-card p-4">
+        <div className="flex flex-col gap-3 rounded-xl bg-background/70 p-3.5 ring-1 ring-border/60 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-medium text-foreground">{t("install.dsh.downloadTitle")}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t("install.dsh.downloadDesc")}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-fit shrink-0"
+            onClick={() => void openExternalUrl(resolveDshDownloadUrl()).catch(() => undefined)}
+          >
+            {t("install.dsh.downloadAction")}
+            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+
         <p className="text-sm text-muted-foreground">{t("install.dsh.intro")}</p>
 
         <Tabs value={mode} onValueChange={(v) => setMode(v === "cli" ? "cli" : "desktop")}>

@@ -1676,3 +1676,21 @@ html[data-mobile-embed="true"] .animate-spin {
   padding-top: 0.75rem;
   padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1.5rem);
 }
+
+/* Quiet bottom-centered `/new` hint entry animation using CSS @starting-style (Modern Web Guidance). */
+.aa-workbench-hint {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-workbench-hint {
+    transition: none;
+    transform: none;
+  }
+}

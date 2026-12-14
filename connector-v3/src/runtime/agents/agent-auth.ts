@@ -43,12 +43,20 @@ export type AuthExecCommand = (
   options: { env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal },
 ) => Promise<ExecCommandResult>;
 
+export interface ActiveAgentProviderHint {
+  name: string;
+  hasKey: boolean;
+  official: boolean;
+}
+
 export interface ReadAgentAuthStatusOptions {
   agentId: string;
   catalogAgent?: CatalogAgent | undefined;
   installed: boolean;
   program?: string | null | undefined;
   env?: Record<string, string> | undefined;
+  /** Lightweight summary of the currently selected Model Credential profile (decoupled from store internals). */
+  activeProvider?: ActiveAgentProviderHint | null | undefined;
   runtimeDescriptor?: AgentDescriptor | undefined;
   cachedUsage?: SubscriptionUsage | undefined;
   homeDir?: string | undefined;
@@ -179,6 +187,13 @@ function parseClaudeStatus(res: ExecCommandResult): Pick<AgentAuthStatus, "statu
       return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
     }
     const authMethod = nonEmptyString(json.authMethod);
+    // Reject expired OAuth sessions when `loginExpiresAt` is explicitly in the past and auth is not an API key.
+    if (authMethod !== "api_key" && typeof json.loginExpiresAt === "string" && json.loginExpiresAt.trim() !== "") {
+      const expiresMs = Date.parse(json.loginExpiresAt);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
+      }
+    }
     const label =
       nonEmptyString(json.email) ??
       nonEmptyString(json.accountEmail) ??
@@ -464,8 +479,69 @@ function formatProviderNames(keys: string[]): string {
   return `${keys.slice(0, 3).join(", ")} +${keys.length - 3}`;
 }
 
+function firstNonEmptyEnv(env: NodeJS.ProcessEnv, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const val = nonEmptyString(env[key]);
+    if (val) return key;
+  }
+  return null;
+}
+
+const AGENT_API_KEY_ENV_NAMES: Readonly<Record<string, readonly string[]>> = {
+  claude: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+  codex: ["OPENAI_API_KEY", "CODEX_API_KEY"],
+  opencode: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"],
+  pi: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"],
+  qwen: ["DASHSCOPE_API_KEY", "OPENAI_API_KEY", "QWEN_API_KEY"],
+  kimi: ["KIMI_API_KEY", "MOONSHOT_API_KEY"],
+  copilot: ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"],
+  goose: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"],
+  kilo: ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "KILOCODE_API_KEY"],
+  amp: ["AMP_API_KEY"],
+  auggie: ["AUGMENT_API_TOKEN", "AUGMENT_SESSION_AUTH"],
+};
+
+async function detectNativeClaudeCredential(
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+  readTextFile: (filePath: string) => Promise<string | undefined>,
+): Promise<boolean> {
+  if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.claude!)) return true;
+  const claudeDir = nonEmptyString(env.CLAUDE_CONFIG_DIR) ?? path.join(homeDir, ".claude");
+  const raw = await readTextFile(path.join(claudeDir, "settings.json"));
+  const json = raw ? parseJsonObject(raw) : undefined;
+  const settingsEnv =
+    json && typeof json.env === "object" && json.env !== null && !Array.isArray(json.env)
+      ? (json.env as Record<string, unknown>)
+      : undefined;
+  if (!settingsEnv) return false;
+  return Boolean(
+    nonEmptyString(settingsEnv.ANTHROPIC_AUTH_TOKEN) ||
+      nonEmptyString(settingsEnv.ANTHROPIC_API_KEY) ||
+      nonEmptyString(settingsEnv.CLAUDE_CODE_OAUTH_TOKEN),
+  );
+}
+
+async function detectNativeCodexCredential(
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+  readTextFile: (filePath: string) => Promise<string | undefined>,
+): Promise<boolean> {
+  if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.codex!)) return true;
+  const codexHome = nonEmptyString(env.CODEX_HOME) ?? path.join(homeDir, ".codex");
+  const raw = await readTextFile(path.join(codexHome, "auth.json"));
+  const json = raw ? parseJsonObject(raw) : undefined;
+  if (!json) return false;
+  if (nonEmptyString(json.OPENAI_API_KEY)) return true;
+  const tokens =
+    typeof json.tokens === "object" && json.tokens !== null && !Array.isArray(json.tokens)
+      ? (json.tokens as Record<string, unknown>)
+      : undefined;
+  return Boolean(nonEmptyString(tokens?.access_token) || nonEmptyString(tokens?.refresh_token));
+}
+
 export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): Promise<AgentAuthStatus> {
-  const { agentId, catalogAgent, installed, runtimeDescriptor } = options;
+  const { agentId, catalogAgent, installed, runtimeDescriptor, activeProvider } = options;
   const execCommand = options.execCommand ?? defaultExecCommand;
   const readTextFile = options.readTextFile ?? defaultReadTextFile;
   const homeDir = options.homeDir ?? os.homedir();
@@ -486,19 +562,42 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
   }
 
+  // Dual Path A (configured Model Credential profile): active non-official provider with a key is ready to run.
+  if (activeProvider && activeProvider.hasKey && !activeProvider.official) {
+    return finish({
+      status: "authenticated",
+      account_label: nonEmptyString(activeProvider.name) ?? "API Key",
+      auth_method: "provider",
+      error: null,
+    });
+  }
+
   if (agentId === "claude" && prog) {
     const res = await execCommand(prog, ["auth", "status"], { env, timeoutMs: STATUS_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
     const parsed = parseClaudeStatus(res);
     // If runtime descriptor has a richer email/org account_label, prefer it when authenticated.
-    if (parsed.status === "authenticated" && runtimeAuth?.account_label && (!parsed.account_label || parsed.account_label === "Claude")) {
-      return finish({ ...parsed, account_label: runtimeAuth.account_label });
+    if (parsed.status === "authenticated") {
+      if (runtimeAuth?.account_label && (!parsed.account_label || parsed.account_label === "Claude")) {
+        return finish({ ...parsed, account_label: runtimeAuth.account_label });
+      }
+      return finish(parsed);
     }
-    return finish(parsed);
+    if (await detectNativeClaudeCredential(env, homeDir, readTextFile)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    return finish(parsed.status === "unknown" ? { ...parsed, status: "unauthenticated" } : parsed);
   }
 
   if (agentId === "codex" && prog) {
     const res = await execCommand(prog, ["login", "status"], { env, timeoutMs: STATUS_TIMEOUT_MS, ...(options.signal ? { signal: options.signal } : {}) });
-    return finish(parseCodexStatus(res));
+    const parsed = parseCodexStatus(res);
+    if (parsed.status === "authenticated") {
+      return finish(parsed);
+    }
+    if (await detectNativeCodexCredential(env, homeDir, readTextFile)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    return finish(parsed.status === "unknown" ? { ...parsed, status: "unauthenticated" } : parsed);
   }
 
   if (agentId === "antigravity") {
@@ -584,6 +683,9 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     if (keys.length > 0) {
       return finish({ status: "authenticated", account_label: formatProviderNames(keys), auth_method: "auth.json", error: null });
     }
+    if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.opencode!)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
     return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
   }
 
@@ -595,7 +697,10 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     if (keys.length > 0) {
       return finish({ status: "authenticated", account_label: formatProviderNames(keys), auth_method: "auth.json", error: null });
     }
-    return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
+    if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.pi!)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
   }
 
   if (agentId === "workbuddy") {
@@ -614,6 +719,11 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
       return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: wb.error });
     }
     return finish({ status: "unknown", account_label: null, auth_method: null, error: wb.error });
+  }
+
+  const envKeyNames = AGENT_API_KEY_ENV_NAMES[agentId];
+  if (envKeyNames && firstNonEmptyEnv(env, envKeyNames)) {
+    return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
   }
 
   if (runtimeAuth) {

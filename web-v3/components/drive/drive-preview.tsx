@@ -6,7 +6,7 @@
 // large files and other kinds get a download instead.
 
 import { useEffect, useMemo, useState } from "react"
-import { DownloadIcon, FileIcon, LoaderCircleIcon, LockIcon } from "lucide-react"
+import { DownloadIcon, FileIcon, Link2Icon, LoaderCircleIcon, LockIcon } from "lucide-react"
 
 import { RowIcon, RowMenu, driveRowLabel, type DriveRowHandlers } from "@/components/drive/drive-entry-list"
 import { driveErrorMessage } from "@/components/drive/drive-labels"
@@ -215,6 +215,16 @@ export function DrivePreview({
             {showSource ? t("panel.rendered") : t("panel.source")}
           </Button>
         )}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          disabled={row.encrypted}
+          aria-label={t("drive.copyDownloadLink")}
+          title={t("drive.copyDownloadLink")}
+          onClick={() => handlers.onShareLink(row)}
+        >
+          <Link2Icon className="size-3.5" />
+        </Button>
         <Button
           variant="ghost"
           size="icon-xs"
