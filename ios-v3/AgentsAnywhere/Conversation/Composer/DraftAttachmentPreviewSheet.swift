@@ -6,12 +6,96 @@ import UIKit
 struct DraftAttachmentPreviewSheet: View {
     let attachment: DraftAttachment
     let onRemove: () -> Void
+    var onReplace: ((DraftAttachment) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isConverting = false
+    @State private var convertError: String?
 
     var body: some View {
         NavigationStack {
             WebAlignedList {
+                if attachment.hasCompatibilityWarning, let localData = attachment.localData {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                AppSymbol("exclamationmark.triangle", size: 15)
+                                    .foregroundStyle(.orange)
+                                Text("格式可能不兼容")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                            }
+                            Text(ImageCompatibilityCopy.previewWarningBody(issues: attachment.compatibilityIssues))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let convertError {
+                                Text(convertError)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        .padding(.vertical, 2)
+
+                        if let onReplace {
+                            Button {
+                                guard !isConverting else { return }
+                                isConverting = true
+                                convertError = nil
+                                let filename = attachment.filename
+                                Task {
+                                    do {
+                                        let converted = try await Task.detached(priority: .userInitiated) {
+                                            try ImageCompatibilityConverter.convertToCompatibleSDR(
+                                                data: localData,
+                                                filename: filename
+                                            )
+                                        }.value
+                                        isConverting = false
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        onReplace(
+                                            DraftAttachment(
+                                                filename: converted.filename,
+                                                mimeType: converted.mimeType,
+                                                data: converted.data,
+                                                thumbnailData: converted.data
+                                            )
+                                        )
+                                        dismiss()
+                                    } catch {
+                                        isConverting = false
+                                        convertError = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Group {
+                                        if isConverting {
+                                            WebSpinner(size: 16)
+                                        } else {
+                                            AppSymbol("arrow.triangle.2.circlepath", size: 18)
+                                        }
+                                    }
+                                    .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                    .frame(width: 22, alignment: .center)
+                                    Text(isConverting ? "正在转换…" : "转换为通用标准格式")
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                }
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isConverting)
+                        }
+                    } header: {
+                        Text("兼容性提示")
+                    }
+                }
+
                 Section {
                     if let imgData = attachment.thumbnailData ?? (attachment.isImage ? attachment.localData : nil),
                        let uiImg = UIImage(data: imgData) {

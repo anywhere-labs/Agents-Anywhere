@@ -6,8 +6,8 @@ import Foundation
 import MeshCall
 import Observation
 
-struct DraftAttachment: Identifiable, Hashable {
-    enum Source: Hashable {
+struct DraftAttachment: Identifiable, Hashable, Sendable {
+    enum Source: Hashable, Sendable {
         case localFile(data: Data)
         case workspaceFile(path: String, sizeBytes: Int?)
         case uploadedAttachment(path: String, mediaType: String?, sizeBytes: Int?)
@@ -18,12 +18,22 @@ struct DraftAttachment: Identifiable, Hashable {
     let mimeType: String?
     let source: Source
     var thumbnailData: Data?
+    /// Non-empty when the user explicitly chose「保留原图」on an image with compatibility warnings
+    /// (e.g. HDR, >8-bit, HEIC, CMYK), enabling a one-tap convert option in `DraftAttachmentPreviewSheet`.
+    var compatibilityIssues: [ImageCompatibilityIssue] = []
 
-    init(filename: String, mimeType: String?, data: Data, thumbnailData: Data? = nil) {
+    init(
+        filename: String,
+        mimeType: String?,
+        data: Data,
+        thumbnailData: Data? = nil,
+        compatibilityIssues: [ImageCompatibilityIssue] = []
+    ) {
         self.filename = filename
         self.mimeType = mimeType
         self.source = .localFile(data: data)
         self.thumbnailData = thumbnailData
+        self.compatibilityIssues = compatibilityIssues
     }
 
     init(workspacePath: String, filename: String? = nil, sizeBytes: Int? = nil) {
@@ -77,7 +87,11 @@ struct DraftAttachment: Identifiable, Hashable {
         if thumbnailData != nil { return true }
         if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
         let ext = filename.lowercased().split(separator: ".").last.map(String.init) ?? ""
-        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp"].contains(ext)
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "dng", "raw", "jp2", "jxl"].contains(ext)
+    }
+
+    var hasCompatibilityWarning: Bool {
+        !compatibilityIssues.isEmpty
     }
 
     var textPreviewSnippet: String? {

@@ -823,6 +823,10 @@ struct ChatComposer: View {
                                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                                         .lineLimit(1)
                                     HStack(spacing: 4) {
+                                        if att.hasCompatibilityWarning {
+                                            AppSymbol("exclamationmark.triangle", size: 10)
+                                                .foregroundStyle(.orange)
+                                        }
                                         if att.transfersViaCloudDrive {
                                             AppSymbol("cloud", size: 10)
                                                 .foregroundStyle(AppTheme.secondaryText(colorScheme))
