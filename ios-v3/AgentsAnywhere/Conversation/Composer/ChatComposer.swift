@@ -176,6 +176,7 @@ struct ChatComposer: View {
                     handleSlashPick(cmd)
                 }
                 .padding(.horizontal, expandedHorizontalInset)
+                .chromeRegion(ChromeRegion.composerPopover)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if isMentionPickerOpen, let appModel = mentionAppModel, let trigger = draft.activeAtTrigger {
                 MentionPickerPopover(
@@ -198,6 +199,7 @@ struct ChatComposer: View {
                     }
                 )
                 .padding(.horizontal, expandedHorizontalInset)
+                .chromeRegion(ChromeRegion.composerPopover)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 

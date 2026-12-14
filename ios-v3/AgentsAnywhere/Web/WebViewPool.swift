@@ -29,8 +29,13 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var pageEpoch = 0
     @ObservationIgnored private var scrollObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastObservedContentHeight: CGFloat = -1
-    @ObservationIgnored private(set) var dynamicBottomInset: CGFloat = 0
+    @ObservationIgnored private var insetPlanner = DynamicBottomInsetScrollPlanner()
+    @ObservationIgnored private var insetAnimationGeneration: UInt64 = 0
     @ObservationIgnored private var restingBottomIndicatorInset: CGFloat = 0
+
+    var dynamicBottomInset: CGFloat {
+        CGFloat(insetPlanner.currentInset)
+    }
     private struct PendingOlderDelivery {
         let id: Int
         let envelope: JSONValue
@@ -407,8 +412,13 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     /// Synchronizes dynamic bottom overhang (software keyboard lift + expanded composer / dock height above
     /// resting bar height) directly on `WKWebView.scrollView.contentInset.bottom` & `contentOffset.y` using the
-    /// exact UIKit keyboard spring curve so the conversation glides 1:1 with the rising/falling keyboard and
-    /// never suffers post-dismiss CSS padding snaps.
+    /// exact UIKit keyboard spring curve.
+    ///
+    /// Strictly enforces:
+    /// - Lift (`delta > 0`) occurs IF AND ONLY IF the user is at the bottom (`!showsEndButton`).
+    /// - Restore (`delta < 0`) occurs ONLY if the WebView was previously lifted (or `currentY > newMaxY`
+    ///   requires a smooth clamp), and defers shrinking physical `contentInset.bottom` until animation
+    ///   completion so WebKit never fights or snaps the in-flight downward glide.
     func applyDynamicBottomInset(
         _ targetInset: CGFloat,
         duration: TimeInterval,
@@ -417,67 +427,104 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     ) {
         let clampedTarget = max(0, targetInset.rounded())
         guard let scrollView = webView?.scrollView else {
-            dynamicBottomInset = clampedTarget
+            _ = insetPlanner.planTransition(
+                targetInset: Double(clampedTarget),
+                contentHeight: 0,
+                viewportHeight: 0,
+                minY: 0,
+                currentY: 0,
+                showsScrollToBottom: showsEndButton,
+                isUserInteracting: false,
+                allowOffsetFollow: false
+            )
             return
         }
         let previousInset = dynamicBottomInset
-        let delta = clampedTarget - previousInset
-        let insetChanged = abs(delta) >= 0.5 || abs(scrollView.contentInset.bottom - clampedTarget) >= 0.5
+        let insetChanged = abs(clampedTarget - previousInset) >= 0.5
+            || abs(scrollView.contentInset.bottom - clampedTarget) >= 0.5
         guard insetChanged else { return }
-
-        dynamicBottomInset = clampedTarget
-        let suppressMs = duration > 0 ? Int((duration * 1000).rounded()) + 90 : 80
-        syncDynamicBottomInsetToJS(clampedTarget, suppressIntentMs: suppressMs)
 
         let minY = -scrollView.adjustedContentInset.top
         let currentY = scrollView.contentOffset.y
-        let oldMaxY = max(minY, scrollView.contentSize.height + previousInset - scrollView.bounds.height)
-        let newMaxY = max(minY, scrollView.contentSize.height + clampedTarget - scrollView.bounds.height)
-        let wasNearBottom = (oldMaxY - currentY) <= 48
+        let plan = insetPlanner.planTransition(
+            targetInset: Double(clampedTarget),
+            contentHeight: Double(scrollView.contentSize.height),
+            viewportHeight: Double(scrollView.bounds.height),
+            minY: Double(minY),
+            currentY: Double(currentY),
+            showsScrollToBottom: showsEndButton,
+            isUserInteracting: scrollView.isTracking || scrollView.isDragging,
+            allowOffsetFollow: allowOffsetFollow,
+            snapToBottomThreshold: Double(EndButton.hideDistance)
+        )
 
-        let targetOffsetY: CGFloat? = {
-            if scrollView.isTracking || scrollView.isDragging {
-                // During interactive swipe-to-dismiss, never fight the user's active finger pan;
-                // only clamp softly if shrinking inset left `contentOffset.y` beyond `newMaxY`.
-                return currentY > newMaxY ? newMaxY : nil
-            }
-            guard allowOffsetFollow else {
-                return currentY > newMaxY ? newMaxY : nil
-            }
-            let desired = wasNearBottom ? newMaxY : (currentY + delta)
-            let clamped = min(newMaxY, max(minY, desired))
-            return abs(clamped - currentY) >= 0.5 ? clamped : nil
-        }()
+        let nextInset = CGFloat(plan.nextInset)
+        let suppressMs = duration > 0 ? Int((duration * 1000).rounded()) + 90 : 80
+        syncDynamicBottomInsetToJS(nextInset, suppressIntentMs: suppressMs)
 
-        let applyChanges = {
-            var inset = scrollView.contentInset
-            inset.bottom = clampedTarget
-            scrollView.contentInset = inset
-            var indicators = scrollView.verticalScrollIndicatorInsets
-            indicators.bottom = self.restingBottomIndicatorInset + clampedTarget
-            scrollView.verticalScrollIndicatorInsets = indicators
-            if let targetOffsetY {
-                scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY)
-            }
-        }
+        insetAnimationGeneration &+= 1
+        let gen = insetAnimationGeneration
+        let targetOffsetY = plan.targetOffsetY.map { CGFloat($0) }
+        let shouldAnimate = duration > 0 && !UIAccessibility.isReduceMotionEnabled
 
-        if duration > 0 && !UIAccessibility.isReduceMotionEnabled {
+        if plan.isShrinking, shouldAnimate, let targetOffsetY {
+            // Keep `contentInset.bottom` at its previous larger extent during the downward glide so
+            // `contentOffset.y` stays strictly inside `[minY, activeMaxY]` on every frame (preventing
+            // `WKScrollView` from clamping/snapping mid-animation), then commit `nextInset` on completion.
             UIView.animate(
                 withDuration: duration,
                 delay: 0,
                 options: [curveOptions, .beginFromCurrentState, .allowUserInteraction],
-                animations: applyChanges
+                animations: {
+                    var indicators = scrollView.verticalScrollIndicatorInsets
+                    indicators.bottom = self.restingBottomIndicatorInset + nextInset
+                    scrollView.verticalScrollIndicatorInsets = indicators
+                    scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY)
+                },
+                completion: { [weak self] _ in
+                    guard let self, self.insetAnimationGeneration == gen, let sv = self.webView?.scrollView else { return }
+                    var inset = sv.contentInset
+                    if abs(inset.bottom - nextInset) >= 0.5 {
+                        inset.bottom = nextInset
+                        sv.contentInset = inset
+                    }
+                }
             )
         } else {
-            applyChanges()
+            // Growing (or stationary shrink where `targetOffsetY == nil`, or non-animated):
+            // expand/commit `contentInset.bottom` immediately so `newMaxY` is valid before animating `contentOffset`.
+            var inset = scrollView.contentInset
+            if abs(inset.bottom - nextInset) >= 0.5 {
+                inset.bottom = nextInset
+                scrollView.contentInset = inset
+            }
+            let applyOffsetAndIndicators = {
+                var indicators = scrollView.verticalScrollIndicatorInsets
+                indicators.bottom = self.restingBottomIndicatorInset + nextInset
+                scrollView.verticalScrollIndicatorInsets = indicators
+                if let targetOffsetY {
+                    scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetOffsetY)
+                }
+            }
+            if shouldAnimate, targetOffsetY != nil {
+                UIView.animate(
+                    withDuration: duration,
+                    delay: 0,
+                    options: [curveOptions, .beginFromCurrentState, .allowUserInteraction],
+                    animations: applyOffsetAndIndicators
+                )
+            } else {
+                applyOffsetAndIndicators()
+            }
         }
         updateEndButton()
     }
 
     func resetDynamicBottomInset() {
         isKeyboardTransitioning = false
+        insetAnimationGeneration &+= 1
         let hadInset = dynamicBottomInset > 0 || (webView?.scrollView.contentInset.bottom ?? 0) > 0
-        dynamicBottomInset = 0
+        insetPlanner.reset()
         if let scrollView = webView?.scrollView, hadInset {
             var inset = scrollView.contentInset
             inset.bottom = 0
@@ -518,7 +565,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     private var distanceToEnd: CGFloat {
         guard let scrollView = webView?.scrollView else { return 0 }
-        return scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
+        return scrollView.contentSize.height + dynamicBottomInset
             - scrollView.contentOffset.y - scrollView.bounds.height
     }
 
@@ -535,6 +582,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             : (isReady && !webReportedAtBottom && distance > EndButton.showDistance)
         if next != showsEndButton {
             showsEndButton = next
+            if next {
+                insetPlanner.noteScrolledAwayFromBottom()
+            }
         }
     }
 
@@ -722,6 +772,13 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingOlderSettleTask?.cancel()
         pendingOlderSettleTask = nil
+        insetPlanner.noteUserDidScroll()
+        if abs(scrollView.contentInset.bottom - dynamicBottomInset) >= 0.5 {
+            insetAnimationGeneration &+= 1
+            var inset = scrollView.contentInset
+            inset.bottom = dynamicBottomInset
+            scrollView.contentInset = inset
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
