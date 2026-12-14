@@ -648,6 +648,7 @@ struct NewSessionView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var pickerKind: PickerKind?
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var imageIntake = AttachmentImageIntakeCoordinator()
     @State private var showsCustomPathAlert = false
     @State private var customPathText = ""
     @State private var stableViewportHeight: CGFloat = 0
@@ -772,8 +773,10 @@ struct NewSessionView: View {
                 isPresented: Binding(get: { pickerKind == .camera }, set: { if !$0 { pickerKind = nil } })
             ) {
                 CameraPickerView { data, filename in
-                    controller.draft.attachments.append(
-                        DraftAttachment(filename: filename, mimeType: "image/jpeg", data: data, thumbnailData: data)
+                    imageIntake.ingest(
+                        [RawAttachmentInput(data: data, filename: filename, mimeType: "image/jpeg", normalizeExtensionFromContent: true)],
+                        onAppend: { controller.draft.attachments.append(contentsOf: $0) },
+                        onError: { controller.errorMessage = $0 }
                     )
                 }
                 .ignoresSafeArea()
@@ -807,6 +810,36 @@ struct NewSessionView: View {
             .onChange(of: pickedPhotos) { _, items in
                 handlePickedPhotos(items)
             }
+            .imageCompatibilityAlert(coordinator: imageIntake)
+            #if DEBUG
+            .onAppear {
+                let env = ProcessInfo.processInfo.environment
+                if env["AA_DEBUG_IMAGE_COMPAT_ALERT"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        imageIntake.presentDebugPreviewPrompt()
+                    }
+                } else if env["AA_DEBUG_IMAGE_COMPAT_PREVIEW"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 160))
+                        let imgData = renderer.pngData { ctx in
+                            UIColor(red: 0.18, green: 0.44, blue: 0.88, alpha: 1).setFill()
+                            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 160))
+                            UIColor(red: 0.96, green: 0.62, blue: 0.22, alpha: 0.9).setFill()
+                            ctx.fill(CGRect(x: 24, y: 24, width: 192, height: 112))
+                        }
+                        let att = DraftAttachment(
+                            filename: "IMG_4821.HEIC",
+                            mimeType: "image/heic",
+                            data: imgData,
+                            thumbnailData: imgData,
+                            compatibilityIssues: [.hdrContent, .unsupportedFormat(formatName: "HEIC")]
+                        )
+                        controller.draft.attachments = [att]
+                        controller.activeSheet = .previewAttachment(att)
+                    }
+                }
+            }
+            #endif
     }
 
     private var mainCanvas: some View {
@@ -1022,22 +1055,27 @@ struct NewSessionView: View {
 
     private func handleImportedFiles(_ result: Result<[URL], any Error>) {
         if case .success(let urls) = result {
+            var rawInputs: [RawAttachmentInput] = []
             for url in urls {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
                     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                    let isImage = mime?.hasPrefix("image/") == true
-                    controller.draft.attachments.append(
-                        DraftAttachment(
+                    rawInputs.append(
+                        RawAttachmentInput(
+                            data: data,
                             filename: url.lastPathComponent,
                             mimeType: mime,
-                            data: data,
-                            thumbnailData: isImage ? data : nil
+                            normalizeExtensionFromContent: false
                         )
                     )
                 }
             }
+            imageIntake.ingest(
+                rawInputs,
+                onAppend: { controller.draft.attachments.append(contentsOf: $0) },
+                onError: { controller.errorMessage = $0 }
+            )
         }
     }
 
@@ -1046,18 +1084,25 @@ struct NewSessionView: View {
         let captured = items
         pickedPhotos = []
         Task {
+            let ts = Int(Date().timeIntervalSince1970)
+            var rawInputs: [RawAttachmentInput] = []
             for (index, item) in captured.enumerated() {
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    controller.draft.attachments.append(
-                        DraftAttachment(
-                            filename: "photo-\(Int(Date().timeIntervalSince1970))-\(index + 1).jpg",
-                            mimeType: "image/jpeg",
+                    rawInputs.append(
+                        RawAttachmentInput(
                             data: data,
-                            thumbnailData: data
+                            filename: "photo-\(ts)-\(index + 1).jpg",
+                            mimeType: nil,
+                            normalizeExtensionFromContent: true
                         )
                     )
                 }
             }
+            imageIntake.ingest(
+                rawInputs,
+                onAppend: { controller.draft.attachments.append(contentsOf: $0) },
+                onError: { controller.errorMessage = $0 }
+            )
         }
     }
 
@@ -1280,9 +1325,17 @@ struct NewSessionView: View {
                 }
             }
         case .previewAttachment(let att):
-            DraftAttachmentPreviewSheet(attachment: att) {
-                controller.draft.attachments.removeAll { $0.id == att.id }
-            }
+            DraftAttachmentPreviewSheet(
+                attachment: att,
+                onRemove: {
+                    controller.draft.attachments.removeAll { $0.id == att.id }
+                },
+                onReplace: { converted in
+                    if let idx = controller.draft.attachments.firstIndex(where: { $0.id == att.id }) {
+                        controller.draft.attachments[idx] = converted
+                    }
+                }
+            )
         }
     }
 
