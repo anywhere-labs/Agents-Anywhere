@@ -1269,29 +1269,61 @@ struct SidebarView: View {
     // MARK: - Bottom Liquid Glass Bar (`[新对话]` + `[Avatar]`)
 
     private var bottomFloatingBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             AppGlassButton("新对话", systemImage: "square.and.pencil", style: .prominent, maxWidth: nil) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onSelectDestination(.newSession(deviceID: drill.activeDeviceID))
             }
-            Spacer(minLength: 12)
-            Button {
-                model.showingSettings = true
-            } label: {
-                AccountAvatarView(
-                    displayName: model.currentUser?.label ?? "?",
-                    avatarURL: model.currentUserAvatarURL,
-                    size: 38
-                )
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+
+            Spacer(minLength: 6)
+
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button {
+                        model.showingSettings = true
+                    } label: {
+                        AccountAvatarView(
+                            displayName: model.currentUser?.label ?? "?",
+                            avatarURL: model.currentUserAvatarURL,
+                            size: 38
+                        )
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("账号与设置")
+
+                    if model.updateState.hasUnignoredUpdate {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            model.showingUpdateSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                AppSymbol("arrow.down.to.line", size: 17)
+                                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                    .frame(width: 30, height: 30)
+                                Circle()
+                                    .fill(AppUpdateCopy.indicatorColor)
+                                    .frame(width: 7, height: 7)
+                                    .offset(x: -2, y: 2)
+                            }
+                            .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel(model.updateSidebarAccessibilityLabel)
+                        .accessibilityIdentifier("sidebar.updateButton")
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
+                }
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("账号与设置")
+            .animation(.snappy(duration: 0.24), value: model.updateState.hasUnignoredUpdate)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 10)
-        .padding(.leading, safeAreaInsets.leading + 16)
-        .padding(.trailing, safeAreaInsets.trailing + 16)
+        .padding(.leading, safeAreaInsets.leading + 14)
+        .padding(.trailing, safeAreaInsets.trailing + 14)
         .padding(.bottom, max(safeAreaInsets.bottom, 12))
     }
 
