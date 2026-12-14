@@ -416,6 +416,38 @@ class ControlHttpClient(
     }
 
     /**
+     * Fetches account-wide notification preferences (`GET /push/preferences`).
+     * Returns `null` silently on 404/405 when connected to an older control plane.
+     */
+    suspend fun getPushPreferences(accessToken: String): PushPreferencesResponse? = try {
+        requestJson("GET", "/push/preferences", null, accessToken, serializer())
+    } catch (err: ControlHttpException) {
+        if (err.isNotFound || err.isMethodNotAllowed) null else throw err
+    }
+
+    /**
+     * Updates account-wide notification preferences (`PUT /push/preferences`).
+     * Returns `null` silently on 404/405 when connected to an older control plane.
+     */
+    suspend fun putPushPreferences(
+        accessToken: String,
+        notifySharedActivity: Boolean,
+    ): PushPreferencesResponse? = try {
+        requestJson(
+            method = "PUT",
+            path = "/push/preferences",
+            bodyJson = AAJsonWithDefaults.encodeToString(
+                PutPushPreferencesRequest.serializer(),
+                PutPushPreferencesRequest(notifySharedActivity = notifySharedActivity),
+            ),
+            accessToken = accessToken,
+            responseSerializer = serializer(),
+        )
+    } catch (err: ControlHttpException) {
+        if (err.isNotFound || err.isMethodNotAllowed) null else throw err
+    }
+
+    /**
      * Executes a relative-path HTTP request on behalf of the embedded WebView (`aa.native/3` `http.request`).
      * Enforces [RelativePathValidator], strips sensitive/hop-by-hop caller headers, and injects [accessToken].
      */
