@@ -773,6 +773,10 @@ export class StateDb {
       .run(agentId, JSON.stringify(config), nowIso());
   }
 
+  deleteLastSessionConfig(agentId: string): void {
+    this.db.prepare("DELETE FROM last_session_config WHERE agent_id = ?").run(agentId);
+  }
+
   // --- Agent configs & custom agents ---
 
   private mapAgentConfig(row: SqlRow): AgentConfigRecord {
@@ -1260,7 +1264,12 @@ export class StateDb {
           sortKey = midpoint(null, firstKey);
         }
       }
+      const incomingCreatedAt = nonEmptyIso(input.createdAt);
       const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
+      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
+      let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
+      if (incomingCreatedAt && incomingCreatedAt < nextCreatedAt) nextCreatedAt = incomingCreatedAt;
+      if (nextUpdatedAt < nextCreatedAt) nextCreatedAt = nextUpdatedAt;
       const updated: WorkbenchSessionMeta = {
         ...existing,
         cwd: normalizedCwd,
@@ -1268,7 +1277,8 @@ export class StateDb {
         pinned: nextPinned,
         sort_key: sortKey,
         unread: input.unread ?? existing.unread,
-        updated_at: incomingUpdatedAt ?? (existing.updated_at || now),
+        created_at: nextCreatedAt,
+        updated_at: nextUpdatedAt,
         selections: input.selections ?? existing.selections,
         ...(input.forkedFrom !== undefined
           ? input.forkedFrom
@@ -1281,7 +1291,7 @@ export class StateDb {
       this.db
         .prepare(
           `UPDATE sessions_meta
-           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, forked_from = ?
+           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, created_at = ?, updated_at = ?, selections_json = ?, forked_from = ?
            WHERE id = ?`,
         )
         .run(
@@ -1290,6 +1300,7 @@ export class StateDb {
           updated.pinned ? 1 : 0,
           updated.sort_key,
           updated.unread ? 1 : 0,
+          updated.created_at,
           updated.updated_at,
           JSON.stringify(updated.selections),
           updated.forked_from ?? null,
@@ -1306,8 +1317,8 @@ export class StateDb {
         : midpoint(this.lastSessionSortKey(pinned), null);
     const incomingCreated = nonEmptyIso(input.createdAt);
     const incomingUpdated = nonEmptyIso(input.updatedAt);
-    const createdAt = incomingCreated ?? incomingUpdated ?? now;
-    const updatedAt = incomingUpdated && incomingUpdated >= createdAt ? incomingUpdated : createdAt;
+    const updatedAt = incomingUpdated ?? incomingCreated ?? now;
+    const createdAt = incomingCreated && incomingCreated <= updatedAt ? incomingCreated : updatedAt;
     const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db

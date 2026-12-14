@@ -21,6 +21,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,
   deviceColors: {},
+  deviceOrder: [],
 }
 
 function disabledVaultMethod(name: string): () => Promise<never> {

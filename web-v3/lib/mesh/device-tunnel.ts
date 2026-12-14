@@ -1445,6 +1445,16 @@ export class DeviceTunnelManager {
     )
   }
 
+  async stopSlot(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    slotId: string
+  ): Promise<{ ok: true }> {
+    return this.withRefresh(device, (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).interrupt(sessionId, slotId)
+    )
+  }
+
   async setSessionConfig(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
     id: string,

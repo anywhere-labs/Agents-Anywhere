@@ -1793,6 +1793,7 @@ export class AgentsService {
             : undefined,
         signal: ctx.signal,
       });
+      this.stateDb.deleteLastSessionConfig(agent_id);
       this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       let restarted = false;
@@ -2024,6 +2025,7 @@ export class AgentsService {
           this.stateDb.upsertAgentConfig(agent_id, { providerId: null });
         }
       }
+      this.stateDb.deleteLastSessionConfig(agent_id);
       this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
@@ -2110,9 +2112,10 @@ export class AgentsService {
         this.stateDb.deleteProviderBinding(agent_id, saved.id);
       }
       if (provider_id && saved.current) {
+        this.stateDb.deleteLastSessionConfig(agent_id);
         this.invalidateUsage(agent_id);
         this.cacheDb.invalidateAgentCaps(agent_id);
-        await this.hub.onAgentSettingsChanged(agent_id, { force: true });
+        await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: true, force: true });
         this.hub.notifyAgentChanged(agent_id);
       }
       return this.providerInfo(saved, binding, caps.defaultFormat);

@@ -22,6 +22,7 @@ import {
   RefreshCwIcon,
   ScrollTextIcon,
   SearchIcon,
+  SquareIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
@@ -1172,7 +1173,30 @@ function SlotCard({
   // collapsed rows render straight from `slot` summary without opening concurrent watchSlot streams.
   const [open, setOpen] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
+  const [stopping, setStopping] = useState(false)
   const isChecklist = slot.kind === "checklist"
+
+  useEffect(() => {
+    if (slot.status !== "running") setStopping(false)
+  }, [slot.id, slot.status])
+
+  const canStopLog =
+    slot.kind === "log" &&
+    slot.status === "running" &&
+    Boolean(slot.capabilities?.interrupt?.available) &&
+    Boolean(tunnelManager && device && device.presence === "online")
+
+  const handleStopLog = useCallback(() => {
+    if (!tunnelManager || !device || stopping) return
+    setStopping(true)
+    void tunnelManager
+      .stopSlot(device, sessionId, slot.id)
+      .catch((err: unknown) => {
+        setStopping(false)
+        const msg = err instanceof Error ? err.message : String(err)
+        toast.error(t("panel.stopTaskFailed", { error: msg }))
+      })
+  }, [device, sessionId, slot.id, stopping, t, tunnelManager])
 
   const watchSlotFn = useMemo(
     () =>
@@ -1288,25 +1312,50 @@ function SlotCard({
     const exitCode = snap?.kind === "log" ? snap.exit_code : undefined
     return (
       <li>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
-        >
-          {slot.status === "running" ? (
-            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-          ) : (
-            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className="flex h-9 w-full min-w-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="flex h-full min-w-0 flex-1 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+          >
+            {slot.status === "running" ? (
+              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            ) : slot.status === "failed" ? (
+              <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+            ) : slot.status === "cancelled" ? (
+              <XIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
+            {exitCode != null ? (
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {exitCode}</span>
+            ) : slot.summary ? (
+              <span className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
+                {slot.summary}
+              </span>
+            ) : null}
+            <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+          </button>
+          {canStopLog && (
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={handleStopLog}
+              aria-label={stopping ? t("panel.stoppingTask") : `${t("panel.stopTask")} ${slot.title || t("aap.slotLogs")}`}
+              title={stopping ? t("panel.stoppingTask") : t("panel.stopTask")}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+            >
+              {stopping ? (
+                <LoaderCircleIcon className="size-3 animate-spin" />
+              ) : (
+                <SquareIcon className="size-2.5 fill-current" />
+              )}
+              <span>{stopping ? t("panel.stoppingTask") : t("panel.stopTask")}</span>
+            </button>
           )}
-          <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
-          {exitCode != null ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {exitCode}</span>
-          ) : slot.summary ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
-          ) : null}
-          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        </button>
+        </div>
         {open && (
           <div className="pb-2">
             {snap?.kind === "log" ? (

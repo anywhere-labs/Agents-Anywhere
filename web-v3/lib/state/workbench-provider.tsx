@@ -80,6 +80,7 @@ import {
   findHiddenParentProject,
   isRemoteEncryptedDevice,
   resolveProjectCwd,
+  sortWorkbenchDevices,
 } from "@/lib/workbench/tree"
 import type {
   ClientDeviceTrustRecord,
@@ -343,26 +344,29 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const hasLocalStatus = Boolean(desktopState?.status)
   const devices = useMemo<DeviceRecord[]>(() => {
-    if (!localDevice) return cloudDevices
     const merged: DeviceRecord[] = []
-    const cloudMatch = cloudDevices.find((d) => d.id === localDevice.id)
-    merged.push(
-      cloudMatch
-        ? {
-            ...cloudMatch,
-            name: localDevice.name || cloudMatch.name,
-            color: hasLocalStatus ? localDevice.color : (cloudMatch.color ?? null),
-            presence: "online",
-            mode_hint: localDevice.mode_hint,
-            is_local: true,
-          }
-        : localDevice
-    )
-    for (const dev of cloudDevices) {
-      if (dev.id !== localDevice.id) merged.push(dev)
+    if (!localDevice) {
+      merged.push(...cloudDevices)
+    } else {
+      const cloudMatch = cloudDevices.find((d) => d.id === localDevice.id)
+      merged.push(
+        cloudMatch
+          ? {
+              ...cloudMatch,
+              name: localDevice.name || cloudMatch.name,
+              color: hasLocalStatus ? localDevice.color : (cloudMatch.color ?? null),
+              presence: "online",
+              mode_hint: localDevice.mode_hint,
+              is_local: true,
+            }
+          : localDevice
+      )
+      for (const dev of cloudDevices) {
+        if (dev.id !== localDevice.id) merged.push(dev)
+      }
     }
-    return merged
-  }, [cloudDevices, hasLocalStatus, localDevice])
+    return sortWorkbenchDevices(merged, preferences.deviceOrder)
+  }, [cloudDevices, hasLocalStatus, localDevice, preferences.deviceOrder])
 
   const devicesRef = useRef<DeviceRecord[]>([])
   useIsomorphicLayoutEffect(() => {
