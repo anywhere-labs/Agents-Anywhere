@@ -839,12 +839,12 @@ struct ConversationChromeOverlay: View {
         let isUnpairedEncrypted = deviceRecord.map { $0.modeHint == "encrypted" && !appModel.isDevicePaired($0.id) } ?? false
         let canSend = deviceOnline && deviceAccessible && !conversation.isStaleOffline && !conversation.isSessionReadOnly
         let canInteract = deviceOnline && deviceAccessible && conversation.canInteract
-        let composerPlaceholder: String = {
-            if canSend { return "\(agentLabel)…" }
-            if isDowngraded { return "请确认更新信任后再连接" }
-            if isUnpairedEncrypted { return "配对加密设备后即可发送" }
-            if conversation.isSessionReadOnly { return "当前对话只读" }
-            return "设备离线"
+        let composerPlaceholderCandidates: [String] = {
+            if canSend { return ComposerPlaceholderPolicy.readyCandidates(agentLabel: agentLabel) }
+            if isDowngraded { return ["请确认更新信任后再连接"] }
+            if isUnpairedEncrypted { return ["配对加密设备后即可发送"] }
+            if conversation.isSessionReadOnly { return ["当前对话只读"] }
+            return ["设备离线"]
         }()
         let blockingInteraction = effectiveBlockingInteraction
         let nonBlockingInteraction = blockingInteraction == nil ? effectiveNonBlockingInteraction : nil
@@ -911,7 +911,8 @@ struct ConversationChromeOverlay: View {
                         canSteer: conversation.canSteer,
                         sendWhileRunning: appModel.sendWhileRunning,
                         agentLabel: agentLabel,
-                        placeholder: composerPlaceholder,
+                        placeholder: composerPlaceholderCandidates.first ?? "\(agentLabel)…",
+                        placeholderCandidates: composerPlaceholderCandidates,
                         maximumEditorHeight: maximumEditorHeight,
                         controls: controls,
                         topPadding: hasUpperDock ? 0 : 8,

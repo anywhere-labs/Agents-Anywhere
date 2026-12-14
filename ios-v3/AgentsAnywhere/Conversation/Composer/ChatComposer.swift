@@ -24,6 +24,9 @@ struct ChatComposer: View {
     var sendWhileRunning: SendWhileRunningMode = .queue
     var agentLabel: String = "Agent"
     var placeholder: String = "询问 Agents…"
+    /// Optional progressively shorter placeholder candidates (widest first, shortest fallback last).
+    /// When non-empty, `ViewThatFits(in: .horizontal)` selects the longest candidate that fits on one line.
+    var placeholderCandidates: [String] = []
     let maximumEditorHeight: CGFloat
     let controls: ChatControlMetrics
     var collapsedHorizontalInset: CGFloat = ChatControlMetrics.collapsedHorizontalInset
@@ -218,7 +221,7 @@ struct ChatComposer: View {
         // composer morph stays phase-locked with the rising/falling keyboard at 120Hz.
         .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 1.0), value: expanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: activeSlashCommands.map(\.id))
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isMentionPickerOpen)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isMentionPickerOpen)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: showsDualStreamingActions)
         .onChange(of: draft.text) { _, _ in
             if slashMenuForced { slashMenuForced = false }
@@ -245,16 +248,15 @@ struct ChatComposer: View {
                 // Pure standard SwiftUI padding + VStack layout with zero structural view insertion/removal
                 // ensures true 120Hz frame-by-frame interpolation alongside the rising/falling iOS keyboard.
                 ZStack(alignment: .topLeading) {
-                    Text(placeholder)
-                        .font(.body)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(AppTheme.secondaryText(colorScheme))
-                        .frame(height: unifiedSingleLineHeight, alignment: .topLeading)
-                        .opacity(draft.hasVisualContent ? 0 : 1)
-                        .animation(nil, value: draft.hasVisualContent)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(draft.hasVisualContent)
+                    AdaptiveComposerPlaceholder(
+                        candidates: placeholderCandidates.isEmpty ? [placeholder] : placeholderCandidates,
+                        color: AppTheme.secondaryText(colorScheme),
+                        lineHeight: unifiedSingleLineHeight
+                    )
+                    .opacity(draft.hasVisualContent ? 0 : 1)
+                    .animation(nil, value: draft.hasVisualContent)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(draft.hasVisualContent)
                     NativeComposerEditor(
                         draft: draft,
                         controller: editor,
@@ -879,5 +881,40 @@ struct ChatComposer: View {
             editor.setText(filled, focus: true)
             onDraftChanged?()
         }
+    }
+}
+
+/// Renders the longest placeholder candidate that fits on a single line within the composer's
+/// current width (automatically stepping down when collapsed or on narrow screens / larger Dynamic Type).
+private struct AdaptiveComposerPlaceholder: View {
+    let candidates: [String]
+    let color: Color
+    let lineHeight: CGFloat
+
+    var body: some View {
+        let list = candidates.isEmpty ? [""] : candidates
+        Group {
+            if list.count == 1 {
+                Text(list[0])
+                    .font(.body)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Array(list.dropLast().enumerated()), id: \.offset) { _, candidate in
+                        Text(candidate)
+                            .font(.body)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Text(list.last ?? "")
+                        .font(.body)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity, minHeight: lineHeight, maxHeight: lineHeight, alignment: .topLeading)
     }
 }

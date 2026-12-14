@@ -585,16 +585,16 @@ final class NewSessionController {
 
         do {
             let targetCwd = directoryChoice.rpcCwd
-            var parts: [AAPContentPart] = []
+            var attachmentParts: [AAPContentPart] = []
 
             if !pendingAttachments.isEmpty {
                 let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):
-                        parts.append(.fileRef(path: path, label: att.filename))
+                        attachmentParts.append(.fileRef(path: path, label: att.filename))
                     case .uploadedAttachment(let path, let mediaType, let sizeBytes):
-                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
+                        attachmentParts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
@@ -603,13 +603,11 @@ final class NewSessionController {
                             sessionID: nil,
                             cwd: targetCwd
                         )
-                        parts.append(uploaded.toAAPContentPart())
+                        attachmentParts.append(uploaded.toAAPContentPart())
                     }
                 }
             }
-            if !compiledPrompt.isEmpty {
-                parts.append(.text(compiledPrompt))
-            }
+            let parts = ComposerMessageParts.build(text: compiledPrompt, attachments: attachmentParts)
 
             let effectiveConfig = ComposerSelectionDiff.changedPicks(
                 baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
@@ -927,7 +925,8 @@ struct NewSessionView: View {
             canQueue: false,
             canSteer: false,
             agentLabel: controller.selectedAgentDisplayName ?? "Agent",
-            placeholder: composerPlaceholder,
+            placeholder: composerPlaceholderCandidates.first ?? "Agent…",
+            placeholderCandidates: composerPlaceholderCandidates,
             maximumEditorHeight: maximumEditorHeight,
             controls: controls,
             collapsedHorizontalInset: collapsedHorizontalInset,
@@ -1303,24 +1302,25 @@ struct NewSessionView: View {
 
     // MARK: - Placeholder & Centered Status Notices (1:1 with Web `new-conversation.tsx`)
 
-    private var composerPlaceholder: String {
+    private var composerPlaceholderCandidates: [String] {
         if controller.isCreating {
-            return "正在开始对话…"
+            return ["正在开始对话…"]
         }
         guard let device = controller.selectedDevice else {
-            return "Agent…"
+            return ["Agent…"]
         }
         if controller.appModel.isDeviceDowngraded(device) {
-            return "请确认更新信任后再连接…"
+            return ["请确认更新信任后再连接…"]
         }
         if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
-            return "配对加密设备后即可开始…"
+            return ["配对加密设备后即可开始…"]
         }
         if device.presence != "online" {
-            return "设备离线"
+            return ["设备离线"]
         }
-        let agentLabel = controller.selectedAgentDisplayName ?? "Agent"
-        return "\(agentLabel)…"
+        return ComposerPlaceholderPolicy.readyCandidates(
+            agentLabel: controller.selectedAgentDisplayName ?? "Agent"
+        )
     }
 
     @ViewBuilder

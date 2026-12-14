@@ -117,6 +117,9 @@ final class ComposerDraft {
     var isComposing: Bool = false
     var isFocused: Bool = false
     var isValid: Bool = true
+    /// Incremented whenever draft segments are mutated externally (restore / clear / programmatic replace)
+    /// so `NativeComposerEditor.updateUIView` skips redundant `NSAttributedString` scans during live typing.
+    @ObservationIgnored var externalSyncRevision: UInt64 = 0
 
     var hasMentions: Bool {
         ComposerMentions.hasMentions(segments)
@@ -157,17 +160,20 @@ final class ComposerDraft {
         let next: [ComposerSegment] = raw.isEmpty ? [] : [.text(raw)]
         setSegments(next)
         if activeAtTrigger != nil { activeAtTrigger = nil }
+        externalSyncRevision &+= 1
     }
 
     func restore(fromEncoded raw: String) {
         let decoded = ComposerMentions.decodeComposerDraft(raw)
         setSegments(decoded)
         activeAtTrigger = nil
+        externalSyncRevision &+= 1
     }
 
     func appendPlainText(_ raw: String) {
         guard !raw.isEmpty else { return }
         setSegments(ComposerMentions.appendTextToSegments(segments, raw))
+        externalSyncRevision &+= 1
     }
 
     func clear() {
@@ -175,6 +181,7 @@ final class ComposerDraft {
         text = ""
         activeAtTrigger = nil
         attachments.removeAll()
+        externalSyncRevision &+= 1
     }
 }
 
@@ -893,7 +900,7 @@ final class ConversationModel {
         }
 
         do {
-            var parts: [AAPContentPart] = []
+            var attachmentParts: [AAPContentPart] = []
             if !pendingAttachments.isEmpty {
                 let localFiles = pendingAttachments.filter { $0.localData != nil }
                 if !localFiles.isEmpty {
@@ -903,9 +910,9 @@ final class ConversationModel {
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):
-                        parts.append(.fileRef(path: path, label: att.filename))
+                        attachmentParts.append(.fileRef(path: path, label: att.filename))
                     case .uploadedAttachment(let path, let mediaType, let sizeBytes):
-                        parts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
+                        attachmentParts.append(.attachment(path: path, mediaType: mediaType, name: att.filename, sizeBytes: sizeBytes))
                     case .localFile(let data):
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
@@ -914,14 +921,12 @@ final class ConversationModel {
                             sessionID: sessionID,
                             cwd: session?.cwd
                         )
-                        parts.append(uploaded.toAAPContentPart())
+                        attachmentParts.append(uploaded.toAAPContentPart())
                     }
                 }
                 isUploadingAttachment = false
             }
-            if !compiledPrompt.isEmpty {
-                parts.append(.text(compiledPrompt))
-            }
+            let parts = ComposerMessageParts.build(text: compiledPrompt, attachments: attachmentParts)
 
             let effectiveDelivery: String
             if delivery == "auto" && isStreaming {

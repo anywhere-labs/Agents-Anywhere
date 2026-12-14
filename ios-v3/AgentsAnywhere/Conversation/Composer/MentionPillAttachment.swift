@@ -247,8 +247,13 @@ enum MentionAttributedStringCodec {
     static func extractSegments(from attributed: NSAttributedString) -> [ComposerSegment] {
         let length = attributed.length
         guard length > 0 else { return [] }
+        let rawString = attributed.string
+        // O(1) fast path for plain-text typing (no inline mention attachments present).
+        if !rawString.utf16.contains(0xFFFC) {
+            return rawString.isEmpty ? [] : [.text(rawString)]
+        }
         var out: [ComposerSegment] = []
-        let nsString = attributed.string as NSString
+        let nsString = rawString as NSString
         attributed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: length), options: []) { value, range, _ in
             if let pill = value as? MentionPillAttachment {
                 out.append(.mention(pill.mention))
