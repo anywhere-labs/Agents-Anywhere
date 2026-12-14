@@ -1869,6 +1869,54 @@ export async function deleteWebPushSubscription(
   )
 }
 
+export interface PushPreferencesView {
+  notify_shared_activity: boolean
+}
+
+/**
+ * Fetch account-wide push notification preferences (`GET /push/preferences`).
+ * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ */
+export async function fetchPushPreferences(
+  serverUrl: string,
+  token: string
+): Promise<PushPreferencesView | null> {
+  try {
+    return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+      method: "GET",
+      token,
+    })
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
+/**
+ * Update account-wide push notification preferences (`PUT /push/preferences`).
+ * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ */
+export async function updatePushPreferences(
+  serverUrl: string,
+  token: string,
+  payload: PushPreferencesView
+): Promise<PushPreferencesView | null> {
+  try {
+    return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+      method: "PUT",
+      token,
+      body: JSON.stringify(payload),
+    })
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)
 // ---------------------------------------------------------------------------

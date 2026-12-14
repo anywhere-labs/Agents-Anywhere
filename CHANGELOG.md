@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 共享与协作通知偏好同步需要 Server v3 执行 `v3_10` 数据库迁移（仅在 `users` 表新增默认值为关闭的 `notify_shared_activity` 列，不改写已有数据，兼容旧版客户端与 Connector）。
 - 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
 - v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
 - 统一模型凭据与多协议分发同步需要 Server v3 执行 `v3_7` 与 `v3_8` 数据库迁移（新增 `user_model_providers` 表及多协议端点、结构化模型目录与 Tokens 模型覆盖列，不改写已有数据）。
@@ -16,6 +17,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 在「设备设置 › 分享 › 协作者」实时显示每位协作者当前是否连接到这台电脑（「已连接」绿点与活跃连接数 / 「未连接」灰点，标准保护与端到端加密设备均支持，面板打开时自动静默刷新）；并在「设置 › 通知 › 共享与协作」新增默认关闭的「接收共享与协作通知」开关（跨设备同步，关闭时静默协作者在你设备上触发的端侧提醒、云端推送与未读角标，同时静默他人共享给你的设备在本机产生的提醒与角标）；此外，手动点击停止/打断导致的对话或 Orches 回合结束不再弹出完成通知或标记未读。
 - 恢复全端（Web、桌面端与移动端）对话中工具调用、思考过程与步骤分组的平滑展开/收起过渡动画：移除误伤嵌套步骤的 `[data-instant]` 过渡禁用规则（已展开步骤在虚拟滚动重新挂载时仍保持直接落位无跳动）。
 - 修复弱网、移动端切网或高频大输出场景下实时订阅可能丢弃工具完成态、审批关闭态或导致内存与 CPU 持续飙升的问题：在流式订阅链路全面启用按实体合并、背压传导与超限自动重推完整快照自愈机制，并为 Antigravity、ACP 及 Codex 终端输出补齐流式节流攒批，连接恢复后界面状态完整一致不再卡死转圈或残留过期审批框。（[#1082](https://github.com/anywhere-labs/Agents-Anywhere/pull/1082)）
 - 修复 Codex 对话首轮未正常结束（中断/失败）或尚未生成自动标题时，附带文件附件或工作区文件引用的对话标题回退显示本机工作区/附件绝对路径的问题：现在统一清洗预览标题中的内部附件路径与本机工作区前缀，并在自动命名采样时拒绝返回原始路径。（[#1079](https://github.com/anywhere-labs/Agents-Anywhere/pull/1079)）

@@ -13,6 +13,10 @@ import {
 import { toast } from "sonner"
 
 import { SessionExpiredError } from "@/lib/auth/session"
+import {
+  clearOrchesRunInterrupted,
+  markOrchesRunInterrupted,
+} from "@/lib/notifications/dispatcher"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useI18n } from "@/components/i18n-provider"
 import {
@@ -1469,6 +1473,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const stopRun = useCallback((conversationId?: string | null) => {
     const key = conversationId === undefined ? (activeConvIdRef.current ?? DRAFT_RUN_ID) : (conversationId ?? DRAFT_RUN_ID)
+    markOrchesRunInterrupted(key)
     const pending = runsRef.current[key]?.pendingConfirm
     if (pending) {
       pending.resolve(false)
@@ -1677,6 +1682,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         ...(!existingConv ? { titleSource: "placeholder" as const } : {}),
       }
 
+      clearOrchesRunInterrupted(currentKey)
       runAbortsRef.current.set(currentKey, abort)
       options?.onAccepted?.()
       setRunsById((prev) => ({
@@ -1710,6 +1716,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         const oldKey = currentKey
         currentKey = newId
         runAbortsRef.current.delete(oldKey)
+        clearOrchesRunInterrupted(newId)
         runAbortsRef.current.set(newId, abort)
 
         setConversations((prev) => [created, ...prev.filter((c) => c.id !== newId)])

@@ -44,6 +44,8 @@ export interface WorkbenchLocalPrefs {
   notifyOnComplete?: boolean
   /** Notify when an Agent session or Orches run fails with an error (defaults to true). */
   notifyOnError?: boolean
+  /** Receive alerts & unread badges for collaborator activity on own devices and events on shared devices (defaults to false). */
+  notifySharedActivity?: boolean
   /** Play a subtle Web Audio chime on notifications (defaults to true). */
   notifySound?: boolean
   /** Suppress notifications for a conversation that is currently open in a focused window (defaults to true). */

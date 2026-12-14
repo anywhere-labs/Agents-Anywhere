@@ -330,6 +330,7 @@ public data class ControlRpcServiceNotifyPushRequest(
     @SerialName("agent_id") val agentId: String? = null,
     val title: String? = null,
     val body: String? = null,
+    @SerialName("actor_role") val actorRole: String? = null,
 )
 
 @Serializable
@@ -497,13 +498,13 @@ public class ControlClient(private val rpc: MeshCallRpc) {
         rpc.future { presence(javaItems(items), options) }
 
     /** Enqueue a push notification for the device owner (strips content for encrypted devices). */
-    public suspend fun notifyPush(deviceId: String, eventType: String, sessionId: String? = null, agentId: String? = null, title: String? = null, body: String? = null, options: CallOptions = CallOptions.DEFAULT): PushNotificationAck =
-        rpc.unary(SERVICE_NAME, "notify_push", ControlRpcServiceNotifyPushRequest(deviceId = deviceId, eventType = eventType, sessionId = sessionId, agentId = agentId, title = title, body = body), serializer<ControlRpcServiceNotifyPushRequest>(), serializer<PushNotificationAck>(), options)
+    public suspend fun notifyPush(deviceId: String, eventType: String, sessionId: String? = null, agentId: String? = null, title: String? = null, body: String? = null, actorRole: String? = null, options: CallOptions = CallOptions.DEFAULT): PushNotificationAck =
+        rpc.unary(SERVICE_NAME, "notify_push", ControlRpcServiceNotifyPushRequest(deviceId = deviceId, eventType = eventType, sessionId = sessionId, agentId = agentId, title = title, body = body, actorRole = actorRole), serializer<ControlRpcServiceNotifyPushRequest>(), serializer<PushNotificationAck>(), options)
 
     /** [notifyPush] for Java. */
     @JvmOverloads
-    public fun notifyPushAsync(deviceId: String, eventType: String, sessionId: String? = null, agentId: String? = null, title: String? = null, body: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PushNotificationAck> =
-        rpc.future { notifyPush(deviceId, eventType, sessionId, agentId, title, body, options) }
+    public fun notifyPushAsync(deviceId: String, eventType: String, sessionId: String? = null, agentId: String? = null, title: String? = null, body: String? = null, actorRole: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PushNotificationAck> =
+        rpc.future { notifyPush(deviceId, eventType, sessionId, agentId, title, body, actorRole, options) }
 
     public companion object {
         /** The service these calls address. */

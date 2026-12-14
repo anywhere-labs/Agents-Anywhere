@@ -5,6 +5,7 @@ export interface NotificationPrefs {
   onApproval: boolean
   onComplete: boolean
   onError: boolean
+  notifySharedActivity: boolean
   sound: boolean
   onlyWhenBackground: boolean
   webPushEnabled: boolean
@@ -16,6 +17,7 @@ export function resolveNotificationPrefs(prefs: Partial<WorkbenchLocalPrefs> | n
     onApproval: prefs?.notifyOnApproval !== false,
     onComplete: prefs?.notifyOnComplete !== false,
     onError: prefs?.notifyOnError !== false,
+    notifySharedActivity: prefs?.notifySharedActivity === true,
     sound: prefs?.notifySound !== false,
     onlyWhenBackground: prefs?.notifyOnlyWhenBackground !== false,
     webPushEnabled: prefs?.webPushEnabled === true,
