@@ -647,22 +647,41 @@ test("COLLABORATOR_ALLOWED_METHODS references only real registered RPC methods a
   }
   assert.equal(sessionMethods.has("delete"), false, "aap.v1.Sessions/delete must stay owner-only");
 
-  // 2. Assert 1:1 parity with server-v3/aa_control/core/sharing.py (`COLLABORATOR_TUNNEL_SERVICE_METHODS`).
-  const serverSharingPy = readFileSync(path.join(repoRoot, "server-v3/aa_control/core/sharing.py"), "utf8");
-  const dictMatch = /COLLABORATOR_TUNNEL_SERVICE_METHODS[\s\S]*?=\s*\{([\s\S]*?)\n\}/u.exec(serverSharingPy);
-  assert.ok(dictMatch?.[1], "failed to locate COLLABORATOR_TUNNEL_SERVICE_METHODS in server-v3");
-  const serverMap = new Map<string, Set<string>>();
-  for (const entry of dictMatch[1].matchAll(/"([^"]+)":\s*\(([\s\S]*?)\)/gu)) {
-    const svcName = entry[1]!;
-    const methods = [...entry[2]!.matchAll(/"([^"]+)"/gu)].map((m) => m[1]!);
-    serverMap.set(svcName, new Set(methods));
-  }
-  assert.deepEqual([...serverMap.keys()].sort(), [...COLLABORATOR_ALLOWED_METHODS.keys()].sort());
+  // 2. Assert 1:1 parity with shared SSOT contract (`contracts/aa-v3/collaborator-acl.json`).
+  const aclContract = JSON.parse(
+    readFileSync(path.join(repoRoot, "contracts/aa-v3/collaborator-acl.json"), "utf8"),
+  ) as {
+    schema_version: number;
+    contract: string;
+    service_methods: Record<string, string[]>;
+    forbidden_services: string[];
+    forbidden_methods: Record<string, string[]>;
+  };
+  assert.equal(aclContract.schema_version, 1);
+  assert.equal(aclContract.contract, "aa-v3/collaborator-acl");
+  assert.deepEqual(Object.keys(aclContract.service_methods).sort(), [...COLLABORATOR_ALLOWED_METHODS.keys()].sort());
   for (const [svcName, connMethods] of COLLABORATOR_ALLOWED_METHODS.entries()) {
     assert.deepEqual(
-      [...(serverMap.get(svcName) ?? [])].sort(),
+      [...(aclContract.service_methods[svcName] ?? [])].sort(),
       [...connMethods].sort(),
-      `server-v3 vs connector-v3 collaborator allowlist mismatch for ${svcName}`,
+      `contracts/aa-v3/collaborator-acl.json vs connector-v3 allowlist mismatch for ${svcName}`,
     );
+  }
+  for (const forbiddenSvc of aclContract.forbidden_services) {
+    assert.equal(
+      COLLABORATOR_ALLOWED_METHODS.has(forbiddenSvc),
+      false,
+      `forbidden service ${forbiddenSvc} must not appear in COLLABORATOR_ALLOWED_METHODS`,
+    );
+  }
+  for (const [svcName, deniedMethods] of Object.entries(aclContract.forbidden_methods)) {
+    const allowed = COLLABORATOR_ALLOWED_METHODS.get(svcName) ?? new Set<string>();
+    for (const denied of deniedMethods) {
+      assert.equal(
+        allowed.has(denied),
+        false,
+        `forbidden method ${svcName}/${denied} must not appear in COLLABORATOR_ALLOWED_METHODS`,
+      );
+    }
   }
 });

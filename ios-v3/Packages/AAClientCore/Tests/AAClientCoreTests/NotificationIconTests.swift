@@ -280,3 +280,44 @@ func notificationContentDecoratorAttachmentPath() throws {
     #expect(decoratedEnc.attachments.count == 1)
 }
 #endif
+
+@Test("NotificationDeviceColor matches shared SSOT contracts/aa-v3/device-palette.json")
+func devicePaletteMatchesSharedContract() throws {
+    struct Swatch: Decodable {
+        let id: String
+        let hex: String
+        let primary: Bool
+    }
+    struct HashVector: Decodable {
+        let device_id: String
+        let expected_id: String
+    }
+    struct PaletteContract: Decodable {
+        let schema_version: Int
+        let contract: String
+        let default_fallback_count: Int
+        let swatches: [Swatch]
+        let hash_vectors: [HashVector]
+    }
+
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // AAClientCoreTests
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // AAClientCore
+        .deletingLastPathComponent() // Packages
+        .deletingLastPathComponent() // ios-v3
+        .deletingLastPathComponent() // repo root
+    let url = repoRoot.appendingPathComponent("contracts/aa-v3/device-palette.json")
+    let contract = try JSONDecoder().decode(PaletteContract.self, from: Data(contentsOf: url))
+
+    #expect(contract.schema_version == 1)
+    #expect(contract.contract == "aa-v3/device-palette")
+    #expect(NotificationDeviceColor.defaultFallbackCount == contract.default_fallback_count)
+    #expect(NotificationDeviceColor.paletteOrder.map(\.rawValue) == contract.swatches.map(\.id))
+    for (color, swatch) in zip(NotificationDeviceColor.paletteOrder, contract.swatches) {
+        #expect(color.hex == swatch.hex)
+    }
+    for vec in contract.hash_vectors {
+        #expect(NotificationDeviceColor.resolve(deviceID: vec.device_id, customColorID: nil)?.rawValue == vec.expected_id)
+    }
+}

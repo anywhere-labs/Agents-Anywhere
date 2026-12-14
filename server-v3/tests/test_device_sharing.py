@@ -9,6 +9,7 @@ import json
 import os
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -946,3 +947,23 @@ async def test_real_meshcall_router_enforces_collaborator_method_allowlist(
                             await asyncio.wait_for(p_task, timeout=5.0)
         finally:
             await pool.stop()
+
+
+def test_collaborator_acl_matches_shared_contract() -> None:
+    contract_path = Path(__file__).resolve().parents[2] / "contracts" / "aa-v3" / "collaborator-acl.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    assert contract["schema_version"] == 1
+    assert contract["contract"] == "aa-v3/collaborator-acl"
+
+    expected_services = contract["service_methods"]
+    assert sorted(COLLABORATOR_TUNNEL_SERVICE_METHODS.keys()) == sorted(expected_services.keys())
+    for svc_name, expected_methods in expected_services.items():
+        assert sorted(COLLABORATOR_TUNNEL_SERVICE_METHODS[svc_name]) == sorted(expected_methods), svc_name
+
+    for forbidden_svc in contract["forbidden_services"]:
+        assert forbidden_svc not in COLLABORATOR_TUNNEL_SERVICE_METHODS
+
+    for svc_name, forbidden_methods in contract["forbidden_methods"].items():
+        allowed = set(COLLABORATOR_TUNNEL_SERVICE_METHODS.get(svc_name, ()))
+        for method in forbidden_methods:
+            assert method not in allowed, f"{svc_name}/{method}"
