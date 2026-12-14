@@ -1395,6 +1395,21 @@ export interface DriveFolderMoveResponse {
   moved_files: number
 }
 
+export interface DriveShareLinkView {
+  id: string
+  file_id: string
+  code: string
+  url: string
+  expires_at: string
+  download_count: number
+  last_downloaded_at?: string | null
+  created_at: string
+}
+
+export interface ListDriveShareLinksResponse {
+  links: DriveShareLinkView[]
+}
+
 export interface DriveFolderDeleteResponse {
   ok: boolean
   deleted_folders: number

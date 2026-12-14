@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 云盘可撤销短下载链接需要 Server v3 执行 `v3_11` 数据库迁移（仅新增 `drive_share_links` 表，不改写已有数据，兼容旧版客户端），并需在自托管反向代理（如 `docker/v3/Caddyfile`）将 `/d/*` 转发至控制面以启用根路径短链。
 - 共享与协作通知偏好同步需要 Server v3 执行 `v3_10` 数据库迁移（仅在 `users` 表新增默认值为关闭的 `notify_shared_activity` 列，不改写已有数据，兼容旧版客户端与 Connector）。
 - 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
 - v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
@@ -17,9 +18,10 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
-- 全新系统 Setup 式首次启动引导：欢迎屏启动即在后台静默扫描本机 Agent，跳过或关闭时自动启用已装主力 Agent；精选 4 款快速安装路径（Claude Code、Codex 内置零系统 Node 托管 npm 安装且自动测速择优国内镜像，DeepSeek Harness 直连下载并自动复检，Antigravity 官方脚本安装）并提供「进入完整 Agent 页面」入口；账号页改为单按钮唤起标准登录弹窗，登录后自动进入「设置此设备」（预填主机名与 16 色标识）再到达双语完成屏，选择「暂不登录」则直接完成进入工作台；未登录的桌面端侧边栏底部常驻「在手机上继续」向导入口，后续登录时连贯确认设备名称、保护级别并自动合并离线保存的模型凭据，紧接着展示手机扫码登录。
-- 升级设备 Agent 页面登录状态检测与两段式登录配置弹窗：修复 Claude Code 与 Codex 原先假报「已登录」的问题，综合校验模型凭据、原生配置文件、环境变量与官方 CLI 登录态，并在设备 Agent 页唯一展示「已登录」/「未登录 / 未配置模型」状态与「登录 / 配置」入口（新对话页保持纯净不再弹出登录干扰条）；两段式弹窗分别提供「命令行登录」与「模型凭据管理」（支持一键「使用 Tokens Anywhere 登录」或进入已解锁离线可用的「模型凭据」管理页），同时全部内置 npm Agent 统一接入内置运行时与国内镜像择优托管安装及一键更新。
-- 新对话页底部居中新增克制的单行「功能提示」（Hint）轻提示条：不挤压或顶动中央输入框，遇断连报错或移动端软键盘弹起时自动隐去，单条关闭后永久记忆并进入 24 小时冷却，渐进引导 `@` 跨对话引用、本地端口预览与快捷键、手机接续及 GitHub Star，可在「设置 › 通用」中随时开关「显示功能提示」。
+- 云盘新增「复制下载链接」功能：可在文件列表菜单、右键菜单、文件详情页及预览窗口为非加密文件生成 12 位短码公开下载链接（形如 `https://<域名>/d/<短码>`），支持自选有效期（1 小时 / 24 小时 / 7 天 / 随文件过期）、查看实时下载次数、随时再次复制或一键撤销，打开短链无需登录即可直接触发下载，文件删除、到期或链接撤销后立即失效（端到端加密文件不允许生成公开下载链接）。（[#1106](https://github.com/anywhere-labs/Agents-Anywhere/pull/1106)）
+- 全新系统 Setup 式首次启动引导：欢迎屏启动即在后台静默扫描本机 Agent，跳过或关闭时自动启用已装主力 Agent；精选 4 款快速安装路径（Claude Code、Codex 内置零系统 Node 托管 npm 安装且自动测速择优国内镜像，DeepSeek Harness 直连下载并自动复检，Antigravity 官方脚本安装）并提供「进入完整 Agent 页面」入口；账号页改为单按钮唤起标准登录弹窗，登录后自动进入「设置此设备」（预填主机名与 16 色标识）再到达双语完成屏，选择「暂不登录」则直接完成进入工作台；未登录的桌面端侧边栏底部常驻「在手机上继续」向导入口，后续登录时连贯确认设备名称、保护级别并自动合并离线保存的模型凭据，紧接着展示手机扫码登录。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 升级设备 Agent 页面登录状态检测与两段式登录配置弹窗：修复 Claude Code 与 Codex 原先假报「已登录」的问题，综合校验模型凭据、原生配置文件、环境变量与官方 CLI 登录态，并在设备 Agent 页唯一展示「已登录」/「未登录 / 未配置模型」状态与「登录 / 配置」入口（新对话页保持纯净不再弹出登录干扰条）；两段式弹窗分别提供「命令行登录」与「模型凭据管理」（支持一键「使用 Tokens Anywhere 登录」或进入已解锁离线可用的「模型凭据」管理页），同时全部内置 npm Agent 统一接入内置运行时与国内镜像择优托管安装及一键更新。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 新对话页底部居中新增克制的单行「功能提示」（Hint）轻提示条：不挤压或顶动中央输入框，遇断连报错或移动端软键盘弹起时自动隐去，单条关闭后永久记忆并进入 24 小时冷却，渐进引导 `@` 跨对话引用、本地端口预览与快捷键、手机接续及 GitHub Star，可在「设置 › 通用」中随时开关「显示功能提示」。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
 - 内置支持 CodeBuddy CLI：设备页可自动发现本机已安装的 `codebuddy` 与配套 `codebuddy-acp-server`（若缺少 `codebuddy-acp-server` 会提示并提供一键 npm `@tencent-ai/codebuddy-code` 安装），默认以 ACP v1 协议启动并支持模型、权限模式、思考强度与内置斜杠命令，提供环境变量与 ACP 登录状态检查、终端交互式登录、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 CodeBuddy 图标、默认临时目录及帮助中心说明。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 DeepSeek Harness（DSH）会话打开右侧工作区「新标签页」时持续转圈并报错 `Unknown method aap.v1.Sessions.watch_slots` 的问题，新增对运行中后台命令日志任务的「停止」按钮（配合新版 DSH 插件同时支持按 DSH 语言显示权限与模式名称、在对话内直接定位子代理并实时查看/停止后台任务），并在设备端为所有 AAP / ACP Agent 的实时流式输出增加统一的合并与节流保护。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 修复 Pi、MiniMax Code 等 ACP Agent 历史对话在设备端重启后更新时间全部被覆写为重启时间（如统一显示「2 小时」）的问题，现有异常记录会在下次刷新时自动恢复为真实历史时间。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）

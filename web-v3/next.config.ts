@@ -54,6 +54,10 @@ const nextConfig: NextConfig = mobileEmbed
               source: "/api/control/:path*",
               destination: `${controlUrl}/:path*`,
             },
+            {
+              source: "/d/:code",
+              destination: `${controlUrl}/d/:code`,
+            },
           ]
         },
         async headers() {
