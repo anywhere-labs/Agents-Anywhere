@@ -165,6 +165,9 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "model_gateway_managed": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -385,6 +388,9 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "model_gateway_managed": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1578,6 +1584,9 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "model_gateway_managed": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1796,6 +1805,9 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "model_gateway_managed": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -2027,6 +2039,9 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "model_gateway_managed": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -9421,6 +9436,1677 @@
             "key": null
           },
           "description": "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_status",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieStatusRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "installed": {
+                  "type": "boolean"
+                },
+                "binary_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "binary_source": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "env",
+                        "system",
+                        "managed"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "update_available": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "ownership": {
+                  "type": "string",
+                  "enum": [
+                    "stopped",
+                    "attached",
+                    "starting",
+                    "managed",
+                    "error"
+                  ]
+                },
+                "role": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pid": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "gateway_url": {
+                  "type": "string"
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "installing": {
+                  "type": "boolean"
+                },
+                "install_progress": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MagpieInstallProgress"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "supported_agents": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "installed",
+                "binary_path",
+                "binary_source",
+                "version",
+                "pinned_version",
+                "update_available",
+                "running",
+                "ownership",
+                "role",
+                "pid",
+                "gateway_url",
+                "last_error",
+                "installing",
+                "install_progress",
+                "supported_agents"
+              ],
+              "$defs": {
+                "MagpieInstallProgress": {
+                  "type": "object",
+                  "properties": {
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "resolving",
+                        "downloading",
+                        "verifying",
+                        "installing"
+                      ]
+                    },
+                    "source": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "mirror",
+                            "github"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "stage",
+                    "source",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "percent"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_install",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieInstallRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "parameters": [
+            "version"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieInstallResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "download_source": {
+                  "type": "string",
+                  "enum": [
+                    "mirror",
+                    "github"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/$defs/MagpieStatus"
+                }
+              },
+              "required": [
+                "path",
+                "version",
+                "sha256",
+                "download_source",
+                "status"
+              ],
+              "$defs": {
+                "MagpieStatus": {
+                  "type": "object",
+                  "properties": {
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "binary_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "binary_source": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "env",
+                            "system",
+                            "managed"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pinned_version": {
+                      "type": "string"
+                    },
+                    "update_available": {
+                      "type": "boolean"
+                    },
+                    "running": {
+                      "type": "boolean"
+                    },
+                    "ownership": {
+                      "type": "string",
+                      "enum": [
+                        "stopped",
+                        "attached",
+                        "starting",
+                        "managed",
+                        "error"
+                      ]
+                    },
+                    "role": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pid": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "gateway_url": {
+                      "type": "string"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "installing": {
+                      "type": "boolean"
+                    },
+                    "install_progress": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/MagpieInstallProgress"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "supported_agents": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "installed",
+                    "binary_path",
+                    "binary_source",
+                    "version",
+                    "pinned_version",
+                    "update_available",
+                    "running",
+                    "ownership",
+                    "role",
+                    "pid",
+                    "gateway_url",
+                    "last_error",
+                    "installing",
+                    "install_progress",
+                    "supported_agents"
+                  ]
+                },
+                "MagpieInstallProgress": {
+                  "type": "object",
+                  "properties": {
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "resolving",
+                        "downloading",
+                        "verifying",
+                        "installing"
+                      ]
+                    },
+                    "source": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "mirror",
+                            "github"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "stage",
+                    "source",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "percent"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_start",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieStartRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "installed": {
+                  "type": "boolean"
+                },
+                "binary_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "binary_source": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "env",
+                        "system",
+                        "managed"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "update_available": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "ownership": {
+                  "type": "string",
+                  "enum": [
+                    "stopped",
+                    "attached",
+                    "starting",
+                    "managed",
+                    "error"
+                  ]
+                },
+                "role": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pid": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "gateway_url": {
+                  "type": "string"
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "installing": {
+                  "type": "boolean"
+                },
+                "install_progress": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MagpieInstallProgress"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "supported_agents": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "installed",
+                "binary_path",
+                "binary_source",
+                "version",
+                "pinned_version",
+                "update_available",
+                "running",
+                "ownership",
+                "role",
+                "pid",
+                "gateway_url",
+                "last_error",
+                "installing",
+                "install_progress",
+                "supported_agents"
+              ],
+              "$defs": {
+                "MagpieInstallProgress": {
+                  "type": "object",
+                  "properties": {
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "resolving",
+                        "downloading",
+                        "verifying",
+                        "installing"
+                      ]
+                    },
+                    "source": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "mirror",
+                            "github"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "stage",
+                    "source",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "percent"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_stop",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieStopRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "installed": {
+                  "type": "boolean"
+                },
+                "binary_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "binary_source": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "env",
+                        "system",
+                        "managed"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pinned_version": {
+                  "type": "string"
+                },
+                "update_available": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "ownership": {
+                  "type": "string",
+                  "enum": [
+                    "stopped",
+                    "attached",
+                    "starting",
+                    "managed",
+                    "error"
+                  ]
+                },
+                "role": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pid": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "gateway_url": {
+                  "type": "string"
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "installing": {
+                  "type": "boolean"
+                },
+                "install_progress": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MagpieInstallProgress"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "supported_agents": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "installed",
+                "binary_path",
+                "binary_source",
+                "version",
+                "pinned_version",
+                "update_available",
+                "running",
+                "ownership",
+                "role",
+                "pid",
+                "gateway_url",
+                "last_error",
+                "installing",
+                "install_progress",
+                "supported_agents"
+              ],
+              "$defs": {
+                "MagpieInstallProgress": {
+                  "type": "object",
+                  "properties": {
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "resolving",
+                        "downloading",
+                        "verifying",
+                        "installing"
+                      ]
+                    },
+                    "source": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "mirror",
+                            "github"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "downloaded_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "percent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "stage",
+                    "source",
+                    "downloaded_bytes",
+                    "total_bytes",
+                    "percent"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_list_providers",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieListProvidersRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieListProvidersResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "providers": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/MagpieProviderSummary"
+                  }
+                }
+              },
+              "required": [
+                "providers"
+              ],
+              "$defs": {
+                "MagpieProviderSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "preset": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "managed_by_aa": {
+                      "type": "boolean"
+                    },
+                    "has_key": {
+                      "type": "boolean"
+                    },
+                    "key_fingerprint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "protocols": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "chat",
+                          "responses",
+                          "anthropic",
+                          "gemini"
+                        ]
+                      }
+                    },
+                    "endpoints": {
+                      "$ref": "#/$defs/MagpieProviderEndpoints"
+                    },
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "off": {
+                      "type": "boolean"
+                    },
+                    "searches": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "preset",
+                    "managed_by_aa",
+                    "has_key",
+                    "key_fingerprint",
+                    "protocols",
+                    "endpoints",
+                    "models",
+                    "off",
+                    "searches"
+                  ]
+                },
+                "MagpieProviderEndpoints": {
+                  "type": "object",
+                  "properties": {
+                    "chat": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "responses": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "anthropic": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "gemini": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "chat",
+                    "responses",
+                    "anthropic",
+                    "gemini"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_sync_provider",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieSyncProviderRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "source_provider_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "magpie_provider_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "default_api_key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "endpoints": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/MagpieSyncEndpointInput"
+                  }
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "searches": {
+                  "type": "boolean"
+                },
+                "catalog": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "off": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "source_provider_id",
+                "name",
+                "endpoints"
+              ],
+              "$defs": {
+                "MagpieSyncEndpointInput": {
+                  "type": "object",
+                  "properties": {
+                    "protocol": {
+                      "type": "string",
+                      "enum": [
+                        "chat",
+                        "responses",
+                        "anthropic",
+                        "gemini"
+                      ]
+                    },
+                    "base_url": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "api_key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "protocol",
+                    "base_url"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "source_provider_id",
+            "magpie_provider_id",
+            "name",
+            "default_api_key",
+            "endpoints",
+            "models",
+            "headers",
+            "searches",
+            "catalog",
+            "off"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieProviderSummary",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "preset": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "managed_by_aa": {
+                  "type": "boolean"
+                },
+                "has_key": {
+                  "type": "boolean"
+                },
+                "key_fingerprint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "protocols": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "chat",
+                      "responses",
+                      "anthropic",
+                      "gemini"
+                    ]
+                  }
+                },
+                "endpoints": {
+                  "$ref": "#/$defs/MagpieProviderEndpoints"
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "off": {
+                  "type": "boolean"
+                },
+                "searches": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "preset",
+                "managed_by_aa",
+                "has_key",
+                "key_fingerprint",
+                "protocols",
+                "endpoints",
+                "models",
+                "off",
+                "searches"
+              ],
+              "$defs": {
+                "MagpieProviderEndpoints": {
+                  "type": "object",
+                  "properties": {
+                    "chat": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "responses": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "anthropic": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "gemini": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "chat",
+                    "responses",
+                    "anthropic",
+                    "gemini"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_remove_provider",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieRemoveProviderRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "provider_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "provider_id"
+              ]
+            }
+          },
+          "parameters": [
+            "provider_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieRemoveProviderResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "provider_id": {
+                  "type": "string"
+                },
+                "removed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "provider_id",
+                "removed"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_list_models",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieListModelsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieListModelsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/MagpieModelEntry"
+                  }
+                }
+              },
+              "required": [
+                "agent_id",
+                "models"
+              ],
+              "$defs": {
+                "MagpieModelEntry": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "provider_id": {
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "native_endpoints": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "native_match": {
+                      "type": "boolean"
+                    },
+                    "context_length": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "reasoning": {
+                      "type": "boolean"
+                    },
+                    "reasoning_levels": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "provider_id",
+                    "display_name",
+                    "label",
+                    "native_endpoints",
+                    "native_match",
+                    "context_length",
+                    "reasoning",
+                    "reasoning_levels"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_list_agents",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieListAgentsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieListAgentsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agents": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/MagpieAgentState"
+                  }
+                }
+              },
+              "required": [
+                "agents"
+              ],
+              "$defs": {
+                "MagpieAgentState": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": {
+                      "type": "string"
+                    },
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "magpie_agent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "supports_model_selection": {
+                      "type": "boolean"
+                    },
+                    "wired": {
+                      "type": "boolean"
+                    },
+                    "active_model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_provider_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "agent_id",
+                    "supported",
+                    "magpie_agent_id",
+                    "supports_model_selection",
+                    "wired",
+                    "active_model",
+                    "active_provider_id"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "magpie_set_agent_model",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceMagpieSetAgentModelRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model_ref": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "restart_if_running": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent_id",
+                "model_ref"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id",
+            "model_ref",
+            "restart_if_running"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "MagpieSetAgentModelResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "$ref": "#/$defs/MagpieAgentState"
+                },
+                "gateway_running": {
+                  "type": "boolean"
+                },
+                "restart_required": {
+                  "type": "boolean"
+                },
+                "restarted": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "agent",
+                "gateway_running",
+                "restart_required",
+                "restarted"
+              ],
+              "$defs": {
+                "MagpieAgentState": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": {
+                      "type": "string"
+                    },
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "magpie_agent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "supports_model_selection": {
+                      "type": "boolean"
+                    },
+                    "wired": {
+                      "type": "boolean"
+                    },
+                    "active_model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_provider_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "agent_id",
+                    "supported",
+                    "magpie_agent_id",
+                    "supports_model_selection",
+                    "wired",
+                    "active_model",
+                    "active_provider_id"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `\"default\"`). Optionally restarts the running agent.",
           "annotations": {
             "idempotent": true,
             "read_only": false,

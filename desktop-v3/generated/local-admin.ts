@@ -38,6 +38,7 @@ export interface LocalAdminStatus {
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
   remote_logout_seq: number;
+  model_gateway_managed?: boolean;
 }
 
 export const LocalAdminStatusSchema: JsonSchema = {
@@ -177,6 +178,9 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "remote_logout_seq": {
       "type": "integer",
       "minimum": 0
+    },
+    "model_gateway_managed": {
+      "type": "boolean"
     }
   },
   "required": [

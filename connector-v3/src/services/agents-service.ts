@@ -3,7 +3,12 @@ import { execFile, spawn } from "node:child_process";
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
 
-import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  collaboratorForbiddenError,
+  defaultResolveCaller,
+  mcpForbiddenError,
+  type CallerIdentity,
+} from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
 import { resolveSpawnCommand } from "../common/executable.js";
 import {
@@ -81,6 +86,7 @@ import {
 import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
+import { MagpieGatewayManager } from "../runtime/magpie/index.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -446,6 +452,146 @@ export const SubscriptionUsageResponseSchema = z
   })
   .meta({ id: "SubscriptionUsageResponse" });
 
+// ── Magpie Model Gateway Schemas (additive v3 replacement for legacy CC Switch) ────────────────────────────────
+
+export const MagpieProtocolSchema = z.enum(["chat", "responses", "anthropic", "gemini"]);
+export const MagpieBinarySourceSchema = z.enum(["env", "system", "managed"]);
+export const MagpieOwnershipModeSchema = z.enum(["stopped", "attached", "starting", "managed", "error"]);
+
+export const MagpieInstallProgressSchema = z
+  .object({
+    stage: z.enum(["resolving", "downloading", "verifying", "installing"]),
+    source: z.enum(["mirror", "github"]).nullable(),
+    downloaded_bytes: z.number().int().nonnegative(),
+    total_bytes: z.number().int().positive().nullable(),
+    percent: z.number().int().min(0).max(100).nullable(),
+  })
+  .meta({ id: "MagpieInstallProgress" });
+
+export const MagpieStatusSchema = z
+  .object({
+    installed: z.boolean(),
+    binary_path: z.string().nullable(),
+    binary_source: MagpieBinarySourceSchema.nullable(),
+    version: z.string().nullable(),
+    pinned_version: z.string(),
+    update_available: z.boolean(),
+    running: z.boolean(),
+    ownership: MagpieOwnershipModeSchema,
+    role: z.string().nullable(),
+    pid: z.number().int().positive().nullable(),
+    gateway_url: z.string(),
+    last_error: z.string().nullable(),
+    installing: z.boolean(),
+    install_progress: MagpieInstallProgressSchema.nullable(),
+    supported_agents: z.array(z.string()),
+  })
+  .meta({ id: "MagpieStatus" });
+
+export const MagpieInstallResponseSchema = z
+  .object({
+    path: z.string(),
+    version: z.string(),
+    sha256: z.string(),
+    download_source: z.enum(["mirror", "github"]),
+    status: MagpieStatusSchema,
+  })
+  .meta({ id: "MagpieInstallResponse" });
+
+export const MagpieProviderEndpointsSchema = z
+  .object({
+    chat: z.string().nullable(),
+    responses: z.string().nullable(),
+    anthropic: z.string().nullable(),
+    gemini: z.string().nullable(),
+  })
+  .meta({ id: "MagpieProviderEndpoints" });
+
+export const MagpieProviderSummarySchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    preset: z.string().nullable(),
+    managed_by_aa: z.boolean(),
+    has_key: z.boolean(),
+    key_fingerprint: z.string().nullable(),
+    protocols: z.array(MagpieProtocolSchema),
+    endpoints: MagpieProviderEndpointsSchema,
+    models: z.array(z.string()),
+    off: z.boolean(),
+    searches: z.boolean(),
+  })
+  .meta({ id: "MagpieProviderSummary" });
+
+export const MagpieListProvidersResponseSchema = z
+  .object({
+    providers: z.array(MagpieProviderSummarySchema),
+  })
+  .meta({ id: "MagpieListProvidersResponse" });
+
+export const MagpieSyncEndpointInputSchema = z
+  .object({
+    protocol: MagpieProtocolSchema,
+    base_url: z.string().min(1),
+    api_key: z.string().nullable().optional(),
+  })
+  .meta({ id: "MagpieSyncEndpointInput" });
+
+export const MagpieRemoveProviderResponseSchema = z
+  .object({
+    provider_id: z.string(),
+    removed: z.boolean(),
+  })
+  .meta({ id: "MagpieRemoveProviderResponse" });
+
+export const MagpieModelEntrySchema = z
+  .object({
+    id: z.string(),
+    provider_id: z.string(),
+    display_name: z.string(),
+    label: z.string(),
+    native_endpoints: z.array(z.string()),
+    native_match: z.boolean(),
+    context_length: z.number().int().positive().nullable(),
+    reasoning: z.boolean(),
+    reasoning_levels: z.array(z.string()),
+  })
+  .meta({ id: "MagpieModelEntry" });
+
+export const MagpieListModelsResponseSchema = z
+  .object({
+    agent_id: z.string().nullable(),
+    models: z.array(MagpieModelEntrySchema),
+  })
+  .meta({ id: "MagpieListModelsResponse" });
+
+export const MagpieAgentStateSchema = z
+  .object({
+    agent_id: z.string(),
+    supported: z.boolean(),
+    magpie_agent_id: z.string().nullable(),
+    supports_model_selection: z.boolean(),
+    wired: z.boolean(),
+    active_model: z.string().nullable(),
+    active_provider_id: z.string().nullable(),
+  })
+  .meta({ id: "MagpieAgentState" });
+
+export const MagpieListAgentsResponseSchema = z
+  .object({
+    agents: z.array(MagpieAgentStateSchema),
+  })
+  .meta({ id: "MagpieListAgentsResponse" });
+
+export const MagpieSetAgentModelResponseSchema = z
+  .object({
+    agent: MagpieAgentStateSchema,
+    gateway_running: z.boolean(),
+    restart_required: z.boolean(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "MagpieSetAgentModelResponse" });
+
 // ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface InstallRunResult {
@@ -551,6 +697,8 @@ export interface AgentsServiceOptions {
   cacheDb: CacheDb;
   catalog: readonly CatalogAgent[];
   ccSwitch: CcSwitchStore;
+  /** Local Magpie model gateway supervisor & adapter (defaults to standard `~/.config/magpie` instance). */
+  magpie?: MagpieGatewayManager;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
   /** Managed npm installer/updater for `~/.agents-anywhere/tools/` (injectable for tests). */
@@ -655,6 +803,7 @@ export class AgentsService {
   private readonly cacheDb: CacheDb;
   private readonly catalog: readonly CatalogAgent[];
   private readonly ccSwitch: CcSwitchStore;
+  private readonly magpie: MagpieGatewayManager;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
@@ -681,6 +830,7 @@ export class AgentsService {
     this.cacheDb = options.cacheDb;
     this.catalog = options.catalog;
     this.ccSwitch = options.ccSwitch;
+    this.magpie = options.magpie ?? new MagpieGatewayManager();
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
     this.hasCustomInstallRunner = options.installRunner !== undefined;
@@ -738,6 +888,12 @@ export class AgentsService {
     const caller = this.resolveCaller(ctx);
     if (caller.kind === "mcp" || caller.kind === "control_plane") throw mcpForbiddenError("aa.v3.Agents");
     this.hub.noteActivity();
+    return caller;
+  }
+
+  private assertOwner(ctx: RpcContext, methodName: string): CallerIdentity {
+    const caller = this.assertAllowed(ctx);
+    if (caller.role === "collaborator") throw collaboratorForbiddenError("aa.v3.Agents", methodName);
     return caller;
   }
 
@@ -1792,6 +1948,7 @@ export class AgentsService {
         activeProvider = null;
       }
     }
+    const magpieAuth = await this.magpie.readAuthHint(agent_id).catch(() => null);
     try {
       return await this.authStatusReader({
         agentId: agent_id,
@@ -1800,6 +1957,7 @@ export class AgentsService {
         program,
         env,
         activeProvider,
+        magpieAuth,
         runtimeDescriptor: this.hub.lastDescriptor(agent_id),
         cachedUsage,
         ...(agent_id === "antigravity"
@@ -2067,7 +2225,7 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     ctx: RpcContext,
   ) {
-    this.assertAllowed(ctx);
+    this.assertOwner(ctx, "magpie_set_agent_model");
     const app = this.requireProviderApp(agent_id);
     try {
       const switched = this.ccSwitch.switch(app, provider_id);
@@ -2290,5 +2448,260 @@ export class AgentsService {
     }
     const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
+  }
+
+  // ── Magpie Model Gateway RPCs (owner-only) ────────────────────────────────────────────────────────────────────
+
+  private toMagpieMeshError(err: unknown): MeshCallError {
+    if (err instanceof MeshCallError) return err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("magpie_not_installed:")) {
+      return new MeshCallError("failed_precondition", msg.replace(/^magpie_not_installed:\s*/, ""), {
+        retryable: false,
+        details: { reason: "magpie_not_installed" },
+      });
+    }
+    if (msg.startsWith("unsupported_agent:")) {
+      return new MeshCallError("invalid_argument", msg.replace(/^unsupported_agent:\s*/, ""), {
+        retryable: false,
+        details: { reason: "unsupported_agent" },
+      });
+    }
+    if (msg.includes("Refusing to remove non-AA Magpie provider") || msg.includes("Refusing to write non-AA")) {
+      return new MeshCallError("invalid_argument", msg, {
+        retryable: false,
+        details: { reason: "magpie_provider_protected" },
+      });
+    }
+    return new MeshCallError("internal", msg, { retryable: false, details: { reason: "magpie_error" } });
+  }
+
+  @query({
+    description:
+      "Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.",
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_status(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_status");
+    try {
+      return await this.magpie.status();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).",
+    idempotent: true,
+    input: { version: z.string().min(1).optional() },
+    output: MagpieInstallResponseSchema,
+  })
+  async magpie_install(version: string | undefined, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_install");
+    try {
+      const installed = await this.magpie.install({
+        ...(version ? { version } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+      const status = await this.magpie.status();
+      return {
+        path: installed.path,
+        version: installed.version,
+        sha256: installed.sha256,
+        download_source: installed.downloadSource,
+        status,
+      };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.",
+    idempotent: true,
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_start(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_start");
+    try {
+      return await this.magpie.ensureRunning();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.",
+    idempotent: true,
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_stop(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_stop");
+    try {
+      await this.magpie.stop();
+      return await this.magpie.status();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.",
+    input: {},
+    output: MagpieListProvidersResponseSchema,
+  })
+  async magpie_list_providers(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_providers");
+    try {
+      return { providers: this.magpie.listProviders() };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.",
+    idempotent: true,
+    input: {
+      source_provider_id: z.string().min(1),
+      magpie_provider_id: z.string().min(1).nullable().optional(),
+      name: z.string().min(1),
+      default_api_key: z.string().nullable().optional(),
+      endpoints: z.array(MagpieSyncEndpointInputSchema).min(1),
+      models: z.array(z.string().min(1)).optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+      searches: z.boolean().optional(),
+      catalog: z.string().nullable().optional(),
+      off: z.boolean().optional(),
+    },
+    output: MagpieProviderSummarySchema,
+  })
+  async magpie_sync_provider(
+    source_provider_id: string,
+    magpie_provider_id: string | null | undefined,
+    name: string,
+    default_api_key: string | null | undefined,
+    endpoints: Array<{ protocol: "chat" | "responses" | "anthropic" | "gemini"; base_url: string; api_key?: string | null }>,
+    models: string[] | undefined,
+    headers: Record<string, string> | undefined,
+    searches: boolean | undefined,
+    catalog: string | null | undefined,
+    off: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertOwner(ctx, "magpie_sync_provider");
+    try {
+      return await this.magpie.syncProvider({
+        source_provider_id,
+        ...(magpie_provider_id !== undefined ? { magpie_provider_id } : {}),
+        name,
+        ...(default_api_key !== undefined ? { default_api_key } : {}),
+        endpoints,
+        ...(models !== undefined ? { models } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(searches !== undefined ? { searches } : {}),
+        ...(catalog !== undefined ? { catalog } : {}),
+        ...(off !== undefined ? { off } : {}),
+      });
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.",
+    destructive: true,
+    input: { provider_id: z.string().min(1) },
+    output: MagpieRemoveProviderResponseSchema,
+  })
+  async magpie_remove_provider(provider_id: string, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_remove_provider");
+    try {
+      return await this.magpie.removeProvider(provider_id);
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.",
+    input: { agent_id: z.string().min(1).nullable().optional() },
+    output: MagpieListModelsResponseSchema,
+  })
+  async magpie_list_models(agent_id: string | null | undefined, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_models");
+    try {
+      const target = agent_id?.trim() || null;
+      const models = await this.magpie.listModels(target);
+      return { agent_id: target, models };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description: "Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.",
+    input: {},
+    output: MagpieListAgentsResponseSchema,
+  })
+  async magpie_list_agents(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_agents");
+    try {
+      const agents = await this.magpie.listAgentStates();
+      return { agents };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `\"default\"`). Optionally restarts the running agent.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      model_ref: z.string().nullable(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: MagpieSetAgentModelResponseSchema,
+  })
+  async magpie_set_agent_model(
+    agent_id: string,
+    model_ref: string | null,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertOwner(ctx, "magpie_set_agent_model");
+    this.requireKnown(agent_id);
+    try {
+      const res = await this.magpie.setAgentModel(agent_id, model_ref);
+      // Clear stale cached model/reasoning selections and subscription usage so the agent picks up the new gateway model cleanly.
+      this.stateDb.deleteLastSessionConfig(agent_id);
+      this.invalidateUsage(agent_id);
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
+        restartIfRunning: restart_if_running === true,
+        force: true,
+      });
+      this.hub.notifyAgentChanged(agent_id);
+      return {
+        agent: res.agent,
+        gateway_running: res.gateway_running,
+        restart_required: res.restart_required || outcome.restart_required,
+        restarted: outcome.restarted,
+      };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
   }
 }

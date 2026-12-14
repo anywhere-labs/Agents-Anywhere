@@ -14,6 +14,7 @@ import type { AgentDescriptor } from "@anywhere-labs/aap";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import type { MagpieAuthHint } from "../magpie/index.js";
 import { agentCanSignOut, resolveCompanionExecutable, type CatalogAgent } from "./agent-catalog.js";
 import { readSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { readWorkBuddyAccountViaWbipc } from "./workbuddy/index.js";
@@ -57,6 +58,8 @@ export interface ReadAgentAuthStatusOptions {
   env?: Record<string, string> | undefined;
   /** Lightweight summary of the currently selected Model Credential profile (decoupled from store internals). */
   activeProvider?: ActiveAgentProviderHint | null | undefined;
+  /** Lightweight status of the local Magpie model gateway for this agent (read-only). */
+  magpieAuth?: MagpieAuthHint | null | undefined;
   runtimeDescriptor?: AgentDescriptor | undefined;
   cachedUsage?: SubscriptionUsage | undefined;
   homeDir?: string | undefined;
@@ -515,11 +518,12 @@ async function detectNativeClaudeCredential(
       ? (json.env as Record<string, unknown>)
       : undefined;
   if (!settingsEnv) return false;
-  return Boolean(
-    nonEmptyString(settingsEnv.ANTHROPIC_AUTH_TOKEN) ||
-      nonEmptyString(settingsEnv.ANTHROPIC_API_KEY) ||
-      nonEmptyString(settingsEnv.CLAUDE_CODE_OAUTH_TOKEN),
-  );
+  const authToken = nonEmptyString(settingsEnv.ANTHROPIC_AUTH_TOKEN);
+  const apiKey = nonEmptyString(settingsEnv.ANTHROPIC_API_KEY);
+  const oauthToken = nonEmptyString(settingsEnv.CLAUDE_CODE_OAUTH_TOKEN);
+  // Ignore Magpie's placeholder token (`"magpie"`) so a stopped local gateway is never misreported as ready.
+  const hasRealAuthToken = Boolean(authToken && authToken !== "magpie");
+  return Boolean(hasRealAuthToken || apiKey || oauthToken);
 }
 
 async function detectNativeCodexCredential(
@@ -541,7 +545,7 @@ async function detectNativeCodexCredential(
 }
 
 export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): Promise<AgentAuthStatus> {
-  const { agentId, catalogAgent, installed, runtimeDescriptor, activeProvider } = options;
+  const { agentId, catalogAgent, installed, runtimeDescriptor, activeProvider, magpieAuth } = options;
   const execCommand = options.execCommand ?? defaultExecCommand;
   const readTextFile = options.readTextFile ?? defaultReadTextFile;
   const homeDir = options.homeDir ?? os.homedir();
@@ -562,7 +566,25 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
   }
 
-  // Dual Path A (configured Model Credential profile): active non-official provider with a key is ready to run.
+  // Dual Path A1 (Magpie Model Gateway): agent wired to a running local Magpie gateway.
+  if (magpieAuth?.authenticated) {
+    return finish({
+      status: "authenticated",
+      account_label: nonEmptyString(magpieAuth.account_label) ?? "Magpie",
+      auth_method: "provider",
+      error: null,
+    });
+  }
+  if (magpieAuth?.wired && !magpieAuth.gateway_running) {
+    return finish({
+      status: "unauthenticated",
+      account_label: null,
+      auth_method: null,
+      error: "Model gateway is not running",
+    });
+  }
+
+  // Dual Path A2 (legacy configured Model Credential profile): active non-official provider with a key is ready to run.
   if (activeProvider && activeProvider.hasKey && !activeProvider.official) {
     return finish({
       status: "authenticated",
