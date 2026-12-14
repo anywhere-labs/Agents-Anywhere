@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -40,17 +39,21 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import android.graphics.BlurMaskFilter
 import android.os.Build
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Shape
@@ -63,25 +66,24 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import kotlin.math.abs
 
 /**
- * Blur radius (px, at full 「模糊程度」) for glass of this size: 2 dp at a 44 dp button, rising linearly with
- * √(width × height) to 10 dp at about 250 dp (the approval dock), clamped to 1.5–16 dp (a sheet).
+ * Calibrated Gaussian blur radius (px, at default/full frost) matching iOS 27.2 Liquid Glass PSF.
+ * Kept for internal callers and unit verification; runtime glass uses [IOSLiquidGlass.blurRadiusPx].
  */
-internal fun glassBlurRadius(width: Float, height: Float, density: androidx.compose.ui.unit.Density): Float = with(density) {
-    val side = kotlin.math.sqrt(width * height).toDp().value
-    val r = 2f + (side - 44f) / (250f - 44f) * 8f
-    r.coerceIn(1.5f, 16f).dp.toPx()
-}
+internal fun glassBlurRadius(width: Float, height: Float, density: androidx.compose.ui.unit.Density): Float =
+    IOSLiquidGlass.blurRadiusPx(width, height, density, dark = false, frost = 1f, isSheet = false)
 
 /**
  * Content standing on a glass surface: glass inside it renders on top of that surface (Kyant `exportedBackdrop`)
@@ -160,15 +162,45 @@ enum class GlassKind {
  */
 val LocalWebBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
-/** How many sheets/menus are on screen; Root records the screen for their glass only while it is above zero. */
+/** How many sheets/menus/dialogs are on screen; SidebarDrawer pauses hidden spinners while above zero. */
 class OverlayCount { var value by mutableIntStateOf(0) }
 val LocalOverlayCount = staticCompositionLocalOf<OverlayCount?> { null }
 
-/** Call from a sheet/menu while it is composed (shown or animating out). */
+/** How many translucent Liquid Glass overlays (alerts, context menus, toasts, image viewer) need root backdrop capture. */
+class GlassOverlayCount { var value by mutableIntStateOf(0) }
+val LocalGlassOverlayCount = staticCompositionLocalOf<GlassOverlayCount?> { null }
+
+/**
+ * Stable mutable freeze state updated by `SidebarDrawer` during compact drawer slides without triggering
+ * tree-wide recompositions. While [frozen] is true, downsampled `TopEdge`, `BottomEdge`, and Liquid Glass
+ * surfaces reuse their already-recorded VRAM `GraphicsLayer` textures (0 GPU blur passes per slide frame!).
+ */
+class BackdropFreezeState {
+    var frozen by mutableStateOf(false)
+    /** Incremented once when the phone drawer starts opening from closed so freshly revealed sidebar records 1 fresh frame. */
+    var openEpoch by mutableIntStateOf(0)
+    /** True while a sidebar list is scrolling or drilling between panes (runs at 120Hz); when idle, throttles spinner redraws. */
+    var sidebarScrolling: Boolean = false
+}
+
+val LocalBackdropFreeze = staticCompositionLocalOf<BackdropFreezeState?> { null }
+
+/** True inside the phone `Sidebar` pane so its frozen backdrop refreshes once on each new drawer reveal (`openEpoch`). */
+val LocalIsSidebarBackdropScope = staticCompositionLocalOf { false }
+
+/** Call from an opaque sheet while it is composed (shown or animating out). */
 @Composable
 fun RegisterOverlay() {
     val count = LocalOverlayCount.current ?: return
     androidx.compose.runtime.DisposableEffect(count) { count.value++; onDispose { count.value-- } }
+}
+
+/** Call from a translucent Liquid Glass modal/menu/toast overlay so `Root` records `rootOverlayBackdrop` on demand. */
+@Composable
+fun RegisterGlassOverlay() {
+    RegisterOverlay()
+    val glassCount = LocalGlassOverlayCount.current ?: return
+    androidx.compose.runtime.DisposableEffect(glassCount) { glassCount.value++; onDispose { glassCount.value-- } }
 }
 
 /**
@@ -190,8 +222,15 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     val c = AA.colors
     val dark = LocalDark.current
     if (kind == GlassKind.Prominent) {
-        // Tinted glass is essentially opaque on iOS too; a highlight stroke keeps it glassy.
+        // Tinted prominent glass (e.g. Sidebar "新对话", primary confirm CTAs): opaque fill + crisp glass rim + soft drop shadow.
         return this
+            .iosDropShadow(
+                shape = shape,
+                radius = if (dark) 14.dp else 12.dp,
+                offsetY = 4.dp,
+                color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
+                punchOutInterior = false,
+            )
             .background(c.primaryControlBackground, shape)
             .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.5f else 0.28f), Color.Transparent)), shape)
             // Pressed: a tint of the opposite tone, clipped to the shape (a bare drawRect filled the whole bounds,
@@ -204,9 +243,13 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
     val webBlur = on && web != null
     val nativeBlur = on && !webBlur && source != null && kind != GlassKind.Button
+    val frost = LocalGlassFrost.current
     val density = LocalDensity.current
-    val radius = with(density) { (if (kind == GlassKind.Sheet) 30.dp else 16.dp).toPx() }
-    // Solid / native-blur glass: the same top-and-bottom highlight as Kyant's, as a 1 dp edge that fades out at the sides.
+    val radius = with(density) {
+        val baseDp = if (kind == GlassKind.Sheet) 24f else 10f + 12f * frost
+        baseDp.dp.toPx()
+    }
+    // Solid / native-blur glass: top-and-bottom specular edge that fades out at the sides.
     val stroke = Modifier.border(1.dp, Brush.verticalGradient(0f to c.glassStrokeTop, 0.3f to Color.Transparent,
         0.7f to Color.Transparent, 1f to c.glassStrokeBottom), shape)
     val solid = when (kind) {
@@ -214,66 +257,76 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
         GlassKind.Button -> c.glassButtonTint
         else -> c.glassTintOpaque
     }
-    val translucent = if (kind == GlassKind.Sheet) c.sheetBackground else c.glassTintBlur
+    val translucent = when {
+        kind == GlassKind.Sheet -> c.sheetBackground
+        dark -> Color(0xFF1E1E20).copy(alpha = 0.42f + 0.32f * frost)
+        else -> Color.White.copy(alpha = 0.44f + 0.30f * frost)
+    }
 
     if (webBlur) {
-        // Kyant's own material, with the parameters of its catalog (LiquidButton for buttons and capsules,
-        // LiquidBottomTabs' container for panels): vibrancy, a small blur, lens refraction (Android 13+; 12 only
-        // blurs), Kyant's highlight and shadow, a light surface tint. No stroke or shadow of ours.
-        val panel = kind == GlassKind.Sheet || (kind == GlassKind.Regular && shape !is com.kyant.shapes.Capsule && shape != CircleShape && !isCapsule(shape))
-        val nested = !panel && LocalNestedGlass.current
-        // `dialog`: the catalog's DialogContent instead (lighter tint 0.6, blur 16 / 8 dp, deeper lens, plain highlight).
-        val dialog = panel && false
-        // 「模糊程度」: blur radius and surface tint scale with it; refraction, highlight and the light lift do not, so
-        // at 0 the glass is clear and still reads as glass through its lens and edges.
-        val frost = LocalGlassFrost.current
-        val baseSurface = when {
-            dialog -> if (dark) c.liquidPanelSurface else c.liquidPanelSurface.copy(alpha = 0.6f)
-            kind == GlassKind.Sheet -> c.liquidSheetSurface
-            panel -> c.liquidPanelSurface
-            nested -> c.liquidNestedButtonSurface
-            else -> c.liquidButtonSurface
+        val isSheet = kind == GlassKind.Sheet
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (exportTo == null) {
+                // API 33+ high-efficiency path (all non-exporting controls, buttons, pills, alerts & menus):
+                // samples & blurs interior optics at 0.50× (1/4 pixel area!) / 0.75× with CAS reconstruction,
+                // then renders razor-sharp 1.0× analytical specular & hairline rims directly on Canvas (0 extra FBOs!).
+                return this.downsampledLiquidGlass(
+                    web = web,
+                    shape = shape,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                    blurSize = blurSize,
+                )
+            }
+            // Exported surfaces (`Composer`, `ApprovalDock`) keep Kyant `drawBackdrop` for nested `OnGlass`
+            // children, with folded 5-tap micro-soften, fused bloom, and tightened 20dp offscreen padding.
+            return this.drawBackdrop(
+                backdrop = web,
+                shape = { shape },
+                exportedBackdrop = exportTo,
+                effects = {
+                    IOSLiquidGlass.applyEffects(
+                        scope = this,
+                        dark = dark,
+                        frost = frost,
+                        isSheet = isSheet,
+                        pressed = pressed,
+                        visibleSize = blurSize?.invoke(),
+                    )
+                },
+                highlight = null,
+                shadow = { IOSLiquidGlass.outerShadow(dark, isSheet) },
+                innerShadow = null,
+                onDrawSurface = {},
+            )
         }
-        val surface = baseSurface.copy(alpha = baseSurface.alpha * (0.2f + 0.8f * frost))
-        // The rim goes first in the chain so it draws last: on top of Kyant's top/bottom highlight, as on iOS (grey ring
-        // outside, white highlight just inside it).
+        // API 31–32 fallback (no AGSL RuntimeShader): calibrated Gaussian blur + vibrancy + iOS-aligned translucent veil.
+        val fallbackSurface = if (!dark) {
+            val a = if (isSheet) 0.56f + 0.22f * frost else 0.40f + 0.30f * frost
+            Color.White.copy(alpha = a)
+        } else {
+            val a = if (isSheet) 0.52f + 0.28f * frost else 0.36f + 0.34f * frost
+            Color(0xFF1A1A1C).copy(alpha = a)
+        }
+        val fallbackLift = if (dark) Color.White.copy(alpha = 0.10f) else Color.Transparent
         return this.then(Modifier.rim(shape, dark)).drawBackdrop(
             backdrop = web,
             shape = { shape },
-            // Glass placed on this glass (buttons on the approval dock, controls in a sheet) samples this glass as
-            // drawn, not the thread under it: `exportTo` records it and the caller provides it as LocalWebBackdrop.
             exportedBackdrop = exportTo,
             effects = {
                 vibrancy()
-                // Like iOS, bigger glass blurs more: the radius follows the component's size (√(w·h), so a wide
-                // composer sits between a 44 dp button and the approval dock), scaled by 「模糊程度」.
                 val visible = blurSize?.invoke() ?: size
-                // Even the clear endpoint samples a genuinely blurred backdrop; never draw translucent
-                // glass with blur completely disabled. Half a physical pixel keeps this endpoint clear.
-                val radius = (glassBlurRadius(visible.width, visible.height, this) * frost).coerceAtLeast(0.5f)
-                blur(radius)
-                if (Build.VERSION.SDK_INT >= 33) {
-                    when {
-                        dialog -> lens(24.dp.toPx(), 48.dp.toPx(), depthEffect = true)
-                        panel -> lens(24.dp.toPx(), 24.dp.toPx())
-                        else -> lens(12.dp.toPx(), 24.dp.toPx())
-                    }
-                }
+                val blurPx = IOSLiquidGlass.blurRadiusPx(visible.width, visible.height, this, dark, frost, isSheet)
+                blur(blurPx)
             },
-            // iOS 27: a soft highlight along the top and bottom edges (angle 90° lights where the edge normal is
-            // vertical; |d| lights both), not an even rim and not the catalog's 45° corners.
             highlight = { edgeHighlight(dark) },
-            // Light mode, measured on iOS: a very faint, wide, unclipped shadow mostly below and around the ends
-            // (1–3 levels on white), plus a soft darkening along the inner edge; dark mode has neither …
-            // Both schemes, measured on iOS over white: a faint, wide, unclipped shadow mostly below (also in dark
-            // mode, where it only shows over light content) and a slightly darker rim at the ends …
-            shadow = { softShadow() },
+            shadow = { IOSLiquidGlass.outerShadow(dark, isSheet) },
             innerShadow = if (dark) null else ({ edgeInnerShadow() }),
             onDrawSurface = {
-                drawRect(surface)
-                // A light lift so glass over a flat colour still reads as a layer, as on iOS (over #000 iOS glass is
-                // #202020–#242424; over #FFF its buttons are ~#F8F8F8 and its composer ~#FDFDFD).
-                drawRect(if (panel) c.liquidPanelLift else if (nested) c.liquidNestedButtonLift else c.liquidButtonLift)
+                drawRect(fallbackSurface)
+                if (fallbackLift.alpha > 0f) drawRect(fallbackLift)
                 if (pressed > 0f) drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed))
             },
         )
@@ -281,19 +334,25 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 
     val blurLayer = if (nativeBlur) rememberGraphicsLayer() else null
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val lightShadow = if (!dark && kind != GlassKind.Sheet) {
-        Modifier.shadow(
-            elevation = 3.dp,
-            shape = shape,
-            clip = false,
-            ambientColor = Color.Black.copy(alpha = 0.08f),
-            spotColor = Color.Black.copy(alpha = 0.10f),
-        )
-    } else {
-        Modifier
-    }
+    val isSheet = kind == GlassKind.Sheet
+    val fallbackShadowRadius = if (isSheet) (if (dark) 24.dp else 22.dp) else (if (dark) 14.dp else 12.5.dp)
+    val fallbackShadowOffsetY = if (isSheet) 8.dp else (if (dark) 4.5.dp else 4.dp)
+    val fallbackShadowColor = Color.Black.copy(
+        alpha = when {
+            isSheet && dark -> 0.38f
+            isSheet -> 0.17f
+            dark -> 0.24f
+            else -> 0.125f
+        },
+    )
     return this
-        .then(lightShadow)
+        .iosDropShadow(
+            shape = shape,
+            radius = fallbackShadowRadius,
+            offsetY = fallbackShadowOffsetY,
+            color = fallbackShadowColor,
+            punchOutInterior = true,
+        )
         .then(if (nativeBlur) Modifier.onGloballyPositioned { origin = it.positionInRoot() } else Modifier)
         .drawBehind {
             val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
@@ -320,6 +379,326 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 }
 
 /**
+ * Downsampled Liquid Glass renderer (API 33+):
+ * 1. Captures & processes interior refraction, Skia hardware pyramid blur, polarity envelope, CAS edge
+ *    reconstruction, soft-light bloom, vibrancy, and piecewise-50% tone at **0.50× linear scale (25% pixels!)**
+ *    (or `0.75×` at ultra-clear `frost < 0.20`).
+ * 2. Upsamples the cached `opticalLayer` via hardware bilinear filtering straight into the native 1.0× clipped shape.
+ * 3. Renders razor-crisp **1.0× native-resolution** specular highlights (`BlendMode.Screen`) and `0.72dp`
+ *    boundary hairline contours (`BlendMode.Multiply`) analytically with ZERO extra offscreen FBOs.
+ * 4. Reuses the cached VRAM `opticalLayer` directly while `LocalBackdropFreeze.frozen` is true (drawer slide).
+ */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun Modifier.downsampledLiquidGlass(
+    web: LayerBackdrop,
+    shape: Shape,
+    dark: Boolean,
+    frost: Float,
+    isSheet: Boolean,
+    pressed: Float,
+    blurSize: (() -> androidx.compose.ui.geometry.Size)?,
+): Modifier {
+    val freeze = LocalBackdropFreeze.current
+    val inSidebar = LocalIsSidebarBackdropScope.current
+    val backdropFallback = AA.colors.background
+    val opticalLayer = rememberGraphicsLayer()
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var coordsReady by remember { mutableStateOf(false) }
+
+    val cache = remember { DownsampledGlassCache() }
+    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
+    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
+    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
+    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+
+    val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
+    return this
+        .iosDropShadow(
+            shape = shape,
+            radius = shadowSpec.radius,
+            offsetY = shadowSpec.offset.y,
+            color = shadowSpec.color,
+            punchOutInterior = true,
+        )
+        .onGloballyPositioned { coords ->
+            coordsHolder[0] = coords
+            if (!coordsReady) coordsReady = true
+        }
+        .drawBehind {
+            @Suppress("UNUSED_VARIABLE") val ready = coordsReady
+            val coords = coordsHolder[0] ?: return@drawBehind
+            if (!coords.isAttached) return@drawBehind
+            val w = size.width
+            val h = size.height
+            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
+
+            val vis = blurSize?.invoke()
+            val visW = vis?.width ?: w
+            val visH = vis?.height ?: h
+
+            val keyChanged = !cache.matches(
+                w = w,
+                h = h,
+                visW = visW,
+                visH = visH,
+                density = density,
+                dark = dark,
+                frost = frost,
+                isSheet = isSheet,
+                pressed = pressed,
+                shape = shape,
+                layoutDirection = layoutDirection,
+            )
+            if (keyChanged || cache.plan == null) {
+                val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
+                    size = size,
+                    visibleSize = vis,
+                    shape = shape,
+                    layoutDirection = layoutDirection,
+                    density = this,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                ) ?: return@drawBehind
+                cache.update(
+                    w = w,
+                    h = h,
+                    visW = visW,
+                    visH = visH,
+                    density = density,
+                    dark = dark,
+                    frost = frost,
+                    isSheet = isSheet,
+                    pressed = pressed,
+                    shape = shape,
+                    layoutDirection = layoutDirection,
+                    plan = plan,
+                    outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) },
+                )
+                opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
+                IOSLiquidGlass.updateRimSpecShader(
+                    shader = rimSpecShader,
+                    size = size,
+                    cornerRadiiPx = plan.cornerRadiiFullPx,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                )
+                IOSLiquidGlass.updateRimHairShader(
+                    shader = rimHairShader,
+                    size = size,
+                    cornerRadiiPx = plan.cornerRadiiFullPx,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                )
+                cache.hasRecorded = false
+            }
+
+            val plan = cache.plan ?: return@drawBehind
+            val clipPath = cache.outlinePath ?: return@drawBehind
+            val isFrozen = freeze?.frozen == true
+            val currentEpoch = freeze?.openEpoch ?: 0
+            val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
+            val nowNs = System.nanoTime()
+            val idleSidebarThrottle = inSidebar &&
+                !isFrozen &&
+                freeze?.sidebarScrolling != true &&
+                cache.hasRecorded &&
+                !needsEpochRefresh &&
+                (nowNs - cache.lastRecordNs) < 250_000_000L
+            val shouldRecord = (!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh
+
+            if (shouldRecord) {
+                val s = plan.sampleScale
+                val padS = plan.padScaledPx
+                opticalLayer.record(IntSize(plan.recWidthPx, plan.recHeightPx)) {
+                    // Opaque fallback fill prevents transparent edge bleed for glass buttons near screen borders.
+                    drawRect(backdropFallback)
+                    translate(padS, padS) {
+                        scale(s, s, pivot = Offset.Zero) {
+                            with(web) {
+                                drawBackdrop(
+                                    density = this@record,
+                                    coordinates = coords,
+                                    layerBlock = null,
+                                )
+                            }
+                        }
+                    }
+                }
+                cache.hasRecorded = true
+                cache.recordedEpoch = currentEpoch
+                cache.lastRecordNs = nowNs
+            }
+
+            val invS = 1f / plan.sampleScale
+            clipPath(clipPath) {
+                scale(invS, invS, pivot = Offset.Zero) {
+                    translate(-plan.padScaledPx, -plan.padScaledPx) {
+                        drawLayer(opticalLayer)
+                    }
+                }
+                // Analytical 1.0x native-resolution specular rim (`Screen`) + jewel hairline contour (`Multiply`)!
+                drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
+                drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+            }
+        }
+}
+
+private class DownsampledGlassCache {
+    var w: Float = -1f
+    var h: Float = -1f
+    var visW: Float = -1f
+    var visH: Float = -1f
+    var density: Float = -1f
+    var dark: Boolean = false
+    var frost: Float = -1f
+    var isSheet: Boolean = false
+    var pressed: Float = -1f
+    var shape: Shape? = null
+    var layoutDirection: LayoutDirection? = null
+    var plan: IOSLiquidGlass.DownsampledGlassPlan? = null
+    var outlinePath: Path? = null
+    var hasRecorded: Boolean = false
+    var recordedEpoch: Int = -1
+    var lastRecordNs: Long = 0L
+
+    fun matches(
+        w: Float,
+        h: Float,
+        visW: Float,
+        visH: Float,
+        density: Float,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        pressed: Float,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+    ): Boolean =
+        abs(this.w - w) < 0.25f &&
+            abs(this.h - h) < 0.25f &&
+            abs(this.visW - visW) < 0.5f &&
+            abs(this.visH - visH) < 0.5f &&
+            abs(this.density - density) < 0.001f &&
+            this.dark == dark &&
+            abs(this.frost - frost) < 0.002f &&
+            this.isSheet == isSheet &&
+            abs(this.pressed - pressed) < 0.005f &&
+            this.shape == shape &&
+            this.layoutDirection == layoutDirection
+
+    fun update(
+        w: Float,
+        h: Float,
+        visW: Float,
+        visH: Float,
+        density: Float,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        pressed: Float,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        plan: IOSLiquidGlass.DownsampledGlassPlan,
+        outlinePath: Path,
+    ) {
+        this.w = w
+        this.h = h
+        this.visW = visW
+        this.visH = visH
+        this.density = density
+        this.dark = dark
+        this.frost = frost
+        this.isSheet = isSheet
+        this.pressed = pressed
+        this.shape = shape
+        this.layoutDirection = layoutDirection
+        this.plan = plan
+        this.outlinePath = outlinePath
+    }
+}
+
+/**
+ * Hardware-accelerated soft outer drop shadow matching `IOSLiquidGlass.outerShadow(dark)` without
+ * Android `Modifier.shadow`'s RenderNode ambient/spot alpha attenuation (~0.039× / ~0.19×).
+ * Caches the outline `Path` and `BlurMaskFilter` across frames for zero per-frame allocations.
+ * When [punchOutInterior] is true, clips out the widget's interior (`ClipOp.Difference`) so the shadow
+ * never muddies translucent glass fills.
+ */
+@Composable
+internal fun Modifier.iosDropShadow(
+    shape: Shape,
+    radius: Dp,
+    offsetY: Dp,
+    color: Color,
+    punchOutInterior: Boolean = true,
+): Modifier {
+    if (color.alpha <= 0.001f || radius <= 0.dp) return this
+    val cache = remember { ShadowPathCache() }
+    val frameworkPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    return this.drawBehind {
+        val radiusPx = radius.toPx()
+        if (!radiusPx.isFinite() || radiusPx <= 0.5f || !size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) {
+            return@drawBehind
+        }
+        val offsetYPx = offsetY.toPx()
+        val path = cache.getOrBuild(size, shape, layoutDirection, this)
+        val androidPath = path.asAndroidPath()
+        frameworkPaint.color = color.toArgb()
+        if (abs(cache.radiusPx - radiusPx) > 0.05f) {
+            cache.radiusPx = radiusPx
+            frameworkPaint.maskFilter = BlurMaskFilter(radiusPx, BlurMaskFilter.Blur.NORMAL)
+        }
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            native.save()
+            if (punchOutInterior) {
+                canvas.clipPath(path, ClipOp.Difference)
+            }
+            native.translate(0f, offsetYPx)
+            native.drawPath(androidPath, frameworkPaint)
+            native.restore()
+        }
+    }
+}
+
+private class ShadowPathCache {
+    var w: Float = -1f
+    var h: Float = -1f
+    var shape: Shape? = null
+    var layoutDirection: LayoutDirection? = null
+    var path: Path? = null
+    var radiusPx: Float = -1f
+
+    fun getOrBuild(
+        size: androidx.compose.ui.geometry.Size,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        density: androidx.compose.ui.unit.Density,
+    ): Path {
+        val existing = path
+        if (existing != null && abs(w - size.width) < 0.25f && abs(h - size.height) < 0.25f && this.shape == shape && this.layoutDirection == layoutDirection) {
+            return existing
+        }
+        val built = Path().apply { addOutline(shape.createOutline(size, layoutDirection, density)) }
+        w = size.width
+        h = size.height
+        this.shape = shape
+        this.layoutDirection = layoutDirection
+        path = built
+        return built
+    }
+}
+
+/**
  * Candidate `scrim` (`--es panel scrim`): text on a Kyant panel over the thread gets a soft backing of the panel's
  * own tint, as opaque as the worst case needs (contrast.py: 0.76 light / 0.73 dark), only behind the text.
  */
@@ -337,16 +716,11 @@ fun Modifier.textScrim(): Modifier {
     }
 }
 
-/** `RoundedCornerShape(50)` (our capsules): buttons, toasts, 到底部. */
-private fun isCapsule(shape: Shape): Boolean =
-    shape is RoundedCornerShape && shape == RoundedCornerShape(50)
-
 /**
- * … and a hairline dark rim that is darkest at the left and right ends (iOS light composer: 216 at its ends, 241 along
- * the top, against a 253 fill; dark-mode glass over white: 177 at its ends against a 182 fill).
+ * Hairline contrast rim for API 31–32 / nativeBlur / solid fallback paths, darkest at the left & right curved ends.
  */
 @Composable
-private fun Modifier.rim(shape: Shape, dark: Boolean): Modifier {
+private fun Modifier.rim(shape: Shape, @Suppress("UNUSED_PARAMETER") dark: Boolean): Modifier {
     val c = AA.colors
     val ends = c.glassRimEnds
     val middle = c.glassRimMiddle
@@ -371,21 +745,14 @@ private fun Modifier.rim(shape: Shape, dark: Boolean): Modifier {
     return this.border(0.5.dp, brush, shape)
 }
 
-/** The soft darkening just inside the edge of light-mode glass (a few dp deep, a little stronger along the top). */
+/** The soft darkening just inside the edge of light-mode glass (API 31–32 fallback). */
 private fun edgeInnerShadow() = com.kyant.backdrop.shadow.InnerShadow(
     radius = 6.dp,
     offset = DpOffset(0.dp, 1.dp),
     color = Color.Black.copy(alpha = 0.06f),
 )
 
-/** Light mode's faint outer shadow: wide, barely offset down, never clipped (Kyant draws it outside the shape). */
-private fun softShadow() = com.kyant.backdrop.shadow.Shadow(
-    radius = 16.dp,
-    offset = DpOffset(0.dp, 3.dp),
-    color = Color.Black.copy(alpha = 0.07f),
-)
-
-/** Kyant highlight along the top and bottom edges, soft and dim (iOS 27: dark rim ≈ fill + a few levels). */
+/** Kyant highlight along the top and bottom edges (API 31–32 fallback). */
 internal fun edgeHighlight(dark: Boolean) = com.kyant.backdrop.highlight.Highlight(
     width = 1.dp,
     blurRadius = 1.dp,

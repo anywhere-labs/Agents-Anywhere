@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 云盘可撤销短下载链接需要 Server v3 执行 `v3_11` 数据库迁移（仅新增 `drive_share_links` 表，不改写已有数据，兼容旧版客户端），并需在自托管反向代理（如 `docker/v3/Caddyfile`）将 `/d/*` 转发至控制面以启用根路径短链。
 - 共享与协作通知偏好同步需要 Server v3 执行 `v3_10` 数据库迁移（仅在 `users` 表新增默认值为关闭的 `notify_shared_activity` 列，不改写已有数据，兼容旧版客户端与 Connector）。
 - 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
 - v3 服务端推送渠道升级：移除 Google FCM，接入极光推送（JPush REST API v3，支持 Android 与 iOS 双端 `registration_id` 及厂商通道透传），同时保留 iOS 直连苹果 APNs 作为可选项（可通过 `AA_IOS_PUSH_PROVIDER` 切换），并新增原生移动端 HTTP Token 注册/注销接口 `PUT/DELETE /push/token`。
@@ -17,6 +18,17 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 云盘新增「复制下载链接」功能：可在文件列表菜单、右键菜单、文件详情页及预览窗口为非加密文件生成 12 位短码公开下载链接（形如 `https://<域名>/d/<短码>`），支持自选有效期（1 小时 / 24 小时 / 7 天 / 随文件过期）、查看实时下载次数、随时再次复制或一键撤销，打开短链无需登录即可直接触发下载，文件删除、到期或链接撤销后立即失效（端到端加密文件不允许生成公开下载链接）。（[#1106](https://github.com/anywhere-labs/Agents-Anywhere/pull/1106)）
+- 全新系统 Setup 式首次启动引导：欢迎屏启动即在后台静默扫描本机 Agent，跳过或关闭时自动启用已装主力 Agent；精选 4 款快速安装路径（Claude Code、Codex 内置零系统 Node 托管 npm 安装且自动测速择优国内镜像，DeepSeek Harness 直连下载并自动复检，Antigravity 官方脚本安装）并提供「进入完整 Agent 页面」入口；账号页改为单按钮唤起标准登录弹窗，登录后自动进入「设置此设备」（预填主机名与 16 色标识）再到达双语完成屏，选择「暂不登录」则直接完成进入工作台；未登录的桌面端侧边栏底部常驻「在手机上继续」向导入口，后续登录时连贯确认设备名称、保护级别并自动合并离线保存的模型凭据，紧接着展示手机扫码登录。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 升级设备 Agent 页面登录状态检测与两段式登录配置弹窗：修复 Claude Code 与 Codex 原先假报「已登录」的问题，综合校验模型凭据、原生配置文件、环境变量与官方 CLI 登录态，并在设备 Agent 页唯一展示「已登录」/「未登录 / 未配置模型」状态与「登录 / 配置」入口（新对话页保持纯净不再弹出登录干扰条）；两段式弹窗分别提供「命令行登录」与「模型凭据管理」（支持一键「使用 Tokens Anywhere 登录」或进入已解锁离线可用的「模型凭据」管理页），同时全部内置 npm Agent 统一接入内置运行时与国内镜像择优托管安装及一键更新。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 新对话页底部居中新增克制的单行「功能提示」（Hint）轻提示条：不挤压或顶动中央输入框，遇断连报错或移动端软键盘弹起时自动隐去，单条关闭后永久记忆并进入 24 小时冷却，渐进引导 `@` 跨对话引用、本地端口预览与快捷键、手机接续及 GitHub Star，可在「设置 › 通用」中随时开关「显示功能提示」。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 内置支持 CodeBuddy CLI：设备页可自动发现本机已安装的 `codebuddy` 与配套 `codebuddy-acp-server`（若缺少 `codebuddy-acp-server` 会提示并提供一键 npm `@tencent-ai/codebuddy-code` 安装），默认以 ACP v1 协议启动并支持模型、权限模式、思考强度与内置斜杠命令，提供环境变量与 ACP 登录状态检查、终端交互式登录、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 CodeBuddy 图标、默认临时目录及帮助中心说明。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 修复 DeepSeek Harness（DSH）会话打开右侧工作区「新标签页」时持续转圈并报错 `Unknown method aap.v1.Sessions.watch_slots` 的问题，新增对运行中后台命令日志任务的「停止」按钮（配合新版 DSH 插件同时支持按 DSH 语言显示权限与模式名称、在对话内直接定位子代理并实时查看/停止后台任务），并在设备端为所有 AAP / ACP Agent 的实时流式输出增加统一的合并与节流保护。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 修复 Pi、MiniMax Code 等 ACP Agent 历史对话在设备端重启后更新时间全部被覆写为重启时间（如统一显示「2 小时」）的问题，现有异常记录会在下次刷新时自动恢复为真实历史时间。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 修复 MiniMax Code 切换或更新模型凭据（如 Tokens Anywhere）后新建对话仍报错「managed OAuth bearer is not synced for provider "minimax"」的问题：切换或编辑当前模型凭据时自动清除旧模型记忆并重启运行中进程，自动忽略与当前托管凭据不匹配的旧官方模型记忆，并将已配置的托管凭据模型排在模型选择器最前。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 优化侧边栏「工作设备」与跨设备「项目」排序体验：「工作设备」默认按设备名自然字典序排列并支持拖拽与菜单手动调整顺序；多设备混排的「项目」列表现支持跨设备拖拽到任意项目上下方（包括拖过其他设备的展开项目）及菜单上移/下移，自定义顺序持久保存并在同设备内同步更新。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 修复移动端「同步加密 (PIN)」等设置页底部的「设备设置」提示卡片在窄屏下被右侧提示语挤成单字竖排的问题，统一将模型凭据应用弹窗离线设备说明、凭据危险操作区、云端同步横条、Agent 安装引导底部栏与 Orches 提示条在窄屏下改为上下堆叠展示，并修复 iOS 推入内嵌设置子页时首屏标题被顶部液态玻璃导航栏遮挡的问题。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
+- 重构 Web 与桌面端顶栏渐变模糊为对标 iOS 27.2 柔和边缘的双尺度两层模糊与 S 型余弦遮罩：将原先 10 层串行模糊精简为 2 层（大幅降低滚动与渲染时的 GPU 合成开销），收紧顶栏雾区高度不再笼罩首行正文，浅色与深色主题下均保留柔和的色彩透射与自然呼吸感，并同步优化关闭「顶栏模糊效果」及底栏遮罩的 S 型过渡曲线与安全区适配。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
 - 内置支持 Qoder CLI：设备页可自动发现本机已安装的 `qodercli` 或一键通过官方脚本 / npm 安装，支持账号登录状态查询、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 Qoder 图标、默认临时目录及帮助中心说明。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
 - 改进 Antigravity 与 Claude Code 的上下文压缩进度展示：Claude Code 在压缩期间立即显示「正在压缩上下文」并在完成后原地过渡为含压缩前 token 数的摘要卡片；Antigravity 手动执行 `/compact` 时明确展示进行中、完成、失败或取消状态，自动压缩触发完成后在当前回合实时呈现带 token 变化与可展开摘要的压缩卡片，无需刷新重进对话。（[#1100](https://github.com/anywhere-labs/Agents-Anywhere/pull/1100)）
 - 在「设备设置 › 分享 › 协作者」实时显示每位协作者当前是否连接到这台电脑（「已连接」绿点与活跃连接数 / 「未连接」灰点，标准保护与端到端加密设备均支持，面板打开时自动静默刷新）；并在「设置 › 通知 › 共享与协作」新增默认关闭的「接收共享与协作通知」开关（跨设备同步，关闭时静默协作者在你设备上触发的端侧提醒、云端推送与未读角标，同时静默他人共享给你的设备在本机产生的提醒与角标）；此外，手动点击停止/打断导致的对话或 Orches 回合结束不再弹出完成通知或标记未读。（[#1093](https://github.com/anywhere-labs/Agents-Anywhere/pull/1093)）
@@ -261,6 +273,8 @@
 
 ### Android
 
+- 全面升级 Android v3 液态玻璃材质、柔和边缘与全端交互流畅度：按 iOS 光学参数重构折射、通透度三段过渡与「设置 › 通用 › 液态玻璃」中的通透度滑块及「柔和边缘效果」开关，为顶栏、底部输入框、弹出菜单与模态弹窗补齐真实阴影与玻璃背景；采用双尺度柔和边缘模糊与降采样重建大幅降低滚动、侧滑与日常渲染开销，同时修复顶部边缘少量像素漏字问题；优化手机侧滑抽屉快划手势（短促快划不再回弹）并修复大圆角卡片顶部与底部阴影断层；优化侧边栏加密/共享设备二级页翻页流畅度（翻页时不再打断主画面对话）与冷启动速度；平板模式弹窗恢复从底部滑入/滑出并支持下拉关闭且修复拖至半途卡住无法关闭的问题。（[#1107](https://github.com/anywhere-labs/Agents-Anywhere/pull/1107)）
+- 新增版本更新检测与应用内更新：侧边栏底部与「设置 › 关于」会在发现新版本时展示更新状态与格式化更新说明，支持手动检查更新、开关「自动下载更新」与「接收预览版更新」；商店外直装版本支持后台自动下载安装包、校验完整性与签名后一键唤起系统覆盖安装（授予安装权限后返回自动继续），应用商店安装版本则一键跳转对应商店更新页面。（[#1107](https://github.com/anywhere-labs/Agents-Anywhere/pull/1107)）
 - 原生「设置 › 通知与后台」新增「共享与协作」分组及「接收共享与协作通知」开关（默认关闭，支持与服务端双向同步并兼容旧版服务端）：关闭时静默他人共享设备与自己设备上协作者动态的端侧提醒、实时通知进度与未读角标；同时手动停止或打断对话时不再误弹完成或异常通知，并在「设备设置 › 分享」的协作者列表实时显示在线连接状态。（[#1094](https://github.com/anywhere-labs/Agents-Anywhere/pull/1094)）
 - 修复云盘与内嵌页面操作菜单（下载、重命名、移动、复制引用、删除等）点击选项无效以及平板分栏下菜单弹出位置左偏的问题，并防止轻触确认/重命名弹窗内空白区域误关弹窗。（[#1089](https://github.com/anywhere-labs/Agents-Anywhere/pull/1089)）
 - 原生「设置 › 此应用」新增「帮助中心」入口，点击后直接通过系统浏览器打开当前所连服务的帮助文档页面（`/help`），未登录时回退至官方云帮助中心，无可用浏览器时自动复制链接并提示。
@@ -273,6 +287,7 @@
 
 ### iOS
 
+- 修复对话页弹起/收起键盘或输入框高度变化时的页面抬升与回落逻辑：仅在当前位于对话底部（未显示「到底部」按钮）时才会随键盘或输入框增高抬升消息列表，向上翻阅历史消息时不再被键盘误推走；收起输入法时仅回落此前实际抬升过的位移，并消除输入框展开/收起高度变化与 `@`/`/` 浮层对收起动画的干扰和回弹跳动。（[#1109](https://github.com/anywhere-labs/Agents-Anywhere/pull/1109)）
 - 上传或添加图片（相册、拍照、文件导入）时自动检测高动态范围（HDR / Gain Map / PQ / HLG）、高位深（> 8 bit）、CMYK 以及非通用格式（HEIC / HEIF / AVIF / TIFF / RAW 等），提前提示可能无法被部分 Agent 正确识别并提供一键「转换并添加」为通用标准 SDR 图片或「保留原图」（附件预览页同样支持随时一键补转），同时修正从相册选择 PNG/HEIC 图片时扩展名与 MIME 类型被误标为 JPEG 的问题。（[#1104](https://github.com/anywhere-labs/Agents-Anywhere/pull/1104)）
 - 新增「设置 › 通知 › 共享与协作」统一开关「接收共享与协作通知」（默认关闭，跨端同步至账号并在旧版服务端下自动静默退化为本地保存）：关闭时自动静默他人共享设备以及协作者在自己设备上触发的本地提醒、未读角标与后台灵动岛；手动点击停止/打断会话（含跨设备停止）后不再弹出多余的回复完成或中断报错通知；原生「设备设置 › 分享」同步支持展示协作者实时连接状态（连接旧版服务端时自动隐藏）。（[#1095](https://github.com/anywhere-labs/Agents-Anywhere/pull/1095)）
 - 新增应用内新版本检测与更新提醒：启动延迟静默检查、每 4 小时定期检查及在「设置 › 关于」手动检查更新（测试版默认开启「接收测试版更新」，可随时开关）；发现未忽略的新版本时在侧边栏底部账号按钮右侧显示安静的更新图标，点击或进入「设置 › 关于」可查看清洗后的更新内容并选择「忽略此版本」或「前往更新」（TestFlight 安装自动优先打开 TestFlight 并回退至版本发布页，其余情况前往 App Store 或 GitHub Release 页面）。（[#1090](https://github.com/anywhere-labs/Agents-Anywhere/pull/1090)）

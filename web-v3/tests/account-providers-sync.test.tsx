@@ -10,6 +10,7 @@ import {
 import {
   applyAccountProviderToDevice,
   buildLocalAccountProvider,
+  mergeOfflineAccountProviders,
   reconcileAccountProviders,
   type ProviderSyncContext,
 } from "@/lib/providers/sync"
@@ -311,10 +312,57 @@ describe("account-level providers: E2EE crypto, local-first sync, device apply &
     ).rejects.toThrow(/not supported/)
   })
 
-  it("keeps Model Credentials inside Account & Cloud (signed-in only) and renders ModelProfileEditor", () => {
-    const offlineSections = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
-    expect(offlineSections.some((s) => s.id === "providers")).toBe(false)
-    expect(offlineSections.every((s) => s.group === "app")).toBe(true)
+  it("idempotently merges offline Desktop providers into a signed-in account with ID and hash deduplication", async () => {
+    const offlineAccountId = "local::offline"
+    const targetAccountId = "acct_signed_in_1"
+
+    const uniqueOffline = await buildLocalAccountProvider(offlineAccountId, {
+      id: "ap_offline_unique",
+      name: "Offline Claude Relay",
+      baseUrl: "https://offline.example.com/v1",
+      apiFormat: "anthropic-messages",
+      apiKey: "sk-offline-unique",
+      model: "claude-sonnet-4-5",
+    })
+    const dupByHashOffline = await buildLocalAccountProvider(offlineAccountId, {
+      id: "ap_offline_dup_hash",
+      name: "Already In Cloud",
+      baseUrl: "https://same.example.com/v1",
+      apiFormat: "openai-responses",
+      apiKey: "sk-same",
+      model: "gpt-5.4",
+    })
+    const existingCloudSameHash = await buildLocalAccountProvider(targetAccountId, {
+      id: "ap_cloud_existing",
+      name: "Already In Cloud",
+      baseUrl: "https://same.example.com/v1",
+      apiFormat: "openai-responses",
+      apiKey: "sk-same",
+      model: "gpt-5.4",
+    })
+
+    await vault.saveAccountProvider(uniqueOffline)
+    await vault.saveAccountProvider(dupByHashOffline)
+    await vault.saveAccountProvider(existingCloudSameHash)
+
+    const first = await mergeOfflineAccountProviders(offlineAccountId, targetAccountId)
+    expect(first.mergedCount).toBe(1)
+    expect(first.providers.map((p) => p.id).sort()).toEqual(["ap_cloud_existing", "ap_offline_unique"])
+    expect(await vault.listAccountProviders(offlineAccountId, false)).toEqual([])
+
+    // Second run must be a strict no-op (idempotent)
+    const second = await mergeOfflineAccountProviders(offlineAccountId, targetAccountId)
+    expect(second.mergedCount).toBe(0)
+    expect(second.providers.map((p) => p.id).sort()).toEqual(["ap_cloud_existing", "ap_offline_unique"])
+  })
+
+  it("exposes Model Credentials in offline Desktop under App, hides on offline Web, and renders ModelProfileEditor", () => {
+    const offlineDesktopSections = visibleSettingsSections({ desktop: true, signedIn: false, driveEnabled: false })
+    expect(offlineDesktopSections.some((s) => s.id === "providers" && s.group === "app")).toBe(true)
+    expect(offlineDesktopSections.every((s) => s.group === "app")).toBe(true)
+
+    const offlineWebSections = visibleSettingsSections({ desktop: false, signedIn: false, driveEnabled: false })
+    expect(offlineWebSections.some((s) => s.id === "providers")).toBe(false)
 
     const webSections = visibleSettingsSections({ desktop: false, signedIn: true, driveEnabled: true })
     expect(webSections.some((s) => s.id === "providers" && s.group === "cloud")).toBe(true)

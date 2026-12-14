@@ -11,12 +11,15 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0068a78fcb0d1b30ede61a409f5f53248847cfce` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `5d06c5c71e998f8fcb113bda66e1d2a52174067e` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `5d06c5c71e998f8fcb113bda66e1d2a52174067e` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `5d06c5c71e998f8fcb113bda66e1d2a52174067e` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `5d06c5c71e998f8fcb113bda66e1d2a52174067e` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `5d06c5c71e998f8fcb113bda66e1d2a52174067e` | `adapters/codex` |
 
+`5d06c5c` replaces the hardcoded `auth: { status: "authenticated" }` in `ClaudeAgentAdapter` and `CodexAdapter` with real auth status inspection (SDK `init.account` / env credentials for Claude Code, and `getAuthStatus` / env credentials for Codex) and makes `authenticate()` verify real sign-in state instead of returning a stub success.
+`de18196` fixes `AcpAgentAdapter.ensureManagedSession` so `session/list` entries that supply a historical `updatedAt` without `createdAt` (as in Pi and MiniMax Code) derive `created_at` from `updatedAt` instead of stamping `created_at = now` and clamping `updated_at` forward downstream.
+`2d553f1` maps MeshCall `ErrorCode.METHOD_NOT_FOUND` to `AapError("unsupported_capability")` (preserving `details.mesh_code`) in `connectMeshCall` so legacy AAP peers without `get_commands` / `get_slots` / `watch_slots` degrade cleanly instead of throwing `internal` errors.
 `0068a78` merges both `adb3458` (live mid-turn auto-compaction detection via incremental `transcript.jsonl` tailing plus explicit manual `/compact` running/completed/failed/cancelled status lifecycle in `agy`, and Claude Agent SDK `system/status` `compacting` → in-place `system/compact_boundary` compaction progress with token metadata) and `636c88b` (`resolveWindowsCmdShimToExe` and `inspectWindowsPeExecutable` in `@anywhere-labs/aap/adapters`, direct launch of pass-through Windows `.cmd` → `.exe` shims without `cmd.exe`, and `resolveClaudeCodeExecutable` Windows npm `.cmd` shim unwrapping).
 `24d92b4` merges both `e7cae0d` (bounded per-entity coalescing watch queues with lazy snapshot resync across all five `AapSessionEngine` watch streams and `MultiplexedFrameClient`, plus 40ms streaming delta batching with synchronous boundary flushes and unref'd timer cleanup across the ACP, AGY, Codex, and Claude adapters) and `c0d1e18` (sanitizing local workspace and attachment paths in Codex preview titles, ordering user text ahead of attachments in `turn/start`, and guarding `thread/sample` auto-titles against returning raw paths).
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
@@ -43,11 +46,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-495fc63a63a04e9cbeefa59c68a80673973b8d15d1b1b081383582c09e7933d3  anywhere-labs-aap-0.1.0.tgz
-f336c2323a03a28d2dfa26adec8ca395320321f463e772b93f8339f280e53f29  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-ad39283d9765652fdae8cac1a4b0d77b14b1fd29edce60a6cb82f99a2a3eae43  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-ae0c12fbef05106a3c5e9e7eab473dbe66a48e908bf70f28adedad06c8b18188  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-39fd7208fd128e9704fa01f3bff9f93874ce81778d62ec4d81c34dc5a5817b62  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+efb1abb3f856f3c28366dfef8e5af1d8d8765257170fb72a658fbd902ba18fab  anywhere-labs-aap-0.1.0.tgz
+32232ac0496d5de2471d79f1b8f7a18b68539500a582bc72ccc30f465e0681ce  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+084514d1b21b403a73fd6b8e23cae052bd27a594ead4a6b22228022c9fac749b  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+af6ae80ff3a74de2ff4f25470eef6ec4a699d9656d83eabaeaf4a08ba76ab53b  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+891e0baa7bc531907577b51f18d4d2fbdbcc3041bd7e2b3c9770348c46bb6fb5  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

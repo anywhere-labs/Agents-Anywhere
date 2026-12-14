@@ -32,6 +32,7 @@ import { driveErrorMessage, driveFolderLabel } from "@/components/drive/drive-la
 import { DriveMoveDialog } from "@/components/drive/drive-move-dialog"
 import { DriveNameDialog } from "@/components/drive/drive-name-dialog"
 import { DrivePreview } from "@/components/drive/drive-preview"
+import { DriveShareLinkDialog } from "@/components/drive/drive-share-link-dialog"
 import { DriveTransfersPanel } from "@/components/drive/drive-uploads"
 import { DriveUsage } from "@/components/drive/drive-usage"
 import { Notice } from "@/components/field"
@@ -129,6 +130,7 @@ export function DriveBrowser({
   const nameDialog = useDialogSubject<NameRequest>()
   const moveDialog = useDialogSubject<DriveRow>()
   const deleteDialog = useDialogSubject<DriveRow>()
+  const shareLinkDialog = useDialogSubject<Extract<DriveRow, { kind: "file" }>>()
   const fileInput = useRef<HTMLInputElement>(null)
   const loadSeq = useRef(0)
   // How many files of the folder are shown: a reload (after an upload or a delete) fetches as many again, so "show
@@ -281,6 +283,9 @@ export function DriveBrowser({
       if (row.kind === "folder") onNavigate(row.path)
     },
     onDownload: (row) => void download(row),
+    onShareLink: (row) => {
+      if (row.kind === "file" && !row.encrypted) shareLinkDialog.show(row)
+    },
     onRename: (row) => nameDialog.show({ mode: "rename", row }),
     onMove: (row) => moveDialog.show(row),
     onCopyRef: (row) => void copyRef(row.ref),
@@ -751,6 +756,15 @@ export function DriveBrowser({
           if (moved?.kind === "file" && moved.id === file) onOpenFile(folder, moved.id)
           toast.success(t("drive.moved", { folder: driveFolderLabel(folder, driveBasename(folder), t) }))
           void load()
+        }}
+      />
+
+      <DriveShareLinkDialog
+        key={`share-link-${shareLinkDialog.key}`}
+        row={shareLinkDialog.subject}
+        open={shareLinkDialog.open}
+        onOpenChange={(open) => {
+          if (!open) shareLinkDialog.hide()
         }}
       />
 

@@ -13,6 +13,12 @@ import path from "node:path";
 import { findExecutable } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
 import { installMethods } from "./agent-catalog.js";
+import {
+  isManagedToolsPath,
+  NPM_MIRROR_REGISTRY,
+  NPM_OFFICIAL_REGISTRY,
+  parseCatalogNpmCommand,
+} from "./managed-npm.js";
 
 export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error";
 export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget";
@@ -35,6 +41,11 @@ export interface AgentUpdateInfo {
 export interface AgentUpdatePlan {
   method: AgentUpdateMethodKind;
   command: string;
+  /** Managed npm installation under `~/.agents-anywhere/tools/` (updated via `runManagedNpmInstall`). */
+  managedNpm?: {
+    packageSpec: string;
+    extraFlags: string[];
+  };
   /** Special staging mode for Antigravity CLI whose official bootstrapper exits 0 if target already exists. */
   stagedBinary?: {
     targetPath: string;
@@ -84,6 +95,7 @@ const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
   goose: { kind: "github_atom", owner: "aaif-goose", repo: "goose" },
   kilo: { kind: "npm", npmPackage: "@kilocode/cli" },
   qoder: { kind: "npm", npmPackage: "@qoder-ai/qodercli" },
+  codebuddy: { kind: "npm", npmPackage: "@tencent-ai/codebuddy-code" },
 };
 
 export const AGENT_UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -161,7 +173,7 @@ export function compareAgentVersions(a: string, b: string): number | null {
 
 // ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
 
-type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "npm" | "native";
+type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "managed_npm" | "npm" | "native";
 
 function safeRealpath(filePath: string): string {
   try {
@@ -208,6 +220,10 @@ export function detectInstallOrigin(
     return "native";
   }
 
+  if (isManagedToolsPath(joined)) {
+    return "managed_npm";
+  }
+
   const isWinShim = platform === "windows" && /\.(?:cmd|ps1|bat)$/iu.test(program);
   const shimText = isWinShim ? readTextFn(program) : "";
 
@@ -224,8 +240,8 @@ export function detectInstallOrigin(
     /(?:^|\/)node_modules\//iu.test(joined) ||
     /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
     (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
-    // Native standalone Codex/Qoder on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
-    (isWinShim && (agentId === "codex" || agentId === "qoder"))
+    // Native standalone Codex/Qoder/CodeBuddy on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
+    (isWinShim && (agentId === "codex" || agentId === "qoder" || agentId === "codebuddy"))
   ) {
     return "npm";
   }
@@ -451,6 +467,18 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     }
   }
 
+  if (origin === "managed_npm") {
+    const npmMethod = effectiveMethod("npm") ?? catalogForPlatform.find((m) => m.id === "npm");
+    if (npmMethod) {
+      const parsed = parseCatalogNpmCommand(npmMethod.command, { appendLatest: true });
+      return {
+        method: "npm",
+        command: toNpmUpgradeCommand(npmMethod.command, platform),
+        ...(parsed ? { managedNpm: parsed } : {}),
+      };
+    }
+  }
+
   if (origin === "npm") {
     const npmMethod = effectiveMethod("npm");
     if (npmMethod) {
@@ -462,7 +490,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   }
 
   // Native self-updaters for non-package-manager installs.
-  if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder") && program) {
+  if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder" || agent.id === "codebuddy") && program) {
     const invoke =
       platform === "windows"
         ? `& ${shellQuote(program, "windows")} update`
@@ -560,16 +588,19 @@ async function fetchNpmLatestVersion(
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ): Promise<string> {
-  const raw = await fetchText(
-    `https://registry.npmjs.org/${pkg}/latest`,
-    fetchImpl,
-    "application/json",
-    signal,
-  );
-  const parsed = JSON.parse(raw) as { version?: unknown };
-  const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
-  if (!ver) throw new Error(`Invalid npm registry version for ${pkg}`);
-  return ver;
+  const tryRegistry = async (base: string): Promise<string> => {
+    const raw = await fetchText(`${base}/${pkg}/latest`, fetchImpl, "application/json", signal);
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    const ver = typeof parsed.version === "string" ? extractAgentSemver(parsed.version) : null;
+    if (!ver) throw new Error(`Invalid npm registry version for ${pkg}`);
+    return ver;
+  };
+  try {
+    return await tryRegistry(NPM_OFFICIAL_REGISTRY);
+  } catch (primaryErr) {
+    if (signal?.aborted) throw primaryErr;
+    return await tryRegistry(NPM_MIRROR_REGISTRY);
+  }
 }
 
 export function parseGitHubAtomLatestSemver(xml: string): string | null {

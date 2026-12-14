@@ -50,6 +50,9 @@ const KNOWN_AGENTS: Record<string, string> = {
   mcode: "MiniMax Code",
   qoder: "Qoder",
   qodercli: "Qoder",
+  codebuddy: "CodeBuddy",
+  "codebuddy-code": "CodeBuddy",
+  cbc: "CodeBuddy",
   workbuddy: "WorkBuddy",
   wb: "WorkBuddy",
 }
@@ -121,6 +124,7 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   goose: ["~/.config/goose"],
   kilo: ["~/.kilocode"],
   qoder: ["~/.qoder"],
+  codebuddy: ["~/.codebuddy"],
   workbuddy: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
 }
 
@@ -1090,6 +1094,38 @@ export interface CrossDeviceProjectGroup {
   updated_at: string
 }
 
+/**
+ * Deterministic ordering for working devices:
+ * - Devices explicitly placed in `manualOrder` appear first in that exact sequence.
+ * - All remaining devices (and all devices by default) are sorted lexicographically by display name
+ *   (case-insensitive, natural numeric order), tie-broken by exact name and device ID.
+ */
+export function sortWorkbenchDevices<T extends Pick<DeviceRecord, "id" | "name">>(
+  devices: readonly T[],
+  manualOrder?: readonly string[]
+): T[] {
+  const rank = new Map<string, number>()
+  if (manualOrder) {
+    for (const id of manualOrder) {
+      if (id && !rank.has(id)) rank.set(id, rank.size)
+    }
+  }
+  return devices.toSorted((a, b) => {
+    const ra = rank.get(a.id)
+    const rb = rank.get(b.id)
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
+    if (ra !== undefined && rb === undefined) return -1
+    if (ra === undefined && rb !== undefined) return 1
+    const nameA = (a.name || "").trim()
+    const nameB = (b.name || "").trim()
+    return (
+      nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: "base" }) ||
+      nameA.localeCompare(nameB) ||
+      a.id.localeCompare(b.id)
+    )
+  })
+}
+
 export interface SidebarSectionsModel {
   pinnedProjects: CrossDeviceProjectGroup[]
   regularProjects: CrossDeviceProjectGroup[]
@@ -1113,10 +1149,24 @@ function sortSessionsByActivity(sessions: readonly SessionSummary[]): SessionSum
 
 function sortCrossDeviceProjects(
   groups: readonly CrossDeviceProjectGroup[],
-  singleDeviceManual: boolean
+  singleDeviceManual: boolean,
+  crossDeviceManualOrder?: readonly string[]
 ): CrossDeviceProjectGroup[] {
-  return groups.toSorted((a, b) =>
-    compareProjectOrder(
+  const rank = new Map<string, number>()
+  if (!singleDeviceManual && crossDeviceManualOrder && crossDeviceManualOrder.length > 0) {
+    for (const key of crossDeviceManualOrder) {
+      if (key && !rank.has(key)) rank.set(key, rank.size)
+    }
+  }
+  return groups.toSorted((a, b) => {
+    if (rank.size > 0) {
+      const ra = rank.get(a.key)
+      const rb = rank.get(b.key)
+      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
+      if (ra !== undefined && rb === undefined) return -1
+      if (ra === undefined && rb !== undefined) return 1
+    }
+    return compareProjectOrder(
       {
         pinned: a.pinned,
         sort_key: a.sort_key,
@@ -1137,7 +1187,7 @@ function sortCrossDeviceProjects(
       },
       singleDeviceManual ? "manual" : "recent"
     )
-  )
+  })
 }
 
 function buildFilteredProjectGroups(args: {
@@ -1149,6 +1199,8 @@ function buildFilteredProjectGroups(args: {
   filter: SidebarFilter
   excludedDeviceIds: ReadonlySet<string>
   tempContext?: TemporarySessionContext
+  projectOrder?: readonly string[]
+  pinnedProjectOrder?: readonly string[]
 }): {
   pinnedProjects: CrossDeviceProjectGroup[]
   regularProjects: CrossDeviceProjectGroup[]
@@ -1310,14 +1362,17 @@ function buildFilteredProjectGroups(args: {
         : null
   const singleDeviceManual =
     singleVisibleDeviceId !== null && (deviceSortModes[singleVisibleDeviceId] ?? "recent") === "manual"
+  const useCrossDeviceOrder = singleVisibleDeviceId === null
   return {
     pinnedProjects: sortCrossDeviceProjects(
       visible.filter((g) => g.pinned),
-      singleDeviceManual
+      singleDeviceManual,
+      useCrossDeviceOrder ? args.pinnedProjectOrder : undefined
     ),
     regularProjects: sortCrossDeviceProjects(
       visible.filter((g) => !g.pinned),
-      singleDeviceManual
+      singleDeviceManual,
+      useCrossDeviceOrder ? args.projectOrder : undefined
     ),
   }
 }
@@ -1337,6 +1392,8 @@ export function buildSidebarSections(args: {
   filter?: SidebarFilter
   excludedDeviceIds?: ReadonlySet<string>
   tempContext?: TemporarySessionContext
+  projectOrder?: readonly string[]
+  pinnedProjectOrder?: readonly string[]
 }): SidebarSectionsModel {
   const localPins = args.localPins ?? new Set<string>()
   const filter = args.filter ?? DEFAULT_SIDEBAR_FILTER
@@ -1353,6 +1410,8 @@ export function buildSidebarSections(args: {
     filter,
     excludedDeviceIds,
     tempContext: args.tempContext,
+    projectOrder: args.projectOrder,
+    pinnedProjectOrder: args.pinnedProjectOrder,
   })
 
   const filterActive = filter.deviceId !== "all" || filter.agent !== "all"

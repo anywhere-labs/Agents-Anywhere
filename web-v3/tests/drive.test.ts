@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { driveErrorMessage, driveFolderLabel } from "@/components/drive/drive-labels"
+import { availableShareLinkPresets } from "@/components/drive/drive-share-link-dialog"
 import { ControlApiError } from "@/lib/api/control-http"
 import {
   appendDrivePage,
@@ -206,14 +207,14 @@ describe("drive rows", () => {
     expect(driveRowActions(folderRow(folder("/Transfers")))).toMatchObject({ rename: false, move: false, delete: true })
     expect(driveRowActions(folderRow(folder("/Orches/workspace")))).toMatchObject({ rename: false, move: false })
 
-    expect(driveRowActions(fileRow(file("/a.txt")))).toMatchObject({ download: true, rename: true, move: true })
+    expect(driveRowActions(fileRow(file("/a.txt")))).toMatchObject({ download: true, shareLink: true, rename: true, move: true })
     const orches = fileRow(file("/Orches/workspace/a.md", { purpose: "assistant_vfs" }))
-    expect(driveRowActions(orches)).toMatchObject({ download: true, rename: false, move: false, delete: true })
+    expect(driveRowActions(orches)).toMatchObject({ download: true, shareLink: true, rename: false, move: false, delete: true })
 
     const sealed = file("/Transfers/fil_x", { id: "fil_x", name: "fil_x", filename: null, encryption_mode: "ephemeral_key" })
     const row = fileRow(sealed)
     expect(row.kind === "file" && row.nameHidden).toBe(true)
-    expect(driveRowActions(row)).toMatchObject({ download: false, rename: false, move: true, copyRef: true })
+    expect(driveRowActions(row)).toMatchObject({ download: false, shareLink: false, rename: false, move: true, copyRef: true })
 
     expect(canWriteInto("/")).toBe(true)
     expect(canWriteInto("/Transfers")).toBe(true)
@@ -263,7 +264,25 @@ describe("drive uploads and errors", () => {
     const conflict = new ControlApiError(409, "drive_path_conflict", "path /a.txt already exists")
     expect(driveErrorMessage(conflict, t, "a.txt")).toBe("“a.txt” already exists in this folder.")
     expect(driveErrorMessage(new ControlApiError(409, "drive_managed_path", "managed"), t)).toContain("Orches")
+    expect(driveErrorMessage(new ControlApiError(422, "drive_encrypted_file_no_public_link", "enc"), t)).toContain(
+      "encrypted"
+    )
+    expect(driveErrorMessage(new ControlApiError(403, "drive_share_link_limit_reached", "limit"), t)).toContain("10")
     expect(driveErrorMessage(new ControlApiError(500, "something_else", "boom"), t)).toBe("boom")
+
+    // Presets longer than the file's remaining lifetime are filtered out while "file" always stays available.
+    const now = Date.parse("2026-11-23T08:00:00Z")
+    expect(availableShareLinkPresets(new Date(now + 10 * DAY).toISOString(), now).map((p) => p.id)).toEqual([
+      "1h",
+      "24h",
+      "7d",
+      "file",
+    ])
+    expect(availableShareLinkPresets(new Date(now + 3 * HOUR).toISOString(), now).map((p) => p.id)).toEqual([
+      "1h",
+      "file",
+    ])
+    expect(availableShareLinkPresets(new Date(now + 1800_000).toISOString(), now).map((p) => p.id)).toEqual(["file"])
   })
 
   it("never calls Orches by an old name in the drive strings", () => {

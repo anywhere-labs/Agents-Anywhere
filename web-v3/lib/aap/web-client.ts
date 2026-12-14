@@ -164,6 +164,12 @@ function fromMeshCallError(err: unknown): AapClientError {
           meshCode: err.code,
           cause: err,
         })
+      case ErrorCode.METHOD_NOT_FOUND:
+        return new AapClientError("unsupported_capability", err.message, {
+          details: preserved,
+          meshCode: err.code,
+          cause: err,
+        })
       case ErrorCode.UNAUTHENTICATED:
         return new AapClientError("unauthenticated", err.message, {
           details: preserved,

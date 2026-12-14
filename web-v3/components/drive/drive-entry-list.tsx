@@ -17,6 +17,7 @@ import {
   FolderOpenIcon,
   FolderSymlinkIcon,
   FolderSyncIcon,
+  Link2Icon,
   LinkIcon,
   LockIcon,
   PencilIcon,
@@ -43,6 +44,7 @@ import { cn } from "@/lib/utils"
 export interface DriveRowHandlers {
   onOpen: (row: DriveRow) => void
   onDownload: (row: DriveRow) => void
+  onShareLink: (row: DriveRow) => void
   onRename: (row: DriveRow) => void
   onMove: (row: DriveRow) => void
   onCopyRef: (row: DriveRow) => void
@@ -93,6 +95,12 @@ export function RowMenu({ row, label, handlers }: { row: DriveRow; label: string
           symbol: "arrow.down.circle",
           disabled: !actions.download,
         })
+        options.push({
+          id: "share-link",
+          label: t("drive.copyDownloadLink"),
+          symbol: "square.and.arrow.up",
+          disabled: !actions.shareLink,
+        })
       }
       options.push({
         id: "rename",
@@ -121,6 +129,7 @@ export function RowMenu({ row, label, handlers }: { row: DriveRow; label: string
         .then((selected) => {
           if (selected === "open") handlers.onOpen(row)
           else if (selected === "download") handlers.onDownload(row)
+          else if (selected === "share-link") handlers.onShareLink(row)
           else if (selected === "rename") handlers.onRename(row)
           else if (selected === "move") handlers.onMove(row)
           else if (selected === "copy-ref") handlers.onCopyRef(row)
@@ -155,10 +164,16 @@ export function RowMenu({ row, label, handlers }: { row: DriveRow; label: string
           </DropdownMenuItem>
         )}
         {row.kind === "file" && (
-          <DropdownMenuItem disabled={!actions.download} onClick={() => handlers.onDownload(row)}>
-            <DownloadIcon />
-            {t("drive.download")}
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuItem disabled={!actions.download} onClick={() => handlers.onDownload(row)}>
+              <DownloadIcon />
+              {t("drive.download")}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!actions.shareLink} onClick={() => handlers.onShareLink(row)}>
+              <Link2Icon />
+              {t("drive.copyDownloadLink")}
+            </DropdownMenuItem>
+          </>
         )}
         <DropdownMenuItem disabled={!actions.rename} onClick={() => handlers.onRename(row)}>
           <PencilIcon />
@@ -232,6 +247,15 @@ export function DriveEntryList({
                       icon: "download",
                       disabled: !actions.download,
                       onSelect: () => handlers.onDownload(row),
+                    }
+                  : null,
+                row.kind === "file"
+                  ? {
+                      id: "share-link",
+                      label: t("drive.copyDownloadLink"),
+                      icon: "link",
+                      disabled: !actions.shareLink,
+                      onSelect: () => handlers.onShareLink(row),
                     }
                   : null,
                 {

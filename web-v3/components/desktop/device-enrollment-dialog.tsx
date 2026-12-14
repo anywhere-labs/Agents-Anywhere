@@ -6,7 +6,7 @@
 //   2. Lock-conflict recovery modal: shown only when another Connector process holds the
 //      same data directory.
 
-import { useEffect, useId, useState, type FormEvent } from "react"
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react"
 import { AlertTriangleIcon, CheckIcon, LoaderCircleIcon, LockIcon, MinusIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -21,13 +21,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
+import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
 import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
+import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
+import { isPlaceholderDeviceName, resolveSuggestedDeviceName } from "@/lib/workbench/device-name"
 
 export interface EnrollmentGateInput {
   suppressed: boolean
@@ -50,18 +55,29 @@ export function shouldShowDesktopEnrollmentDialog(input: EnrollmentGateInput): b
   return true
 }
 
-export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: boolean }) {
+export function DeviceEnrollmentDialog({
+  suppressed = false,
+  skipIdentityRow = false,
+}: {
+  suppressed?: boolean
+  /** True when the user already configured device name & color during Onboarding Slide 4. */
+  skipIdentityRow?: boolean
+}) {
   const { t } = useI18n()
   const {
     activeAccount,
     desktopState,
     devices,
+    preferences,
     tunnelManager,
     refreshDesktopState,
     refreshDevices,
+    updateDeviceAppearance,
   } = useWorkbench()
+  const { offlineProvidersMergedCount, dismissOfflineProvidersMergedNotice } = useAssistant()
   const encryptedId = useId()
   const normalId = useId()
+  const deviceNameInputId = useId()
 
   const bridge = getDesktopBridge()
   const status = desktopState?.status ?? null
@@ -80,6 +96,51 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
   const [choice, setChoice] = useState<DeviceMode | null>(null)
   const [busy, setBusy] = useState<"enroll" | "localOnly" | "conflict" | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [postEnrollQrDeviceName, setPostEnrollQrDeviceName] = useState<string | null>(null)
+
+  const localDevice = useMemo(
+    () =>
+      devices.find((d) => d.is_local || (localConn?.deviceId ? d.id === localConn.deviceId : false)) ??
+      null,
+    [devices, localConn?.deviceId]
+  )
+  const localDeviceId = localDevice?.id ?? localConn?.deviceId ?? ""
+  const { info: localDeviceInfo } = useDevice(localDeviceId || undefined)
+  const suggestedName = useMemo(
+    () =>
+      resolveSuggestedDeviceName({
+        persistedName: localDeviceInfo.settings?.device_name,
+        statusDeviceName: localDeviceInfo.status?.device_name,
+        hostname: localDeviceInfo.status?.hostname,
+        fallbackDeviceName: localDevice?.name,
+      }),
+    [
+      localDevice?.name,
+      localDeviceInfo.settings?.device_name,
+      localDeviceInfo.status?.device_name,
+      localDeviceInfo.status?.hostname,
+    ]
+  )
+  const resolvedLocalColor = useMemo(
+    () =>
+      resolveDeviceColor(
+        localDeviceId || "local",
+        localDevice?.color ??
+          localDeviceInfo.settings?.device_color ??
+          (localDeviceId ? preferences.deviceColors?.[localDeviceId] : null)
+      ),
+    [localDevice?.color, localDeviceId, localDeviceInfo.settings?.device_color, preferences.deviceColors]
+  )
+  const [draftName, setDraftName] = useState(suggestedName)
+  const [draftColorId, setDraftColorId] = useState(resolvedLocalColor.id)
+  const [nameDirty, setNameDirty] = useState(false)
+  const [colorDirty, setColorDirty] = useState(false)
+  if (!nameDirty && suggestedName && draftName !== suggestedName) {
+    setDraftName(suggestedName)
+  }
+  if (!colorDirty && draftColorId !== resolvedLocalColor.id) {
+    setDraftColorId(resolvedLocalColor.id)
+  }
 
   // Load persisted localOnlyProfiles on mount and refresh whenever a blocking modal (e.g. Settings) closes.
   useEffect(() => {
@@ -181,6 +242,24 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
       if (localConn?.deviceId && tunnelManager) {
         await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
       }
+      const trimmedName = draftName.trim()
+      const displayDeviceName =
+        (trimmedName && !isPlaceholderDeviceName(trimmedName) ? trimmedName : null) ??
+        suggestedName ??
+        localDevice?.name ??
+        t("desktop.thisComputer")
+      if (!skipIdentityRow && localDeviceId) {
+        const shouldSaveName = Boolean(
+          trimmedName && !isPlaceholderDeviceName(trimmedName) && (nameDirty || trimmedName !== localDeviceInfo.settings?.device_name)
+        )
+        const shouldSaveColor = Boolean(colorDirty || draftColorId !== resolvedLocalColor.id)
+        if (shouldSaveName || shouldSaveColor) {
+          await updateDeviceAppearance(localDeviceId, {
+            ...(shouldSaveName ? { name: trimmedName } : {}),
+            ...(shouldSaveColor ? { color: draftColorId } : {}),
+          }).catch(() => undefined)
+        }
+      }
       await bridge.auth.enrollOnline(choice)
       await refreshDesktopState()
       void refreshDevices()
@@ -190,7 +269,10 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
         void deviceInfoCache.load(tunnelManager, localDev, true)
       }
       setChoice(null)
+      dismissOfflineProvidersMergedNotice()
       toast.success(t("desktop.enrollDone"))
+      // Seamlessly step into Step 2: Mobile QR login so the user can pick up on their phone right away.
+      setPostEnrollQrDeviceName(displayDeviceName)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setError(message)
@@ -210,6 +292,16 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
             </DialogTitle>
             <DialogDescription>{conflict.message}</DialogDescription>
           </DialogHeader>
+          {offlineProvidersMergedCount > 0 && (
+            <p
+              role="status"
+              className="flex items-center gap-2 rounded-xl bg-success/10 px-3.5 py-2.5 text-xs text-success ring-1 ring-success/25"
+            >
+              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("desktop.enrollProvidersMerged", { count: offlineProvidersMergedCount })}</span>
+            </p>
+          )}
+
           {error && (
             <p role="alert" className="text-xs text-destructive">
               {error}
@@ -236,6 +328,18 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    )
+  }
+
+  if (postEnrollQrDeviceName && activeAccount) {
+    return (
+      <MobileLoginQrDialog
+        open
+        postEnrollDeviceName={postEnrollQrDeviceName}
+        onOpenChange={(open) => {
+          if (!open) setPostEnrollQrDeviceName(null)
+        }}
+      />
     )
   }
 
@@ -275,6 +379,42 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
         </DialogHeader>
 
         <form onSubmit={(e) => void handleEnrollSubmit(e)} className="flex flex-col gap-5">
+          {!skipIdentityRow && localDeviceId && (
+            <div className="flex flex-col gap-3 rounded-2xl bg-background/60 p-3.5 ring-1 ring-border/70">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <label htmlFor={deviceNameInputId} className="text-xs font-medium text-foreground">
+                  {t("desktop.enrollIdentityLabel")}
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  {t("desktop.enrollIdentityHint")}
+                </p>
+              </div>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <Input
+                  id={deviceNameInputId}
+                  value={draftName}
+                  maxLength={128}
+                  disabled={busy !== null}
+                  placeholder={t("onboarding.identityNamePlaceholder")}
+                  onChange={(e) => {
+                    setDraftName(e.target.value)
+                    setNameDirty(true)
+                  }}
+                  className="h-9 sm:w-56"
+                />
+                <DeviceColorSwatchGroup
+                  value={draftColorId}
+                  size="compact"
+                  ariaLabel={t("onboarding.identityColorLabel")}
+                  onChange={(colorId) => {
+                    setDraftColorId(colorId)
+                    setColorDirty(true)
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           <fieldset className="m-0 border-0 p-0">
             <legend className="sr-only">{t("desktop.enrollModeLegend")}</legend>
             <RadioGroup
@@ -403,6 +543,16 @@ export function DeviceEnrollmentDialog({ suppressed = false }: { suppressed?: bo
               </label>
             </RadioGroup>
           </fieldset>
+
+          {offlineProvidersMergedCount > 0 && (
+            <p
+              role="status"
+              className="flex items-center gap-2 rounded-xl bg-success/10 px-3.5 py-2.5 text-xs text-success ring-1 ring-success/25"
+            >
+              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{t("desktop.enrollProvidersMerged", { count: offlineProvidersMergedCount })}</span>
+            </p>
+          )}
 
           {error && (
             <p role="alert" className="text-xs text-destructive">

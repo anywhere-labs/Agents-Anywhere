@@ -494,15 +494,16 @@ export function OrchesCliLanding({
           {assistantDisabledNotice && (
             <div
               role="status"
-              className="mb-10 flex flex-wrap items-center justify-between gap-3 rounded-card bg-card px-5 py-3.5 text-sm"
+              className="mb-10 flex flex-col gap-3 rounded-card bg-card px-5 py-3.5 text-sm sm:flex-row sm:items-center sm:justify-between"
             >
-              <p className="min-w-0 flex-1 text-muted-foreground">
+              <p className="min-w-0 flex-1 leading-relaxed text-muted-foreground">
                 {t("orches.assistantDisabledBanner")}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                className="w-fit shrink-0"
                 onClick={() => openSettings("orches")}
               >
                 {t("orches.openAssistantSettings")}
@@ -959,7 +960,7 @@ export function OrchesCliLanding({
           </section>
 
           {/* 6. Quiet Closing Statement (Experimental built-in Orches Assistant opt-in) */}
-          <section className="flex flex-wrap items-center justify-between gap-6 border-t border-border pt-12 pb-4 text-left">
+          <section className="flex flex-col gap-4 border-t border-border pt-12 pb-4 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-6">
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <OrchesIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -978,6 +979,7 @@ export function OrchesCliLanding({
               type="button"
               variant="outline"
               size="sm"
+              className="w-fit shrink-0"
               onClick={() => openSettings("orches")}
             >
               {t("orches.openAssistantSettings")}

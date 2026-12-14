@@ -4,19 +4,24 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -41,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -50,7 +57,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.ActiveNativeOverlay
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.ComplexWebSheetState
@@ -59,13 +69,12 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMenuHost
 import dev.agentsanywhere.v3.design.AAMetrics
+import dev.agentsanywhere.v3.design.AAModalPortal
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassKind
@@ -74,9 +83,12 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.RegisterGlassOverlay
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
+import dev.agentsanywhere.v3.design.iosDropShadow
+import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
@@ -87,7 +99,7 @@ import kotlinx.coroutines.withContext
 /**
  * Renders all native Liquid Glass overlays intercepted from `aa.native/3`:
  * - `ui.confirm` → Native Liquid Glass confirmation dialog
- * - `ui.menu` → Native Liquid Glass action sheet
+ * - `ui.menu` → Native Liquid Glass context menu / action sheet
  * - `ui.prompt` → Native Liquid Glass single-field input dialog
  * - `ui.image_viewer` → Native pinch-to-zoom full-screen image viewer
  * - `ui.toast` → Floating Liquid Glass capsule toast
@@ -143,6 +155,205 @@ fun NativeOverlaysHost(state: AppState) {
     ToastOverlay(state.toast, onDismiss = { state.toast = null })
 }
 
+internal enum class AlertButtonRole {
+    Cancel,
+    Primary,
+    Destructive,
+}
+
+/**
+ * Shared iOS 27 `UIAlertController` Liquid Glass dialog surface:
+ * - Portals to root `AAModalPortalHost` outside `rootOverlayBackdrop` so callers anywhere in the tree
+ *   refract & blur the live underlying screen without self-sampling cycles.
+ * - Registers on-demand root backdrop recording via [RegisterGlassOverlay].
+ * - Uses a light translucent dim veil (`14%` Light / `32%` Dark) so underlying list rows & typography
+ *   visibly refract through the curved 28dp superellipse bevel with a soft `22..24dp` outer drop shadow.
+ */
+@Composable
+internal fun AALiquidAlertDialog(
+    maxWidth: Dp = 340.dp,
+    dismissEnabled: Boolean = true,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AAModalPortal {
+        RegisterGlassOverlay()
+        BackHandler(enabled = dismissEnabled) { onDismiss() }
+        val dark = LocalDark.current
+        val enterProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterProgress.animateTo(1f, iosSpring(0.24f, 0.86f))
+        }
+        val p = enterProgress.value
+        val veilAlpha = (if (dark) 0.32f else 0.14f) * p.coerceIn(0f, 1f)
+        val alertShape = continuousRect(28.dp)
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = veilAlpha))
+                .clickable(remember { MutableInteractionSource() }, null) {
+                    if (dismissEnabled) onDismiss()
+                }
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier
+                    .widthIn(max = maxWidth)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val s = 0.94f + 0.06f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = p.coerceIn(0f, 1f)
+                    }
+                    .glass(alertShape, GlassKind.Sheet)
+                    .clip(alertShape)
+                    .clickable(remember { MutableInteractionSource() }, null) {}
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/** Crisp translucent inset text field inside [AALiquidAlertDialog]. */
+@Composable
+internal fun AAAlertTextField(
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val fieldShape = continuousRect(14.dp)
+    val fill = if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.065f)
+    val stroke = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.085f)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(fieldShape)
+            .background(fill)
+            .border(0.5.dp, stroke, fieldShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        if (value.isEmpty() && placeholder.isNotBlank()) {
+            AAText(placeholder, font = AAFonts.body, color = c.secondaryLabel, maxLines = 1)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = AAFonts.body.style(color = c.label),
+            cursorBrush = SolidColor(c.label),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * Distinct iOS 27 `UIAlertController` capsule action button hierarchy inside a translucent glass alert:
+ * - [AlertButtonRole.Cancel]: Tinted smoke capsule (`Black 8%` Light / `White 13%` Dark) — never white-on-white.
+ * - [AlertButtonRole.Destructive]: Rich iOS destructive red capsule with specular top rim & soft red glow shadow.
+ * - [AlertButtonRole.Primary]: High-contrast monochrome primary capsule with specular top rim.
+ */
+@Composable
+internal fun AAAlertActionButton(
+    title: String,
+    role: AlertButtonRole,
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed && enabled) 0.97f else 1f, AAMotion.liquidPress, label = "alertBtnScale")
+    val pillShape = RoundedCornerShape(50)
+
+    val bgColor = when (role) {
+        AlertButtonRole.Cancel -> if (dark) {
+            Color.White.copy(alpha = if (!enabled) 0.06f else if (pressed) 0.21f else 0.13f)
+        } else {
+            Color.Black.copy(alpha = if (!enabled) 0.04f else if (pressed) 0.14f else 0.08f)
+        }
+        AlertButtonRole.Destructive -> c.red.copy(alpha = if (!enabled) 0.42f else if (pressed) 0.84f else 1f)
+        AlertButtonRole.Primary -> c.primaryControlBackground.copy(alpha = if (!enabled) 0.36f else if (pressed) 0.84f else 1f)
+    }
+
+    val fgColor = when (role) {
+        AlertButtonRole.Cancel -> if (enabled) c.label else c.label.copy(alpha = 0.38f)
+        AlertButtonRole.Destructive -> Color.White.copy(alpha = if (enabled) 1f else 0.65f)
+        AlertButtonRole.Primary -> c.primaryControlForeground.copy(alpha = if (enabled) 1f else 0.65f)
+    }
+
+    val borderBrush = when (role) {
+        AlertButtonRole.Cancel -> Brush.verticalGradient(
+            listOf(
+                if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.075f),
+                if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+            ),
+        )
+        AlertButtonRole.Destructive -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.36f), Color.Transparent),
+        )
+        AlertButtonRole.Primary -> Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = if (dark) 0.48f else 0.26f), Color.Transparent),
+        )
+    }
+
+    val shadowMod = when {
+        !enabled -> Modifier
+        role == AlertButtonRole.Destructive -> Modifier.iosDropShadow(
+            shape = pillShape,
+            radius = 8.dp,
+            offsetY = 2.5.dp,
+            color = c.red.copy(alpha = if (dark) 0.34f else 0.22f),
+            punchOutInterior = false,
+        )
+        role == AlertButtonRole.Primary -> Modifier.iosDropShadow(
+            shape = pillShape,
+            radius = 8.dp,
+            offsetY = 2.5.dp,
+            color = Color.Black.copy(alpha = if (dark) 0.28f else 0.14f),
+            punchOutInterior = false,
+        )
+        else -> Modifier
+    }
+
+    Box(
+        modifier
+            .height(height)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(shadowMod)
+            .background(bgColor, pillShape)
+            .border(if (role == AlertButtonRole.Cancel) 0.5.dp else 1.dp, borderBrush, pillShape)
+            .clip(pillShape)
+            .let { base ->
+                if (enabled) base.pressable(Press.None, label = title, interaction = interaction, onClick = onClick)
+                else base
+            }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AAText(
+            text = title,
+            font = AAFonts.body,
+            weight = if (role == AlertButtonRole.Cancel) 500 else 600,
+            color = fgColor,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
     AASheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
@@ -182,46 +393,26 @@ private fun NativeConfirmDialog(
     ov: ActiveNativeOverlay.Confirm,
     onResolve: (Boolean) -> Unit,
 ) {
-    BackHandler { onResolve(false) }
     val c = AA.colors
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) { onResolve(false) }
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 340.dp)
-                .fillMaxWidth()
-                .glass(continuousRect(28.dp), GlassKind.Sheet)
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AAText(ov.title, font = AAFonts.headline, color = c.label)
-            ov.message?.takeIf { it.isNotBlank() }?.let {
-                AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(
-                    title = ov.cancelLabel ?: "取消",
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp,
-                    onClick = { onResolve(false) },
-                )
-                GlassButton(
-                    title = ov.confirmLabel,
-                    prominent = !ov.destructive,
-                    destructive = ov.destructive,
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp,
-                    onClick = { onResolve(true) },
-                )
-            }
+    AALiquidAlertDialog(maxWidth = 340.dp, onDismiss = { onResolve(false) }) {
+        AAText(ov.title, font = AAFonts.headline, color = c.label)
+        ov.message?.takeIf { it.isNotBlank() }?.let {
+            AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel)
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AAAlertActionButton(
+                title = ov.cancelLabel ?: "取消",
+                role = AlertButtonRole.Cancel,
+                modifier = Modifier.weight(1f),
+                onClick = { onResolve(false) },
+            )
+            AAAlertActionButton(
+                title = ov.confirmLabel,
+                role = if (ov.destructive) AlertButtonRole.Destructive else AlertButtonRole.Primary,
+                modifier = Modifier.weight(1f),
+                onClick = { onResolve(true) },
+            )
         }
     }
 }
@@ -237,75 +428,52 @@ private fun NativeE2eeActionDialog(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    BackHandler(enabled = !pending) { onCancel() }
     val c = AA.colors
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) {
-                if (!pending) onCancel()
-            }
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 360.dp)
-                .fillMaxWidth()
-                .glass(continuousRect(28.dp), GlassKind.Sheet)
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    val confirmRole = if (destructive) AlertButtonRole.Destructive else AlertButtonRole.Primary
+    AALiquidAlertDialog(maxWidth = 360.dp, dismissEnabled = !pending, onDismiss = onCancel) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AASymbol("ShieldAlert", size = 19.dp, tint = if (destructive) c.orange else c.label)
-                AAText(title, font = AAFonts.headline, color = c.label, modifier = Modifier.weight(1f))
+            AASymbol("ShieldAlert", size = 19.dp, tint = if (destructive) c.orange else c.label)
+            AAText(title, font = AAFonts.headline, color = c.label, modifier = Modifier.weight(1f))
+        }
+        AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
+        Spacer(Modifier.height(4.dp))
+        if (confirmLabel.length > 6 || cancelLabel.length > 6) {
+            // iOS HIG stacked alert buttons for longer labels (zero truncation on compact widths).
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AAAlertActionButton(
+                    title = if (pending) "处理中…" else confirmLabel,
+                    role = confirmRole,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !pending,
+                    onClick = onConfirm,
+                )
+                AAAlertActionButton(
+                    title = cancelLabel,
+                    role = AlertButtonRole.Cancel,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !pending,
+                    onClick = onCancel,
+                )
             }
-            AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
-            Spacer(Modifier.height(4.dp))
-            if (confirmLabel.length > 6 || cancelLabel.length > 6) {
-                // iOS HIG stacked alert buttons for longer labels (zero truncation on compact widths).
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassButton(
-                        title = if (pending) "处理中…" else confirmLabel,
-                        prominent = !destructive,
-                        destructive = destructive,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 44.dp,
-                        enabled = !pending,
-                        onClick = onConfirm,
-                    )
-                    GlassButton(
-                        title = cancelLabel,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 44.dp,
-                        enabled = !pending,
-                        onClick = onCancel,
-                    )
-                }
-            } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassButton(
-                        title = cancelLabel,
-                        modifier = Modifier.weight(1f),
-                        height = 44.dp,
-                        enabled = !pending,
-                        onClick = onCancel,
-                    )
-                    GlassButton(
-                        title = if (pending) "处理中…" else confirmLabel,
-                        prominent = !destructive,
-                        destructive = destructive,
-                        modifier = Modifier.weight(1f),
-                        height = 44.dp,
-                        enabled = !pending,
-                        onClick = onConfirm,
-                    )
-                }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AAAlertActionButton(
+                    title = cancelLabel,
+                    role = AlertButtonRole.Cancel,
+                    modifier = Modifier.weight(1f),
+                    enabled = !pending,
+                    onClick = onCancel,
+                )
+                AAAlertActionButton(
+                    title = if (pending) "处理中…" else confirmLabel,
+                    role = confirmRole,
+                    modifier = Modifier.weight(1f),
+                    enabled = !pending,
+                    onClick = onConfirm,
+                )
             }
         }
     }
@@ -390,59 +558,31 @@ fun NativeRenameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BackHandler { onDismiss() }
     val c = AA.colors
     var input by remember(title, initialValue) { mutableStateOf(initialValue) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) { onDismiss() }
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 360.dp)
-                .fillMaxWidth()
-                .glass(continuousRect(28.dp), GlassKind.Sheet)
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AAText(title, font = AAFonts.headline, color = c.label)
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(14.dp))
-                    .background(c.fillTertiary)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) {
-                if (input.isEmpty()) {
-                    AAText(placeholder, font = AAFonts.body, color = c.tertiaryLabel)
-                }
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    textStyle = AAFonts.body.style(color = c.label),
-                    cursorBrush = SolidColor(c.label),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(title = "取消", modifier = Modifier.weight(1f), height = 44.dp, onClick = onDismiss)
-                GlassButton(
-                    title = confirmLabel,
-                    prominent = true,
-                    enabled = input.trim().isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp,
-                    onClick = { onConfirm(input.trim()) },
-                )
-            }
+    AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
+        AAText(title, font = AAFonts.headline, color = c.label)
+        AAAlertTextField(
+            value = input,
+            placeholder = placeholder,
+            onValueChange = { input = it },
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AAAlertActionButton(
+                title = "取消",
+                role = AlertButtonRole.Cancel,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
+            )
+            AAAlertActionButton(
+                title = confirmLabel,
+                role = AlertButtonRole.Primary,
+                enabled = input.trim().isNotEmpty(),
+                modifier = Modifier.weight(1f),
+                onClick = { onConfirm(input.trim()) },
+            )
         }
     }
 }
@@ -452,65 +592,33 @@ private fun NativePromptDialog(
     ov: ActiveNativeOverlay.Prompt,
     onResolve: (String?) -> Unit,
 ) {
-    BackHandler { onResolve(null) }
     val c = AA.colors
     var input by remember(ov.reqId) { mutableStateOf(ov.initialValue.orEmpty()) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) { onResolve(null) }
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 360.dp)
-                .fillMaxWidth()
-                .glass(continuousRect(28.dp), GlassKind.Sheet)
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AAText(ov.title, font = AAFonts.headline, color = c.label)
-            ov.message?.takeIf { it.isNotBlank() }?.let {
-                AAText(it, font = AAFonts.footnote, color = c.secondaryLabel)
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(14.dp))
-                    .background(c.fillTertiary)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            ) {
-                if (input.isEmpty() && !ov.placeholder.isNullOrBlank()) {
-                    AAText(ov.placeholder, font = AAFonts.body, color = c.secondaryLabel)
-                }
-                BasicTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    singleLine = true,
-                    textStyle = AAFonts.body.style(color = c.label),
-                    cursorBrush = SolidColor(c.label),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(
-                    title = "取消",
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp,
-                    onClick = { onResolve(null) },
-                )
-                GlassButton(
-                    title = ov.confirmLabel ?: "确定",
-                    prominent = true,
-                    modifier = Modifier.weight(1f),
-                    height = 44.dp,
-                    onClick = { onResolve(input) },
-                )
-            }
+    AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = { onResolve(null) }) {
+        AAText(ov.title, font = AAFonts.headline, color = c.label)
+        ov.message?.takeIf { it.isNotBlank() }?.let {
+            AAText(it, font = AAFonts.footnote, color = c.secondaryLabel)
+        }
+        AAAlertTextField(
+            value = input,
+            placeholder = ov.placeholder.orEmpty(),
+            onValueChange = { input = it },
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AAAlertActionButton(
+                title = "取消",
+                role = AlertButtonRole.Cancel,
+                modifier = Modifier.weight(1f),
+                onClick = { onResolve(null) },
+            )
+            AAAlertActionButton(
+                title = ov.confirmLabel ?: "确定",
+                role = AlertButtonRole.Primary,
+                modifier = Modifier.weight(1f),
+                onClick = { onResolve(input) },
+            )
         }
     }
 }
@@ -521,8 +629,10 @@ private fun NativeImageViewer(
     ov: ActiveNativeOverlay.ImageViewer,
     onDismiss: () -> Unit,
 ) {
+    RegisterGlassOverlay()
     BackHandler { onDismiss() }
     val context = LocalContext.current
+    val viewerBackdrop = rememberLayerBackdrop()
     var scale by remember(ov) { mutableFloatStateOf(1f) }
     var offset by remember(ov) { mutableStateOf(Offset.Zero) }
     var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
@@ -568,96 +678,101 @@ private fun NativeImageViewer(
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.96f))
-            .pointerInput(ov) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        if (scale > 1.05f) {
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdrop(viewerBackdrop)
+                .background(Color.Black.copy(alpha = 0.96f))
+                .pointerInput(ov) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.05f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        },
+                    )
+                }
+                .pointerInput(ov) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        if (nextScale <= 1.02f) {
                             scale = 1f
                             offset = Offset.Zero
                         } else {
-                            scale = 2.5f
+                            scale = nextScale
+                            offset += pan
                         }
-                    },
+                    }
+                },
+        ) {
+            when {
+                loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
+                bitmap != null -> Image(
+                    bitmap = bitmap,
+                    contentDescription = displayName,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                )
+                else -> AAText(
+                    errorMsg ?: "无法解码图片内容",
+                    font = AAFonts.callout,
+                    color = Color.White.copy(alpha = 0.72f),
+                    align = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
                 )
             }
-            .pointerInput(ov) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (nextScale <= 1.02f) {
-                        scale = 1f
-                        offset = Offset.Zero
-                    } else {
-                        scale = nextScale
-                        offset += pan
-                    }
-                }
-            },
-    ) {
-        when {
-            loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
-            bitmap != null -> Image(
-                bitmap = bitmap,
-                contentDescription = displayName,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
-                    },
-            )
-            else -> AAText(
-                errorMsg ?: "无法解码图片内容",
-                font = AAFonts.callout,
-                color = Color.White.copy(alpha = 0.72f),
-                align = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
-            )
         }
 
         // Top Liquid Glass Bar: `[×]` | centered title | `[Share]` (1:1 `ImageViewerViewController.swift:89`)
-        Row(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
-            AAText(
-                displayName,
-                font = AAFonts.subheadline,
-                weight = 600,
-                color = Color.White,
-                maxLines = 1,
-                align = TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            GlassCircleButton(
-                symbol = "Share",
-                label = "分享或保存",
-                onClick = {
-                    val bytes = rawBytes ?: return@GlassCircleButton
-                    val ext = displayName.substringAfterLast('.', "png").lowercase()
-                    val mime = when (ext) {
-                        "jpg", "jpeg" -> "image/jpeg"
-                        "webp" -> "image/webp"
-                        "gif" -> "image/gif"
-                        else -> "image/png"
-                    }
-                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
-                    val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
-                    val file = java.io.File(dir, safeName).apply { writeBytes(bytes) }
-                    FileIntentLauncher.shareFile(context, file, mime)
-                },
-            )
+        CompositionLocalProvider(LocalWebBackdrop provides viewerBackdrop) {
+            Row(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
+                AAText(
+                    displayName,
+                    font = AAFonts.subheadline,
+                    weight = 600,
+                    color = Color.White,
+                    maxLines = 1,
+                    align = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                GlassCircleButton(
+                    symbol = "Share",
+                    label = "分享或保存",
+                    onClick = {
+                        val bytes = rawBytes ?: return@GlassCircleButton
+                        val ext = displayName.substringAfterLast('.', "png").lowercase()
+                        val mime = when (ext) {
+                            "jpg", "jpeg" -> "image/jpeg"
+                            "webp" -> "image/webp"
+                            "gif" -> "image/gif"
+                            else -> "image/png"
+                        }
+                        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
+                        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+                        val file = java.io.File(dir, safeName).apply { writeBytes(bytes) }
+                        FileIntentLauncher.shareFile(context, file, mime)
+                    },
+                )
+            }
         }
     }
 }
@@ -676,6 +791,7 @@ private fun ToastOverlay(banner: ToastBanner?, onDismiss: () -> Unit) {
             enter = fadeIn(AAMotion.iosTween(170)) + slideInVertically(iosSpring(0.24f, 0.90f)) { -it / 2 },
             exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { -it / 2 },
         ) {
+            RegisterGlassOverlay()
             val current = banner ?: return@AnimatedVisibility
             val accent = when (current.tone) {
                 "danger", "error" -> AA.colors.red

@@ -238,6 +238,8 @@ export interface UserPreferences {
   assistantExperimental: AssistantExperimentalPrefs
   /** User-chosen semantic dot color id per device_id (empty = deterministic palette fallback). */
   deviceColors?: Record<string, string>
+  /** User-chosen manual display order of working devices (empty = deterministic lexicographical sort). */
+  deviceOrder?: string[]
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -252,6 +254,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   assistantMcpServers: [],
   assistantExperimental: DEFAULT_EXPERIMENTAL_PREFS,
   deviceColors: {},
+  deviceOrder: [],
 }
 
 // ---------------------------------------------------------------------------

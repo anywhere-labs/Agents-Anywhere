@@ -551,6 +551,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "Kilo Code",
       "Goose",
       "Qoder",
+      "CodeBuddy",
       "GitHub Copilot",
       "Amp",
       "Auggie",
@@ -559,7 +560,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",
@@ -623,6 +624,12 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                   "自动识别 `qodercli`（`qodercli --acp`），支持官方脚本或 npm（`@qoder-ai/qodercli`）一键安装、账号登录与版本更新。",
               },
               {
+                id: "codebuddy",
+                name: "CodeBuddy",
+                summary:
+                  "通过 `codebuddy-acp-server` 接入，支持 npm（`@tencent-ai/codebuddy-code`）一键安装、终端登录与版本更新。",
+              },
+              {
                 id: "copilot",
                 name: "GitHub Copilot",
                 summary:
@@ -658,7 +665,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "内置代表",
-                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、GitHub Copilot、Pi、Amp、Auggie 等",
+                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Pi、Amp、Auggie 等",
                 "Claude Code、Codex、DeepSeek Harness、WorkBuddy",
               ],
               [

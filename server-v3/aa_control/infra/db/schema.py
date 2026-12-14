@@ -303,6 +303,22 @@ drive_folders = Table(
     Index("idx_drive_folders_user_parent", "user_id", "parent_path"),
 )
 
+drive_share_links = Table(
+    "drive_share_links",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("file_id", Text, ForeignKey("drive_files.id", ondelete="CASCADE"), nullable=False),
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("code", Text, nullable=False, unique=True),
+    Column("expires_at", BigInteger, nullable=False),
+    Column("download_count", Integer, nullable=False, server_default="0"),
+    Column("last_downloaded_at", Text),
+    Column("revoked_at", Text),
+    Column("created_at", Text, nullable=False),
+    Index("idx_drive_share_links_file", "file_id", "revoked_at", "expires_at"),
+    Index("idx_drive_share_links_user", "user_id", "created_at"),
+)
+
 # ---------------------------------------------------------------------------
 # Portable assistant (Orches) sync, KEK/DEK key envelope & Tokens Anywhere
 # ---------------------------------------------------------------------------

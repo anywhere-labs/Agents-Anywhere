@@ -6,18 +6,21 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from aa_control.api.deps import (
     current_drive_caller,
     current_user,
     get_drive_service,
+    public_origin,
     require_admin_user,
 )
+from aa_control.core.errors import NotFoundError
 from aa_control.core.models import (
     AdminDrivePolicyResponse,
     CompleteDriveUploadRequest,
     CreateDriveFolderRequest,
+    CreateDriveShareLinkRequest,
     CreateDriveUploadRequest,
     CreateDriveUploadResponse,
     DriveDownloadUrlResponse,
@@ -29,8 +32,10 @@ from aa_control.core.models import (
     DrivePurpose,
     DriveQuotaView,
     DriveResolveResponse,
+    DriveShareLinkView,
     DriveTransferTaskView,
     ListDriveFilesResponse,
+    ListDriveShareLinksResponse,
     ListDriveTransfersResponse,
     MoveDriveEntryRequest,
     OkResponse,
@@ -189,6 +194,116 @@ async def get_drive_download_url(
     drive: Annotated[DriveService, Depends(get_drive_service)],
 ) -> DriveDownloadUrlResponse:
     return await drive.create_download_url(caller=caller, file_id=file_id)
+
+
+@router.get("/drive/files/{file_id}/share-links", response_model=ListDriveShareLinksResponse)
+async def list_drive_share_links(
+    file_id: str,
+    request: Request,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> ListDriveShareLinksResponse:
+    return await drive.list_share_links(
+        caller=caller,
+        file_id=file_id,
+        origin_fallback=public_origin(request),
+    )
+
+
+@router.post("/drive/files/{file_id}/share-links", response_model=DriveShareLinkView, status_code=201)
+async def create_drive_share_link(
+    file_id: str,
+    request: Request,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+    payload: CreateDriveShareLinkRequest | None = None,
+) -> DriveShareLinkView:
+    return await drive.create_share_link(
+        caller=caller,
+        file_id=file_id,
+        req=payload or CreateDriveShareLinkRequest(),
+        origin_fallback=public_origin(request),
+    )
+
+
+@router.delete("/drive/files/{file_id}/share-links/{link_id}", response_model=OkResponse)
+async def revoke_drive_share_link(
+    file_id: str,
+    link_id: str,
+    caller: Annotated[DriveCaller, Depends(current_drive_caller)],
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> OkResponse:
+    ok = await drive.revoke_share_link(caller=caller, file_id=file_id, link_id=link_id)
+    return OkResponse(ok=ok)
+
+
+_SHORT_LINK_NOT_FOUND_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="robots" content="noindex,nofollow" />
+<title>链接已失效 · Agents Anywhere</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:24px;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    background:#fafafa; color:#111; }
+  @media (prefers-color-scheme:dark) { body { background:#0a0a0a; color:#f5f5f5; } p { color:#a3a3a3; } }
+  main { max-width:420px; text-align:center; }
+  h1 { margin:0 0 10px; font-size:20px; font-weight:600; letter-spacing:-0.01em; }
+  p { margin:0; font-size:14px; line-height:1.6; color:#666; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>此下载链接已失效</h1>
+    <p>链接可能已过期、被文件所有者撤销，或原文件已被删除。<br/>This download link has expired, been revoked, or the file is no longer available.</p>
+  </main>
+</body>
+</html>"""
+
+
+def _wants_html(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    return "text/html" in accept and "application/json" not in accept
+
+
+@router.api_route("/d/{code}", methods=["GET", "HEAD"], include_in_schema=False)
+async def redirect_drive_short_link(
+    code: str,
+    request: Request,
+    drive: Annotated[DriveService, Depends(get_drive_service)],
+) -> Response:
+    client_ip = request.client.host if request.client else "unknown"
+    is_head = request.method.upper() == "HEAD"
+    try:
+        target_url = await drive.resolve_public_download_link(
+            code=code,
+            client_ip=client_ip,
+            increment_count=not is_head,
+        )
+    except NotFoundError:
+        if _wants_html(request):
+            return HTMLResponse(
+                content="" if is_head else _SHORT_LINK_NOT_FOUND_HTML,
+                status_code=404,
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Robots-Tag": "noindex, nofollow",
+                },
+            )
+        raise
+    return RedirectResponse(
+        url=target_url,
+        status_code=302,
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
 
 
 @router.patch("/drive/files/{file_id}", response_model=DriveFileView)

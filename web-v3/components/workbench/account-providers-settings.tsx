@@ -310,21 +310,21 @@ export function AccountProvidersSettings({
         <div
           data-slot="providers-sync-strip"
           className={cn(
-            "flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs",
+            "flex flex-col gap-2 rounded-2xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-2.5",
             encryptionEnabled && !encryptionUnlocked
               ? "border-warning/35 bg-warning/10 text-warning"
               : "border-border/70 bg-card text-muted-foreground"
           )}
         >
-          <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             {encryptionEnabled && !encryptionUnlocked ? (
-              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <LockIcon className="mt-0.5 size-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
             ) : encryptionEnabled ? (
-              <LockOpenIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
+              <LockOpenIcon className="mt-0.5 size-3.5 shrink-0 text-success sm:mt-0" aria-hidden="true" />
             ) : (
-              <CloudIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <CloudIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0" aria-hidden="true" />
             )}
-            <span className="min-w-0 flex-1 truncate">
+            <span className="min-w-0 flex-1 leading-relaxed sm:truncate">
               {encryptionEnabled && !encryptionUnlocked
                 ? lockedCloudProvidersCount > 0
                   ? t("providers.lockedNotice", { count: lockedCloudProvidersCount })
@@ -339,7 +339,7 @@ export function AccountProvidersSettings({
               type="button"
               variant={encryptionEnabled && !encryptionUnlocked ? "default" : "ghost"}
               size="xs"
-              className="shrink-0"
+              className={cn("w-fit shrink-0", !(encryptionEnabled && !encryptionUnlocked) && "-ml-2 sm:ml-0")}
               onClick={onOpenSyncPin}
             >
               {encryptionEnabled && !encryptionUnlocked

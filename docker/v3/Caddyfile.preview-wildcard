@@ -16,6 +16,11 @@
 		respond 404
 	}
 
+	# Short revocable Cloud Drive public download links (/d/<code>)
+	handle /d/* {
+		reverse_proxy control:8080
+	}
+
 	# Control plane HTTP + SSE + MCP API under /api/control/*
 	handle_path /api/control/* {
 		encode zstd gzip

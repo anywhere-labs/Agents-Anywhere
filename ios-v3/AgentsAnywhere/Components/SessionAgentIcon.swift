@@ -38,6 +38,7 @@ struct SessionAgentIcon: View {
         if let direct = AppSymbolAssets.agentMarks[id] { return direct }
         if let directCompact = AppSymbolAssets.agentMarks[compact] { return directCompact }
         if id.hasPrefix("claude") || compact.hasPrefix("claude") { return "aa-AgentClaudeCode" }
+        if id.hasPrefix("codebuddy") || compact == "cbc" { return AppSymbolAssets.agentMarks["codebuddy"] ?? "aa-Bot" }
         if id.hasPrefix("codex") || compact.hasPrefix("codex") { return "aa-AgentCodex" }
         if id.hasPrefix("antigravity") || id == "agy" { return AppSymbolAssets.agentMarks["antigravity"] ?? "aa-Bot" }
         if id.hasPrefix("dsh") || id == "deepseek" { return "aa-AgentDeepSeek" }
@@ -63,6 +64,7 @@ struct SessionAgentIcon: View {
         let id = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch id {
         case "claude", "claude-code", "claudecode": return "Claude Code"
+        case "codebuddy", "codebuddy-code", "codebuddycode", "cbc": return "CodeBuddy"
         case "codex": return "Codex"
         case "antigravity", "agy": return "Antigravity"
         case "dsh", "deepseek", "deepseek-harness", "deepseekharness": return "DeepSeek Harness"

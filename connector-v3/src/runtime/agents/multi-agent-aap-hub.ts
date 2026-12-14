@@ -98,6 +98,13 @@ import {
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
 import type { CcSwitchStore } from "./cc-switch.js";
+import {
+  DEFAULT_HUB_STREAM_THROTTLE_MS,
+  StreamEventCoalescer,
+  classifySlotWatchEvent,
+  classifyWatchEvent,
+  coalesceAsyncStream,
+} from "./stream-coalescer.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -301,6 +308,8 @@ export interface MultiAgentAapHubOptions {
   watchMaxBufferedFrames?: number;
   /** Max approximate buffered bytes per slow hub watch subscriber before degrading to a fresh snapshot. */
   watchMaxBufferedBytes?: number;
+  /** Minimum interval (ms) between hub-coalesced streaming item/log updates (default `50`; `0` disables throttling). */
+  streamThrottleMs?: number;
 }
 
 interface AgentRuntime {
@@ -330,6 +339,11 @@ interface MetaBusEvent {
   composite: string;
   /** `null`: the session is gone. */
   session: Session | null;
+}
+
+interface LegacySlotBusEvent {
+  composite: string;
+  event: Extract<SlotsWatchEvent, { type: "slot_summary_upsert" | "slot_deleted" }>;
 }
 
 interface SidecarOverlay {
@@ -384,11 +398,14 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly startupTimeoutMs: number | undefined;
   private readonly watchMaxBufferedFrames: number;
   private readonly watchMaxBufferedBytes: number;
+  private readonly streamThrottleMs: number;
 
   private readonly runtimes = new Map<string, AgentRuntime>();
   private readonly agentsBus = new Bus<AgentsWatchEvent>();
   private readonly sessionsBus = new Bus<SessionsBusEvent>();
   private readonly metaBus = new Bus<MetaBusEvent>();
+  private readonly legacySlotBus = new Bus<LegacySlotBusEvent>();
+  private readonly legacyForwardedSlotIds = new Map<string, Set<string>>();
   private readonly runtimeBus = new Bus<string>();
   private readonly overlays = new Map<string, SidecarOverlay>();
   private readonly interactionIndex = new Map<string, Map<string, { item_id?: string }>>();
@@ -437,6 +454,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.startupTimeoutMs = options.startupTimeoutMs;
     this.watchMaxBufferedFrames = Math.max(1, options.watchMaxBufferedFrames ?? DEFAULT_WATCH_MAX_BUFFERED_FRAMES);
     this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
+    this.streamThrottleMs = Math.max(0, options.streamThrottleMs ?? DEFAULT_HUB_STREAM_THROTTLE_MS);
     this.lastActivityAt = this.now();
   }
 
@@ -1142,10 +1160,10 @@ export class MultiAgentAapHub implements AapHandler {
     const nowStr = new Date(this.now()).toISOString();
     const rawCreated = s.created_at?.trim() || undefined;
     const rawUpdated = s.updated_at?.trim() || undefined;
-    const createdAt = rawCreated ?? rawUpdated ?? floorIso ?? nowStr;
-    let updatedAt = rawUpdated ?? createdAt;
-    if (updatedAt < createdAt) updatedAt = createdAt;
+    let updatedAt = rawUpdated ?? rawCreated ?? floorIso ?? nowStr;
     if (floorIso && updatedAt < floorIso) updatedAt = floorIso;
+    let createdAt = rawCreated ?? updatedAt;
+    if (createdAt > updatedAt) createdAt = updatedAt;
     if (createdAt === s.created_at && updatedAt === s.updated_at) return s;
     return { ...s, created_at: createdAt, updated_at: updatedAt };
   }
@@ -1166,6 +1184,7 @@ export class MultiAgentAapHub implements AapHandler {
       existing.title === s.title &&
       existing.cwd === cwd &&
       existing.updated_at === s.updated_at &&
+      existing.created_at <= s.updated_at &&
       (existing.forked_from ?? null) === forkedFrom;
     if (!sameShape || opts?.insertAt === "start") {
       this.stateDb.upsertSessionMeta({
@@ -1441,6 +1460,39 @@ export class MultiAgentAapHub implements AapHandler {
     return this.enabledAgentIds().map((id) => this.descriptorOf(this.runtimeFor(id)));
   }
 
+  private managedModelPrefix(agentId: string): string | undefined {
+    return this.ccSwitch?.activeManagedModelPrefix(agentId);
+  }
+
+  private isRememberedSelectionCompatible(
+    agentId: string,
+    sel: Pick<Selection, "id" | "role"> | undefined,
+    selId: string,
+    value: unknown,
+  ): boolean {
+    const isModel = sel?.role === "model" || selId === "model";
+    if (!isModel || typeof value !== "string") return true;
+    const prefix = this.managedModelPrefix(agentId);
+    if (!prefix) return true;
+    return value.startsWith(prefix);
+  }
+
+  private prioritizeManagedModelSelections(agentId: string, selections: readonly Selection[]): Selection[] {
+    const prefix = this.managedModelPrefix(agentId);
+    if (!prefix || selections.length === 0) return [...selections];
+    return selections.map((sel) => {
+      if (sel.kind !== "single" || !sel.options?.length || (sel.role !== "model" && sel.id !== "model")) return sel;
+      const managed: NonNullable<typeof sel.options> = [];
+      const others: NonNullable<typeof sel.options> = [];
+      for (const opt of sel.options) {
+        if (opt.value.startsWith(prefix)) managed.push(opt);
+        else others.push(opt);
+      }
+      if (managed.length === 0 || others.length === 0) return sel;
+      return { ...sel, options: [...managed, ...others] };
+    });
+  }
+
   // ── Session views ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private mapSession(agentId: string, raw: Session): Session {
@@ -1465,6 +1517,7 @@ export class MultiAgentAapHub implements AapHandler {
       updated_at: updatedAt,
       agent: { ...s.agent, id: agentId },
       native_session_id: s.native_session_id ?? s.id,
+      selections: this.prioritizeManagedModelSelections(agentId, s.selections),
       capabilities: {
         ...s.capabilities,
         rename: cap(true, true),
@@ -1557,6 +1610,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.lastSummaryViewJson.delete(composite);
     this.lastInterruptedAtBySession.delete(composite);
     this.lastActorBySession.delete(composite);
+    this.legacyForwardedSlotIds.delete(composite);
     this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
     this.metaBus.emit({ composite, session: null });
   }
@@ -2070,7 +2124,14 @@ export class MultiAgentAapHub implements AapHandler {
     const running = await this.ensureRunning(agentId);
     const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
     const draft = params.draft_selections ?? {};
-    const rememberedDraft = filterRememberedSelections(cachedData?.selections ?? [], last) as Record<string, SelectionValue>;
+    const rawRememberedDraft = filterRememberedSelections(cachedData?.selections ?? [], last) as Record<string, SelectionValue>;
+    const rememberedDraft: Record<string, SelectionValue> = {};
+    for (const [id, val] of Object.entries(rawRememberedDraft)) {
+      const sel = (cachedData?.selections ?? []).find((s) => s.id === id);
+      if (this.isRememberedSelectionCompatible(agentId, sel, id, val)) {
+        rememberedDraft[id] = val;
+      }
+    }
     const mergedDraft: Record<string, SelectionValue> = { ...rememberedDraft, ...draft };
     const hasDraft = Object.keys(mergedDraft).length > 0;
     const base = await this.needingAuth(running, () =>
@@ -2102,12 +2163,21 @@ export class MultiAgentAapHub implements AapHandler {
         });
       }
     }
-    const selections = base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []);
+    const selections = this.prioritizeManagedModelSelections(
+      agentId,
+      base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []),
+    );
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
     const applied = selections.map((sel) => {
       // Permission modes always follow the agent's own authoritative settings (e.g. settings.json / config.toml)
       // unless explicitly overridden in `draft_selections`, never a stale remembered value from a previous session.
-      const remembered = isPermissionSelection(sel) ? undefined : (last[sel.id] as SelectionValue | undefined);
+      // Similarly, when an AA-managed custom provider is active (e.g. MiniMax `custom_provider:aa-active/`),
+      // ignore stale remembered official model IDs so they never override the active managed defaultModel.
+      const rawRemembered = isPermissionSelection(sel) ? undefined : (last[sel.id] as SelectionValue | undefined);
+      const remembered =
+        rawRemembered !== undefined && this.isRememberedSelectionCompatible(agentId, sel, sel.id, rawRemembered)
+          ? rawRemembered
+          : undefined;
       const wanted = (draft[sel.id] ?? remembered) as SelectionValue | undefined;
       return wanted !== undefined && valueFitsSelection(sel, wanted) ? withSelectionValue(sel, wanted) : sel;
     });
@@ -2221,7 +2291,14 @@ export class MultiAgentAapHub implements AapHandler {
       });
     for (const [id, value] of rememberedEntries) {
       const sel = session.selections.find((s) => s.id === id);
-      if (!sel || isPermissionSelection(sel) || !valueFitsSelection(sel, value as SelectionValue)) continue;
+      if (
+        !sel ||
+        isPermissionSelection(sel) ||
+        !this.isRememberedSelectionCompatible(agentId, sel, id, value) ||
+        !valueFitsSelection(sel, value as SelectionValue)
+      ) {
+        continue;
+      }
       try {
         const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
         if (updated?.selections) {
@@ -2507,6 +2584,11 @@ export class MultiAgentAapHub implements AapHandler {
       maxBufferedBytes: this.watchMaxBufferedBytes,
       isTerminalEvent: (ev) => ev.type === "session_deleted",
     });
+    const coalescer = new StreamEventCoalescer<WatchEvent>({
+      throttleMs: this.streamThrottleMs,
+      maxBufferedFrames: this.watchMaxBufferedFrames,
+      maxBufferedBytes: this.watchMaxBufferedBytes,
+    });
     let ready = false;
     const childState: {
       inFlight: boolean;
@@ -2518,12 +2600,20 @@ export class MultiAgentAapHub implements AapHandler {
       result: null,
     };
     let wakeLoop: (() => void) | null = null;
+    let flushTimer: NodeJS.Timeout | null = null;
+    const clearFlushTimer = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+    };
     const notifyLoop = () => {
       const w = wakeLoop;
       wakeLoop = null;
       w?.();
     };
     const onAbort = () => {
+      clearFlushTimer();
       inner.abort();
       notifyLoop();
     };
@@ -2571,36 +2661,101 @@ export class MultiAgentAapHub implements AapHandler {
         if (ready) {
           const metaEv = metaQueue.shiftBuffered();
           if (metaEv) {
+            if (metaEv.type === "session_deleted") {
+              clearFlushTimer();
+              coalescer.clear();
+              this.legacyForwardedSlotIds.delete(composite);
+              yield metaEv;
+              return;
+            }
             yield metaEv;
-            if (metaEv.type === "session_deleted") return;
             continue;
           }
         }
+
+        coalescer.flushDue();
+        const readyEv = coalescer.shiftReady();
+        if (readyEv) {
+          if (!coalescer.hasPending) clearFlushTimer();
+          yield readyEv;
+          if (!ready) ready = true;
+          if (readyEv.type === "session_deleted") {
+            this.legacyForwardedSlotIds.delete(composite);
+            return;
+          }
+          continue;
+        }
+
         if (childState.result !== null) {
           const settled = childState.result;
           childState.result = null;
           if (settled.kind === "error") {
             if (inner.signal.aborted) return;
+            clearFlushTimer();
+            coalescer.flushAll();
+            let pendingEv = coalescer.shiftReady();
+            while (pendingEv) {
+              yield pendingEv;
+              if (!ready) ready = true;
+              pendingEv = coalescer.shiftReady();
+            }
             throw settled.err;
           }
           if (settled.res.done) {
             childState.done = true;
-            return;
+            clearFlushTimer();
+            coalescer.flushAll();
+            continue;
           }
           const ev = settled.res.value;
           if (ev.type === "snapshot") this.rememberObservedCaps(rt, ev.snapshot.session);
           else if (ev.type === "session_upsert") this.rememberObservedCaps(rt, ev.session);
+          if (projection.slotKinds) {
+            if (ev.type === "slot_summary_upsert" && !projection.slotKinds.includes(ev.slot.kind)) {
+              let set = this.legacyForwardedSlotIds.get(composite);
+              if (!set) {
+                set = new Set();
+                this.legacyForwardedSlotIds.set(composite, set);
+              }
+              set.add(ev.slot.id);
+              this.legacySlotBus.emit({ composite, event: { type: "slot_summary_upsert", slot: ev.slot } });
+            } else if (ev.type === "slot_deleted" && this.legacyForwardedSlotIds.get(composite)?.delete(ev.slot_id)) {
+              this.legacySlotBus.emit({ composite, event: { type: "slot_deleted", slot_id: ev.slot_id } });
+            }
+          }
           const mapped = this.mapWatchEvent(agentId, composite, ev, projection);
-          if (!ready) ready = true;
           if (mapped) {
-            yield mapped;
-            if (mapped.type === "session_deleted") return;
+            coalescer.push(mapped, classifyWatchEvent(mapped));
+          } else if (!ready) {
+            ready = true;
           }
           continue;
         }
+
         if (childState.done) return;
+
         ensureChildNext();
-        if (childState.result !== null || (ready && metaQueue.bufferedFrames > 0) || inner.signal.aborted) {
+        const waitMs = coalescer.msUntilFlush();
+        if (waitMs !== null) {
+          if (waitMs === 0) {
+            coalescer.flushDue();
+            continue;
+          }
+          clearFlushTimer();
+          flushTimer = setTimeout(() => {
+            flushTimer = null;
+            notifyLoop();
+          }, waitMs);
+        } else {
+          clearFlushTimer();
+        }
+
+        if (
+          childState.result !== null ||
+          coalescer.hasReady ||
+          (ready && metaQueue.bufferedFrames > 0) ||
+          inner.signal.aborted
+        ) {
           continue;
         }
         await new Promise<void>((resolve) => {
@@ -2608,6 +2763,8 @@ export class MultiAgentAapHub implements AapHandler {
         });
       }
     } finally {
+      clearFlushTimer();
+      coalescer.clear();
       unsubscribe();
       metaQueue.abort();
       inner.abort();
@@ -2714,7 +2871,7 @@ export class MultiAgentAapHub implements AapHandler {
         filterRememberedSelections(res.selections, { ...last, ...canonicalValues }),
       );
       this.rememberObservedCaps(rt, { selections: res.selections, commands: [] });
-      return res;
+      return { selections: this.prioritizeManagedModelSelections(rt.id, res.selections) };
     });
   }
 
@@ -2767,18 +2924,110 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): AsyncIterable<SlotsWatchEvent> {
     const passive = !this.touch();
-    const { agentId, childId } = this.parseSessionId(params.session_id);
+    const composite = params.session_id;
+    const { agentId, childId } = this.parseSessionId(composite);
     const rt = await this.ensureRunning(agentId);
     if (ctx.signal?.aborted) return;
-    await this.alignSession(rt, params.session_id, childId);
+    await this.alignSession(rt, composite, childId);
     if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
+    const kindSet = params.kinds ? new Set(params.kinds) : null;
+
+    const inner = new AbortController();
+    const childIter = handler
+      .watchSlots({ ...params, session_id: childId }, { signal: inner.signal })
+      [Symbol.asyncIterator]();
+    const legacyQueue = new CoalescingWatchQueue<SlotsWatchEvent>({
+      maxBufferedFrames: this.watchMaxBufferedFrames,
+      maxBufferedBytes: this.watchMaxBufferedBytes,
+    });
+    let ready = false;
+    const childState: {
+      inFlight: boolean;
+      done: boolean;
+      result: { kind: "value"; res: IteratorResult<SlotsWatchEvent> } | { kind: "error"; err: unknown } | null;
+    } = {
+      inFlight: false,
+      done: false,
+      result: null,
+    };
+    let wakeLoop: (() => void) | null = null;
+    const notifyLoop = () => {
+      const w = wakeLoop;
+      wakeLoop = null;
+      w?.();
+    };
+    const onAbort = () => {
+      inner.abort();
+      notifyLoop();
+    };
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    if (ctx.signal?.aborted) inner.abort();
+
+    const unsubscribeLegacy = this.legacySlotBus.subscribe((e) => {
+      if (e.composite !== composite) return;
+      if (e.event.type === "slot_summary_upsert" && kindSet && !kindSet.has(e.event.slot.kind)) return;
+      legacyQueue.push(e.event);
+      if (ready) notifyLoop();
+    });
+
+    const ensureChildNext = () => {
+      if (childState.inFlight || childState.result !== null || childState.done || inner.signal.aborted) return;
+      childState.inFlight = true;
+      childIter.next().then(
+        (res) => {
+          childState.inFlight = false;
+          childState.result = { kind: "value", res };
+          notifyLoop();
+        },
+        (err) => {
+          childState.inFlight = false;
+          childState.result = { kind: "error", err };
+          notifyLoop();
+        },
+      );
+    };
+
     if (!passive) this.activeWatchers++;
     try {
-      for await (const ev of handler.watchSlots({ ...params, session_id: childId }, ctx)) {
-        yield ev;
+      while (!inner.signal.aborted) {
+        if (ready) {
+          const legacyEv = legacyQueue.shiftBuffered();
+          if (legacyEv) {
+            yield legacyEv;
+            continue;
+          }
+        }
+        if (childState.result !== null) {
+          const settled = childState.result;
+          childState.result = null;
+          if (settled.kind === "error") {
+            if (inner.signal.aborted) return;
+            throw settled.err;
+          }
+          if (settled.res.done) {
+            childState.done = true;
+            return;
+          }
+          if (!ready) ready = true;
+          yield settled.res.value;
+          continue;
+        }
+        if (childState.done) return;
+        ensureChildNext();
+        if (childState.result !== null || (ready && legacyQueue.bufferedFrames > 0) || inner.signal.aborted) {
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          wakeLoop = resolve;
+        });
       }
     } finally {
+      unsubscribeLegacy();
+      legacyQueue.abort();
+      inner.abort();
+      void childIter.return?.().catch(noop);
+      ctx.signal?.removeEventListener("abort", onAbort);
       if (!passive) {
         this.activeWatchers--;
         this.lastActivityAt = this.now();
@@ -2806,11 +3055,34 @@ export class MultiAgentAapHub implements AapHandler {
     const handler = this.handlerOf(rt);
     if (!passive) this.activeWatchers++;
     try {
-      for await (const ev of handler.watchSlot(
+      const raw = handler.watchSlot(
         { ...params, session_id: childId, max_turns: params.max_turns ?? INITIAL_SNAPSHOT_DEFAULT_TURNS },
         ctx,
-      )) {
-        yield this.mapSlotEvent(params.session_id, ev);
+      );
+      const self = this;
+      const mappedSource: AsyncIterable<SlotWatchEvent> = {
+        async *[Symbol.asyncIterator]() {
+          for await (const ev of raw) {
+            yield self.mapSlotEvent(params.session_id, ev);
+          }
+        },
+      };
+      let seenInitialSnapshot = false;
+      for await (const ev of coalesceAsyncStream(mappedSource, {
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        throttleMs: this.streamThrottleMs,
+        maxBufferedFrames: this.watchMaxBufferedFrames,
+        maxBufferedBytes: this.watchMaxBufferedBytes,
+        classify: (item) => {
+          const directive = classifySlotWatchEvent(item, seenInitialSnapshot);
+          if (item.type === "slot_snapshot" && !seenInitialSnapshot) {
+            seenInitialSnapshot = true;
+          }
+          return directive;
+        },
+        isTerminal: (item) => item.type === "slot_deleted",
+      })) {
+        yield ev;
       }
     } finally {
       if (!passive) {

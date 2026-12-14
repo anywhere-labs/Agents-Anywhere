@@ -307,6 +307,25 @@
   );
 }
 
+@layer components {
+  /* Dual-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
+  [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-dark);
+  }
+
+  [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-dark);
+  }
+}
+
 /* The public pages' content column. */
 @media (min-width: 1560px) {
   :root {
@@ -1656,4 +1675,22 @@ html[data-mobile-embed="true"] .animate-spin {
   [data-slot="panel-body"] .flex-1.overflow-auto {
   padding-top: 0.75rem;
   padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1.5rem);
+}
+
+/* Quiet bottom-centered `/new` hint entry animation using CSS @starting-style (Modern Web Guidance). */
+.aa-workbench-hint {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-workbench-hint {
+    transition: none;
+    transform: none;
+  }
 }

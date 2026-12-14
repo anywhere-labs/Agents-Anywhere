@@ -242,6 +242,19 @@ class DriveFolderRow:
 
 
 @dataclass(frozen=True)
+class DriveShareLinkRow:
+    id: str
+    file_id: str
+    user_id: str
+    code: str
+    expires_at: int
+    download_count: int
+    last_downloaded_at: str | None
+    revoked_at: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
 class DrivePathProbe:
     """What stands at a drive path right now (expired files do not count)."""
 
@@ -1802,6 +1815,108 @@ class ControlRepository:
                 )
                 marked += res.rowcount
         return marked
+
+    # ------------------------------------------------------------------
+    # Cloud Drive short revocable public download links
+    # ------------------------------------------------------------------
+
+    async def create_drive_share_link(
+        self,
+        *,
+        file_id: str,
+        user_id: str,
+        code: str,
+        expires_at: int,
+    ) -> DriveShareLinkRow:
+        link_id = f"dsl_{secrets.token_hex(12)}"
+        now = utc_now_iso()
+        tbl = schema.drive_share_links
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                insert(tbl).values(
+                    id=link_id,
+                    file_id=file_id,
+                    user_id=user_id,
+                    code=code,
+                    expires_at=expires_at,
+                    download_count=0,
+                    last_downloaded_at=None,
+                    revoked_at=None,
+                    created_at=now,
+                )
+            )
+        return DriveShareLinkRow(
+            id=link_id,
+            file_id=file_id,
+            user_id=user_id,
+            code=code,
+            expires_at=expires_at,
+            download_count=0,
+            last_downloaded_at=None,
+            revoked_at=None,
+            created_at=now,
+        )
+
+    async def list_active_drive_share_links(
+        self,
+        *,
+        user_id: str,
+        file_id: str,
+        now_ts: int,
+    ) -> list[DriveShareLinkRow]:
+        tbl = schema.drive_share_links
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(tbl)
+                    .where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.file_id == file_id,
+                        tbl.c.revoked_at.is_(None),
+                        tbl.c.expires_at > now_ts,
+                    )
+                    .order_by(tbl.c.created_at.desc())
+                )
+            ).mappings().all()
+            return [_to_drive_share_link(r) for r in rows]
+
+    async def get_drive_share_link_by_code(self, code: str) -> DriveShareLinkRow | None:
+        tbl = schema.drive_share_links
+        async with self._engine.connect() as conn:
+            row = (await conn.execute(select(tbl).where(tbl.c.code == code))).mappings().first()
+            return _to_drive_share_link(row) if row is not None else None
+
+    async def record_drive_share_link_download(self, link_id: str) -> None:
+        tbl = schema.drive_share_links
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                update(tbl)
+                .where(tbl.c.id == link_id)
+                .values(download_count=tbl.c.download_count + 1, last_downloaded_at=now)
+            )
+
+    async def revoke_drive_share_link(
+        self,
+        *,
+        link_id: str,
+        file_id: str,
+        user_id: str,
+    ) -> bool:
+        tbl = schema.drive_share_links
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(
+                    tbl.c.id == link_id,
+                    tbl.c.file_id == file_id,
+                    tbl.c.user_id == user_id,
+                    tbl.c.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+            return int(res.rowcount or 0) > 0
 
     async def list_expired_drive_files(self, *, now_ts: int, limit: int = 100) -> list[DriveFileRow]:
         """Rows the cleanup worker removes: soft-deleted files, expired files and abandoned upload reservations."""
@@ -3957,6 +4072,20 @@ def _to_share_invite(row: Any) -> DeviceShareInviteRow:
         max_uses=int(row["max_uses"]),
         use_count=int(row["use_count"]),
         expires_at=int(row["expires_at"]),
+        revoked_at=row["revoked_at"],
+        created_at=str(row["created_at"]),
+    )
+
+
+def _to_drive_share_link(row: Any) -> DriveShareLinkRow:
+    return DriveShareLinkRow(
+        id=str(row["id"]),
+        file_id=str(row["file_id"]),
+        user_id=str(row["user_id"]),
+        code=str(row["code"]),
+        expires_at=int(row["expires_at"]),
+        download_count=int(row["download_count"]),
+        last_downloaded_at=row["last_downloaded_at"],
         revoked_at=row["revoked_at"],
         created_at=str(row["created_at"]),
     )

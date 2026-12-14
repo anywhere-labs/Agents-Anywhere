@@ -75,6 +75,7 @@ object NotificationIconBitmapRenderer {
             raw.contains("copilot") -> "CP"
             raw.contains("qwen") -> "QW"
             raw.contains("kimi") -> "KM"
+            raw.contains("codebuddy") || raw == "cbc" -> "CB"
             raw.contains("workbuddy") || raw == "wb" -> "WB"
             raw.isNotEmpty() -> raw.take(2).uppercase()
             else -> ">_"

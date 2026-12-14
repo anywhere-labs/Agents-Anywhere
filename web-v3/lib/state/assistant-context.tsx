@@ -92,6 +92,7 @@ import {
 } from "@/lib/providers/gateway"
 import {
   buildLocalAccountProvider,
+  mergeOfflineAccountProviders,
   pushAllLocalProvidersToCloud,
   pushProviderToCloud,
   reconcileAccountProviders,
@@ -229,6 +230,8 @@ export interface AssistantContextValue {
   orchesSelectableModels: OrchesSelectableModel[]
   providersHydrated: boolean
   lockedCloudProvidersCount: number
+  offlineProvidersMergedCount: number
+  dismissOfflineProvidersMergedNotice: () => void
   providersSyncing: boolean
   providersSyncError: string | null
   saveAccountProvider: (input: AccountProviderInput) => Promise<LocalAccountProvider | null>
@@ -415,6 +418,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [accountProviders, setAccountProviders] = useState<LocalAccountProvider[]>([])
   const [providersHydrated, setProvidersHydrated] = useState(false)
   const [lockedCloudProvidersCount, setLockedCloudProvidersCount] = useState(0)
+  const [offlineProvidersMergedCount, setOfflineProvidersMergedCount] = useState(0)
   const [providersSyncing, setProvidersSyncing] = useState(false)
   const [providersSyncError, setProvidersSyncError] = useState<string | null>(null)
   const accountProvidersRef = useRef<LocalAccountProvider[]>([])
@@ -1122,6 +1126,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     })
 
     ;(async () => {
+      let mergedOfflineCount = 0
+      if (acct && acct.accountId !== OFFLINE_ACCOUNT_ID) {
+        try {
+          const merged = await mergeOfflineAccountProviders(OFFLINE_ACCOUNT_ID, acct.accountId)
+          mergedOfflineCount = merged.mergedCount
+        } catch {
+          // Best-effort offline credential merge; keep hydration moving.
+        }
+      }
+      if (abort.signal.aborted) return
       const [localProvs, cachedDek, savedLocalOverrides] = await Promise.all([
         vault.listAccountProviders(effectiveAccountId, false),
         acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
@@ -1130,6 +1144,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (abort.signal.aborted) return
       setAccountProviders(localProvs)
       setLocalTokensOverrides(savedLocalOverrides)
+      if (mergedOfflineCount > 0) {
+        setOfflineProvidersMergedCount(mergedOfflineCount)
+      }
       setProvidersHydrated(true)
 
       if (!acct) {
@@ -2594,6 +2611,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const pendingToolConfirm = activeRun?.pendingConfirm ?? null
   const clearDraftError = useCallback(() => setDraftError(null), [])
 
+  const dismissOfflineProvidersMergedNotice = useCallback(() => {
+    setOfflineProvidersMergedCount(0)
+  }, [])
+
   const value = useMemo<AssistantContextValue>(
     () => ({
       hydrated,
@@ -2641,6 +2662,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
+      offlineProvidersMergedCount,
+      dismissOfflineProvidersMergedNotice,
       providersSyncing,
       providersSyncError,
       saveAccountProvider,
@@ -2722,6 +2745,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
+      offlineProvidersMergedCount,
+      dismissOfflineProvidersMergedNotice,
       providersSyncing,
       providersSyncError,
       saveAccountProvider,
