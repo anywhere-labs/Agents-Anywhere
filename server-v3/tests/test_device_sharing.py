@@ -967,3 +967,93 @@ def test_collaborator_acl_matches_shared_contract() -> None:
         allowed = set(COLLABORATOR_TUNNEL_SERVICE_METHODS.get(svc_name, ()))
         for method in forbidden_methods:
             assert method not in allowed, f"{svc_name}/{method}"
+
+
+async def test_list_shares_reports_live_collaborator_connection_status(
+    app,
+    http_client: httpx.AsyncClient,
+    router_pool,
+) -> None:
+    from aa_control.core.sharing import format_share_principal, parse_share_principal
+    from aa_control.infra.router_pool import ActiveRouterTunnel
+
+    assert parse_share_principal(format_share_principal("sh_1", "u_1", "c_1")) == ("sh_1", "u_1", "c_1")
+    assert parse_share_principal("user:u_1/client:c_1") is None
+
+    owner = await _register_user(http_client, "status-owner@example.test", "Owner")
+    guest_a = await _register_user(http_client, "status-a@example.test", "Guest A")
+    guest_b = await _register_user(http_client, "status-b@example.test", "Guest B")
+    owner_hdr = {"Authorization": f"Bearer {owner['access_token']}"}
+    guest_a_hdr = {"Authorization": f"Bearer {guest_a['access_token']}"}
+    guest_b_hdr = {"Authorization": f"Bearer {guest_b['access_token']}"}
+
+    reg = await _register_device(http_client, owner["access_token"], name="Office Mac")
+    dev_id = reg["device"]["id"]
+
+    inv = (await http_client.post(f"/devices/{dev_id}/shares/invites", json={"max_uses": 5}, headers=owner_hdr)).json()
+    acc_a = (await http_client.post(f"/shares/invites/{inv['token']}/accept", headers=guest_a_hdr)).json()
+    acc_b = (await http_client.post(f"/shares/invites/{inv['token']}/accept", headers=guest_b_hdr)).json()
+    share_a = acc_a["share"]["share_id"]
+    share_b = acc_b["share"]["share_id"]
+
+    # Device offline -> all collaborators show disconnected even if stale tunnel entries exist.
+    router_pool.active_tunnels.append(
+        ActiveRouterTunnel(
+            tunnel_id="tun_a1",
+            instance_id=dev_id,
+            principal=format_share_principal(share_a, guest_a["user"]["id"], "web_1"),
+            connections=2,
+            online=True,
+        )
+    )
+    offline_list = (await http_client.get(f"/devices/{dev_id}/shares", headers=owner_hdr)).json()
+    by_share = {m["share_id"]: m for m in offline_list["shares"]}
+    assert by_share[share_a]["connected"] is False
+    assert by_share[share_a]["active_connections"] == 0
+    assert by_share[share_b]["connected"] is False
+
+    # Bring device online -> Guest A has 2 active connections across tunnels, Guest B has 0 connections.
+    await app.state.device_service.handle_presence_report(
+        authenticated_device_id=dev_id,
+        report=PresenceReport(
+            device_id=dev_id,
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+    router_pool.active_tunnels.extend(
+        [
+            ActiveRouterTunnel(
+                tunnel_id="tun_a2",
+                instance_id=dev_id,
+                principal=format_share_principal(share_a, guest_a["user"]["id"], "ios_1"),
+                connections=1,
+                online=True,
+            ),
+            # Tunnel open on router but 0 live client connections -> not connected.
+            ActiveRouterTunnel(
+                tunnel_id="tun_b_idle",
+                instance_id=dev_id,
+                principal=format_share_principal(share_b, guest_b["user"]["id"], "web_2"),
+                connections=0,
+                online=True,
+            ),
+            # Different device -> must not leak into this device's collaborator status.
+            ActiveRouterTunnel(
+                tunnel_id="tun_other_dev",
+                instance_id="dev_other",
+                principal=format_share_principal(share_b, guest_b["user"]["id"], "web_3"),
+                connections=3,
+                online=True,
+            ),
+        ]
+    )
+
+    online_list = (await http_client.get(f"/devices/{dev_id}/shares", headers=owner_hdr)).json()
+    by_share_on = {m["share_id"]: m for m in online_list["shares"]}
+    assert by_share_on[share_a]["connected"] is True
+    assert by_share_on[share_a]["active_connections"] == 3
+    assert by_share_on[share_b]["connected"] is False
+    assert by_share_on[share_b]["active_connections"] == 0

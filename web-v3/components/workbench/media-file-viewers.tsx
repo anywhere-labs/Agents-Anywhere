@@ -1166,7 +1166,16 @@ function DeviceRelativeImage({
   if (!resolvedPath) {
     if (!src) return null
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={src} alt={alt ?? ""} className={cn("max-w-full rounded-xl", className)} />
+    return (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
+        className={cn("max-w-full rounded-xl", className)}
+      />
+    )
   }
 
   if (failed) {

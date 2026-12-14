@@ -93,3 +93,22 @@ COLLABORATOR_TUNNEL_SERVICE_METHODS: dict[str, tuple[str, ...]] = {
 def format_share_principal(share_id: str, guest_user_id: str, client_id: str) -> str:
     """Format a collaborator tunnel principal recognized by Connector `DeviceGate`."""
     return f"share:{share_id}/user:{guest_user_id}/client:{client_id}"
+
+
+def parse_share_principal(principal: str) -> tuple[str, str, str] | None:
+    """Parse ``share:<share_id>/user:<guest_user_id>/client:<client_id>`` back into its 3 parts."""
+    parts = principal.strip().split("/")
+    if len(parts) != 3:
+        return None
+    if not (
+        parts[0].startswith("share:")
+        and parts[1].startswith("user:")
+        and parts[2].startswith("client:")
+    ):
+        return None
+    share_id = parts[0][len("share:") :].strip()
+    guest_user_id = parts[1][len("user:") :].strip()
+    client_id = parts[2][len("client:") :].strip()
+    if not share_id or not guest_user_id or not client_id:
+        return None
+    return share_id, guest_user_id, client_id

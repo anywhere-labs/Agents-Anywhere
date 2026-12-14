@@ -1063,6 +1063,25 @@ class ControlRepository:
                 )
             return effective
 
+    async def get_user_notify_shared_activity(self, user_id: str) -> bool:
+        async with self._engine.connect() as conn:
+            val = (
+                await conn.execute(
+                    select(schema.users.c.notify_shared_activity).where(schema.users.c.id == user_id)
+                )
+            ).scalar_one_or_none()
+            return bool(val)
+
+    async def set_user_notify_shared_activity(self, user_id: str, enabled: bool) -> bool:
+        flag = 1 if enabled else 0
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                update(schema.users)
+                .where(schema.users.c.id == user_id)
+                .values(notify_shared_activity=flag, updated_at=utc_now_iso())
+            )
+        return bool(flag)
+
     async def list_oidc_subjects(self, *, issuer: str) -> list[tuple[str, str]]:
         """Return ``[(user_id, subject)]`` pairs linked to the given OIDC issuer."""
         tbl = schema.oauth_accounts

@@ -8,6 +8,92 @@ import { playNotificationChime } from "./sound"
 
 export type NotificationEventKind = "approval" | "complete" | "error"
 
+const MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS = 15_000
+const recentSessionInterrupts = new Map<string, number>()
+const recentOrchesInterrupts = new Map<string, number>()
+
+function sessionInterruptKey(deviceId: string, sessionId: string): string {
+  return `${deviceId}::${sessionId}`
+}
+
+function pruneMap(map: Map<string, number>, now: number): void {
+  if (map.size <= 100) return
+  for (const [k, ts] of map) {
+    if (now - ts >= MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS) map.delete(k)
+  }
+}
+
+/** Remember that the user manually clicked Stop/Interrupt on an agent session so its idle transition stays silent. */
+export function markSessionInterrupted(deviceId: string, sessionId: string, now = Date.now()): void {
+  recentSessionInterrupts.set(sessionInterruptKey(deviceId, sessionId), now)
+  pruneMap(recentSessionInterrupts, now)
+}
+
+export function clearSessionInterrupted(deviceId: string, sessionId: string): void {
+  recentSessionInterrupts.delete(sessionInterruptKey(deviceId, sessionId))
+}
+
+export function consumeRecentSessionInterrupt(
+  deviceId: string,
+  sessionId: string,
+  now = Date.now()
+): boolean {
+  const key = sessionInterruptKey(deviceId, sessionId)
+  const ts = recentSessionInterrupts.get(key)
+  if (ts === undefined) return false
+  recentSessionInterrupts.delete(key)
+  return now - ts < MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS
+}
+
+/** Remember that the user manually stopped an Orches run so its completion transition stays silent. */
+export function markOrchesRunInterrupted(conversationId: string, now = Date.now()): void {
+  recentOrchesInterrupts.set(conversationId, now)
+  pruneMap(recentOrchesInterrupts, now)
+}
+
+export function clearOrchesRunInterrupted(conversationId: string): void {
+  recentOrchesInterrupts.delete(conversationId)
+}
+
+export function consumeRecentOrchesRunInterrupt(conversationId: string, now = Date.now()): boolean {
+  const ts = recentOrchesInterrupts.get(conversationId)
+  if (ts === undefined) return false
+  recentOrchesInterrupts.delete(conversationId)
+  return now - ts < MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS
+}
+
+export function resetInterruptedTrackersForTests(): void {
+  recentSessionInterrupts.clear()
+  recentOrchesInterrupts.clear()
+}
+
+/**
+ * Returns true when a session belongs to shared or collaborator activity:
+ * - The session lives on a device shared with the current user (`isSharedDevice`).
+ * - A collaborator triggered the latest turn on one of the user's own devices
+ *   (`lastActorRole === "collaborator"`, or a distinct `lastActorUserId`).
+ *
+ * Backward compatibility: older Connectors (<= beta.7) omit `lastActorRole` and
+ * `lastActorUserId`; on owned devices those stay `false` so existing notifications continue working.
+ */
+export function isSharedActivitySession(params: {
+  isSharedDevice: boolean
+  lastActorRole?: "owner" | "collaborator" | null
+  lastActorUserId?: string | null
+  currentUserId?: string | null
+}): boolean {
+  if (params.isSharedDevice) return true
+  if (params.lastActorRole === "collaborator") return true
+  if (
+    params.lastActorUserId &&
+    params.currentUserId &&
+    params.lastActorUserId !== params.currentUserId
+  ) {
+    return true
+  }
+  return false
+}
+
 /** Detect a user-notifiable live transition between two observed states of the same session. */
 export function detectSessionTransition(
   prevState: SessionState | undefined,
@@ -28,9 +114,11 @@ export function shouldDeliverClientNotification(params: {
   kind: NotificationEventKind
   isWindowFocused: boolean
   isViewingTarget: boolean
+  isSharedActivity?: boolean
 }): boolean {
-  const { prefs, kind, isWindowFocused, isViewingTarget } = params
+  const { prefs, kind, isWindowFocused, isViewingTarget, isSharedActivity } = params
   if (!prefs.enabled) return false
+  if (isSharedActivity && !prefs.notifySharedActivity) return false
   if (kind === "approval" && !prefs.onApproval) return false
   if (kind === "complete" && !prefs.onComplete) return false
   if (kind === "error" && !prefs.onError) return false

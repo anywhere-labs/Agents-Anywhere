@@ -69,7 +69,9 @@ import {
   resolveWindowBackdrop,
   supportsNativeSidebarTranslucency,
 } from "./window-chrome.js";
+import { captureWindowBounds, clampBoundsToWorkAreas } from "./window-bounds.js";
 import { lockWindowZoom } from "./window-zoom.js";
+import { SplashOverlayController } from "./splash-overlay.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -170,6 +172,9 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow: BrowserWindow | null = null;
+let splashOverlay: SplashOverlayController | null = null;
+let appRuntimeReady = false;
+let mainWindowAppLoaded = false;
 let tray: Tray | null = null;
 let lastTraySignature = "";
 let quitting = false;
@@ -396,54 +401,53 @@ function clampBoundsToScreen(bounds?: DesktopWindowBounds): {
   height: number;
   maximized: boolean;
 } {
-  const defaultWidth = 1320;
-  const defaultHeight = 860;
-  if (!bounds) {
-    return { width: defaultWidth, height: defaultHeight, maximized: false };
-  }
-  const width = Math.max(900, Math.round(bounds.width));
-  const height = Math.max(600, Math.round(bounds.height));
-  if (typeof bounds.x === "number" && typeof bounds.y === "number") {
-    const display = screen.getDisplayMatching({ x: bounds.x, y: bounds.y, width, height });
-    const area = display.workArea;
-    const clampedW = Math.min(width, area.width);
-    const clampedH = Math.min(height, area.height);
-    const clampedX = Math.max(area.x, Math.min(bounds.x, area.x + area.width - clampedW));
-    const clampedY = Math.max(area.y, Math.min(bounds.y, area.y + area.height - clampedH));
-    return {
-      x: clampedX,
-      y: clampedY,
-      width: clampedW,
-      height: clampedH,
-      maximized: Boolean(bounds.maximized),
-    };
-  }
-  return { width, height, maximized: Boolean(bounds.maximized) };
+  const displays = screen.getAllDisplays();
+  const matching =
+    bounds &&
+    typeof bounds.x === "number" &&
+    Number.isFinite(bounds.x) &&
+    typeof bounds.y === "number" &&
+    Number.isFinite(bounds.y) &&
+    typeof bounds.width === "number" &&
+    Number.isFinite(bounds.width) &&
+    typeof bounds.height === "number" &&
+    Number.isFinite(bounds.height)
+      ? screen.getDisplayMatching({
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.max(900, Math.round(bounds.width)),
+          height: Math.max(600, Math.round(bounds.height)),
+        })
+      : null;
+  return clampBoundsToWorkAreas(bounds, displays, matching);
 }
 
 function saveWindowBoundsNow(win: BrowserWindow | null | undefined): void {
-  if (!win || win.isDestroyed()) return;
-  const maximized = win.isMaximized();
-  const b = maximized ? win.getNormalBounds() : win.getBounds();
+  const prev = settings?.get().windowBounds;
+  const captured = captureWindowBounds(win, prev);
+  if (!captured) return;
+  if (
+    prev &&
+    prev.x === captured.x &&
+    prev.y === captured.y &&
+    prev.width === captured.width &&
+    prev.height === captured.height &&
+    Boolean(prev.maximized) === Boolean(captured.maximized)
+  ) {
+    return;
+  }
   try {
-    settings.update({
-      windowBounds: {
-        x: b.x,
-        y: b.y,
-        width: b.width,
-        height: b.height,
-        maximized,
-      },
-    });
+    settings.update({ windowBounds: captured });
   } catch {
     // Ignore transient disk write errors
   }
 }
 
 function flushBoundsSave(win: BrowserWindow | null | undefined): void {
-  if (!boundsSaveTimer) return;
-  clearTimeout(boundsSaveTimer);
-  boundsSaveTimer = null;
+  if (boundsSaveTimer) {
+    clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = null;
+  }
   saveWindowBoundsNow(win);
 }
 
@@ -472,12 +476,20 @@ function appIconPath(): string {
   });
 }
 
-function createWindow(): BrowserWindow {
+function loadMainWindowApp(win: BrowserWindow): void {
+  if (mainWindowAppLoaded || win.isDestroyed()) return;
+  mainWindowAppLoaded = true;
+  const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
+  void win.loadURL(appUrl(initialRoute));
+}
+
+function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
   const backdrop = resolvedWindowBackdrop();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
   rendererReadyForDeepLinks = false;
+  mainWindowAppLoaded = false;
 
   const win = new BrowserWindow({
     width: initialBounds.width,
@@ -526,13 +538,23 @@ function createWindow(): BrowserWindow {
 
   lockWindowZoom(win.webContents);
 
-  win.once("ready-to-show", () => {
+  let revealed = false;
+  const revealWindowOnce = (): void => {
+    if (revealed || win.isDestroyed() || quitting) return;
+    revealed = true;
     if (initialBounds.maximized) win.maximize();
     win.show();
-  });
+    splashOverlay?.syncBounds();
+  };
+
+  splashOverlay?.destroy();
+  splashOverlay = new SplashOverlayController(win, nativeTheme.shouldUseDarkColors, revealWindowOnce);
+  win.once("ready-to-show", revealWindowOnce);
 
   win.on("resize", () => scheduleBoundsSave(win));
   win.on("move", () => scheduleBoundsSave(win));
+  win.on("maximize", () => saveWindowBoundsNow(win));
+  win.on("unmaximize", () => saveWindowBoundsNow(win));
   win.on("focus", () => {
     if (process.platform === "win32" && !win.isDestroyed()) {
       win.flashFrame(false);
@@ -540,7 +562,7 @@ function createWindow(): BrowserWindow {
   });
 
   win.on("close", (event) => {
-    scheduleBoundsSave(win);
+    flushBoundsSave(win);
     if (quitting || quitFlow?.isQuitting) return;
     // Keep Connector running in the background (tray); closing only hides the window.
     // On macOS, keep the Dock icon visible so Cmd+Tab & Dock click restore the window naturally.
@@ -549,11 +571,14 @@ function createWindow(): BrowserWindow {
     win.hide();
   });
   win.on("closed", () => {
+    splashOverlay?.destroy();
+    splashOverlay = null;
     sideBrowser?.disposeAll();
     keychainNoticeGate?.cancel();
     if (mainWindow === win) {
       mainWindow = null;
       rendererReadyForDeepLinks = false;
+      mainWindowAppLoaded = false;
     }
   });
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -566,6 +591,18 @@ function createWindow(): BrowserWindow {
     }
   });
   win.webContents.on("did-finish-load", () => {
+    if (mainWindow === win && splashOverlay?.active) {
+      if (!isAppUrl(win.webContents.getURL())) {
+        splashOverlay.dismiss();
+      } else {
+        // Fallback if a static error/fallback page loads without invoking `IPC.deepLinkConsumePending`.
+        setTimeout(() => {
+          if (mainWindow === win && splashOverlay?.active) {
+            splashOverlay.dismiss();
+          }
+        }, 900);
+      }
+    }
     if (
       mainWindow === win &&
       rendererReadyForDeepLinks &&
@@ -578,9 +615,16 @@ function createWindow(): BrowserWindow {
       }
     }
   });
+  win.webContents.on("did-fail-load", () => {
+    if (mainWindow === win) {
+      splashOverlay?.dismiss();
+    }
+  });
   win.webContents.on("render-process-gone", () => {
     if (mainWindow === win) {
       rendererReadyForDeepLinks = false;
+      splashOverlay?.destroy();
+      splashOverlay = null;
     }
     keychainNoticeGate?.cancel();
     sideBrowser?.disposeAll();
@@ -605,8 +649,9 @@ function createWindow(): BrowserWindow {
     });
   });
 
-  const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
-  void win.loadURL(appUrl(initialRoute));
+  if (!options?.deferAppLoad) {
+    loadMainWindowApp(win);
+  }
   return win;
 }
 
@@ -642,7 +687,7 @@ function showWindow(route?: string): void {
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
     if (route) pendingDeepLinks.push(route);
-    mainWindow = createWindow();
+    mainWindow = createWindow({ deferAppLoad: !appRuntimeReady });
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -652,7 +697,9 @@ function showWindow(route?: string): void {
     app.focus({ steal: true });
   }
   if (route) {
-    if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
+    if (!appRuntimeReady) {
+      pendingDeepLinks.push(route);
+    } else if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
       void mainWindow.loadURL(appUrl(route));
     } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoadingMainFrame()) {
       mainWindow.webContents.send(IPC.deepLinkEvent, route);
@@ -1335,6 +1382,8 @@ function installIpc(): void {
   });
   handleIpc(IPC.deepLinkConsumePending, () => {
     rendererReadyForDeepLinks = true;
+    // Allow one hydrated frame to paint before smoothly cross-fading the cold-start Wordmark Splash away.
+    splashOverlay?.dismiss(40);
     return pendingDeepLinks.splice(0, pendingDeepLinks.length);
   });
 
@@ -1719,13 +1768,6 @@ if (!app.requestSingleInstanceLock()) {
       serviceProxyUrl: null,
       serviceProxyNoProxy: null,
     });
-    await applyCurrentServiceProxy(settings.get()).catch(() => undefined);
-    app.on("login", (event, _webContents, _details, authInfo, callback) => {
-      const matched = matchesDesktopProxyAuth(activeProxyAuth, authInfo);
-      if (!matched) return;
-      event.preventDefault();
-      callback(matched.username, matched.password);
-    });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
       isPackaged: app.isPackaged,
@@ -1742,6 +1784,25 @@ if (!app.requestSingleInstanceLock()) {
       app.dock?.hide();
     }
     applyTheme(settings.get().theme);
+    // For interactive launches, present the main window immediately at its remembered bounds with
+    // the lightweight Wordmark Splash before slow startup work (`loginShellEnv`, proxy, auto-updater).
+    // Silent launches (`--hidden` / login-at-startup) stay completely windowless.
+    if (!startSilently) {
+      if (process.platform === "darwin") {
+        app.setActivationPolicy?.("regular");
+        if (!app.isPackaged) {
+          app.dock?.setIcon(appIconPath());
+        }
+      }
+      mainWindow = createWindow({ deferAppLoad: true });
+    }
+    await applyCurrentServiceProxy(settings.get()).catch(() => undefined);
+    app.on("login", (event, _webContents, _details, authInfo, callback) => {
+      const matched = matchesDesktopProxyAuth(activeProxyAuth, authInfo);
+      if (!matched) return;
+      event.preventDefault();
+      callback(matched.username, matched.password);
+    });
     nativeTheme.on("updated", () => {
       syncWindowChromeTheme();
       refreshTrayIcon();
@@ -1893,8 +1954,13 @@ if (!app.requestSingleInstanceLock()) {
       },
       beforeQuitAndInstall: async () => {
         quitting = true;
+        keychainNoticeGate?.cancel();
+        splashOverlay?.destroy();
+        splashOverlay = null;
         sideBrowser?.disposeAll();
         flushBoundsSave(mainWindow);
+        tray?.destroy();
+        tray = null;
         if (!supervisorStopped && supervisor) {
           supervisorStopped = true;
           await supervisor.stopForQuit().catch(() => undefined);
@@ -1902,6 +1968,7 @@ if (!app.requestSingleInstanceLock()) {
       },
       onQuitAndInstallFailed: async () => {
         quitting = false;
+        if (!tray) createTray();
         if (supervisorStopped && supervisor) {
           supervisorStopped = false;
           void supervisor.start().catch(() => undefined);
@@ -1926,9 +1993,12 @@ if (!app.requestSingleInstanceLock()) {
 
     installProtocol();
     installIpc();
+    appRuntimeReady = true;
     createMenu();
     createTray();
-    if (!startSilently) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      loadMainWindowApp(mainWindow);
+    } else if (!startSilently) {
       if (process.platform === "darwin") {
         app.setActivationPolicy?.("regular");
         if (!app.isPackaged) {
@@ -1963,6 +2033,8 @@ if (!app.requestSingleInstanceLock()) {
       }
       tray?.destroy();
       tray = null;
+      splashOverlay?.destroy();
+      splashOverlay = null;
       sideBrowser?.disposeAll();
       cleanupTempPreviewDir();
       flushBoundsSave(mainWindow);

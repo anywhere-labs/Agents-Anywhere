@@ -373,7 +373,7 @@ class PairingStatusResponse(BaseModel):
 
 
 class PushNotificationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
@@ -381,6 +381,17 @@ class PushNotificationRequest(BaseModel):
     agent_id: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
+    actor_role: Literal["owner", "collaborator"] | None = None
+
+
+class PushPreferencesResponse(BaseModel):
+    notify_shared_activity: bool = False
+
+
+class PutPushPreferencesRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    notify_shared_activity: bool = False
 
 
 class PushNotificationAck(BaseModel):
@@ -1739,6 +1750,8 @@ class DeviceShareMemberView(BaseModel):
     role: ShareRole = "collaborator"
     status: ShareStatus = "active"
     created_at: str
+    connected: bool = False
+    active_connections: int = 0
 
 
 class DeviceShareInviteView(BaseModel):

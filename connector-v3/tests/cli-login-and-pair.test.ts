@@ -511,6 +511,7 @@ test("ConnectorHost loginHandoffStart + loginPoll completes Web-to-Desktop deep-
   const SERVER = "https://v3.example.test/api/control";
   const TOKEN_OK = "aaml_desktop_handoff_token_1234567890";
   const TOKEN_REJECT = "aaml_desktop_handoff_reject_1234567890";
+  const TOKEN_UPGRADE = "aaml_desktop_handoff_upgrade_12345678";
   let handoffPhase: "pending_web_confirm" | "approved" | "rejected" = "pending_web_confirm";
   const capturedRequests: Record<string, unknown>[] = [];
 
@@ -540,13 +541,34 @@ test("ConnectorHost loginHandoffStart + loginPoll completes Web-to-Desktop deep-
         server_time: new Date().toISOString(),
       });
     }
+    if (url === `${SERVER}/auth/device/start`) {
+      return jsonResp({
+        device_code: "dev_code_cli_upgrade",
+        user_code: "ABCD-EFGH",
+        verification_uri: `${SERVER}/claim`,
+        verification_uri_complete: `${SERVER}/claim?code=ABCD-EFGH`,
+        access_level: "device",
+        expires_in: 600,
+        interval: 1,
+      });
+    }
+    if (url === `${SERVER}/auth/device/poll`) {
+      return jsonResp({
+        access_token: "at_cli_device_tier",
+        refresh_token: "rt_cli_device_tier",
+        access_level: "device",
+        expires_in: 3600,
+        user: { id: "usr-handoff", email: "handoff@example.test", display_name: "Handoff User" },
+      });
+    }
     if (url === `${SERVER}/auth/mobile-login/exchange`) {
       assert.equal(body.user_id, "usr-handoff");
-      assert.equal(body.login_token, TOKEN_OK);
+      assert.ok(body.login_token === TOKEN_OK || body.login_token === TOKEN_UPGRADE);
       assert.equal(body.request_secret, "aamr_claimant_secret_0987654321");
       return jsonResp({
-        access_token: "at_handoff_full",
-        refresh_token: "rt_handoff_full",
+        access_token: body.login_token === TOKEN_UPGRADE ? "at_handoff_upgraded_full" : "at_handoff_full",
+        refresh_token: body.login_token === TOKEN_UPGRADE ? "rt_handoff_upgraded_full" : "rt_handoff_full",
+        access_level: "full",
         expires_in: 3600,
         user: { id: "usr-handoff", email: "handoff@example.test", display_name: "Handoff User" },
       });
@@ -595,9 +617,31 @@ test("ConnectorHost loginHandoffStart + loginPoll completes Web-to-Desktop deep-
   const approved = await host.loginPoll();
   assert.equal(approved.status, "approved");
   assert.equal(approved.auth?.logged_in, true);
+  assert.equal(approved.auth?.access_level, "full");
   assert.equal(approved.auth?.user?.id, "usr-handoff");
   assert.equal(approved.auth?.user?.email, "handoff@example.test");
   assert.equal(approved.auth?.needs_enrollment_choice, true);
   assert.equal(host.getStatus().logged_in, true);
   assert.equal(host.getStatus().needs_enrollment_choice, true);
+  assert.equal((await host.getAccessToken({})).access_level, "full");
+
+  // Case 3: Existing device-tier CLI session for the same user is upgraded in place to full access by handoff login.
+  await host.loginStart({ serverUrl: SERVER, accessLevel: "device" });
+  const cliApproved = await host.loginPoll();
+  assert.equal(cliApproved.status, "approved");
+  assert.equal(host.getAuthStatus().access_level, "device");
+
+  handoffPhase = "approved";
+  await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_UPGRADE,
+  });
+  const upgraded = await host.loginPoll();
+  assert.equal(upgraded.status, "approved");
+  assert.equal(upgraded.auth?.access_level, "full");
+  assert.equal(host.getAuthStatus().access_level, "full");
+  const fullTok = await host.getAccessToken({});
+  assert.equal(fullTok.access_level, "full");
+  assert.equal(fullTok.access_token, "at_handoff_upgraded_full");
 });

@@ -75,6 +75,15 @@ class OpenedRouterTunnel:
     expires_at: str
 
 
+@dataclass(frozen=True)
+class ActiveRouterTunnel:
+    tunnel_id: str
+    instance_id: str
+    principal: str
+    connections: int
+    online: bool
+
+
 class _DynamicPayload(BaseModel):
     model_config = {"extra": "allow"}
 
@@ -115,6 +124,8 @@ class RouterPoolPort(Protocol):
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool: ...
 
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]: ...
+
     async def call_device_admin(
         self,
         *,
@@ -142,6 +153,7 @@ _DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LIST_TIMEOUT_SECONDS = 8.0
 _OPEN_TUNNEL_TIMEOUT_SECONDS = 12.0
 _REVOKE_TUNNEL_TIMEOUT_SECONDS = 5.0
+_LIST_TUNNELS_TIMEOUT_SECONDS = 3.0
 _SERVE_DRAIN_TIMEOUT_SECONDS = 5.0
 _OFFLINE_REASONS = frozenset({"instance_unknown", "instance_offline", "instance_draining", "instance_lost"})
 
@@ -597,6 +609,48 @@ class MeshCallRouterPool:
             return_exceptions=False,
         )
         return any(results)
+
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
+        """List currently open tunnels across router clusters (best-effort; degrades gracefully on timeout)."""
+        groups = self._endpoint_cluster_groups()
+        if not groups:
+            return []
+
+        async def _list_group(group: list[RouterEndpoint]) -> list[ActiveRouterTunnel]:
+            for ep in group:
+                mesh = self._meshes.get(ep.id)
+                if mesh is None:
+                    continue
+                try:
+                    tunnels = await asyncio.wait_for(
+                        mesh.tunnels.list(),
+                        timeout=_LIST_TUNNELS_TIMEOUT_SECONDS,
+                    )
+                    return [
+                        ActiveRouterTunnel(
+                            tunnel_id=t.tunnel_id,
+                            instance_id=t.instance_id,
+                            principal=t.principal,
+                            connections=max(0, int(getattr(t, "connections", 0) or 0)),
+                            online=bool(getattr(t, "online", True)),
+                        )
+                        for t in tunnels
+                    ]
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("list_tunnels failed on router={}: {}", ep.id, exc)
+                    continue
+            return []
+
+        per_group = await asyncio.gather(*(_list_group(g) for g in groups), return_exceptions=False)
+        deduped: dict[str, ActiveRouterTunnel] = {}
+        for batch in per_group:
+            for item in batch:
+                existing = deduped.get(item.tunnel_id)
+                if existing is None or item.connections > existing.connections:
+                    deduped[item.tunnel_id] = item
+        return list(deduped.values())
 
     async def call_device_admin(
         self,

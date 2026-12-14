@@ -141,6 +141,7 @@ export interface ChromePrefsMessage {
   v: 3
   type: "chrome.prefs"
   detail?: "minimal" | "compact" | "normal" | "verbose"
+  subagent_detail?: "minimal" | "compact" | "normal" | "verbose"
   send_while_running?: "queue" | "steer"
   auto_reorder_session_on_send?: boolean
   auto_reorder_project_on_send?: boolean

@@ -2,6 +2,7 @@
 // code syntax-highlighting safety guards, in-file search matching, CSV/TSV & JSON parsing,
 // and relative Markdown image path resolution.
 
+import { fileRefOfHref } from "@/lib/file-refs"
 import type { ReadFileResult } from "@/lib/types/v3"
 import { isAbsoluteDevicePath, isWindowsPath } from "@/lib/workbench/tree"
 
@@ -360,13 +361,20 @@ export function tryParseJsonPreview(text: string): JsonPreviewData | null {
 export function resolveRelativeDevicePath(baseFilePath: string, rawSrc: string): string | null {
   const src = rawSrc.trim()
   if (!src) return null
-  if (/^(?:https?:|data:|blob:|mailto:|tel:|#)/i.test(src)) return null
 
-  let clean = src.split("#")[0]?.split("?")[0] ?? ""
-  try {
-    clean = decodeURIComponent(clean)
-  } catch {
-    // Keep literal % if malformed
+  // Unwrap synthetic `/file?path=...` hrefs emitted by `remarkFileRefs` for Markdown images.
+  const wrappedFileRef = fileRefOfHref(src)
+  let clean: string
+  if (wrappedFileRef) {
+    clean = wrappedFileRef.path.trim()
+  } else {
+    if (/^(?:https?:|data:|blob:|mailto:|tel:|#)/i.test(src)) return null
+    clean = src.split("#")[0]?.split("?")[0] ?? ""
+    try {
+      clean = decodeURIComponent(clean)
+    } catch {
+      // Keep literal % if malformed
+    }
   }
   if (!clean) return null
 

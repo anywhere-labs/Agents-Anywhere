@@ -221,6 +221,17 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
   const ext = aap.ext ?? {}
   const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
   const layout = readSessionLayout(ext["aa/layout"])
+  const rawActorRole = ext["aa/last_actor_role"]
+  const lastActorRole =
+    rawActorRole === "owner" || rawActorRole === "collaborator" ? rawActorRole : undefined
+  const rawActorUserId = ext["aa/last_actor_user_id"]
+  const lastActorUserId =
+    typeof rawActorUserId === "string" && rawActorUserId.trim() ? rawActorUserId.trim() : undefined
+  const rawInterruptedAt = ext["aa/last_interrupted_at"]
+  const lastInterruptedAt =
+    typeof rawInterruptedAt === "string" && rawInterruptedAt.trim()
+      ? rawInterruptedAt.trim()
+      : undefined
   return {
     id: aap.id,
     title: aap.title,
@@ -234,6 +245,9 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     ...(ext["aa/hidden"] ? { hidden: true } : {}),
     ...(layout ? { layout } : {}),
     ...(sortKey ? { sort_key: sortKey } : {}),
+    ...(lastActorRole ? { last_actor_role: lastActorRole } : {}),
+    ...(lastActorUserId ? { last_actor_user_id: lastActorUserId } : {}),
+    ...(lastInterruptedAt ? { last_interrupted_at: lastInterruptedAt } : {}),
     updated_at: aap.updated_at,
   }
 }

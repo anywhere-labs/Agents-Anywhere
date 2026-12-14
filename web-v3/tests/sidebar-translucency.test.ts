@@ -82,16 +82,25 @@ describe("Desktop sidebar translucency helper and seam CSS discipline", () => {
     expect(css).toMatch(
       /html\.dark\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-translucency="30"\]\s*\{\s*--sidebar:\s*transparent;\s*\}/
     )
-    // Windows 11 Acrylic blurs live behind-window content: calibrated Subtle (50%) / Balanced (28%) / Airy (10%)
-    expect(css).toContain(
-      'html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"]'
+    // Windows 11 Acrylic matches macOS three-tier frosted tints: Subtle (55%) / Balanced (32%) / Airy (12%)
+    expect(css).toMatch(
+      /html\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="10"\]\s*\{\s*--sidebar:\s*rgb\(250 250 250 \/ 55%\);\s*\}/
     )
-    expect(css).toContain("rgb(250 250 250 / 50%)")
-    expect(css).toContain("rgb(250 250 250 / 28%)")
-    expect(css).toContain("rgb(250 250 250 / 10%)")
-    expect(css).toContain("rgb(0 0 0 / 50%)")
-    expect(css).toContain("rgb(0 0 0 / 28%)")
-    expect(css).toContain("rgb(0 0 0 / 10%)")
+    expect(css).toMatch(
+      /html\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="20"\]\s*\{\s*--sidebar:\s*rgb\(250 250 250 \/ 32%\);\s*\}/
+    )
+    expect(css).toMatch(
+      /html\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="30"\]\s*\{\s*--sidebar:\s*rgb\(250 250 250 \/ 12%\);\s*\}/
+    )
+    expect(css).toMatch(
+      /html\.dark\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="10"\]\s*\{\s*--sidebar:\s*rgb\(0 0 0 \/ 55%\);\s*\}/
+    )
+    expect(css).toMatch(
+      /html\.dark\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="20"\]\s*\{\s*--sidebar:\s*rgb\(0 0 0 \/ 32%\);\s*\}/
+    )
+    expect(css).toMatch(
+      /html\.dark\[data-desktop-platform="win32"\]\[data-desktop-sidebar-translucent="true"\]\[data-desktop-sidebar-material="acrylic"\]\[data-desktop-sidebar-translucency="30"\]\s*\{\s*--sidebar:\s*rgb\(0 0 0 \/ 12%\);\s*\}/
+    )
     // Single seam hairline invariant: strip outer container border-right so no 1px gap or doubled divider appears
     expect(css).toMatch(
       /html\[data-desktop-sidebar-translucent="true"\]\s+\[data-slot="sidebar-container"\]\[data-side="left"\]\s*\{\s*border-right-width:\s*0;\s*\}/

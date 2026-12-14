@@ -15,9 +15,17 @@ import {
   DEVICE_COLOR_HEX,
   resolveNotificationDeviceColorHex,
 } from "@/lib/notifications/notification-icon"
+import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import {
+  clearSessionInterrupted,
+  consumeRecentOrchesRunInterrupt,
+  consumeRecentSessionInterrupt,
   detectSessionTransition,
   formatDocumentTitleWithBadge,
+  isSharedActivitySession,
+  markOrchesRunInterrupted,
+  markSessionInterrupted,
+  resetInterruptedTrackersForTests,
   shouldDeliverClientNotification,
 } from "@/lib/notifications/dispatcher"
 import { resolveNotificationPrefs } from "@/lib/notifications/prefs"
@@ -32,6 +40,7 @@ describe("notifications core logic & settings", () => {
       onApproval: true,
       onComplete: true,
       onError: true,
+      notifySharedActivity: false,
       sound: true,
       onlyWhenBackground: true,
       webPushEnabled: false,
@@ -40,6 +49,7 @@ describe("notifications core logic & settings", () => {
     expect(
       resolveNotificationPrefs({
         notificationsEnabled: false,
+        notifySharedActivity: true,
         notifySound: false,
         webPushEnabled: true,
       })
@@ -48,6 +58,7 @@ describe("notifications core logic & settings", () => {
       onApproval: true,
       onComplete: true,
       onError: true,
+      notifySharedActivity: true,
       sound: false,
       onlyWhenBackground: true,
       webPushEnabled: true,
@@ -128,6 +139,150 @@ describe("notifications core logic & settings", () => {
         isViewingTarget: false,
       })
     ).toBe(false)
+
+    // Shared & collaborator activity: suppressed by default, delivered once opted in
+    expect(
+      shouldDeliverClientNotification({
+        prefs: base,
+        kind: "approval",
+        isWindowFocused: false,
+        isViewingTarget: false,
+        isSharedActivity: true,
+      })
+    ).toBe(false)
+    expect(
+      shouldDeliverClientNotification({
+        prefs: { ...base, notifySharedActivity: true },
+        kind: "approval",
+        isWindowFocused: false,
+        isViewingTarget: false,
+        isSharedActivity: true,
+      })
+    ).toBe(true)
+  })
+
+  it("classifies shared devices and collaborator-triggered turns while staying backward compatible with older Connectors", () => {
+    // Direction 2: device shared with me
+    expect(
+      isSharedActivitySession({
+        isSharedDevice: true,
+        lastActorRole: "owner",
+        lastActorUserId: "u_owner",
+        currentUserId: "u_me",
+      })
+    ).toBe(true)
+
+    // Direction 1: collaborator ran a turn on my own device
+    expect(
+      isSharedActivitySession({
+        isSharedDevice: false,
+        lastActorRole: "collaborator",
+        lastActorUserId: "u_guest",
+        currentUserId: "u_owner",
+      })
+    ).toBe(true)
+
+    // Distinct actor user id on my device also counts as shared activity
+    expect(
+      isSharedActivitySession({
+        isSharedDevice: false,
+        lastActorRole: null,
+        lastActorUserId: "u_guest",
+        currentUserId: "u_owner",
+      })
+    ).toBe(true)
+
+    // Own turn on own device -> NOT shared activity
+    expect(
+      isSharedActivitySession({
+        isSharedDevice: false,
+        lastActorRole: "owner",
+        lastActorUserId: "u_owner",
+        currentUserId: "u_owner",
+      })
+    ).toBe(false)
+
+    // Backward compatibility: older Connector omits actor metadata on my own device -> NOT suppressed
+    expect(
+      isSharedActivitySession({
+        isSharedDevice: false,
+        lastActorRole: undefined,
+        lastActorUserId: undefined,
+        currentUserId: "u_owner",
+      })
+    ).toBe(false)
+  })
+
+  it("suppresses completion notifications triggered by manual Stop/Interrupt for Agent sessions and Orches runs", () => {
+    resetInterruptedTrackersForTests()
+    const baseNow = 1_700_000_000_000
+
+    markSessionInterrupted("dev_1", "claude:s1", baseNow)
+    expect(consumeRecentSessionInterrupt("dev_1", "claude:s1", baseNow + 1_200)).toBe(true)
+    // Consumed once; a subsequent normal turn completion is not suppressed
+    expect(consumeRecentSessionInterrupt("dev_1", "claude:s1", baseNow + 1_500)).toBe(false)
+
+    // Sending a new message clears a pending interrupt guard
+    markSessionInterrupted("dev_1", "claude:s2", baseNow)
+    clearSessionInterrupted("dev_1", "claude:s2")
+    expect(consumeRecentSessionInterrupt("dev_1", "claude:s2", baseNow + 500)).toBe(false)
+
+    // Expired guard does not suppress a much later completion
+    markSessionInterrupted("dev_1", "claude:s3", baseNow)
+    expect(consumeRecentSessionInterrupt("dev_1", "claude:s3", baseNow + 20_000)).toBe(false)
+
+    // Orches manual stop suppression
+    markOrchesRunInterrupted("conv_1", baseNow)
+    expect(consumeRecentOrchesRunInterrupt("conv_1", baseNow + 400)).toBe(true)
+    expect(consumeRecentOrchesRunInterrupt("conv_1", baseNow + 600)).toBe(false)
+  })
+
+  it("maps additive aa/last_actor_role, aa/last_actor_user_id, and aa/last_interrupted_at cleanly", () => {
+    const mapped = mapAapSessionSummary(
+      {
+        id: "claude:s1",
+        agent: { id: "claude", title: "Claude Code" },
+        title: "Collab session",
+        cwd: "/repo",
+        status: "idle",
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:01:00Z",
+        capabilities: {},
+        selections: [],
+        commands: [],
+        actions: [],
+        ext: {
+          "aa/last_actor_role": "collaborator",
+          "aa/last_actor_user_id": "u_guest",
+          "aa/last_interrupted_at": "2026-12-14T00:01:00Z",
+        },
+      } as never,
+      "dev_1"
+    )
+    expect(mapped.last_actor_role).toBe("collaborator")
+    expect(mapped.last_actor_user_id).toBe("u_guest")
+    expect(mapped.last_interrupted_at).toBe("2026-12-14T00:01:00Z")
+
+    const legacy = mapAapSessionSummary(
+      {
+        id: "claude:s2",
+        agent: { id: "claude", title: "Claude Code" },
+        title: "Legacy session",
+        cwd: "/repo",
+        status: "idle",
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:01:00Z",
+        capabilities: {},
+        selections: [],
+        commands: [],
+        actions: [],
+        ext: {},
+      } as never,
+      "dev_1"
+    )
+    expect(legacy.last_actor_role).toBeUndefined()
+    expect(legacy.last_actor_user_id).toBeUndefined()
+    expect(legacy.last_interrupted_at).toBeUndefined()
   })
 
   it("formats document.title badge prefixes without stacking and caps at 99+", () => {
