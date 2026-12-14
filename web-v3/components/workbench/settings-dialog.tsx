@@ -668,7 +668,7 @@ function SettingsBody({
 
           {desktop && <DesktopStartupGroup />}
 
-          {desktop && <DesktopServiceProxyGroup />}
+          {desktop && <DesktopServiceProxyGroup onNavigateHelp={onClose} />}
 
           <DeviceSettingsSignpost
             targetTab="general"
@@ -916,7 +916,7 @@ function SettingsBody({
       )}
 
       {section === "providers" && (
-        <AccountProvidersSettings onOpenSyncPin={() => onSection("syncPin")} />
+        <AccountProvidersSettings onOpenSyncPin={() => onSection("syncPin")} onNavigateHelp={onClose} />
       )}
 
       {section === "cloudServices" && (

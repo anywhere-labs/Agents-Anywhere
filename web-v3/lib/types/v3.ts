@@ -121,6 +121,7 @@ export interface AuthConfigResponse {
   oauth_enabled: boolean
   oauth_provider_label: string | null
   oidc: OidcPublicConfig | null
+  web_origin?: string | null
   terms_url?: string | null
   privacy_url?: string | null
   server_time: string

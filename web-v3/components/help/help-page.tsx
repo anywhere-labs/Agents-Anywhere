@@ -37,6 +37,24 @@ function handleDesktopExternalClick(event: MouseEvent<HTMLAnchorElement>, href: 
   void bridge.openExternal(href)
 }
 
+/** Renders inline `code` spans within a fragment (e.g. inside **bold** labels). */
+function renderInlineCode(text: string) {
+  const segments = text.split(/(`[^`]+`)/g)
+  if (segments.length === 1) return text
+  return segments.map((segment, index) =>
+    segment.startsWith("`") && segment.endsWith("`") && segment.length > 2 ? (
+      <code
+        key={index}
+        className="rounded-md bg-surface-raised px-1.5 py-0.5 font-mono text-[0.875em] break-words text-foreground"
+      >
+        {segment.slice(1, -1)}
+      </code>
+    ) : (
+      <Fragment key={index}>{segment}</Fragment>
+    ),
+  )
+}
+
 /** Renders inline `code`, **bold UI labels**, and [links](url) safely without dangerouslySetInnerHTML. */
 export function HelpRichText({ text }: { text: string }) {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((?:https?:\/\/[^)\s]+|\/[^)\s]*)\))/g)
@@ -56,7 +74,7 @@ export function HelpRichText({ text }: { text: string }) {
         if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
           return (
             <strong key={index} className="font-medium text-foreground">
-              {part.slice(2, -2)}
+              {renderInlineCode(part.slice(2, -2))}
             </strong>
           )
         }
@@ -76,13 +94,13 @@ export function HelpRichText({ text }: { text: string }) {
                 onClick={(e) => handleDesktopExternalClick(e, href!)}
                 className={linkClass}
               >
-                {label}
+                {renderInlineCode(label!)}
               </a>
             )
           }
           return (
             <Link key={index} href={href!} className={linkClass}>
-              {label}
+              {renderInlineCode(label!)}
             </Link>
           )
         }
@@ -424,6 +442,26 @@ export function HelpArticleView({ id }: { id: HelpPageId }) {
   useEffect(() => {
     document.title = `${article.title} — ${APP_CONFIG.brandName}`
   }, [article.title])
+
+  // Ensure direct `#section` deep links (including from settings modals) scroll cleanly into view.
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const syncHash = () => {
+      const rawHash = window.location.hash.replace(/^#/, "")
+      if (!rawHash) return
+      const targetId = decodeURIComponent(rawHash)
+      if (!sectionIds.includes(targetId)) return
+      const el = document.getElementById(targetId)
+      if (!el) return
+      setActiveSectionId(targetId)
+      requestAnimationFrame(() => {
+        el.scrollIntoView({ behavior: "auto", block: "start" })
+      })
+    }
+    syncHash()
+    window.addEventListener("hashchange", syncHash)
+    return () => window.removeEventListener("hashchange", syncHash)
+  }, [id, sectionIds])
 
   // Accessible scrollspy for the right-hand "On this page" TOC (Modern Web Guidance).
   useEffect(() => {

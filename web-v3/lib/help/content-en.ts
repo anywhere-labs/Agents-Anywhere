@@ -43,6 +43,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 body: "Offline local mode vs. cloud account, connecting computers, and signing in on mobile or web.",
               },
               {
+                href: "/help/mobile",
+                title: "iOS & Android apps",
+                body: "Liquid Glass native apps, QR code sign-in, push alerts, Dynamic Island Live Activities, background limits, and tablet split view.",
+              },
+              {
                 href: "/help/settings",
                 title: "Settings",
                 body: "See what Global Settings, Device Settings, and Agent Settings each control and where to open them.",
@@ -59,8 +64,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 href: "/help/agents",
-                title: "Agents & models",
-                body: "Automatic agent discovery, the three ways to configure models, Model Credentials, and subscription usage.",
+                title: "Agents & updates",
+                body: "Automatic agent discovery, version checks and one-click updates, three model sources, and subscription usage.",
+              },
+              {
+                href: "/help/credentials",
+                title: "Model Credentials",
+                body: "Tokens Anywhere one-click template, custom multi-protocol profiles, model catalogs, and the unified Apply to Devices matrix.",
               },
               {
                 href: "/help/agents/claude",
@@ -95,7 +105,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "OpenCode, Cursor, Pi, other built-in CLI agents, and how to add custom ACP or native AAP agents.",
+                body: "OpenCode, Cursor, Kilo Code, Goose, Pi, other built-in CLI agents, and how to add custom ACP or native AAP agents.",
               },
               {
                 href: "/help/workspace",
@@ -244,7 +254,125 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "prose",
-            text: "If a work computer uses End-to-End Encryption, your new phone or browser will complete a quick 8-character security code check before connecting—see Security & Encryption for details.",
+            text: "If a work computer uses End-to-End Encryption, your new phone or browser will complete a quick 8-character security code check before connecting—see [Security & Encryption](/help/security#pairing). For iPhone, iPad, and Android app details, see [iOS & Android Apps](/help/mobile).",
+          },
+        ],
+      },
+    ],
+  },
+
+  mobile: {
+    id: "mobile",
+    title: "iOS & Android Apps",
+    description:
+      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, QR code sign-in, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
+    keywords: [
+      "ios",
+      "ipad",
+      "android",
+      "phone",
+      "tablet",
+      "foldable",
+      "liquid glass",
+      "qr sign-in",
+      "push",
+      "dynamic island",
+      "live activities",
+      "background",
+      "split view",
+    ],
+    sections: [
+      {
+        id: "requirements",
+        title: "Supported Devices & OS Requirements",
+        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements"],
+        blocks: [
+          {
+            type: "prose",
+            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation:",
+          },
+          {
+            type: "table",
+            head: ["Platform", "Minimum OS", "Native Highlights"],
+            rows: [
+              [
+                "**iOS / iPadOS**",
+                "**iOS 26.0** or later",
+                "Native Liquid Glass chrome & haptics, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view",
+              ],
+              [
+                "**Android**",
+                "**Android 10 (API 29)** or later",
+                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "sign-in-and-pairing",
+        title: "QR Code Sign-In & End-to-End Pairing",
+        keywords: ["qr code", "sign in", "verified app", "green lock", "pairing"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Open “Mobile QR Sign-In” on Desktop or Web",
+                body: "Open the bottom-left account menu and choose **Mobile QR Sign-In** (or go to **Settings (⌘,) › Account & Cloud › Account**) to display a one-time QR code.",
+              },
+              {
+                title: "Scan from your phone and confirm",
+                body: "Scan the code with the iOS or Android app and tap confirm on Desktop—no typing server addresses or passwords.",
+              },
+              {
+                title: "Verify once for End-to-End Encrypted computers",
+                body: "Native iOS and Android apps are recognized as **Verified Apps (green lock)**. The first time you open an encrypted computer, verify the 8-character security code on that computer to approve the connection.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "notifications-and-live",
+        title: "Notifications, Live Activities & Background Limits",
+        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery"],
+        blocks: [
+          {
+            type: "bullets",
+            items: [
+              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval.",
+              "**iOS Dynamic Island & Lock Screen Live Activities**: On iPhone, pin an active conversation to a **Live Activity** so you can glance at task progress or pending approvals on your Lock Screen and Dynamic Island without unlocking.",
+              "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
+              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets.",
+            ],
+          },
+          {
+            type: "callout",
+            title: "How background connections work on mobile",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts wake you when tasks finish or need approval, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+          },
+        ],
+      },
+      {
+        id: "tablet-and-layout",
+        title: "iPad, Android Tablet & Foldable Split View",
+        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal"],
+        blocks: [
+          {
+            type: "prose",
+            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
+              "**Touch-friendly files & terminals**: Image previews support smooth **two-finger pinch zoom**, paired with touch-ready interactive terminals and Cloud Drive uploads/downloads.",
+            ],
           },
         ],
       },
@@ -321,10 +449,10 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default turn detail level (Minimal / Compact / Normal / Verbose), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
+              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default step detail level (Minimal / Compact / Standard / Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
               "**Notifications**: Completion and approval alerts, notification sounds, and web/system push settings.",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
-              "**Developer**: Local connection service status, data directory path, diagnostics, and experimental toggles.",
+              "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
               "**About**: App version, Desktop update check, release notes, and open-source notices.",
             ],
           },
@@ -343,9 +471,9 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Account**: Profile details, role, plan allowances (devices, Cloud Drive space, retention days, max file size), mobile QR sign-in, and sign-out.",
-              "**Model Credentials**: Save API keys and providers once (Tokens Anywhere or OpenAI / Anthropic / Gemini-compatible endpoints) and apply them to compatible agents on any online computer.",
+              "**Model Credentials**: Manage the Tokens Anywhere one-click template and custom multi-protocol profiles (OpenAI / Responses / Anthropic / Gemini) and distribute them across online devices via the unified matrix; see [Model Credentials](/help/credentials).",
               "**Cloud Services**: Cloud Drive storage summary and Port Previews status (when enabled by your server).",
-              "**Orches**: Local Orches CLI and Agent Skill status, plus the optional experimental built-in Orches Assistant toggle.",
+              "**Orches**: Toggle the Orches sidebar entry, install or update the local `orches` CLI and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
               "**Authorized Apps**: Review and revoke external apps or tools authorized to access your devices.",
               "**Sync Encryption (PIN)**: Optional passphrase that locks your cloud-synced Model Credentials and Orches history.",
             ],
@@ -364,7 +492,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**General**: Computer name, sidebar color swatch, idle sleep timeout, sidebar project sort order (Recent or Manual), default folder for temporary chats, Terminal Proxy, hardware summary, and sign-out / unbind.",
+              "**General**: Computer name, sidebar color swatch, idle sleep timeout, sidebar project sort order (Recent or Manual), default folder for temporary chats, Terminal Proxy, **Remote App Updates**, hardware summary, and sign-out / unbind.",
               "**Remote & Encryption**: Turn remote access on or off, switch between **Standard Protection** and **End-to-End Encryption**, approve pending pairings, remove Approved Devices, and view the security fingerprint.",
               "**External Control**: Separate toggles for **Local External Tools** and **Cloud External Tools** (Orches & MCP).",
               "**Sharing**: Master sharing toggle, time-limited invite links, and collaborator management.",
@@ -377,8 +505,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             srcLight: "/help/img/settings-device-light.png",
             alt: "Device Settings dialog showing General, Remote & Encryption, External Control, Hidden tabs, and Terminal Proxy",
             caption:
-              "Device Settings: configure name, color, sleep, protection level, external control, sharing, and hidden items independently per computer.",
+              "Device Settings: configure name, color, sleep, Terminal Proxy, Remote App Updates, protection level, external control, sharing, and hidden items per computer.",
             aspect: "dialog",
+          },
+          {
+            type: "callout",
+            title: "Triggering Desktop app updates remotely",
+            text: "For any online Desktop computer, open its **Device Settings › General › Remote App Updates** from your phone, browser, or another laptop to check for updates and start a background download. Watch live download progress or click **Cancel Download** anytime; once ready, click **Restart to Latest** to silently restart and upgrade (the computer briefly goes offline and reconnects automatically; non-auto-installing builds note that the package was downloaded for manual installation).",
           },
         ],
       },
@@ -394,8 +527,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**General**: Enable or disable the agent, inspect live process status and restart it, check for updates, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and toggle automatic titles.",
-              "**Models & Usage (or Model Providers)**: View official subscription quotas and choose between official sign-in, a synced Model Credential, or a device-only provider.",
+              "**General**: Enable or disable the agent, inspect live process status and restart it, check its version and run **Check for updates / Update now**, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and adjust agent-specific options like automatic titles (Codex) or conversation storage (Antigravity).",
+              "**Models & Usage (or Model Providers)**: View official subscription quotas and switch across three tiers: **Official Sign-In**, **My Model Credentials**, or **This Device Only**.",
               "**Launch**: Override the executable path, customize startup arguments, and set write-only environment variables.",
             ],
           },
@@ -675,10 +808,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
 
   agents: {
     id: "agents",
-    title: "Agents, Models & Credentials",
+    title: "Agents & Updates",
     description:
-      "This chapter explains how Agents Anywhere discovers and manages coding agents on your computers, and when to use official agent sign-in, synced Model Credentials, or a device-only provider.",
-    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "models", "credentials", "usage"],
+      "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
+    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "updates", "version check", "models", "credentials", "usage"],
+    actions: [{ href: "/help/credentials", label: "Model Credentials guide", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
@@ -733,7 +867,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "Other built-in catalog agents (OpenCode, Cursor, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
               },
             ],
           },
@@ -761,6 +895,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 summary: "Built into the device catalog with one-click script or npm installation and provider switching.",
               },
               {
+                id: "kilo",
+                name: "Kilo Code / Goose",
+                summary: "Included in the built-in catalog with one-click install and multi-protocol Model Credentials support.",
+              },
+              {
                 id: "copilot",
                 name: "GitHub Copilot / Amp / Auggie / Custom",
                 summary: "One-click catalog installation plus support for adding any compatible custom local agent.",
@@ -772,7 +911,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "three-model-sources",
         title: "Three Ways to Configure Models",
-        keywords: ["official sign-in", "model credentials", "providers", "api key", "tokens anywhere", "update"],
+        keywords: ["official sign-in", "model credentials", "providers", "api key", "tokens anywhere", "apply", "update"],
         blocks: [
           {
             type: "prose",
@@ -783,17 +922,17 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             head: ["Method", "Where to Set It Up", "Best For"],
             rows: [
               [
-                "**1. Official Agent Sign-In**",
+                "**1. Official Sign-In**",
                 "Device page › Agent Settings › **General** or **Models & Usage**",
                 "Using your existing Claude, ChatGPT / Codex, or WorkBuddy subscription along with live usage windows.",
               ],
               [
                 "**2. Synced Model Credentials**",
                 "Settings (⌘,) › **Account & Cloud › Model Credentials**",
-                "Saving Tokens Anywhere or custom OpenAI / Anthropic / Gemini keys once and applying them to compatible agents on any online computer.",
+                "Managing Tokens Anywhere or custom multi-protocol profiles once and distributing them across online computers and compatible agents.",
               ],
               [
-                "**3. Device-Only Provider**",
+                "**3. This Device Only**",
                 "Device page › Agent Settings › **Models & Usage**",
                 "Testing a local or private model endpoint on one specific computer without syncing it to your account.",
               ],
@@ -801,23 +940,174 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Updating after a credential change",
-            text: "When you edit a key, endpoint, or model list under **Model Credentials**, Agents Anywhere never silently overwrites files on running machines. Instead, it flags agents whose config is out of date so you can click **Update** whenever you're ready.",
+            title: "How credential edits reach your computers",
+            text: "Editing a key, endpoint, or model catalog under **Model Credentials** never silently overwrites running computers. Click **Apply** on a profile card to batch-update selected devices and agents in the matrix, or click **Update** inside a single agent's **Models & Usage** tab to sync just that agent. See [Model Credentials](/help/credentials) for the complete walkthrough.",
+          },
+        ],
+      },
+      {
+        id: "agent-updates",
+        title: "Checking & Updating Built-In Agents",
+        keywords: ["version check", "check for updates", "update now", "upgrade", "update log", "remote update"],
+        blocks: [
+          {
+            type: "prose",
+            text: "For built-in CLI agents (such as Claude Code, Codex, and OpenCode), Agents Anywhere checks for newer versions and lets you upgrade in one click without switching to a terminal:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Automatic checks with device caching**: Opening an online computer's device page checks installed built-in agents for updates (cached on the device for 6 hours to avoid redundant requests) and shows an inline **Update to vX.Y.Z** pill whenever a newer release is available.",
+              "**Manual refresh & one-click upgrade**: Under **Agent Settings › General › Version**, click **Check for updates** anytime or click **Update now** to upgrade and cleanly restart the agent.",
+              "**Expandable logs on failure**: If an upgrade fails due to network or permission issues, expand **Show update log** right inside the dialog to inspect the output (installer and updater network traffic follows **Settings › This App › General › Network Proxy**).",
+              "**Remote Desktop app updates**: To upgrade Agents Anywhere Desktop itself remotely on an online computer, open **Device Settings › General › Remote App Updates** (see [Settings](/help/settings#device-settings)).",
+            ],
           },
         ],
       },
       {
         id: "subscription-usage",
         title: "Subscription Usage & Restarting Agents",
-        keywords: ["subscription", "quota", "usage", "restart"],
+        keywords: ["subscription", "quota", "usage", "cache", "refresh", "restart"],
         blocks: [
           {
             type: "prose",
-            text: "For agents that expose subscription quota windows (such as Claude Code and Codex), open **Models & Usage** to check remaining allowance and reset time.",
+            text: "For agents that expose subscription quota windows (such as Claude Code and Codex), open **Models & Usage** (or expand usage in the composer model menu) to view remaining allowance and reset time. Devices cache the latest result to avoid long waits and show how many minutes ago it was fetched beside the refresh button.",
           },
           {
             type: "prose",
             text: "Whenever you change startup arguments, environment variables, or an agent's proxy, click **Restart** under **Agent Settings › General** so the agent reloads cleanly without losing conversation history.",
+          },
+        ],
+      },
+    ],
+  },
+
+  credentials: {
+    id: "credentials",
+    title: "Model Credentials",
+    description:
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Credentials: using the Tokens Anywhere one-click template, configuring custom multi-protocol profiles and model catalogs, distributing via the unified Apply to Devices matrix, and updating individual agents.",
+    keywords: [
+      "model credentials",
+      "tokens anywhere",
+      "multi-protocol",
+      "openai",
+      "responses",
+      "anthropic",
+      "gemini",
+      "api key",
+      "model catalog",
+      "display name",
+      "reasoning effort",
+      "apply to devices",
+      "drift",
+      "cc switch",
+      "update",
+    ],
+    sections: [
+      {
+        id: "workbench-overview",
+        title: "Two-Column Workbench: Templates & Custom Profiles",
+        keywords: ["tokens anywhere", "template", "custom profile", "edit", "apply", "sync pin"],
+        blocks: [
+          {
+            type: "prose",
+            text: "When signed in, **Settings (⌘,) › Account & Cloud › Model Credentials** gives you one central place to store model providers and keep them synced across devices (with an optional top bar linking to **Sync Encryption (PIN)** to lock synced credentials with your own passphrase):",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Tokens Anywhere (One-click template)**: Click **Add › Tokens Anywhere** (or **Sign in** from the starter card) to authorize once—all compatible protocol endpoints and available models are configured automatically with automatic renewal.",
+              "**Custom Configuration (Multi-protocol profile)**: Click **Add › Custom Configuration** to save your own gateway or third-party provider. One profile can hold multiple API protocols side by side instead of duplicating entries per agent.",
+              "**Two-column cards with Edit & Apply**: Each profile card summarizes its name, host, enabled protocol pills (`Anthropic` / `Responses` / `Chat` / `Gemini`), model count, and applied devices/agents, with two outer buttons: **Edit** (opens the subpage editor) and **Apply** (opens the multi-device matrix).",
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/settings-credentials-dark.png",
+            srcLight: "/help/img/settings-credentials-light.png",
+            alt: "Model Credentials two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Apply actions",
+            caption:
+              "Settings (⌘,) › Account & Cloud › Model Credentials: manage Tokens Anywhere and custom multi-protocol profiles in a two-column grid—click Edit to customize or Apply to push across devices.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "profile-editor",
+        title: "Editing Protocols, Keys & Model Catalogs",
+        keywords: ["subpage editor", "per-protocol", "shared key", "separate key", "manual", "auto", "display name", "reasoning effort"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Clicking **Edit** on any card (or creating a new custom profile) navigates smoothly into an in-panel subpage editor with no stacked modal:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs. Compatible protocols are matched automatically when you apply to each agent.",
+              "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own credential.",
+              "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions for unlisted models).",
+              "**Display names, default effort & protocol scoping**: Toggle models on or off, assign readable **display names**, pick a **default thinking / reasoning effort** (Off / Minimal / Low / Medium / High), and scope models to specific protocols.",
+              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, you can switch sites, disable specific protocols, override model display names or default effort, or disconnect while optionally reverting online agents back to official sign-in.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "apply-matrix",
+        title: "Unified “Apply to Devices” Matrix & Change Tracking",
+        keywords: ["apply to devices", "matrix", "update available", "change tracking", "offline", "cc switch", "local proxy"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Clicking **Apply** on a card (or **Apply to Devices** in the editor) opens a unified matrix that handles both first-time setup and multi-device updates:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Review online devices and compatible agents",
+                body: "The matrix inspects every online computer, matches each installed agent with a compatible protocol, lets single-model agents (like Claude Code or Codex) pick a model inline, and sends all enabled compatible models to multi-model agents.",
+              },
+              {
+                title: "Choose whether to switch immediately",
+                body: "Leave **Switch immediately after applying** checked to activate right away, or uncheck it to stage the configuration on devices without changing what's currently active.",
+              },
+              {
+                title: "Push to all selected agents",
+                body: "Click **Apply to Selected** (or **Update Selected**) to write configurations in parallel with per-row status feedback; unselected agents remain untouched.",
+              },
+            ],
+          },
+          {
+            type: "callout",
+            title: "Per-protocol change tracking, never silent overwrites",
+            text: "After you edit a profile's name, endpoint URL, API key, models, display names, or default effort, Agents Anywhere compares changes against the exact protocol each bound agent uses. Only affected agents are flagged **Update available** (with a badge count on the card), and reopening **Apply** summarizes what changed and preselects affected online agents.",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Offline computers**: Offline devices are listed dimmed below online ones so they never block updates elsewhere; reapply once they come back online.",
+              "**CC Switch local proxy takeover**: If an agent on a device is actively managed by the **CC Switch local proxy**, the matrix marks it **Managed by local proxy** and disables selection to avoid conflicts—turn off the local proxy in CC Switch before applying.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "per-agent-tier",
+        title: "Quick Switching & “Update” Inside Agent Settings",
+        keywords: ["models & usage", "three tiers", "official sign-in", "my model credentials", "this device only", "update"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Alongside multi-device distribution from Global Settings, you can open any computer's **Device page › Agent Settings › Models & Usage** to pick directly from three tiers:",
+          },
+          {
+            type: "callout",
+            title: "Profile card “Apply” vs. single-agent “Update”",
+            text: "Under **My Model Credentials** in an agent's **Models & Usage** tab, only profiles compatible with that agent are shown: click **Apply & Switch** to set one up, **Switch** to swap between bound profiles, or **Update** when an edited profile shows **Update available** to sync just that one agent. To roll out an edit across multiple devices or agents at once, click **Apply** on the card in **Settings (⌘,) › Account & Cloud › Model Credentials**.",
           },
         ],
       },
@@ -1004,7 +1294,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             items: [
               "**Works offline too**: While signed out on Desktop, agents can still hand off work across conversations and files on this computer. Signing in unlocks cross-device delegation automatically.",
               "**End-to-End Encryption boundary**: Cloud orchestration never accesses encrypted devices. To allow local-only `@` collaboration on that computer, turn on **Allow local external tools** under its **Device Settings › External Control**.",
-              "**Built-in Orches Assistant (experimental)**: Prefer a dedicated chat orchestrator? Enable it in **Settings › Account & Cloud › Orches** to switch the Orches page into the Assistant workspace.",
+              "**Built-in Orches Assistant (experimental)**: Prefer a dedicated conversational orchestrator across your devices? Turn on **Enable Orches Assistant** under **Settings (⌘,) › This App › Developer** (with an optional homepage switch) to turn the Orches page into the Assistant workspace. Everyday sidebar visibility, local `orches` CLI & Skill installation, and external MCP mounting live under **Settings (⌘,) › Account & Cloud › Orches**.",
             ],
           },
         ],
@@ -1047,8 +1337,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Collaborator boundaries & instant revocation",
-            text: "Collaborators can view and participate in conversations, browse files, and use terminals on the shared computer, but can't change your sharing rules or remove the device. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
+            title: "What collaborators can and can't do, and instant revocation",
+            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, push Model Credentials, trigger remote app updates, change device settings, encryption, external control, or sharing rules, or remove the computer. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
           },
         ],
       },
@@ -1089,7 +1379,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 question: "I forgot my Sync Encryption (PIN) passphrase",
                 answer:
-                  "For zero-knowledge privacy, the server can't recover your passphrase. Open **Settings › Account & Cloud › Sync Encryption (PIN)** and choose **Forgot Passphrase…** to erase encrypted cloud sync data and set a new passphrase. Local files and already-configured device agents remain intact.",
+                  "To protect your privacy, not even the server can read or recover your passphrase. Open **Settings › Account & Cloud › Sync Encryption (PIN)** and choose **Forgot Passphrase…** to erase encrypted cloud sync data and set a new passphrase. Local files and already-configured device agents remain intact.",
               },
             ],
           },
