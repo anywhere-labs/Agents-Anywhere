@@ -235,11 +235,11 @@ export function mapGeneratedAgentToEntry(
   settings?: GeneratedAgentSettings | null
 ): AgentEntry {
   const signIn: SignInMethod[] | undefined =
-    info.login && info.login.length > 0
+    info.login !== null && info.login !== undefined
       ? [
           {
             id: "aa:program",
-            name: info.login.join(" "),
+            name: info.login.length > 0 ? info.login.join(" ") : info.name,
             kind: "terminal",
           },
         ]
@@ -383,6 +383,19 @@ export function slugAgentId(name: string): string {
     .replace(/[-_.]+$/, "")
     .slice(0, 64)
   return slug || `custom-${randomUuid().slice(0, 8)}`
+}
+
+export function isUnsupportedSlotsMethodError(err: unknown): boolean {
+  if (err instanceof AapClientError) {
+    if (err.meshCode === "method_not_found" || err.code === "unsupported_capability") {
+      return true
+    }
+    if (/unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(err.message)) {
+      return true
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  return /unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(msg)
 }
 
 export class DeviceTunnelManager {
@@ -1432,6 +1445,16 @@ export class DeviceTunnelManager {
     )
   }
 
+  async stopSlot(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    slotId: string
+  ): Promise<{ ok: true }> {
+    return this.withRefresh(device, (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).interrupt(sessionId, slotId)
+    )
+  }
+
   async setSessionConfig(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
     id: string,
@@ -1596,10 +1619,7 @@ export class DeviceTunnelManager {
         )
         return res.slots
       } catch (err) {
-        if (
-          err instanceof AapClientError &&
-          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-        ) {
+        if (isUnsupportedSlotsMethodError(err)) {
           return []
         }
         throw err
@@ -1628,11 +1648,14 @@ export class DeviceTunnelManager {
         yield ev
       }
     } catch (err) {
-      if (
-        err instanceof AapClientError &&
-        (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-      ) {
-        // Older Connector without `watch_slots` already delivered all slots on `watchSession`.
+      if (isUnsupportedSlotsMethodError(err)) {
+        // Older Connector or legacy DSH bridge without `watch_slots`: keep the generator open until
+        // the caller aborts so panel overview does not treat EOF as a disconnect reconnect loop.
+        if (signal && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
         return
       }
       throw err

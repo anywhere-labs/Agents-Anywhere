@@ -13,7 +13,7 @@ import readline from "node:readline";
 import { AapError, type AapClient, type AapHandler } from "@anywhere-labs/aap";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
-import { Mesh, Router } from "meshcall";
+import { ErrorCode, Mesh, MeshCallError, Router } from "meshcall";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutableAsync, resolveSpawnCommand, type AsyncDirEntriesCache } from "../../common/executable.js";
 
@@ -1000,6 +1000,28 @@ export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): P
   );
 }
 
+/** True when an older AAP server (e.g. legacy `dsh-agent-bridge` or stdio child) does not implement an optional method. */
+export function isUnknownAapMethodError(err: unknown): boolean {
+  if (err instanceof MeshCallError && err.code === ErrorCode.METHOD_NOT_FOUND) {
+    return true;
+  }
+  if (err instanceof AapError) {
+    if (err.code === "unsupported_capability") return true;
+    if (err.details?.mesh_code === ErrorCode.METHOD_NOT_FOUND) return true;
+    if (/unknown (?:unary |stream )?method/i.test(err.message)) return true;
+  }
+  return false;
+}
+
+/** Resolves when `signal` aborts (or immediately if already aborted). Keeps fallback watch streams alive until cancelled. */
+export function waitForAbort(signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise<void>(() => {});
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
 /** First-party native AAP adapter for DSH, mirroring `AgyAgentAdapter` / `ClaudeAgentAdapter` / `CodexAdapter`. */
 export class DshAgentAdapter implements AapHandler {
   readonly instanceId: string;
@@ -1056,13 +1078,7 @@ export class DshAgentAdapter implements AapHandler {
     try {
       return await this.conn.client.getCommands(p.session_id, ctx);
     } catch (err) {
-      if (
-        !(
-          err instanceof AapError &&
-          (err.code === "unsupported_capability" ||
-            (err.code === "invalid_argument" && /unknown unary method/i.test(err.message)))
-        )
-      ) {
+      if (!isUnknownAapMethodError(err)) {
         throw err;
       }
       const { session } = await this.conn.client.getSession(p.session_id, ctx);
@@ -1073,13 +1089,7 @@ export class DshAgentAdapter implements AapHandler {
     try {
       return await this.conn.client.getSlots(p, ctx);
     } catch (err) {
-      if (
-        !(
-          err instanceof AapError &&
-          (err.code === "unsupported_capability" ||
-            (err.code === "invalid_argument" && /unknown unary method/i.test(err.message)))
-        )
-      ) {
+      if (!isUnknownAapMethodError(err)) {
         throw err;
       }
       const snap = await this.conn.client.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
@@ -1093,17 +1103,30 @@ export class DshAgentAdapter implements AapHandler {
         yield ev;
       }
     } catch (err) {
-      if (
-        !(
-          err instanceof AapError &&
-          (err.code === "unsupported_capability" ||
-            (err.code === "invalid_argument" && /unknown stream method/i.test(err.message)))
-        )
-      ) {
+      if (!isUnknownAapMethodError(err)) {
         throw err;
       }
       const { slots } = await this.getSlots(p, ctx);
+      if (ctx.signal?.aborted) return;
       yield { type: "slots_snapshot", slots };
+      // Legacy DSH bridge has no `watch_slots`: keep the stream open until either the caller
+      // aborts or the DSH connection closes so clients do not treat EOF as a disconnect loop.
+      await new Promise<void>((resolve) => {
+        if (ctx.signal?.aborted) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          ctx.signal?.removeEventListener("abort", done);
+          offExit();
+          resolve();
+        };
+        const offExit = this.conn.onExit(done);
+        ctx.signal?.addEventListener("abort", done, { once: true });
+      });
     }
   };
   getSlot: AapHandler["getSlot"] = (p, ctx) => this.conn.client.getSlot(p, ctx);

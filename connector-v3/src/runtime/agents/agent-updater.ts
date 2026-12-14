@@ -84,6 +84,7 @@ const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
   goose: { kind: "github_atom", owner: "aaif-goose", repo: "goose" },
   kilo: { kind: "npm", npmPackage: "@kilocode/cli" },
   qoder: { kind: "npm", npmPackage: "@qoder-ai/qodercli" },
+  codebuddy: { kind: "npm", npmPackage: "@tencent-ai/codebuddy-code" },
 };
 
 export const AGENT_UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -224,8 +225,8 @@ export function detectInstallOrigin(
     /(?:^|\/)node_modules\//iu.test(joined) ||
     /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
     (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
-    // Native standalone Codex/Qoder on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
-    (isWinShim && (agentId === "codex" || agentId === "qoder"))
+    // Native standalone Codex/Qoder/CodeBuddy on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
+    (isWinShim && (agentId === "codex" || agentId === "qoder" || agentId === "codebuddy"))
   ) {
     return "npm";
   }
@@ -462,7 +463,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   }
 
   // Native self-updaters for non-package-manager installs.
-  if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder") && program) {
+  if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder" || agent.id === "codebuddy") && program) {
     const invoke =
       platform === "windows"
         ? `& ${shellQuote(program, "windows")} update`

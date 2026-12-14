@@ -811,7 +811,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     title: "Agent 与更新管理",
     description:
       "这一章说明 Agents Anywhere 如何发现、检查和一键更新电脑上的编码 Agent，对比官方账号登录、统一模型凭据和单机供应商三种模型配置来源，并介绍订阅用量查看与进程重启。",
-    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Kilo Code", "Goose", "Qoder", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
+    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
     actions: [{ href: "/help/credentials", label: "查看模型凭据指南", variant: "outline" }],
     sections: [
       {
@@ -867,7 +867,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "更多 Agent（ACP 与原生 AAP）",
-                body: "了解 OpenCode、Cursor、Kilo Code、Goose、Qoder、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
+                body: "了解 OpenCode、Cursor、Kilo Code、Goose、Qoder、CodeBuddy、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
               },
             ],
           },
@@ -903,6 +903,11 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 id: "qoder",
                 name: "Qoder",
                 summary: "自动识别 `qodercli`，支持官方脚本或 npm 一键安装、账号登录与版本更新。",
+              },
+              {
+                id: "codebuddy",
+                name: "CodeBuddy",
+                summary: "自动识别 `codebuddy` 与 `codebuddy-acp-server`，支持 npm 一键安装、终端登录与版本更新。",
               },
               {
                 id: "copilot",

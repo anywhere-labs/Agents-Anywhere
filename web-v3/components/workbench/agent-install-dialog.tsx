@@ -97,6 +97,7 @@ export function AgentInstallBody({
   const lastAutoRecheckRef = useRef(0)
   const installing = pending === "install" || isInstalling(job)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
+  const isExternalLauncher = Boolean(entry.missing && Object.hasOwn(LAUNCHERS, entry.missing))
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
   const installed = isInstalled(entry)
   const isDshPluginSetup = !launcher && !method && entry.id === "dsh"
@@ -222,7 +223,9 @@ export function AgentInstallBody({
           <div className="space-y-3 rounded-2xl bg-card p-4">
             <div className="space-y-1">
               <p className="text-sm text-foreground">{t("install.missing", { agent: entry.name, program: entry.missing ?? "" })}</p>
-              <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              {(isExternalLauncher || !method) && (
+                <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {launcher.href && (
@@ -244,7 +247,7 @@ export function AgentInstallBody({
           </div>
         )}
 
-        {!launcher && method && (
+        {!isExternalLauncher && method && (
           <Group
             title={t("install.command")}
             action={
@@ -544,9 +547,9 @@ export function DshPluginInstallSection({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
-          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
             {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>
@@ -632,9 +635,9 @@ export function WorkBuddySetupSection({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.workbuddy.autoDetectHint")}</p>
-          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.workbuddy.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
             {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>

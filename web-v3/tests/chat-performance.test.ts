@@ -78,7 +78,7 @@ function makeUser(id: string, seq: number, text: string): UserMessage {
 }
 
 describe("ProgressiveBlur bottom removal and top header toggle", () => {
-  it("renders zero backdrop-filter blur layers on the bottom dock even when top headerBlur is enabled", () => {
+  it("renders zero backdrop-filter blur layers on the bottom dock with an S-curve sRGB scrim even when top headerBlur is enabled", () => {
     const html = renderToStaticMarkup(
       createElement(
         WorkbenchUiContext.Provider,
@@ -88,11 +88,14 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     )
     expect(html).toContain('data-direction="bottom"')
     expect(html).toContain('data-blur="off"')
+    expect(html).toContain("h-[calc(env(safe-area-inset-bottom,0px)+96px)]")
     expect(html).not.toContain("backdrop-filter")
     expect(html).toContain("linear-gradient(to top,")
+    expect(html).toContain("color-mix(in srgb, var(--background) 88.0%, transparent)")
+    expect(html).toContain("color-mix(in srgb, var(--background) 92.0%, transparent)")
   })
 
-  it("renders top blur layers when headerBlur is on and opacity-only scrim when headerBlur is off", () => {
+  it("renders exactly 2 dual-scale top blur layers (2.5px core + 30px halo) when headerBlur is on and a high-legibility S-curve scrim when off", () => {
     const onHtml = renderToStaticMarkup(
       createElement(
         WorkbenchUiContext.Provider,
@@ -102,7 +105,15 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     )
     expect(onHtml).toContain('data-direction="top"')
     expect(onHtml).toContain('data-blur="on"')
-    expect(onHtml).toContain("backdrop-filter")
+    expect(onHtml).toContain("h-[calc(env(safe-area-inset-top,0px)+92px)]")
+    expect(onHtml.match(/data-soft-edge-layer="(core|halo)"/g)).toEqual([
+      'data-soft-edge-layer="core"',
+      'data-soft-edge-layer="halo"',
+    ])
+    expect(onHtml).toContain("blur(2.5px)")
+    expect(onHtml).toContain("blur(30px)")
+    expect(onHtml).toContain("color-mix(in srgb, var(--background) 45.0%, transparent)")
+    expect(onHtml).toContain("color-mix(in srgb, var(--background) 56.0%, transparent)")
 
     const offHtml = renderToStaticMarkup(
       createElement(
@@ -115,6 +126,8 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     expect(offHtml).toContain('data-blur="off"')
     expect(offHtml).not.toContain("backdrop-filter")
     expect(offHtml).toContain("linear-gradient(to bottom,")
+    expect(offHtml).toContain("color-mix(in srgb, var(--background) 88.0%, transparent)")
+    expect(offHtml).toContain("color-mix(in srgb, var(--background) 92.0%, transparent)")
   })
 })
 
