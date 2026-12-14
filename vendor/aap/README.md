@@ -15,8 +15,9 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/acp` |
 | `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/agy` |
 | `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `aea7c3c6d34bcc688c9db777649a08cd790da451` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `046f32f1d76c2d1347006b808f5e0144252d50e1` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `c0d1e1846f3928064a53798f6f9e3e2bfbfdb3cc` | `adapters/codex` |
 
+`c0d1e18` sanitizes local workspace and attachment paths in Codex preview titles, orders user text ahead of attachments in `turn/start`, and guards `thread/sample` auto-titles against returning raw paths.
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
 `3bccf0b` reports the completion of each Codex context compaction independently of the current turn.
 `476d0b4` keeps pending questions available when a turn ends or history loads partially.
@@ -45,7 +46,7 @@ SHA-256 of the files:
 379af2fa4cd4defc5fa4b8c29b175f0aa22be871fd6e05941722695dad61d805  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 9d5a7cf5a75f03c43a953db032b28c9e0cf104bcf8d0b4ac0722c78755978665  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 5a497a9df8bf089eb0d331158a47ff94b9945f17c50cc81d68598b0a43ca361f  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-3adfa039b1b3144a7936091269438847b8892371715f6985a933c0e830957216  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+02ae1390316156bf7097479d041e7e81bb3e3400af5a046f107915843414cb4e  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
