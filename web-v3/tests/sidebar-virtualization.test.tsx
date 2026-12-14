@@ -121,12 +121,13 @@ describe("Subagent detail preference, sidebar virtualization wiring, and new-tab
     expect(html).toContain("rounded-full")
   })
 
-  it("wires main conversation detail preference into SubagentPanelView and virtualizes all large sidebar lists", () => {
+  it("wires dedicated subagentDetail preference (default verbose) into SubagentPanelView and virtualizes all large sidebar lists", () => {
     const sessionPage = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
-    expect(sessionPage).toContain('detail={prefs.detail ?? "normal"}')
+    expect(sessionPage).toContain("detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}")
 
     const subagentView = readFileSync(path.join(root, "components/conversation/subagent-view.tsx"), "utf8")
     expect(subagentView).not.toContain('detail="verbose"')
+    expect(subagentView).toContain('detail = "verbose"')
     expect(subagentView).toContain("detail={detail}")
     expect(subagentView).toContain("<MessageScroller isolated")
     expect(subagentView).toContain("subagent_id: undefined")

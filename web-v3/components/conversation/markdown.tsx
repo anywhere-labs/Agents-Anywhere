@@ -9,18 +9,19 @@
 import { createContext, memo, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import { cjk } from '@streamdown/cjk'
-import { defaultComponents, defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete, type ControlsConfig, type ExtraProps, type PluginConfig, type StreamdownTranslations } from 'streamdown'
+import { defaultComponents, Streamdown, useIsCodeFenceIncomplete, type ControlsConfig, type ExtraProps, type PluginConfig, type StreamdownTranslations } from 'streamdown'
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from '@/components/ui/code-block'
 import { useHighlightedCode } from '@/hooks/use-highlighted-code'
-import { driveRefOfHref, remarkDriveRefs } from '@/lib/drive/refs'
+import { driveRefOfHref } from '@/lib/drive/refs'
 import {
   CODEX_CITATION_HREF_PREFIX,
   CODEX_DIRECTIVE_FENCE_LANG,
   CODEX_FOLLOWUP_HREF_PREFIX,
   preprocessCodexDirectives,
 } from '@/lib/codex-directives'
-import { fileRefOfHref, remarkFileRefs } from '@/lib/file-refs'
+import { fileRefOfHref } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
+import { markdownRehypePlugins, markdownRemarkPlugins } from '@/lib/markdown-plugins'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { getDesktopBridge } from '@/lib/platform/desktop'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
@@ -29,6 +30,7 @@ import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
 import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
 import { useThreadEnv } from './env'
+import { MarkdownImage } from './markdown-image'
 
 /**
  * Math (KaTeX) and Mermaid are loaded the first time a reply has a formula or a diagram, not at start-up (they are
@@ -313,10 +315,7 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   )
 }
 
-const components = { code: MarkdownCode, a: MarkdownLink }
-// Streamdown's own (GFM, code fence meta), then file and drive references. Files run first: they turn a bare path
-// into `/file?…`, and must not see the `/drive?…` links they would otherwise take for paths.
-const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkFileRefs, remarkDriveRefs]
+const components = { code: MarkdownCode, a: MarkdownLink, img: MarkdownImage }
 
 const DEFAULT_MARKDOWN_CONTROLS: ControlsConfig = {
   table: { copy: true, download: true, fullscreen: false },
@@ -394,7 +393,8 @@ function MarkdownImpl({
       className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
       mode={mountedStatic ? 'static' : 'streaming'}
       plugins={plugins}
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={markdownRemarkPlugins}
+      rehypePlugins={markdownRehypePlugins}
       components={resolvedComponents}
       translations={streamdownTranslations}
       animated={animated}

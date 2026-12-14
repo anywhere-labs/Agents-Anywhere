@@ -14,6 +14,7 @@ import {
   type AutoUpdaterProgressInfo,
   type AutoUpdaterUpdateInfo,
 } from "../src/main/update-service.js";
+import { htmlToMarkdown } from "../src/main/release-notes.js";
 import { compareUpdateVersions, isPrereleaseVersion, prereleaseChannelOf } from "../src/main/update-version.js";
 
 function createMockAutoUpdater(options?: {
@@ -29,6 +30,7 @@ function createMockAutoUpdater(options?: {
   let lastAvailable: AutoUpdaterUpdateInfo | null = options?.available ?? null;
   let downloadCalls = 0;
   let quitAndInstallCalls = 0;
+  const quitAndInstallOptions: Array<{ silent?: boolean } | undefined> = [];
 
   const adapter: AutoUpdaterAdapter = {
     configure(cfg) {
@@ -55,8 +57,9 @@ function createMockAutoUpdater(options?: {
         for (const l of downloadedListeners) l(lastAvailable);
       }
     },
-    quitAndInstall() {
+    quitAndInstall(opts) {
       quitAndInstallCalls += 1;
+      quitAndInstallOptions.push(opts);
     },
     onDownloadProgress(listener) {
       progressListeners.add(listener);
@@ -77,6 +80,7 @@ function createMockAutoUpdater(options?: {
     configured,
     getDownloadCalls: () => downloadCalls,
     getQuitAndInstallCalls: () => quitAndInstallCalls,
+    quitAndInstallOptions,
   };
 }
 
@@ -778,4 +782,79 @@ test("manual check upgrades in-flight background check dialogOpen and preserves 
   assert.equal(rechecked.status, "ready");
   assert.equal(rechecked.dialogOpen, true);
   assert.equal(mock.getDownloadCalls(), 1);
+});
+
+test("htmlToMarkdown converts real GitHub Releases Atom HTML (headings, links, tables, code blocks inside lists) into clean Markdown", () => {
+  const atomEscaped = [
+    "&lt;h2&gt;What&#39;s Changed&lt;/h2&gt;",
+    "&lt;h3&gt;Connector &amp;amp; Orches CLI (&lt;code&gt;aa-connector&lt;/code&gt;)&lt;/h3&gt;",
+    "&lt;ul&gt;",
+    "&lt;li&gt;&lt;strong&gt;Fix Windows update&lt;/strong&gt; by &lt;a href=&quot;https://github.com/t4wefan&quot;&gt;@t4wefan&lt;/a&gt; in &lt;a href=&quot;https://github.com/anywhere-labs/Agents-Anywhere/pull/1080&quot;&gt;#1080&lt;/a&gt;&lt;/li&gt;",
+    "&lt;li&gt;&lt;strong&gt;Install CLI&lt;/strong&gt;:",
+    "&lt;div class=&quot;highlight highlight-source-shell&quot;&gt;&lt;pre&gt;npm install -g @agents-anywhere/connector@beta&lt;/pre&gt;&lt;/div&gt;",
+    "&lt;/li&gt;",
+    "&lt;/ul&gt;",
+    "&lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Component&lt;/th&gt;&lt;th&gt;Version&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;",
+    "&lt;tbody&gt;&lt;tr&gt;&lt;td&gt;Desktop v3&lt;/td&gt;&lt;td&gt;&lt;code&gt;3.0.0-beta.7&lt;/code&gt;&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;",
+  ].join("\n");
+
+  const md = htmlToMarkdown(atomEscaped);
+  assert.ok(md);
+  assert.ok(md.includes("## What's Changed"));
+  assert.ok(md.includes("### Connector & Orches CLI (`aa-connector`)"));
+  assert.ok(
+    md.includes(
+      "- **Fix Windows update** by [@t4wefan](https://github.com/t4wefan) in [#1080](https://github.com/anywhere-labs/Agents-Anywhere/pull/1080)",
+    ),
+  );
+  // Fenced code block inside <li> stays on its own indented lines so GFM parses it properly.
+  assert.ok(md.includes("- **Install CLI**:\n\n  ```shell\n  npm install -g @agents-anywhere/connector@beta\n  ```"));
+  // Table becomes clean GFM Markdown table.
+  assert.ok(md.includes("| Component | Version |\n| --- | --- |\n| Desktop v3 | `3.0.0-beta.7` |"));
+  // Zero leaked raw HTML tags.
+  assert.doesNotMatch(md, /<\/?(?:h[1-6]|ul|li|p|div|pre|code|table|tr|td|th|strong|a)\b/i);
+
+  // Plain Markdown passes through untouched; empty / placeholder returns null.
+  assert.equal(htmlToMarkdown("## Already Markdown\n- item `a < b`"), "## Already Markdown\n- item `a < b`");
+  assert.equal(htmlToMarkdown("No content."), null);
+});
+
+test("Windows auto-update install() invokes silent NSIS quitAndInstall(true, true) for seamless restart-to-update", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-win-silent-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    available: {
+      version: "3.0.0-beta.8",
+      releaseNotes: "<h2>Highlights</h2><ul><li>Seamless Windows update</li></ul>",
+    },
+  });
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.7",
+    serverVersion: "3.0.0",
+    platform: "win32",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      prereleaseFeedUrl: "https://updates.example.com/v3/prerelease",
+    },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.check({ manual: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svc.getState().status, "ready");
+  // Release notes returned as HTML from GitHub provider are normalized into Markdown.
+  assert.equal(svc.getState().releaseNotes, "## Highlights\n\n- Seamless Windows update");
+
+  // Even default interactive `install()` (without `{ silent: true }`) passes `{ silent: true }` on win32.
+  await svc.install();
+  assert.deepEqual(mock.quitAndInstallOptions, [{ silent: true }]);
 });

@@ -10,13 +10,11 @@ import { useMemo, useState, useSyncExternalStore } from "react"
 import { ArrowLeftIcon, MoonIcon, SearchIcon, SunIcon, XIcon } from "lucide-react"
 import { useTheme } from "next-themes"
 
-import { BrandWordmark } from "@/components/brand-wordmark"
 import { useHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { LanguageButton } from "@/components/language-menu"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { APP_CONFIG } from "@/lib/config"
 import { searchHelpContent } from "@/lib/help"
 import { HELP_NAV, HELP_PAGES, normalizeHelpPath } from "@/lib/help/nav"
 import { isDesktopApp } from "@/lib/platform/desktop"
@@ -99,12 +97,9 @@ export function HelpShell({ children }: { children: React.ReactNode }) {
             </span>
             <Link
               href="/help"
-              className="hidden items-center gap-2 rounded-md px-1.5 py-1 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+              className="hidden items-center rounded-md px-1.5 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
             >
-              <BrandWordmark name={APP_CONFIG.brandName} className="text-base" />
-              <span className="text-sm font-medium text-muted-foreground">
-                {t("help.brandSuffix")}
-              </span>
+              {t("help.brandSuffix")}
             </Link>
           </div>
           <div className="desktop-no-drag flex shrink-0 items-center gap-1.5">

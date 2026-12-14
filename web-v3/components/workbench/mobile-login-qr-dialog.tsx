@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   CheckCircle2Icon,
+  ExternalLinkIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   SmartphoneIcon,
@@ -28,6 +29,7 @@ import {
   resolveQrServerUrl,
 } from "@/lib/api/control-http"
 import { intlLocale } from "@/lib/i18n"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { buildQrSvgPath, encodeQrMatrix } from "@/lib/qr/qr-svg"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { MobileLoginQrCreateResponse, MobileLoginQrPayload, MobileLoginStatus } from "@/lib/types/v3"
@@ -42,13 +44,17 @@ export function MobileLoginQrDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
+  const { activeAccount, getFreshAccessToken, refreshDesktopState } = useWorkbench()
+  const bridge = getDesktopBridge()
 
   const [qrRecord, setQrRecord] = useState<MobileLoginQrCreateResponse | null>(null)
   const [status, setStatus] = useState<MobileLoginStatus>("pending_scan")
   const [deviceName, setDeviceName] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [fullAccessRequired, setFullAccessRequired] = useState(false)
+  const [upgradingFullAccess, setUpgradingFullAccess] = useState(false)
+  const [upgradeUserCode, setUpgradeUserCode] = useState<string | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
@@ -61,6 +67,9 @@ export function MobileLoginQrDialog({
 
     setLoading(true)
     setError(null)
+    setFullAccessRequired(false)
+    setUpgradingFullAccess(false)
+    setUpgradeUserCode(null)
     setQrRecord(null)
     setDeviceName(null)
     setStatus("pending_scan")
@@ -73,16 +82,88 @@ export function MobileLoginQrDialog({
       setStatus("pending_scan")
     } catch (err) {
       if (ctrl.signal.aborted) return
-      setError(err instanceof Error ? err.message : String(err))
+      if (err instanceof ControlApiError && err.status === 403 && err.code === "full_access_required") {
+        setFullAccessRequired(true)
+        setError(t("mobileLogin.fullAccessRequired"))
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       if (!ctrl.signal.aborted) setLoading(false)
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, getFreshAccessToken, t])
+
+  const handleUpgradeFullAccess = useCallback(async () => {
+    if (!bridge || !activeAccount || upgradingFullAccess) return
+    setUpgradingFullAccess(true)
+    setUpgradeUserCode(null)
+    try {
+      const started = await bridge.auth.loginStart({
+        serverUrl: activeAccount.serverUrl,
+        openBrowser: true,
+        watch: true,
+      })
+      setUpgradeUserCode(started.user_code)
+    } catch (err) {
+      setUpgradingFullAccess(false)
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }, [activeAccount, bridge, upgradingFullAccess])
+
+  useEffect(() => {
+    if (!open || !upgradingFullAccess || !bridge) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const tick = async () => {
+      if (cancelled) return
+      try {
+        const res = await bridge.auth.loginPoll()
+        if (cancelled) return
+        if (
+          res.status === "approved" ||
+          (res.status === "none" && res.auth?.logged_in && res.auth.access_level === "full")
+        ) {
+          setUpgradingFullAccess(false)
+          setUpgradeUserCode(null)
+          await refreshDesktopState().catch(() => undefined)
+          if (!cancelled) void mintQr()
+          return
+        }
+        if (res.status === "denied" || res.status === "expired") {
+          setUpgradingFullAccess(false)
+          setUpgradeUserCode(null)
+          return
+        }
+      } catch {
+        if (cancelled) return
+        setUpgradingFullAccess(false)
+        setUpgradeUserCode(null)
+        return
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => {
+          void tick()
+        }, POLL_INTERVAL_MS)
+      }
+    }
+
+    timer = setTimeout(() => {
+      void tick()
+    }, POLL_INTERVAL_MS)
+
+    return () => {
+      cancelled = true
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [bridge, mintQr, open, refreshDesktopState, upgradingFullAccess])
 
   useEffect(() => {
     if (!open || !activeAccount) {
       abortRef.current?.abort()
       abortRef.current = null
+      setUpgradingFullAccess(false)
+      setUpgradeUserCode(null)
       return
     }
     queueMicrotask(() => {
@@ -247,11 +328,38 @@ export function MobileLoginQrDialog({
           </div>
         ) : error ? (
           <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">
-            <p className="text-sm text-destructive">{error}</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => void mintQr()}>
-              <RefreshCwIcon className="size-3.5" />
-              {t("wb.retry")}
-            </Button>
+            <p className="text-sm leading-relaxed text-destructive">{error}</p>
+            {fullAccessRequired && bridge ? (
+              upgradingFullAccess ? (
+                <div className="flex flex-col items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-1.5">
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    <span>{t("mobileLogin.upgradeWaiting")}</span>
+                  </div>
+                  {upgradeUserCode && (
+                    <span className="rounded-md bg-background px-2.5 py-1 font-mono text-sm font-medium tracking-wider text-foreground ring-1 ring-border">
+                      {upgradeUserCode}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button type="button" size="sm" onClick={() => void handleUpgradeFullAccess()}>
+                    <ExternalLinkIcon className="size-3.5" />
+                    {t("mobileLogin.upgradeFullAccessAction")}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void mintQr()}>
+                    <RefreshCwIcon className="size-3.5" />
+                    {t("wb.retry")}
+                  </Button>
+                </div>
+              )
+            ) : (
+              <Button type="button" variant="outline" size="sm" onClick={() => void mintQr()}>
+                <RefreshCwIcon className="size-3.5" />
+                {t("wb.retry")}
+              </Button>
+            )}
           </div>
         ) : status === "pending_web_confirm" ? (
           <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">

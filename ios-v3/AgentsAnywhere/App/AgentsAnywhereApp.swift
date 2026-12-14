@@ -82,6 +82,10 @@ private struct RootContainerView: View {
                 })
                 .tint(.primary)
             }
+            .sheet(isPresented: $model.showingUpdateSheet) {
+                AppUpdateSheet(model: model)
+                    .tint(.primary)
+            }
             .sheet(isPresented: $model.showingAddDevice) {
                 AddDeviceGuideSheet(model: model)
                     .tint(.primary)

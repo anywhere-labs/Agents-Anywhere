@@ -79,14 +79,16 @@ describe("mobile embed providers route & chrome.prefs protocol", () => {
     const prefsMsg = parseNativeMessage({
       v: 3,
       type: "chrome.prefs",
-      detail: "verbose",
+      detail: "normal",
+      subagent_detail: "verbose",
       send_while_running: "steer",
       notifications_enabled: true,
     })
     expect(prefsMsg).toMatchObject({
       v: 3,
       type: "chrome.prefs",
-      detail: "verbose",
+      detail: "normal",
+      subagent_detail: "verbose",
       send_while_running: "steer",
       notifications_enabled: true,
     })

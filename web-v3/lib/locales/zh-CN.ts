@@ -419,6 +419,8 @@ export const zhCN: Messages = {
   "settings.theme": "主题",
   "settings.chatDetail": "展开程度",
   "settings.chatDetailDesc": "Agent 的步骤一开始展开多少。你手动展开或收起过的步骤会保持到页面刷新。",
+  "settings.subagentDetail": "侧栏子代理展开程度",
+  "settings.subagentDetailDesc": "在右侧栏查看子代理时，步骤一开始展开多少。手动展开或收起过的步骤会保持到页面刷新。",
   "settings.chatDetail.minimal": "精简",
   "settings.chatDetail.compact": "紧凑",
   "settings.chatDetail.normal": "标准",

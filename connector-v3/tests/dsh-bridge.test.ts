@@ -898,6 +898,37 @@ test("resolveSpawnCommand wraps Windows .cmd/.bat launchers with cmd.exe", () =>
   ]);
 });
 
+test("resolveSpawnCommand unwraps Windows pass-through .cmd shims pointing to native .exe directly without cmd.exe", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "aa-resolve-spawn-exe-"));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const targetExe = path.join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  await mkdir(path.dirname(targetExe), { recursive: true });
+  await writeFile(targetExe, "MZ-stub");
+  const shimCmd = path.join(dir, "claude.cmd");
+  await writeFile(
+    shimCmd,
+    [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*',
+      "",
+    ].join("\r\n"),
+  );
+  assert.deepEqual(resolveSpawnCommand(shimCmd, ["--version"], {}, "win32"), {
+    file: targetExe,
+    args: ["--version"],
+    windowsVerbatimArguments: false,
+  });
+});
+
 test("parseDshBridgeArgs validates --protocol values", () => {
   assert.deepEqual(parseDshBridgeArgs(["--protocol", "auto"]).forwardArgs, ["--protocol", "auto"]);
   assert.deepEqual(parseDshBridgeArgs(["--protocol=AAP"]).forwardArgs, ["--protocol", "aap"]);

@@ -11,12 +11,13 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `24d92b4cfc7b88cfc3f99ea1e2a00bb1487b11b2` | `adapters/codex` |
+| `anywhere-labs-aap-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `636c88b22ab2cc65324b1faa7875e6f891abba71` | `adapters/codex` |
 
+`636c88b` adds `resolveWindowsCmdShimToExe` and `inspectWindowsPeExecutable` in `@anywhere-labs/aap/adapters`, updates `resolveWindowsSpawnCommand` to launch pass-through `.cmd` -> `.exe` shims directly without `cmd.exe` (preventing Windows modal error dialogs on corrupted binaries), and updates `resolveClaudeCodeExecutable` so npm-installed native-exe `claude.cmd` shims resolve cleanly on Windows.
 `24d92b4` merges both `e7cae0d` (bounded per-entity coalescing watch queues with lazy snapshot resync across all five `AapSessionEngine` watch streams and `MultiplexedFrameClient`, plus 40ms streaming delta batching with synchronous boundary flushes and unref'd timer cleanup across the ACP, AGY, Codex, and Claude adapters) and `c0d1e18` (sanitizing local workspace and attachment paths in Codex preview titles, ordering user text ahead of attachments in `turn/start`, and guarding `thread/sample` auto-titles against returning raw paths).
 `046f32f` handles replies delivered alongside turn startup, on top of `27dbccb` which lets the host enable automatic native Codex titles after a successful first turn.
 `3bccf0b` reports the completion of each Codex context compaction independently of the current turn.
@@ -42,11 +43,11 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-e05c24a4d7098e35332f5146e3fb0093b0097bc7adc8cd6d64af74ffb6915eba  anywhere-labs-aap-0.1.0.tgz
-068a650fa3688fec1db31006972d5ba31fc3a1c272bceaf81a70f1edcb1a3a2e  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-0f23e62a535d7269a7a09ba88cafac7fa6d7a56b3b5a48f836eeab2514f5736b  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-be64f7539f0fad51245165bbb85f285d005ec5b7d1066cd0335de10fbc059190  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-36756d8c49df424dc0b54723190b4354fe3e87f28d24ffe63bc7b49cde3105e9  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+b618c84bf6ab5d4eb4cb08e7d5b2bb39493621bec794038c04b7324d55ff9f3f  anywhere-labs-aap-0.1.0.tgz
+7259d73d31601f512e0d929d15c95d36320cc7c2c53285d006caeddb63fe2c67  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+71438e882e68b7bffb46e315b7514fa01809011189f56b55c6ff7b27281f6773  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+27abd7d7a4d06e605c88b7b76416feb79b3534cb48d463e8a81e1835ed86be81  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+4d333cb2197ee2deffb5ab56a80865aaacd0f171b4c2ede051ebd1cae76757df  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

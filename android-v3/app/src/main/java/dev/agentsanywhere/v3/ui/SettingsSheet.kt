@@ -1319,6 +1319,11 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
         if (granted) state.updatePushEnabled(true)
     }
 
+    // Hydrate synced shared/collaborator notification preference from server whenever this page opens.
+    LaunchedEffect(Unit) {
+        state.syncPushPreferencesFromServer(force = true)
+    }
+
     // Re-check OS notification & battery optimization status when returning from system Settings.
     DisposableEffect(lifecycleOwner, ctx) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1387,6 +1392,18 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
+
+        SettingsSection(title = "共享与协作") {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                SettingsToggleRow(
+                    title = "接收共享与协作通知",
+                    subtitle = "协作者使用你的设备，或他人共享给你的设备产生动态时提醒。",
+                    checked = state.notifySharedActivity,
+                    enabled = !state.notifySharedActivitySaving,
+                    onCheckedChange = { state.updateNotifySharedActivity(it) },
+                )
+            }
+        }
 
         SettingsSection(title = "后台连接") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

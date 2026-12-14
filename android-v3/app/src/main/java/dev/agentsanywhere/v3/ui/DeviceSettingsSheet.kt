@@ -742,19 +742,25 @@ private fun OwnerSharingSection(
             err.message?.takeIf { it.isNotBlank() } ?: fallback
         }
 
-    fun reload() {
+    fun reload(silent: Boolean = false) {
         scope.launch {
-            loading = true
-            errorMsg = null
+            if (!silent) {
+                loading = true
+                errorMsg = null
+            }
             try {
                 val res = state.listDeviceShares(deviceId)
                 shares = res.shares
                 invites = res.invites
                 loaded = true
             } catch (err: Throwable) {
-                errorMsg = formatShareError(err, "无法加载共享成员列表。")
+                if (!silent) {
+                    errorMsg = formatShareError(err, "无法加载共享成员列表。")
+                }
             } finally {
-                loading = false
+                if (!silent) {
+                    loading = false
+                }
             }
         }
     }
@@ -764,7 +770,18 @@ private fun OwnerSharingSection(
         loaded = false
         createModalOpen = false
         createdShareUrl = null
-        reload()
+        reload(silent = false)
+    }
+
+    // Silent 10s polling for live collaborator connection status while Share page is open.
+    LaunchedEffect(deviceId, loaded) {
+        if (!loaded) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            if (!disabling && !removingBusy && !creating && revokingInviteId == null) {
+                reload(silent = true)
+            }
+        }
     }
 
     val hasActive = shares.isNotEmpty() || invites.isNotEmpty()
@@ -978,6 +995,34 @@ private fun OwnerSharingSection(
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                                         ) {
                                             AAText("协作者", font = AAFonts.caption2, color = c.secondaryLabel)
+                                        }
+                                        member.connected?.let { isConnected ->
+                                            val connCount = member.activeConnections ?: 0
+                                            val statusText = when {
+                                                !isConnected -> "未连接"
+                                                connCount > 1 -> "已连接 · $connCount"
+                                                else -> "已连接"
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Box(
+                                                    Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isConnected) c.green else c.tertiaryLabel,
+                                                        ),
+                                                )
+                                                AAText(
+                                                    statusText,
+                                                    font = AAFonts.caption2,
+                                                    weight = if (isConnected) 500 else 400,
+                                                    color = if (isConnected) c.label else c.secondaryLabel,
+                                                    maxLines = 1,
+                                                )
+                                            }
                                         }
                                     }
                                     val subParts = listOfNotNull(

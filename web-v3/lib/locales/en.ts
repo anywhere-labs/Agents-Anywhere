@@ -418,6 +418,8 @@ export const en = {
   "settings.theme": "Theme",
   "settings.chatDetail": "Step detail",
   "settings.chatDetailDesc": "How much of an agent's steps starts unfolded. A step you open or fold yourself keeps that until the page reloads.",
+  "settings.subagentDetail": "Side panel subagent detail",
+  "settings.subagentDetailDesc": "How much of a subagent's steps starts unfolded in the side panel. A step you open or fold yourself keeps that until the page reloads.",
   "settings.chatDetail.minimal": "Minimal",
   "settings.chatDetail.compact": "Compact",
   "settings.chatDetail.normal": "Standard",

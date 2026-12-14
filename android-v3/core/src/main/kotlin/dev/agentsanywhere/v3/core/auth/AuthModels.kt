@@ -193,6 +193,16 @@ data class DeleteMobilePushTokenResponse(
     val removed: Boolean,
 )
 
+@Serializable
+data class PushPreferencesResponse(
+    @SerialName("notify_shared_activity") val notifySharedActivity: Boolean = false,
+)
+
+@Serializable
+data class PutPushPreferencesRequest(
+    @SerialName("notify_shared_activity") val notifySharedActivity: Boolean = false,
+)
+
 // ── Mobile QR Code Login & RFC 8628 Device Flow ──
 
 @Serializable
@@ -418,6 +428,8 @@ data class DeviceShareMemberView(
     val role: String = "collaborator",
     val status: String = "active",
     @SerialName("created_at") val createdAt: String = "",
+    val connected: Boolean? = null,
+    @SerialName("active_connections") val activeConnections: Int? = null,
 )
 
 @Serializable
@@ -517,4 +529,5 @@ class ControlHttpException(
 ) : Exception(message, cause) {
     val isUnauthorized: Boolean get() = statusCode == 401
     val isNotFound: Boolean get() = statusCode == 404
+    val isMethodNotAllowed: Boolean get() = statusCode == 405
 }
