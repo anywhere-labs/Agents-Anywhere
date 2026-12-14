@@ -18,6 +18,7 @@ from aa_control.core.models import (
     AssistantConversationDetail,
     AssistantConversationMeta,
     AssistantEncryptionStatusResponse,
+    AssistantTokensBalanceView,
     AssistantTokensView,
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
@@ -192,6 +193,17 @@ async def get_assistant_tokens(
     for k, v in _NO_STORE_HEADERS.items():
         response.headers[k] = v
     return await assistant.get_tokens(user.id)
+
+
+@router.get("/tokens/balance", response_model=AssistantTokensBalanceView)
+async def get_assistant_tokens_balance(
+    response: Response,
+    user: Annotated[UserView, Depends(current_own_session_user)],
+    assistant: Annotated[AssistantService, Depends(get_assistant_service)],
+) -> AssistantTokensBalanceView:
+    for k, v in _NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    return await assistant.get_tokens_balance(user.id)
 
 
 @router.put("/tokens", response_model=AssistantTokensView)

@@ -1601,3 +1601,15 @@ export interface AssistantTokensView {
   available_sites?: string[]
   model_overrides?: TokensModelOverrides | null
 }
+
+export interface AssistantTokensBalanceView {
+  connected: boolean
+  available?: string | null
+  balance?: string | null
+  held?: string | null
+  bonus?: string | null
+  currency?: string
+  tokens_url?: string | null
+  billing_url?: string | null
+  reason?: string | null
+}

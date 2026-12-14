@@ -859,16 +859,34 @@ async def test_assistant_tokens_multisite_and_revoke_target(
 
     from aa_control.app import create_app
     from aa_control.core.config import TokensAnywhereConfig
-    from aa_control.infra.tokens_client import TokensRefreshResult
+    from aa_control.infra.tokens_client import TokensBalanceResult, TokensRefreshResult
 
     calls: list[tuple[str, str | None]] = []
+    balance_tokens_seen: list[str] = []
 
     class RecordingTokensClient:
         async def refresh_token(
             self, *, refresh_token: str, base_url: str | None = None
         ) -> TokensRefreshResult:
             calls.append(("refresh", base_url))
-            return TokensRefreshResult(status="refreshed", refresh_token="ta_rt_new_1")
+            return TokensRefreshResult(
+                status="refreshed",
+                refresh_token="ta_rt_new_1",
+                access_token="ta_at_live_1",
+            )
+
+        async def get_balance(
+            self, *, access_token: str, base_url: str | None = None
+        ) -> TokensBalanceResult:
+            calls.append(("balance", base_url))
+            balance_tokens_seen.append(access_token)
+            return TokensBalanceResult(
+                status="ok",
+                balance="24.500000",
+                held="0.250000",
+                available="24.250000",
+                bonus="5.000000",
+            )
 
         async def revoke_token(self, *, token: str, base_url: str | None = None) -> bool:
             calls.append(("revoke", base_url))
@@ -949,10 +967,35 @@ async def test_assistant_tokens_multisite_and_revoke_target(
         fetched = (await client.get("/assistant/tokens", headers=hdr)).json()
         assert fetched["tokens_url"] == "https://tokens-anywhere.cn"
 
+        # Balance endpoint refreshes once, caches encrypted access token in Redis, and reuses it on repeat calls.
+        bal1 = await client.get("/assistant/tokens/balance", headers=hdr)
+        assert bal1.status_code == 200
+        bal1_json = bal1.json()
+        assert bal1_json["connected"] is True
+        assert bal1_json["available"] == "24.250000"
+        assert bal1_json["balance"] == "24.500000"
+        assert bal1_json["held"] == "0.250000"
+        assert bal1_json["bonus"] == "5.000000"
+        assert bal1_json["currency"] == "USD"
+        assert bal1_json["billing_url"] == "https://tokens-anywhere.cn/console/settings/billing/"
+        assert calls.count(("refresh", "https://tokens-anywhere.cn")) == 1
+        assert balance_tokens_seen == ["ta_at_live_1"]
+
+        bal2 = await client.get("/assistant/tokens/balance", headers=hdr)
+        assert bal2.status_code == 200
+        assert bal2.json()["available"] == "24.250000"
+        assert calls.count(("refresh", "https://tokens-anywhere.cn")) == 1
+        assert len(balance_tokens_seen) == 2
+
         deleted = await client.delete("/assistant/tokens", headers=hdr)
         assert deleted.status_code == 200
         assert deleted.json()["removed"] is True
         assert ("revoke", "https://tokens-anywhere.cn") in calls
+
+        bal_after = await client.get("/assistant/tokens/balance", headers=hdr)
+        assert bal_after.status_code == 200
+        assert bal_after.json()["connected"] is False
+        assert bal_after.json()["reason"] == "not_connected"
 
 
 def test_drive_policy_default_2g_and_max_file_follows_user_quota() -> None:

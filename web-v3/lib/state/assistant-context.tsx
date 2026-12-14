@@ -63,9 +63,11 @@ import {
   defaultThinkingForModel,
   disconnectAccountTokens,
   fetchManagedTokensKey,
+  fetchTokensBalanceWithAccessToken,
   fetchTokensCatalog,
   launchTokensAuthorize,
   loadAccountTokens,
+  loadAccountTokensBalance,
   pickDefaultTokensModel,
   pollTokensDeviceOnce,
   refreshLocalTokensGrant,
@@ -112,6 +114,7 @@ import {
 } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
+  AssistantTokensBalanceView,
   AssistantTokensView,
   TokensModelOverrides,
 } from "@/lib/types/v3"
@@ -240,6 +243,9 @@ export interface AssistantContextValue {
   // Tokens Anywhere, BYOK & Models
   tokensStatus: AssistantTokensView | null
   tokensSource: TokensConnectionSource
+  tokensBalance: AssistantTokensBalanceView | null
+  tokensBalanceLoading: boolean
+  refreshTokensBalance: () => Promise<void>
   tokensModels: TokensModelItem[]
   enabledTokensModels: TokensModelItem[]
   tokensModelConfigs: Record<string, TokensModelConfig>
@@ -405,6 +411,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
   const [tokensSource, setTokensSource] = useState<TokensConnectionSource>(null)
+  const [tokensBalance, setTokensBalance] = useState<AssistantTokensBalanceView | null>(null)
+  const [tokensBalanceLoading, setTokensBalanceLoading] = useState(false)
+  const localTokensAccessRef = useRef<{ accountId: string; token: string; expiresAt: number } | null>(null)
   const [tokensCatalog, setTokensCatalog] = useState<TokensCatalogResult | null>(null)
   const [localTokensOverrides, setLocalTokensOverrides] = useState<TokensModelOverrides | null>(null)
   const [tokensModels, setTokensModels] = useState<TokensModelItem[]>([])
@@ -2345,9 +2354,83 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [activeAccount, getFreshAccessToken]
   )
 
+  const refreshTokensBalance = useCallback(async () => {
+    if (!tokensStatus?.connected) {
+      setTokensBalance(null)
+      return
+    }
+    setTokensBalanceLoading(true)
+    try {
+      if (tokensSource === "server" && activeAccount) {
+        try {
+          const token = await getFreshAccessToken()
+          const res = await loadAccountTokensBalance(activeAccount.serverUrl, token)
+          setTokensBalance(res)
+        } catch {
+          // Non-fatal: keep existing balance if any, or leave null so UI shows clean top-up link
+        }
+        return
+      }
+      if (tokensSource === "local" && effectiveAccountId) {
+        const local = await vault.getLocalTokensConnection(effectiveAccountId).catch(() => null)
+        if (!local) {
+          setTokensBalance(null)
+          return
+        }
+        const cached = localTokensAccessRef.current
+        if (cached && cached.accountId === effectiveAccountId && Date.now() < cached.expiresAt) {
+          try {
+            const res = await fetchTokensBalanceWithAccessToken(local.tokensUrl, cached.token)
+            setTokensBalance(res)
+            return
+          } catch (err) {
+            if (!(err instanceof TokensAuthError)) return
+            localTokensAccessRef.current = null
+          }
+        }
+        if (!local.refreshToken) {
+          setTokensBalance({
+            connected: true,
+            currency: "USD",
+            tokens_url: local.tokensUrl,
+            billing_url: `${local.tokensUrl.replace(/\/+$/, "")}/console/settings/billing/`,
+            reason: "reconnect_required",
+          })
+          return
+        }
+        try {
+          const refreshed = await refreshLocalTokensGrant(
+            local.tokensUrl,
+            local.clientId,
+            local.refreshToken
+          )
+          if (refreshed.refreshToken && refreshed.refreshToken !== local.refreshToken) {
+            await vault.saveLocalTokensConnection(effectiveAccountId, {
+              ...local,
+              refreshToken: refreshed.refreshToken,
+            })
+          }
+          localTokensAccessRef.current = {
+            accountId: effectiveAccountId,
+            token: refreshed.accessToken,
+            expiresAt: Date.now() + 45 * 60 * 1000,
+          }
+          const res = await fetchTokensBalanceWithAccessToken(local.tokensUrl, refreshed.accessToken)
+          setTokensBalance(res)
+        } catch {
+          // Non-fatal
+        }
+      }
+    } finally {
+      setTokensBalanceLoading(false)
+    }
+  }, [activeAccount, effectiveAccountId, getFreshAccessToken, tokensSource, tokensStatus?.connected])
+
   const disconnectTokens = useCallback(async () => {
     if (!effectiveAccountId) return
     cancelTokensDeviceConnect()
+    localTokensAccessRef.current = null
+    setTokensBalance(null)
     if (tokensSource === "local" || !activeAccount) {
       const local = await vault.getLocalTokensConnection(effectiveAccountId).catch(() => null)
       if (local?.refreshToken) {
@@ -2671,6 +2754,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       syncProvidersNow,
       tokensStatus,
       tokensSource,
+      tokensBalance,
+      tokensBalanceLoading,
+      refreshTokensBalance,
       tokensModels,
       enabledTokensModels,
       tokensModelConfigs,
@@ -2754,6 +2840,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       syncProvidersNow,
       tokensStatus,
       tokensSource,
+      tokensBalance,
+      tokensBalanceLoading,
+      refreshTokensBalance,
       tokensModels,
       enabledTokensModels,
       tokensModelConfigs,

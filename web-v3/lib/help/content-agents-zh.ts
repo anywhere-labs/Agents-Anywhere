@@ -29,7 +29,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "install",
         title: "安装与接入",
-        keywords: ["安装", "登录", "模型凭据", "一键安装"],
+        keywords: ["安装", "登录", "模型网关", "模型凭据", "一键安装"],
         blocks: [
           {
             type: "steps",
@@ -39,8 +39,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 body: "如果电脑上已经装过 `claude`，Agents Anywhere 会自动识别。未安装时，打开设备页点击 **Claude Code**，可按系统选择官方脚本、Homebrew、WinGet 或 npm 一键安装。",
               },
               {
-                title: "登录官方账号或配置模型凭据",
-                body: "如果使用官方订阅，打开 **Claude Code 设置 › 通用** 点击登录，按终端提示完成认证；如果使用 Tokens Anywhere 或自定义 Anthropic 兼容端点，可在 **设置（⌘,）› 账号与云端 › 模型凭据** 保存后应用到 Claude Code。",
+                title: "登录官方账号或接入模型网关",
+                body: "如果使用官方订阅，打开 **Claude Code 设置 › 通用** 点击登录，按终端提示完成认证；如果使用 Tokens Anywhere 或自定义供应商，可在 **设置（⌘,）› 账号与云端 › 模型网关** 同步到电脑后，在 **模型与订阅** 页直接选用模型。",
               },
               {
                 title: "新建对话或继续已有会话",
@@ -135,7 +135,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "install",
         title: "安装与接入",
-        keywords: ["安装", "登录", "ChatGPT", "模型凭据"],
+        keywords: ["安装", "登录", "ChatGPT", "模型网关", "模型凭据"],
         blocks: [
           {
             type: "steps",
@@ -145,8 +145,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 body: "已安装的 `codex` 会自动出现在设备页。未安装时，点击设备页的 **Codex**，按你的系统选择官方脚本、npm（`@openai/codex`）或 Homebrew 一键安装。",
               },
               {
-                title: "登录 ChatGPT 订阅或配置模型凭据",
-                body: "打开 **Codex 设置 › 通用** 登录 ChatGPT 账号直接使用订阅额度，或在 **模型与订阅** 里切换为「模型凭据」或单机 OpenAI / Responses 兼容供应商。",
+                title: "登录 ChatGPT 订阅或接入模型网关",
+                body: "打开 **Codex 设置 › 通用** 登录 ChatGPT 账号直接使用订阅额度，或在 **模型与订阅** 里切换为 **模型网关** 中已同步的供应商模型。",
               },
               {
                 title: "同步终端历史会话",
@@ -516,13 +516,13 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "workbuddy-notes",
         title: "使用注意事项与边界",
-        keywords: ["限制", "Windows", "macOS", "Linux", "模型凭据", "审批"],
+        keywords: ["限制", "Windows", "macOS", "Linux", "模型网关", "审批"],
         blocks: [
           {
             type: "bullets",
             items: [
               "**保持 WorkBuddy 桌面端运行**：支持 macOS 与 Windows 桌面端；如果 WorkBuddy 桌面应用退出了，重新打开即可恢复连接（无界面 Linux 服务器暂不支持）。",
-              "**账号与模型由 WorkBuddy 自身管理**：WorkBuddy 直接使用你在 WorkBuddy 桌面端里的账号与模型额度，因此不适用「账号与云端 › 模型凭据」下发。",
+              "**官方账号与模型网关均可切换**：默认使用你在 WorkBuddy 桌面端里的账号与额度，也可以在 **WorkBuddy 设置 › 模型供应商** 中一键开启「接入本地模型网关」，让 WorkBuddy 读取已同步的全部模型。",
               "**权限规则**：工具执行遵循你在 WorkBuddy 桌面端里的安全设置，建议在熟悉的工作目录中使用。",
             ],
           },
@@ -609,7 +609,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装、账号登录，以及 OpenAI / Anthropic / Gemini 多协议模型凭据配置。",
+                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装与原生账号登录（暂未接入本地模型网关）。",
               },
               {
                 id: "goose",

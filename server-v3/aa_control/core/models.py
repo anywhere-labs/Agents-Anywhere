@@ -1416,6 +1416,18 @@ class AssistantTokensView(BaseModel):
     model_overrides: TokensModelOverrides | None = None
 
 
+class AssistantTokensBalanceView(BaseModel):
+    connected: bool
+    available: str | None = None
+    balance: str | None = None
+    held: str | None = None
+    bonus: str | None = None
+    currency: str = "USD"
+    tokens_url: str | None = None
+    billing_url: str | None = None
+    reason: str | None = None
+
+
 class DeleteAssistantTokensResponse(BaseModel):
     connected: bool
     removed: bool

@@ -39,8 +39,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 body: "If `claude` is already installed on your computer, Agents Anywhere detects it automatically. Otherwise open the device page, click **Claude Code**, and install via official script, Homebrew, WinGet, or npm.",
               },
               {
-                title: "Sign in or apply Model Credentials",
-                body: "For an official subscription, sign in under **Claude Code Settings › General**. To use Tokens Anywhere or a custom Anthropic-compatible endpoint, save it in **Settings (⌘,) › Account & Cloud › Model Credentials** and apply it to Claude Code.",
+                title: "Sign in or connect via Model Gateway",
+                body: "For an official subscription, sign in under **Claude Code Settings › General**. To use Tokens Anywhere or a custom provider, sync it in **Settings (⌘,) › Account & Cloud › Model Gateway** and pick a model under **Models & Usage**.",
               },
               {
                 title: "Start or resume conversations",
@@ -135,7 +135,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "install",
         title: "Install & Connect",
-        keywords: ["install", "sign in", "chatgpt", "model credentials"],
+        keywords: ["install", "sign in", "chatgpt", "model gateway", "model credentials"],
         blocks: [
           {
             type: "steps",
@@ -145,8 +145,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 body: "An installed `codex` CLI is detected automatically. Otherwise click **Codex** on the device page and install via official script, npm (`@openai/codex`), or Homebrew.",
               },
               {
-                title: "Use ChatGPT sign-in or Model Credentials",
-                body: "Sign in under **Codex Settings › General** to use your ChatGPT subscription, or switch to a synced Model Credential / OpenAI Responses endpoint under **Models & Usage**.",
+                title: "Use ChatGPT sign-in or Model Gateway",
+                body: "Sign in under **Codex Settings › General** to use your ChatGPT subscription, or pick a synced provider model under **Models & Usage › Model Gateway**.",
               },
               {
                 title: "Keep terminal sessions in sync",
@@ -516,13 +516,13 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "workbuddy-notes",
         title: "Important Notes & Boundaries",
-        keywords: ["limitations", "macos", "windows", "linux", "model credentials", "approvals"],
+        keywords: ["limitations", "macos", "windows", "linux", "model gateway", "approvals"],
         blocks: [
           {
             type: "bullets",
             items: [
               "**Keep WorkBuddy Desktop running**: Supported on macOS and Windows desktops. If you quit WorkBuddy Desktop, reopen it to reconnect (headless Linux servers aren't supported).",
-              "**Account & models stay in WorkBuddy**: Because WorkBuddy uses its own built-in account and model quota, synced **Model Credentials** aren't applied to WorkBuddy.",
+              "**Official sign-in or Model Gateway**: Uses your WorkBuddy Desktop account by default, or turn on **Connect to Model Gateway** under **WorkBuddy Settings › Model Providers** to expose all synced models directly inside WorkBuddy.",
               "**Tool permissions**: Tool execution follows the safety rules configured inside WorkBuddy Desktop.",
             ],
           },
@@ -609,7 +609,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install, account sign-in, and multi-format Model Credentials (OpenAI / Anthropic / Gemini).",
+                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install and native account sign-in (not routed through the local Model Gateway).",
               },
               {
                 id: "goose",

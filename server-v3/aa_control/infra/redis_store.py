@@ -51,6 +51,7 @@ ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
 ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
 DRIVE_TRANSFERS_PREFIX = "aa:v3:drive:transfers:"
 DRIVE_TRANSFERS_ACTIVE_STATUSES = frozenset({"queued", "reading", "uploading"})
+TOKENS_ACCESS_CACHE_PREFIX = "aa:v3:tokens:access:"
 
 _RELEASE_LOCK_LUA = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -1747,6 +1748,28 @@ class RedisControlStore:
             str(max(1, ttl_seconds)),
         )
         return bool(int(extended or 0))
+
+    async def get_tokens_access_cache(self, user_id: str) -> str | None:
+        raw = await self._redis.get(f"{TOKENS_ACCESS_CACHE_PREFIX}{user_id}")
+        if raw is None:
+            return None
+        return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+
+    async def set_tokens_access_cache(
+        self,
+        user_id: str,
+        encrypted_access_token: str,
+        *,
+        ttl_seconds: int = 3000,
+    ) -> None:
+        await self._redis.set(
+            f"{TOKENS_ACCESS_CACHE_PREFIX}{user_id}",
+            encrypted_access_token,
+            ex=max(30, int(ttl_seconds)),
+        )
+
+    async def delete_tokens_access_cache(self, user_id: str) -> None:
+        await self._redis.delete(f"{TOKENS_ACCESS_CACHE_PREFIX}{user_id}")
 
     # ------------------------------------------------------------------
     # Admin analytics snapshot cache, prewarm heartbeat & recent timezones

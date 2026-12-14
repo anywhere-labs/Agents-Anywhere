@@ -44,6 +44,7 @@ import { openExternalUrl } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
@@ -557,7 +558,8 @@ function AgentSettingsBody({
   }
 
   const signInMethods = entry?.sign_in ?? []
-  const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in)
+  const supportsModelGateway = isMagpieSupportedAgent(agent.id) || Boolean(entry?.cc_switch)
+  const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in) || supportsModelGateway
   const canSignOut = Boolean(authStatus?.can_sign_out && authStatus.status === "authenticated")
   const authHint =
     authError && !authStatus
@@ -574,7 +576,7 @@ function AgentSettingsBody({
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(entry?.cc_switch || entry?.usage
+    ...(supportsModelGateway || entry?.usage
       ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: LayersIcon }]
       : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
@@ -866,7 +868,7 @@ function AgentSettingsBody({
                                 id: agent.id,
                                 name,
                                 methods: signInMethods,
-                                supportsCredentials: Boolean(entry?.cc_switch),
+                                supportsCredentials: supportsModelGateway,
                                 programName: entry?.program ?? entry?.command ?? null,
                               })
                             }
@@ -1114,7 +1116,7 @@ function AgentSettingsBody({
                         id: agent.id,
                         name,
                         methods: signInMethods,
-                        supportsCredentials: Boolean(entry?.cc_switch),
+                        supportsCredentials: supportsModelGateway,
                         programName: entry?.program ?? entry?.command ?? null,
                       })
                   : undefined

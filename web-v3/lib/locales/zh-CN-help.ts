@@ -30,7 +30,7 @@ export const zhCNHelp: HelpMessages = {
   "help.page.proxies": "网络代理",
   "help.page.security": "安全、加密与配对",
   "help.page.agents": "Agent 与更新管理",
-  "help.page.credentials": "模型凭据",
+  "help.page.credentials": "模型网关",
   "help.page.agentsClaude": "Claude Code",
   "help.page.agentsCodex": "Codex",
   "help.page.agentsAntigravity": "Antigravity",

@@ -52,6 +52,17 @@ import {
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
   type InstallAgentResponse,
+  type MagpieAgentState,
+  type MagpieInstallResponse,
+  type MagpieListAgentsResponse,
+  type MagpieListModelsResponse,
+  type MagpieListProvidersResponse,
+  type MagpieModelEntry,
+  type MagpieProviderSummary,
+  type MagpieRemoveProviderResponse,
+  type MagpieSetAgentModelResponse,
+  type MagpieStatus,
+  type MagpieSyncEndpointInput,
   type SignInResult,
 } from "@/lib/generated/agents"
 import {
@@ -2480,6 +2491,116 @@ export class DeviceTunnelManager {
         cached: res.cached,
       }
     })
+  }
+
+  // ── Magpie Model Gateway (`aa.v3.Agents/magpie_*`) ──
+
+  async magpieStatus(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_status())
+  }
+
+  async magpieInstall(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    version?: string
+  ): Promise<MagpieInstallResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_install(version, { timeoutMs: 180_000 })
+    )
+  }
+
+  async magpieStart(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_start({ timeoutMs: 30_000 })
+    )
+  }
+
+  async magpieStop(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_stop({ timeoutMs: 15_000 })
+    )
+  }
+
+  async magpieListProviders(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieListProvidersResponse> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_list_providers())
+  }
+
+  async magpieSyncProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    input: {
+      source_provider_id: string
+      magpie_provider_id?: string | null
+      name: string
+      default_api_key?: string | null
+      endpoints: MagpieSyncEndpointInput[]
+      models?: string[]
+      headers?: Record<string, string>
+      searches?: boolean
+      catalog?: string | null
+      off?: boolean
+    }
+  ): Promise<MagpieProviderSummary> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_sync_provider(
+        input.source_provider_id,
+        input.magpie_provider_id,
+        input.name,
+        input.default_api_key,
+        input.endpoints,
+        input.models,
+        input.headers,
+        input.searches,
+        input.catalog,
+        input.off,
+        { timeoutMs: 30_000 }
+      )
+    )
+  }
+
+  async magpieRemoveProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    providerId: string
+  ): Promise<MagpieRemoveProviderResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_remove_provider(providerId)
+    )
+  }
+
+  async magpieListModels(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId?: string | null
+  ): Promise<MagpieListModelsResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_list_models(agentId, { timeoutMs: 25_000 })
+    )
+  }
+
+  async magpieListAgents(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieListAgentsResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_list_agents({ timeoutMs: 25_000 })
+    )
+  }
+
+  async magpieSetAgentModel(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string,
+    modelRef: string | null,
+    restartIfRunning = true
+  ): Promise<MagpieSetAgentModelResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_set_agent_model(agentId, modelRef, restartIfRunning, {
+        timeoutMs: 30_000,
+      })
+    )
   }
 
   // ── FS, Git, Transfers, Paired Clients (`aa.v3.Device`) ──
