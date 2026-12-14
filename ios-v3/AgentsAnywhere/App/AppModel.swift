@@ -4,6 +4,7 @@ import MeshCall
 import Network
 import Observation
 import SwiftUI
+import UserNotifications
 
 extension ListDevicesResponseDeviceRecord: @retroactive Identifiable {}
 extension ProjectsListResponseProjectRecord: @retroactive Identifiable {}
@@ -210,6 +211,9 @@ final class AppModel {
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
     private var lastNetworkSignature: String?
     private var reconnectDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var interruptTracker = SessionInterruptTracker()
+    @ObservationIgnored private var observedSessionStates: [String: String] = [:]
+    @ObservationIgnored private var lastPublishedBadgeCount: Int?
 
     var hasResolvedAuth = false
     var isSignedIn = false
@@ -259,12 +263,18 @@ final class AppModel {
     @ObservationIgnored private var cachedVisibleSessions: [MergedSessionItem] = []
 
     var devices: [ListDevicesResponseDeviceRecord] = [] {
-        didSet { devicesRevision &+= 1 }
+        didSet {
+            devicesRevision &+= 1
+            syncUnreadBadgeCount()
+        }
     }
     var devicesLoaded = false
     var devicesError: String?
     var mergedSessions: [MergedSessionItem] = [] {
-        didSet { sessionsRevision &+= 1 }
+        didSet {
+            sessionsRevision &+= 1
+            syncUnreadBadgeCount()
+        }
     }
     var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:] {
         didSet { projectsRevision &+= 1 }
@@ -320,7 +330,10 @@ final class AppModel {
     @ObservationIgnored private var revokingDeviceIDs: Set<String> = []
     var pushState = PushSyncState()
     var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true {
-        didSet { broadcastChromePrefs() }
+        didSet {
+            broadcastChromePrefs()
+            syncUnreadBadgeCount()
+        }
     }
 
     var chatFontSize: ChatFontSize = ChatFontSize(
@@ -406,6 +419,16 @@ final class AppModel {
         }
     }
 
+    var notifySharedActivity: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifySharedActivity") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(notifySharedActivity, forKey: "aa.v3.notifySharedActivity")
+            broadcastChromePrefs()
+            syncUnreadBadgeCount()
+            syncLiveActivity()
+        }
+    }
+    var isSavingNotifySharedActivity = false
+
     var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
@@ -437,6 +460,7 @@ final class AppModel {
             "notify_on_approval": .bool(notifyOnApproval),
             "notify_on_complete": .bool(notifyOnComplete),
             "notify_on_error": .bool(notifyOnError),
+            "notify_shared_activity": .bool(notifySharedActivity),
         ]
     }
 
@@ -746,6 +770,10 @@ final class AppModel {
         self.trustRevision &+= 1
         self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
+        self.interruptTracker.removeAll()
+        self.observedSessionStates.removeAll()
+        self.lastPublishedBadgeCount = nil
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil
@@ -830,6 +858,151 @@ final class AppModel {
     func syncPushRegistration() async {
         guard isSignedIn, let cid = try? await auth.clientID() else { return }
         pushState = await push.syncRegistration(clientID: cid, enabledByUser: pushEnabledByUser)
+    }
+
+    /// Hydrates synced shared/collaborator notification preference (`GET /push/preferences`).
+    /// Silently preserves the local preference when talking to older servers (404/405) or offline.
+    func hydratePushPreferences() async {
+        guard isSignedIn else { return }
+        if let remote = try? await auth.fetchPushPreferences() {
+            if notifySharedActivity != remote.notifySharedActivity {
+                notifySharedActivity = remote.notifySharedActivity
+            }
+        }
+    }
+
+    /// Optimistically toggles shared/collaborator notifications and syncs `PUT /push/preferences`.
+    /// Silently degrades to local-only persistence on older servers (404/405), and rolls back on real errors.
+    func setNotifySharedActivity(_ enabled: Bool) async {
+        let previous = notifySharedActivity
+        notifySharedActivity = enabled
+        guard isSignedIn else { return }
+        isSavingNotifySharedActivity = true
+        defer { isSavingNotifySharedActivity = false }
+        do {
+            if let remote = try await auth.updatePushPreferences(notifySharedActivity: enabled) {
+                if notifySharedActivity != remote.notifySharedActivity {
+                    notifySharedActivity = remote.notifySharedActivity
+                }
+            }
+        } catch {
+            notifySharedActivity = previous
+            showToast("无法同步共享通知偏好，请检查网络后重试", tone: "error")
+        }
+    }
+
+    func markSessionInterrupted(deviceID: String, sessionID: String) {
+        interruptTracker.markInterrupted(deviceID: deviceID, sessionID: sessionID)
+    }
+
+    func clearSessionInterrupted(deviceID: String, sessionID: String) {
+        interruptTracker.clear(deviceID: deviceID, sessionID: sessionID)
+    }
+
+    func syncUnreadBadgeCount() {
+        let sharedDeviceIDs = Set(devices.filter(\.isShared).map(\.id))
+        let count = SessionNotificationPolicy.computeUnreadBadgeCount(
+            sessions: mergedSessions,
+            sharedDeviceIDs: sharedDeviceIDs,
+            currentUserID: currentUser?.id,
+            notifyEnabled: isSignedIn && pushEnabledByUser,
+            notifySharedActivity: notifySharedActivity
+        )
+        guard lastPublishedBadgeCount != count else { return }
+        lastPublishedBadgeCount = count
+        Task {
+            try? await UNUserNotificationCenter.current().setBadgeCount(count)
+        }
+    }
+
+    private func seedObservedSessionStates(_ sessions: [MergedSessionItem]) {
+        for session in sessions {
+            observedSessionStates[session.compositeKey] = session.state
+        }
+    }
+
+    private func evaluateLiveSessionNotification(deviceID: String, session: MergedSessionItem) {
+        let key = session.compositeKey
+        let previousState = observedSessionStates[key]
+        observedSessionStates[key] = session.state
+        guard let kind = SessionNotificationPolicy.detectTransition(
+            previousState: previousState,
+            nextState: session.state
+        ) else {
+            return
+        }
+
+        let locallyInterrupted = (kind == .complete || kind == .error)
+            ? interruptTracker.consumeIfRecent(deviceID: deviceID, sessionID: session.sessionID)
+            : false
+        if SessionNotificationPolicy.shouldSuppressManualInterrupt(
+            kind: kind,
+            locallyInterrupted: locallyInterrupted,
+            lastInterruptedAt: session.lastInterruptedAt
+        ) {
+            return
+        }
+
+        let dev = devices.first(where: { $0.id == deviceID })
+        let isSharedActivity = SessionNotificationPolicy.isSharedActivitySession(
+            isSharedDevice: dev?.isShared == true,
+            lastActorRole: session.lastActorRole,
+            lastActorUserID: session.lastActorUserID,
+            currentUserID: currentUser?.id
+        )
+        let isViewingTarget: Bool
+        if case .conversation(let activeDeviceID, let activeSessionID) = destination {
+            isViewingTarget = activeDeviceID == deviceID && activeSessionID == session.sessionID
+        } else {
+            isViewingTarget = false
+        }
+        let prefs = SessionNotificationPreferences(
+            enabled: pushEnabledByUser,
+            onApproval: notifyOnApproval,
+            onComplete: notifyOnComplete,
+            onError: notifyOnError,
+            notifySharedActivity: notifySharedActivity,
+            onlyWhenBackground: notifyOnlyWhenBackground
+        )
+        guard SessionNotificationPolicy.shouldDeliver(
+            kind: kind,
+            prefs: prefs,
+            isSharedActivity: isSharedActivity,
+            isAppForeground: isAppInForeground,
+            isViewingTarget: isViewingTarget
+        ) else {
+            return
+        }
+
+        let encrypted = dev?.modeHint == "encrypted"
+        let deviceName = resolveDeviceDisplayName(deviceID: deviceID)
+        let agentDisplay = SessionAgentIcon.displayName(for: session.agent)
+        let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: dev?.color).id
+        let title: String
+        switch kind {
+        case .approval: title = "等待审批"
+        case .complete: title = "回复已完成"
+        case .error: title = "运行出错"
+        }
+        let sessionLabel = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = sessionLabel.isEmpty
+            ? "\(agentDisplay) · \(deviceName)"
+            : "\(sessionLabel) · \(deviceName)"
+        let soundEnabled = notifySound
+        Task {
+            try? await LocalNotificationDispatcher.postSessionAlert(
+                title: title,
+                body: body,
+                deviceID: deviceID,
+                sessionID: encrypted ? nil : session.sessionID,
+                eventType: kind.pushEventType,
+                encryptedDevice: encrypted,
+                agentID: encrypted ? nil : session.agent,
+                deviceColor: resolvedColor,
+                soundEnabled: soundEnabled,
+                forceForegroundBanner: true
+            )
+        }
     }
 
     func handlePushDestination(_ dest: PushNotificationDestination) {
@@ -925,7 +1098,9 @@ final class AppModel {
             devices: devices,
             mergedSessions: mergedSessions,
             currentDestination: destination,
-            observedConversation: observedConversation
+            observedConversation: observedConversation,
+            notifySharedActivity: notifySharedActivity,
+            currentUserID: currentUser?.id
         )
     }
 
@@ -1338,6 +1513,7 @@ final class AppModel {
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
+            seedObservedSessionStates(items)
             await cache?.saveSessionSlice(slice, deviceID: deviceID)
             let nextMerged = merger.mergedSessions(sortMode: sortMode)
             if mergedSessions != nextMerged {
@@ -1762,11 +1938,16 @@ final class AppModel {
                 self.devices = cachedDevices
                 let slices = await localCache.allSessionSlices(deviceIDs: cachedDevices.map(\.id))
                 self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
-                self.mergedSessions = merger.mergedSessions(sortMode: sortMode)
+                let hydrated = merger.mergedSessions(sortMode: sortMode)
+                self.seedObservedSessionStates(hydrated)
+                self.mergedSessions = hydrated
             }
         }
 
         await syncPushRegistration()
+        Task { [weak self] in
+            await self?.hydratePushPreferences()
+        }
         startWatchingDevices()
     }
 
@@ -2038,6 +2219,7 @@ final class AppModel {
                         )
                     )
                     if result.status == "ok", let slice {
+                        seedObservedSessionStates(slice.sessions)
                         await cache?.saveSessionSlice(slice, deviceID: result.deviceID)
                     }
                     let nextMerged = merger.mergedSessions(sortMode: sortMode)
@@ -2295,12 +2477,27 @@ final class AppModel {
             }
             scheduleSessionSliceCacheSave(deviceID: deviceID)
         }
-        if event.type == "session_upsert", let session = event.session {
-            refreshDeviceProjectsIfUnknownCwd(
-                deviceID: deviceID,
-                cwd: session.cwd ?? "",
-                agent: session.agent.id
-            )
+        switch event.type {
+        case "snapshot":
+            if let slice = merger.slices[deviceID] {
+                seedObservedSessionStates(slice.sessions)
+            }
+        case "session_upsert":
+            if let session = event.session {
+                let mergedItem = MergedSessionItem(aapSession: session, deviceID: deviceID)
+                evaluateLiveSessionNotification(deviceID: deviceID, session: mergedItem)
+                refreshDeviceProjectsIfUnknownCwd(
+                    deviceID: deviceID,
+                    cwd: session.cwd ?? "",
+                    agent: session.agent.id
+                )
+            }
+        case "session_delete":
+            if let sessionID = event.sessionID {
+                observedSessionStates.removeValue(forKey: "\(deviceID):\(sessionID)")
+            }
+        default:
+            break
         }
     }
 
@@ -2340,6 +2537,7 @@ final class AppModel {
             let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
             let slice = DeviceSessionSlice(projects: projects, sessions: items)
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
+            seedObservedSessionStates(items)
             await cache?.saveSessionSlice(slice, deviceID: deviceID)
             let nextMerged = merger.mergedSessions(sortMode: sortMode)
             if mergedSessions != nextMerged {

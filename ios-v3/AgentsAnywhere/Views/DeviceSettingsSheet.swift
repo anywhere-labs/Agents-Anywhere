@@ -902,6 +902,27 @@ private struct DeviceShareSettingsView: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                        if let connected = member.connected {
+                                            HStack(spacing: 4) {
+                                                Circle()
+                                                    .fill(
+                                                        connected
+                                                            ? Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
+                                                            : AppTheme.mutedForeground(colorScheme).opacity(0.45)
+                                                    )
+                                                    .frame(width: 6, height: 6)
+                                                Text(
+                                                    connected
+                                                        ? ((member.activeConnections ?? 0) > 1
+                                                            ? "已连接 · \(member.activeConnections ?? 0)"
+                                                            : "已连接")
+                                                        : "未连接"
+                                                )
+                                                .font(.caption2.weight(connected ? .medium : .regular).monospacedDigit())
+                                                .foregroundStyle(connected ? .primary : .secondary)
+                                                .lineLimit(1)
+                                            }
+                                        }
                                     }
                                     if !hint.isEmpty {
                                         Text(hint)
@@ -989,6 +1010,13 @@ private struct DeviceShareSettingsView: View {
             if await applyDebugPreviewIfRequested() { return }
             #endif
             await loadShares()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { break }
+                if !disabling && !removing && !creating && revokingInviteID == nil {
+                    await loadShares(silent: true)
+                }
+            }
         }
         .refreshable {
             await loadShares()
@@ -1056,7 +1084,19 @@ private struct DeviceShareSettingsView: View {
                     guestUserID: "usr_demo_alice",
                     guestEmail: "alice@example.com",
                     guestDisplayName: "Alice",
-                    createdAt: "2026-12-10T08:00:00Z"
+                    createdAt: "2026-12-10T08:00:00Z",
+                    connected: true,
+                    activeConnections: 2
+                ),
+                DeviceShareMemberView(
+                    shareID: "shr_demo_2",
+                    deviceID: deviceID,
+                    guestUserID: "usr_demo_bob",
+                    guestEmail: "bob@example.com",
+                    guestDisplayName: "Bob",
+                    createdAt: "2026-12-12T10:30:00Z",
+                    connected: false,
+                    activeConnections: 0
                 ),
             ]
             invites = [
@@ -1100,17 +1140,23 @@ private struct DeviceShareSettingsView: View {
     }
     #endif
 
-    private func loadShares() async {
-        loading = true
-        loadError = nil
-        defer { loading = false }
+    private func loadShares(silent: Bool = false) async {
+        if !silent {
+            loading = true
+            loadError = nil
+        }
+        defer {
+            if !silent { loading = false }
+        }
         do {
             let res = try await model.auth.listDeviceShares(deviceID: deviceID)
             shares = res.shares
             invites = res.invites
             loaded = true
         } catch {
-            loadError = error.localizedDescription
+            if !silent {
+                loadError = error.localizedDescription
+            }
         }
     }
 

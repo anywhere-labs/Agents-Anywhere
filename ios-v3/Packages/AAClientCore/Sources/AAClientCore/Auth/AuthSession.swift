@@ -142,6 +142,25 @@ public actor AuthSession {
         }
     }
 
+    // MARK: - Push Notification Preferences
+
+    /// Fetches synced notification preferences (`GET /push/preferences`), returning `nil` on older servers (404/405).
+    public func fetchPushPreferences() async throws -> PushPreferencesResponse? {
+        try await withFreshAccessToken { http, token in
+            try await http.fetchPushPreferences(accessToken: token)
+        }
+    }
+
+    /// Updates synced notification preferences (`PUT /push/preferences`), returning `nil` on older servers (404/405).
+    public func updatePushPreferences(notifySharedActivity: Bool) async throws -> PushPreferencesResponse? {
+        try await withFreshAccessToken { http, token in
+            try await http.updatePushPreferences(
+                accessToken: token,
+                notifySharedActivity: notifySharedActivity
+            )
+        }
+    }
+
     // MARK: - Device Sharing
 
     public func listDeviceShares(deviceID: String) async throws -> DeviceSharesListResponse {
