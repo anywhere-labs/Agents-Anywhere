@@ -2398,6 +2398,17 @@
               }
             ],
             "title": "Terms Url"
+          },
+          "web_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Origin"
           }
         },
         "required": [

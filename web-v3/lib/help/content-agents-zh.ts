@@ -123,6 +123,11 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "推理强度",
       "沙箱",
       "插话",
+      "自动标题",
+      "异步提问",
+      "写锁",
+      "只读",
+      "重试接管",
       "订阅额度",
     ],
     agentIds: ["codex"],
@@ -154,7 +159,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "features",
         title: "支持的功能与用法",
-        keywords: ["推理强度", "审批", "沙箱", "插话", "排队", "订阅用量"],
+        keywords: ["推理强度", "审批", "沙箱", "插话", "排队", "自动标题", "异步提问", "订阅用量"],
         blocks: [
           {
             type: "table",
@@ -173,6 +178,14 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 "Codex 执行长任务时，按 `⌘Enter`（或 `Ctrl+Enter`）可直接中途补充要求，不必打断重来。",
               ],
               [
+                "自动生成对话标题",
+                "默认开启，新建对话后会自动归纳清晰标题。如需手动命名，可在 **Codex 设置 › 通用** 中随时关闭「自动生成对话标题」。",
+              ],
+              [
+                "异步提问随时补答",
+                "当 Codex 发出澄清问题并继续执行（甚至本轮任务已经结束）时，提问卡片仍会保留在对话中，你可以随时从电脑、网页或手机补答。",
+              ],
+              [
                 "官方订阅额度查询",
                 "登录 ChatGPT 账号后，可在 **Codex 设置 › 模型与订阅** 查看当前订阅周期的剩余额度窗口。",
               ],
@@ -183,12 +196,13 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "notes",
         title: "使用注意事项与特别之处",
-        keywords: ["长驻进程", "启动参数", "代理", "临时目录"],
+        keywords: ["长驻进程", "写锁", "只读", "重试接管", "启动参数", "代理", "临时目录"],
         blocks: [
           {
             type: "bullets",
             items: [
               "**长驻应用服务模式**：Codex 通过官方 `app-server` 模式运行，多个项目对话可同时进行且响应迅速。",
+              "**写锁冲突自动只读与一键接管**：如果电脑上的其他 Codex 窗口（如本地终端）正占用同一段对话写入，Agents Anywhere 会自动以只读模式打开并继续同步最新记录；等另一侧关闭后，点底部提示栏的 **重试接管** 即可无缝恢复继续发送。",
               "**自定义启动参数与独立代理**：支持在 **Codex 设置 › 启动方式** 覆盖可执行文件、参数和环境变量，并在 **通用 › 网络代理** 配置仅对 Codex 生效的代理（修改后点 **重启** 生效）。",
               "**临时对话目录**：未指定项目目录时的对话归入临时区（`~/Documents/Codex`、`~/.codex`）。",
             ],
@@ -257,11 +271,11 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           },
           {
             type: "figure",
-            srcDark: "/help/img/settings-agent-dark.png",
-            srcLight: "/help/img/settings-agent-light.png",
-            alt: "Antigravity 设置弹窗，展示通用、模型与订阅、启动方式及对话保存位置选项",
+            srcDark: "/help/img/settings-antigravity-dark.png",
+            srcLight: "/help/img/settings-antigravity-light.png",
+            alt: "Antigravity 设置弹窗，展示通用页签中的网络代理与对话保存位置下拉选项",
             caption:
-              "Antigravity 设置 › 通用：支持单独配置网络代理，以及在 CLI 与桌面端目录之间切换对话保存位置。",
+              "Antigravity 设置 › 通用：支持单独配置网络代理，以及在 CLI 目录与桌面端目录之间切换对话保存位置。",
             aspect: "dialog",
           },
         ],
@@ -446,12 +460,12 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 body: "从官网 [workbuddy.cn](https://www.workbuddy.cn) 下载并安装 macOS 或 Windows 版 WorkBuddy 桌面客户端，然后启动应用。",
               },
               {
-                title: "在 WorkBuddy 内部完成登录",
-                body: "在 WorkBuddy 桌面端里登录你的账号，确认可以正常发起对话。",
+                title: "在 WorkBuddy 内部登录并开启远程访问",
+                body: "在 WorkBuddy 桌面端里登录你的账号，并在 WorkBuddy 设置中开启远程/移动端访问此设备的开关。",
               },
               {
                 title: "切回 Agents Anywhere 自动识别",
-                body: "回到 Agents Anywhere 的设备页（或在 WorkBuddy 接入弹窗点击 **重新检测**），应用会自动发现运行中的 WorkBuddy 并标为就绪。",
+                body: "回到 Agents Anywhere 的设备页（或在 WorkBuddy 接入弹窗点击 **重新查找**），应用会自动发现运行中的 WorkBuddy 并标为就绪。",
               },
             ],
           },
@@ -459,9 +473,10 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/workbuddy-setup-dark.png",
             srcLight: "/help/img/workbuddy-setup-light.png",
-            alt: "设备页中已就绪的 WorkBuddy 与内置 Agent 列表",
+            alt: "WorkBuddy 接入引导弹窗，展示安装登录步骤与重新查找按钮",
             caption:
-              "设备页会自动识别本机已登录的 WorkBuddy，开启后即可像其他 Agent 一样新建对话与切换模型。",
+              "WorkBuddy 接入引导：在电脑上打开并登录 WorkBuddy 桌面端、开启远程访问后点击「重新查找」，即可自动接入并开始同步对话。",
+            aspect: "dialog",
           },
         ],
       },
@@ -533,6 +548,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "Qwen Code",
       "Kimi Code",
       "MiniMax Code",
+      "Kilo Code",
+      "Goose",
       "GitHub Copilot",
       "Amp",
       "Auggie",
@@ -541,7 +558,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",
@@ -587,6 +604,18 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                   "自动识别 `mcode`（`mcode acp`），支持登录登出与自定义模型端点。",
               },
               {
+                id: "kilo",
+                name: "Kilo Code",
+                summary:
+                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装、账号登录，以及 OpenAI / Anthropic / Gemini 多协议模型凭据配置。",
+              },
+              {
+                id: "goose",
+                name: "Goose",
+                summary:
+                  "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与 OpenAI / Anthropic 自定义模型供应商。",
+              },
+              {
                 id: "copilot",
                 name: "GitHub Copilot",
                 summary:
@@ -622,7 +651,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "内置代表",
-                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、GitHub Copilot、Pi、Amp、Auggie 等",
+                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、GitHub Copilot、Pi、Amp、Auggie 等",
                 "Claude Code、Codex、DeepSeek Harness、WorkBuddy",
               ],
               [

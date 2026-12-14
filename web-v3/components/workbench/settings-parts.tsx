@@ -4,7 +4,7 @@ import type * as React from "react"
 
 import { cn } from "@/lib/utils"
 
-export function Group({ title, description, action, children }: { title?: string; description?: string; action?: React.ReactNode; children: React.ReactNode }) {
+export function Group({ title, description, action, children }: { title?: string; description?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="space-y-2.5">
       {(title || description || action) && (
@@ -27,7 +27,7 @@ export function Card({ className, children }: { className?: string; children: Re
   return <div className={cn("divide-y divide-border rounded-2xl bg-card px-4", className)}>{children}</div>
 }
 
-export function Row({ label, hint, children }: { label: React.ReactNode; hint?: string; children?: React.ReactNode }) {
+export function Row({ label, hint, children }: { label: React.ReactNode; hint?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <div className="min-w-[min(12rem,100%)] flex-1">
