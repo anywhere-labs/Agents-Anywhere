@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,6 +46,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,11 +92,14 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
+import dev.agentsanywhere.v3.design.BackdropFreezeState
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalBackdropFreeze
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
+import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
@@ -106,6 +112,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Exact 16-color semantic device palette matching Web / Desktop / iOS (`NotificationDeviceColor`, PR #1061). */
@@ -185,7 +192,8 @@ fun Sidebar(state: AppState) {
     // Keep `sidebarBackdrop` stably allocated so Frame 1 of drawer open has zero attach/recompose hitch;
     // when closed (`alpha = 0f` + `LocalSpinnersActive = false`), HWUI skips drawing the sidebar at 0 GPU cost.
     val sidebarBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-    val backdropFreeze = LocalBackdropFreeze.current
+    val parentFreeze = LocalBackdropFreeze.current
+    val sidebarFreeze = remember { BackdropFreezeState() }
     val homeListState = rememberLazyListState()
     val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -214,23 +222,71 @@ fun Sidebar(state: AppState) {
     var pasteShareInviteOpen by remember { mutableStateOf(false) }
     var addDeviceBtnAnchor by remember { mutableStateOf(Rect.Zero) }
 
-    val drillProgress by animateFloatAsState(
-        targetValue = if (drillDeviceId != null) 1f else 0f,
-        animationSpec = iosSpring(0.24f, 0.96f),
-        label = "sidebarDrill",
-    )
+    // Zero-recomposition GPU drill-down slide: `drillAnim.value` is read ONLY inside `graphicsLayer`
+    // draw lambdas (0 recompositions/frame vs 30 full 2,000-line Sidebar recompositions before!).
+    val drillAnim = remember { Animatable(0f) }
+    var drillSliding by remember { mutableStateOf(false) }
 
-    // Keep Pane 2 mounted until exit slide settles at 0f (1:1 iOS `SidebarDrillTrack` + Web `-translate-x-1/2`).
-    LaunchedEffect(drillDeviceId) {
-        if (drillDeviceId != null) {
-            retainedDrillDeviceId = drillDeviceId
-            showAllEncProjects = false
-            showAllEncRecent = false
+    // Sync freeze / scroll / epoch signals outside composition via `snapshotFlow` so neither
+    // drawer slides, vertical scrolls, nor drill-down flips ever recompose the 1,000-line Sidebar body!
+    LaunchedEffect(parentFreeze, homeListState, drillListState) {
+        var lastParentEpoch = parentFreeze?.openEpoch ?: 0
+        snapshotFlow {
+            Triple(
+                (parentFreeze?.frozen == true) || drillSliding,
+                homeListState.isScrollInProgress || drillListState.isScrollInProgress,
+                parentFreeze?.openEpoch ?: 0,
+            )
+        }.collect { (frozen, scrolling, epoch) ->
+            sidebarFreeze.frozen = frozen
+            sidebarFreeze.sidebarScrolling = scrolling
+            if (epoch != lastParentEpoch) {
+                lastParentEpoch = epoch
+                sidebarFreeze.openEpoch++
+            }
         }
     }
-    LaunchedEffect(drillDeviceId, drillProgress) {
-        if (drillDeviceId == null && drillProgress < 0.005f) {
-            retainedDrillDeviceId = null
+
+    LaunchedEffect(drillDeviceId) {
+        val currentId = drillDeviceId
+        val target = if (currentId != null) 1f else 0f
+        if (currentId != null) {
+            val needsMountFirst = retainedDrillDeviceId != currentId
+            retainedDrillDeviceId = currentId
+            showAllEncProjects = false
+            showAllEncRecent = false
+            if (needsMountFirst) {
+                // Commit Pane 2 offscreen at `+paneWidthPx` for 2 frames before starting the spring
+                // clock (1:1 iOS `openEncryptedDrill`) so LazyColumn composition, measurement, and
+                // initial RenderNode upload finish BEFORE Frame 0 of the horizontal slide!
+                withFrameNanos { }
+                withFrameNanos { }
+            }
+        }
+        if (abs(drillAnim.value - target) > 0.001f) {
+            drillSliding = true
+            try {
+                drillAnim.animateTo(target, iosSpring(0.24f, 0.96f, 0.001f))
+            } finally {
+                drillSliding = false
+                sidebarFreeze.openEpoch++
+                if (drillDeviceId == null && drillAnim.value < 0.005f) {
+                    retainedDrillDeviceId = null
+                }
+            }
+        } else {
+            if (drillDeviceId == null) retainedDrillDeviceId = null
+        }
+        // Defer remote device activation/refresh until AFTER the 240ms horizontal slide settles
+        // (1:1 iOS `SidebarView.swift:1354`) so incoming RPC mutations never stall mid-animation.
+        if (currentId != null && drillDeviceId == currentId) {
+            val dev = state.devices.firstOrNull { it.id == currentId }
+            if (dev != null && dev.presence == "online") {
+                val isEncrypted = dev.modeHint == "encrypted"
+                if (!isEncrypted || state.isDevicePaired(currentId)) {
+                    state.activateEncryptedDevice(currentId)
+                }
+            }
         }
     }
     LaunchedEffect(state.devices, state.trustStoreRevision, drillDeviceId) {
@@ -384,37 +440,33 @@ fun Sidebar(state: AppState) {
 
     BoxWithConstraints(Modifier.fillMaxSize().background(surface.background).clipToBounds()) {
         val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        val isSidebarActivelyMoving = homeListState.isScrollInProgress ||
-            drillListState.isScrollInProgress ||
-            (drillProgress > 0.002f && drillProgress < 0.998f)
-        if (backdropFreeze != null) {
-            backdropFreeze.sidebarScrolling = isSidebarActivelyMoving
-        }
         // Record BOTH panes on an opaque `surface.background` canvas so `TopEdge`, `BottomEdge`, and
         // bottom Liquid Glass controls refract & blur scrolled sidebar rows edge-to-edge without any seam.
+        SidebarSpinnerGate(paused = { drillSliding }) {
         Box(
             Modifier
                 .fillMaxSize()
                 .let { if (sidebarBackdrop != null) it.layerBackdrop(sidebarBackdrop) else it }
                 .background(surface.background),
         ) {
-        // ── Pane 1: Home Workbench Pane (slides full-width `-paneWidthPx`, 1:1 Web `-translate-x-1/2` & iOS `SidebarDrillTrack`) ──
-        if (drillProgress < 0.995f) {
-            LazyColumn(
-                state = homeListState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = -paneWidthPx * drillProgress
-                        alpha = 1f - 0.15f * drillProgress
-                    },
-                contentPadding = PaddingValues(
-                    start = 10.dp,
-                    end = 10.dp,
-                    top = topHeaderHeight,
-                    bottom = bottomBarHeight + 24.dp,
-                ),
-            ) {
+        // ── Pane 1: Home Workbench Pane (kept stably mounted so returning back has 0 LazyColumn rebuild stall;
+        //    at `p >= 0.999f`, `alpha = 0f` skips HWUI draw and `-paneWidthPx` moves it outside clip/hit bounds). ──
+        LazyColumn(
+            state = homeListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = drillAnim.value
+                    translationX = -paneWidthPx * p
+                    alpha = if (p >= 0.999f) 0f else 1f - 0.15f * p
+                },
+            contentPadding = PaddingValues(
+                start = 10.dp,
+                end = 10.dp,
+                top = topHeaderHeight,
+                bottom = bottomBarHeight + 24.dp,
+            ),
+        ) {
                 // 1. Top Primary Group: `+ 新对话` 42dp outlined capsule + `云盘` 40dp capsule row
                 item(key = "top_actions") {
                     val isNewSelected = state.destination is PrimaryDestination.NewSession
@@ -528,8 +580,10 @@ fun Sidebar(state: AppState) {
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (isIsolated) {
+                                        // 1:1 iOS `SidebarView.swift:333`: drill smoothly into Pane 2
+                                        // without tearing down / navigating the main WebView mid-slide;
+                                        // tapping the device card header in Pane 2 opens the Device page.
                                         drillDeviceId = device.id
-                                        state.openDevice(device.id, closeDrawer = false)
                                     } else {
                                         state.openDevice(device.id)
                                     }
@@ -890,12 +944,11 @@ fun Sidebar(state: AppState) {
                         }
                     }
                 }
-            }
         }
 
         // ── Pane 2: Isolated Device Drill-Down Pane (Remote Encrypted + Shared Devices) ──
         val targetId = drillDeviceId ?: retainedDrillDeviceId
-        if (targetId != null && (drillDeviceId != null || drillProgress > 0.005f)) {
+        if (targetId != null) {
             val dev = state.devices.firstOrNull { it.id == targetId }
             val isShared = state.isSharedDevice(dev)
             val isRemoteEnc = dev != null && state.isRemoteEncryptedDevice(dev)
@@ -917,8 +970,9 @@ fun Sidebar(state: AppState) {
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationX = paneWidthPx * (1f - drillProgress)
-                        alpha = 0.85f + 0.15f * drillProgress
+                        val p = drillAnim.value
+                        translationX = paneWidthPx * (1f - p)
+                        alpha = if (p <= 0.001f) 0f else 0.85f + 0.15f * p
                     },
                 contentPadding = PaddingValues(
                     start = 10.dp,
@@ -1332,8 +1386,13 @@ fun Sidebar(state: AppState) {
             }
         }
         } // end recorded backdrop Box
+        } // end SidebarSpinnerGate
 
-        CompositionLocalProvider(LocalWebBackdrop provides sidebarBackdrop) {
+        CompositionLocalProvider(
+            LocalWebBackdrop provides sidebarBackdrop,
+            LocalBackdropFreeze provides sidebarFreeze,
+            LocalIsSidebarBackdropScope provides true,
+        ) {
             // Top progressive blur + floating Caveat Wordmark pinned cleanly across BOTH Pane 1 & Pane 2
             // Exact iOS 27.2 `.soft` height: `H_safe + H_bar + 40dp` with flat `statusTop` plateau.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
@@ -2000,4 +2059,15 @@ private fun formatShortAgo(iso: String): String {
         seconds < 35 * 86400L -> "${(seconds + 3 * 86400L) / (7 * 86400L)} 周"
         else -> instant.atZone(ZoneId.systemDefault()).format(monthDayFmt)
     }
+}
+
+/** Isolates `LocalSpinnersActive` reads from the enclosing `Sidebar` body so pausing spinners during
+ * the 240ms horizontal drill slide only recomposes the tiny `AASpinner` leaves. */
+@Composable
+private fun SidebarSpinnerGate(
+    paused: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    val active = LocalSpinnersActive.current && !paused()
+    CompositionLocalProvider(LocalSpinnersActive provides active, content = content)
 }

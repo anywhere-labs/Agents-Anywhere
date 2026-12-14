@@ -99,7 +99,7 @@ val AALightColors = AAColors(
     avatar = Color(0xFF1FA861),
     drawerContentOverlay = Color(0x24FFFFFF),
     drawerCardShadow = Color(0x47000000),
-    drawerCardStroke = Color(0x33000000),
+    drawerCardStroke = Color(0x1A000000),
 )
 
 val AADarkColors = AAColors(

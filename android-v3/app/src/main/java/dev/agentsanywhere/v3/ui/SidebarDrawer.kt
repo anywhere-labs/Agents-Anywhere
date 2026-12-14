@@ -33,11 +33,15 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -291,10 +295,12 @@ fun SidebarDrawer(
         // at ANY height, while the 44dp×200dp systemGestureExclusion protects edge swipes in the thumb band.
         val edgeWidthPx = with(density) { 72.dp.toPx() }
         val flingThresholdPxPerSec = with(density) { 360.dp.toPx() }
-        val shadowWidthDp = 28.dp
+        val shadowWidthDp = 34.dp
         val shadowWidthPx = with(density) { shadowWidthDp.toPx() }
         val slop = LocalViewConfiguration.current.touchSlop
-        val screenCorners = rememberScreenCornerShape()
+        val screenCornerRadii = rememberScreenCornerRadii()
+        val screenCorners = remember(screenCornerRadii) { screenCornerRadii.toShape() }
+        val shadowMaxCornerDp = maxOf(screenCornerRadii.topStart, screenCornerRadii.bottomStart)
 
         // Discrete visibility states — ZERO per-frame recompositions during drag or spring settle!
         val drawerVisible by remember {
@@ -343,17 +349,6 @@ fun SidebarDrawer(
                 background = c.background,
                 selectionFill = if (dark) Color(0xFF191919) else Color(0xFFE6E6E6),
                 isElevatedGrey = false,
-            )
-        }
-        // Gaussian-falloff 1D horizontal gradient edge shadow (zero allocations & <0.05ms GPU vs 18ms setShadowLayer).
-        val edgeShadowBrush = remember {
-            Brush.horizontalGradient(
-                0.00f to Color.Transparent,
-                0.32f to Color.Black.copy(alpha = 0.025f),
-                0.62f to Color.Black.copy(alpha = 0.075f),
-                0.84f to Color.Black.copy(alpha = 0.155f),
-                0.96f to Color.Black.copy(alpha = 0.225f),
-                1.00f to Color.Black.copy(alpha = 0.260f),
             )
         }
 
@@ -587,18 +582,22 @@ fun SidebarDrawer(
                 }
             }
 
-            // 2. Zero-allocation GPU gradient edge shadow strip attached strictly to the left edge of the sliding card.
+            // 2. Zero-allocation C¹-continuous rounded-corner shadow hugging the card's exact
+            // `topStart` & `bottomStart` display corner radii (0 FBOs, <0.05ms GPU, zero protruding bars).
             if (drawerVisible) {
-                Box(
-                    Modifier
-                        .width(shadowWidthDp)
+                RoundedEdgeShadowStrip(
+                    shadowWidthDp = shadowWidthDp,
+                    topCornerDp = screenCornerRadii.topStart,
+                    bottomCornerDp = screenCornerRadii.bottomStart,
+                    dark = dark,
+                    modifier = Modifier
+                        .width(shadowWidthDp + shadowMaxCornerDp)
                         .fillMaxHeight()
                         .graphicsLayer {
                             val p = progress.value
                             translationX = revealPx * p - shadowWidthPx
                             alpha = p.coerceIn(0f, 1f)
-                        }
-                        .background(edgeShadowBrush),
+                        },
                 )
             }
 
@@ -624,7 +623,7 @@ fun SidebarDrawer(
                             .fillMaxSize()
                             .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
                             .background(AA.colors.drawerContentOverlay)
-                            .border(1.dp, AA.colors.drawerCardStroke, screenCorners),
+                            .border(0.75.dp, AA.colors.drawerCardStroke, screenCorners),
                     )
                 }
             }
@@ -645,12 +644,27 @@ fun SidebarDrawer(
     }
 }
 
+private data class ScreenCornerRadii(
+    val topStart: Dp,
+    val topEnd: Dp,
+    val bottomEnd: Dp,
+    val bottomStart: Dp,
+) {
+    fun toShape(): Shape = RoundedCornerShape(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomEnd = bottomEnd,
+        bottomStart = bottomStart,
+    )
+}
+
 /**
- * Hardware-fast `RoundedCornerShape` matching the device's physical screen corners so clipping a live
- * `WebView` card uses Android HWUI's native rounded-rect clip (zero offscreen `Outline.Generic` stencil mask).
+ * Queries the physical display bezel corner radii (API 31+) with safe clamping so both the sliding
+ * card's hardware `RoundedCornerShape` clip and [RoundedEdgeShadowStrip] share bit-for-bit identical
+ * corner geometry on every device.
  */
 @Composable
-private fun rememberScreenCornerShape(): Shape {
+private fun rememberScreenCornerRadii(): ScreenCornerRadii {
     val view = LocalView.current
     val density = LocalDensity.current
     return remember(view, density) {
@@ -659,17 +673,136 @@ private fun rememberScreenCornerShape(): Shape {
         fun corner(position: Int): Dp {
             if (Build.VERSION.SDK_INT < 31 || insets == null) return fallback
             val r = insets.getRoundedCorner(position)?.radius ?: return fallback
-            return if (r <= 0) fallback else with(density) { r.toDp() }
+            return if (r <= 0) fallback else with(density) { r.toDp() }.coerceIn(16.dp, 60.dp)
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            RoundedCornerShape(
+            ScreenCornerRadii(
                 topStart = corner(RoundedCorner.POSITION_TOP_LEFT),
                 topEnd = corner(RoundedCorner.POSITION_TOP_RIGHT),
                 bottomEnd = corner(RoundedCorner.POSITION_BOTTOM_RIGHT),
                 bottomStart = corner(RoundedCorner.POSITION_BOTTOM_LEFT),
             )
         } else {
-            RoundedCornerShape(fallback)
+            ScreenCornerRadii(fallback, fallback, fallback, fallback)
         }
+    }
+}
+
+private val DRAWER_SHADOW_FALLOFF: List<Pair<Float, Float>> = listOf(
+    0.00f to 1.000f,
+    0.12f to 0.825f,
+    0.25f to 0.575f,
+    0.40f to 0.305f,
+    0.56f to 0.118f,
+    0.72f to 0.032f,
+    0.86f to 0.006f,
+    1.00f to 0.000f,
+)
+
+/**
+ * Exact 3-zone `C¹`-continuous Gaussian drop shadow hugging the left edge and BOTH `topStart` /
+ * `bottomStart` rounded corners of the sliding drawer card:
+ * - Top zone `[0, rT]`: radial gradient centered at `(shadowWidth + rT, rT)` — matches straight edge seamlessly at `y = rT` and curves cleanly around the top-left corner without protruding upward.
+ * - Middle zone `[rT, H - rB]`: horizontal gradient spanning `[0, shadowWidth]` (+2px tucked under card).
+ * - Bottom zone `[H - rB, H]`: radial gradient centered at `(shadowWidth + rB, H - rB)` — curves cleanly around the bottom-left corner without protruding downward.
+ *
+ * Uses cached GPU gradients (0 per-frame allocations, 0 FBOs, <0.05ms GPU).
+ */
+@Composable
+private fun RoundedEdgeShadowStrip(
+    shadowWidthDp: Dp,
+    topCornerDp: Dp,
+    bottomCornerDp: Dp,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val shadowPx = with(density) { shadowWidthDp.toPx() }.coerceAtLeast(1f)
+    val topCornerPx = with(density) { topCornerDp.toPx() }.coerceAtLeast(0f)
+    val bottomCornerPx = with(density) { bottomCornerDp.toPx() }.coerceAtLeast(0f)
+    val peakAlpha = if (dark) 0.46f else 0.15f
+
+    val midBrush = remember(shadowPx, peakAlpha) {
+        val stops = DRAWER_SHADOW_FALLOFF.asReversed().map { (t, w) ->
+            (1f - t) to Color.Black.copy(alpha = peakAlpha * w)
+        }.toTypedArray()
+        Brush.horizontalGradient(colorStops = stops, startX = 0f, endX = shadowPx)
+    }
+    val cornerCache = remember { DrawerCornerBrushCache() }
+
+    Box(
+        modifier.drawBehind {
+            val h = size.height
+            if (!h.isFinite() || h <= 1f) return@drawBehind
+            val rT = topCornerPx.coerceIn(0f, h * 0.45f)
+            val rB = bottomCornerPx.coerceIn(0f, h * 0.45f)
+            val midBottom = (h - rB).coerceAtLeast(rT)
+
+            if (!cornerCache.matches(h, rT, rB, shadowPx, peakAlpha)) {
+                cornerCache.update(h, rT, rB, shadowPx, peakAlpha)
+            }
+
+            if (rT > 0.5f) {
+                cornerCache.topBrush?.let { brush ->
+                    clipRect(left = 0f, top = 0f, right = shadowPx + rT, bottom = rT) {
+                        drawRect(brush = brush, topLeft = Offset.Zero, size = Size(shadowPx + rT, rT))
+                    }
+                }
+            }
+            if (midBottom > rT) {
+                // +2px right tuck hides any fractional-pixel seam behind the opaque sliding card.
+                clipRect(left = 0f, top = rT, right = shadowPx + 2f, bottom = midBottom) {
+                    drawRect(brush = midBrush, topLeft = Offset(0f, rT), size = Size(shadowPx + 2f, midBottom - rT))
+                }
+            }
+            if (rB > 0.5f) {
+                cornerCache.bottomBrush?.let { brush ->
+                    clipRect(left = 0f, top = h - rB, right = shadowPx + rB, bottom = h) {
+                        drawRect(brush = brush, topLeft = Offset(0f, h - rB), size = Size(shadowPx + rB, rB))
+                    }
+                }
+            }
+        },
+    )
+}
+
+private class DrawerCornerBrushCache {
+    var h: Float = -1f
+    var rT: Float = -1f
+    var rB: Float = -1f
+    var shadowPx: Float = -1f
+    var peakAlpha: Float = -1f
+    var topBrush: Brush? = null
+    var bottomBrush: Brush? = null
+
+    fun matches(h: Float, rT: Float, rB: Float, shadowPx: Float, peakAlpha: Float): Boolean =
+        abs(this.h - h) < 0.5f &&
+            abs(this.rT - rT) < 0.5f &&
+            abs(this.rB - rB) < 0.5f &&
+            abs(this.shadowPx - shadowPx) < 0.5f &&
+            abs(this.peakAlpha - peakAlpha) < 0.001f
+
+    fun update(h: Float, rT: Float, rB: Float, shadowPx: Float, peakAlpha: Float) {
+        this.h = h
+        this.rT = rT
+        this.rB = rB
+        this.shadowPx = shadowPx
+        this.peakAlpha = peakAlpha
+        topBrush = if (rT > 0.5f) buildRadial(Offset(shadowPx + rT, rT), rT, shadowPx, peakAlpha) else null
+        bottomBrush = if (rB > 0.5f) buildRadial(Offset(shadowPx + rB, h - rB), rB, shadowPx, peakAlpha) else null
+    }
+
+    private fun buildRadial(center: Offset, cornerPx: Float, shadowPx: Float, peakAlpha: Float): Brush {
+        val totalR = cornerPx + shadowPx
+        val base = (cornerPx / totalR).coerceIn(0f, 0.99f)
+        val span = (shadowPx / totalR).coerceAtLeast(0.01f)
+        val stops = buildList {
+            add(0f to Color.Black.copy(alpha = peakAlpha))
+            for ((t, w) in DRAWER_SHADOW_FALLOFF) {
+                val pos = (base + t * span).coerceIn(0f, 1f)
+                add(pos to Color.Black.copy(alpha = peakAlpha * w))
+            }
+        }.toTypedArray()
+        return Brush.radialGradient(colorStops = stops, center = center, radius = totalR)
     }
 }
