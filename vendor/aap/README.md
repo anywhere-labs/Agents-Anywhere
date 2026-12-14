@@ -62,8 +62,9 @@ checkout.
 ## Re-vendor after a change in the source repo
 
 1. In the source repo: change, test (`yarn test`), commit and push.
-2. Build and pack the changed packages (`yarn build`, then `yarn pack --filename <name>-0.1.0.tgz` in `packages/aap-ts`, `adapters/acp`,
-   `adapters/agy`, `adapters/claude` and/or `adapters/codex`), copy the tarballs here under the same names.
-3. Update the commit and the hashes in this file, run the check above, then reinstall in `connector-v3`, `web-v3` and
-   `desktop-v3` (no lockfiles are committed, so a plain install picks the new tarball up).
-4. Commit the tarballs and this file together; say in the commit message which source commit they are.
+2. Run the automated sync script from the `Agents-Anywhere` repo root:
+   ```sh
+   scripts/sync-vendor-aap.sh ~/code/github/anywhere-agent-protocol
+   ```
+   It builds the upstream checkout, packs all 5 tarballs into `vendor/aap/`, updates the commit SHAs and SHA-256 hashes in this file, runs `scripts/verify-vendor-aap.sh`, and reinstalls dependencies in `connector-v3`, `web-v3`, and `desktop-v3` (pass `--no-install` to skip installs).
+3. Add a brief note in this file summarizing what the new upstream commit changes, then commit the tarballs and this file together; mention the source commit in the commit message.

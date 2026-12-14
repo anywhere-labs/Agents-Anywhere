@@ -16,13 +16,23 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 
 ### 1. 打版本 Tag 正式 / 预发布（推荐）
 
-先对齐各 v3 子项目版本号：
+先使用一键脚本对齐各 v3 子项目版本号（会自动校验并同步全部 10 处版本文件、Android `versionCode` 与 iOS `CURRENT_PROJECT_VERSION`）：
+
+```bash
+node scripts/bump-v3-version.mjs 3.0.0-beta.8
+# 仅检查全端版本号是否一致（CI `Validate versions & release plan` 也会执行该校验）：
+node scripts/bump-v3-version.mjs --check
+```
+
+脚本同步的清单包括：
 
 - `connector-v3/package.json`（及 `connector-v3/src/common/version.ts`）
-- `desktop-v3/package.json`
+- `desktop-v3/package.json`（及 `desktop-v3/src/main/connector-supervisor.ts` 的 `EXPECTED_CONNECTOR_VERSION`）
 - `web-v3/package.json`
-- `server-v3/pyproject.toml`（基础 `X.Y.Z` 需一致，预发布可写成 `3.0.0` 或 PEP 440 `3.0.0b5`）
-- `ios-v3/Info.plist`（`AADisplayVersion`，如 `3.0.0-beta.5`）与 `ios-v3/AgentsAnywhere.xcodeproj/project.pbxproj`（三个目标统一的 `MARKETING_VERSION` 如 `3.0.0` 与递增整数 `CURRENT_PROJECT_VERSION`）
+- `orches-cli/internal/version/version.go`
+- `android-v3/app/build.gradle.kts`（`resolvedVersionName` 与按 SemVer 自动派生的 `resolvedVersionCode`）
+- `server-v3/pyproject.toml`（基础 `X.Y.Z` 需一致，预发布保持 `3.0.0` 或 PEP 440 `3.0.0b8`）
+- `ios-v3/Info.plist`（`AADisplayVersion`，如 `3.0.0-beta.8`）与 `ios-v3/AgentsAnywhere.xcodeproj/project.pbxproj`（三个目标统一的 `MARKETING_VERSION` 如 `3.0.0` 与自动递增的 `CURRENT_PROJECT_VERSION`）
 
 推送 `v3.*` Tag 后自动触发全量构建与发布：
 

@@ -446,6 +446,30 @@ class CoreSprintLogicTest {
         )
         assertNull(encIcon.agent)
         assertEquals(NotificationDeviceColor.EMERALD, encIcon.resolvedColor)
+
+        // Verify 1:1 parity against shared SSOT contract (`contracts/aa-v3/device-palette.json`)
+        val contractsDir = java.io.File(System.getProperty("aa.contracts"))
+        val paletteFile = java.io.File(contractsDir, "device-palette.json")
+        assertTrue(paletteFile.exists(), "Expected device palette contract at ${paletteFile.absolutePath}")
+        val paletteJson = AAJson.parseToJsonElement(paletteFile.readText()).asObj!!
+        assertEquals(1, paletteJson["schema_version"].int)
+        assertEquals("aa-v3/device-palette", paletteJson["contract"].str)
+        assertEquals(paletteJson["default_fallback_count"].int, NotificationDeviceColor.defaultHashPalette.size)
+        val contractSwatches = paletteJson["swatches"].asArr!!
+        assertEquals(
+            contractSwatches.map { it.asObj!!["id"].str!! },
+            NotificationDeviceColor.paletteOrder.map { it.wire },
+        )
+        contractSwatches.zip(NotificationDeviceColor.paletteOrder).forEach { (swatchEl, color) ->
+            assertEquals(swatchEl.asObj!!["hex"].str!!, color.hex)
+        }
+        paletteJson["hash_vectors"].asArr!!.forEach { vecEl ->
+            val vec = vecEl.asObj!!
+            assertEquals(
+                vec["expected_id"].str!!,
+                NotificationDeviceColor.resolve(vec["device_id"].str!!, null)?.wire,
+            )
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

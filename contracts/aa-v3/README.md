@@ -1,0 +1,16 @@
+# `contracts/aa-v3/` — Agents Anywhere v3 Cross-Stack SSOT Contracts
+
+Single-source-of-truth JSON contracts and deterministic test vectors shared across `server-v3`, `connector-v3`, `web-v3`, `desktop-v3`, `ios-v3`, and `android-v3`.
+
+| File | Scope | Verified By |
+| --- | --- | --- |
+| `sas-vectors.json` | Commit-Reveal + 8-char Crockford Base32 SAS pairing framing & test vectors | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `session-merge-vectors.json` | Cross-device session merge, title precedence & recency sorting vectors | `web-v3`, `ios-v3`, `android-v3` |
+| `collaborator-acl.json` | Collaborator method-level allowlist & forbidden services/methods (`TunnelScope` + `DeviceGate` ACL) | `server-v3`, `connector-v3` |
+| `device-palette.json` | 16-swatch semantic device color order, notification hex values & primary-8 UTF-16 `* 31` hash fallback vectors | `server-v3`, `web-v3`, `ios-v3`, `android-v3` |
+
+## Updating a Contract
+
+1. Edit the JSON file here first.
+2. Update all owning runtimes so they remain self-contained for standalone Docker / npm / mobile packaging.
+3. Run the corresponding test suites across every consuming stack to confirm 1:1 parity.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,6 +17,8 @@ from aa_control.core.config import (
 )
 from aa_control.core.models import PushNotificationRequest
 from aa_control.core.push import (
+    DEFAULT_DEVICE_COLOR_COUNT,
+    DEVICE_COLOR_PALETTE,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
     resolve_device_color_id,
@@ -575,3 +578,14 @@ async def test_mobile_push_token_http_api_and_end_to_end_jpush_delivery(
                 "vapid_public_key": None,
                 "apns_live_activity_enabled": False,
             }
+
+
+def test_device_palette_matches_shared_contract() -> None:
+    contract_path = Path(__file__).resolve().parents[2] / "contracts" / "aa-v3" / "device-palette.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    assert contract["schema_version"] == 1
+    assert contract["contract"] == "aa-v3/device-palette"
+    assert DEFAULT_DEVICE_COLOR_COUNT == contract["default_fallback_count"]
+    assert list(DEVICE_COLOR_PALETTE) == [s["id"] for s in contract["swatches"]]
+    for vec in contract["hash_vectors"]:
+        assert resolve_device_color_id(vec["device_id"], None) == vec["expected_id"]

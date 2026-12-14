@@ -1,9 +1,10 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
-        // Google's Maven Central mirror: repo.maven.apache.org intermittently resets TLS handshakes on some networks.
+        // Google's official Maven Central mirror first: repo.maven.apache.org intermittently returns
+        // HTTP 429 on GitHub Actions Azure runners and resets TLS handshakes on some networks.
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -12,8 +13,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        mavenCentral()
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        mavenCentral()
         // `./gradlew :meshcall:publishToMavenLocal` in meshcall-jvm, when no checkout is included below.
         mavenLocal()
     }

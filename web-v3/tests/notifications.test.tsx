@@ -4,6 +4,11 @@ import vm from "node:vm"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it, vi } from "vitest"
 
+import {
+  DEFAULT_DEVICE_COLOR_COUNT,
+  DEVICE_COLOR_PALETTE,
+  resolveDeviceColor,
+} from "@/components/workbench/device-status"
 import { settingsSectionFrom } from "@/components/workbench/settings-dialog"
 import {
   buildNotificationIconSvg,
@@ -296,5 +301,27 @@ describe("notifications core logic & settings", () => {
       expect(hit).toEqual({ id, hex: DEVICE_COLOR_HEX[id] })
     }
     expect(Object.keys(DEVICE_COLOR_HEX)).toHaveLength(16)
+  })
+
+  it("matches shared SSOT device palette contract (contracts/aa-v3/device-palette.json)", () => {
+    const contractPath = path.resolve(ROOT, "../contracts/aa-v3/device-palette.json")
+    const contract = JSON.parse(fs.readFileSync(contractPath, "utf8")) as {
+      schema_version: number
+      contract: string
+      default_fallback_count: number
+      swatches: Array<{ id: string; hex: string; primary: boolean }>
+      hash_vectors: Array<{ device_id: string; expected_id: string }>
+    }
+    expect(contract.schema_version).toBe(1)
+    expect(contract.contract).toBe("aa-v3/device-palette")
+    expect(DEFAULT_DEVICE_COLOR_COUNT).toBe(contract.default_fallback_count)
+    expect(DEVICE_COLOR_PALETTE.map((s) => s.id)).toEqual(contract.swatches.map((s) => s.id))
+    for (const swatch of contract.swatches) {
+      expect(DEVICE_COLOR_HEX[swatch.id]).toBe(swatch.hex)
+    }
+    expect(Object.keys(DEVICE_COLOR_HEX)).toHaveLength(contract.swatches.length)
+    for (const vec of contract.hash_vectors) {
+      expect(resolveDeviceColor(vec.device_id, null).id).toBe(vec.expected_id)
+    }
   })
 })

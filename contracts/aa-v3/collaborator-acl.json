@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "contract": "aa-v3/collaborator-acl",
+  "description": "Single source of truth for collaborator method-level allowlist enforced by server-v3 MeshCall TunnelScope (first line of defense) and connector-v3 DeviceGate ACL (normal and encrypted modes).",
+  "service_methods": {
+    "aap.v1.Agents": [
+      "get_agents",
+      "watch_agents",
+      "inspect_context"
+    ],
+    "aap.v1.Sessions": [
+      "get_sessions",
+      "watch_sessions",
+      "get_session",
+      "create",
+      "rename",
+      "fork",
+      "rewind",
+      "run_action",
+      "get_snapshot",
+      "get_timeline",
+      "watch",
+      "send",
+      "cancel_queued",
+      "promote_queued",
+      "interrupt",
+      "set_selections",
+      "run_command",
+      "interact",
+      "get_commands",
+      "get_slots",
+      "watch_slots",
+      "get_slot",
+      "watch_slot"
+    ],
+    "aa.v3.Device": [
+      "info",
+      "list_projects",
+      "fs_list",
+      "fs_search",
+      "fs_stat",
+      "fs_read",
+      "fs_write",
+      "git_status",
+      "git_diff",
+      "save_attachment",
+      "fetch_drive_file",
+      "push_drive_file",
+      "ensure_project",
+      "update_project",
+      "set_session_pinned",
+      "mark_session_read",
+      "set_session_layout",
+      "open_session_tab",
+      "update_session_tab",
+      "close_session_tabs",
+      "reorder_session_tabs",
+      "rename_session",
+      "set_session_archived",
+      "watch"
+    ],
+    "aa.v3.Agents": [
+      "list",
+      "watch",
+      "refresh_sessions"
+    ],
+    "aa.v3.Terminals": [
+      "*"
+    ],
+    "aa.v3.Previews": [
+      "list",
+      "list_ports",
+      "open",
+      "update",
+      "close",
+      "watch"
+    ]
+  },
+  "forbidden_services": [
+    "aa.v3.Logs",
+    "aa.v3.DeviceAdmin",
+    "aa.v3.LocalAdmin"
+  ],
+  "forbidden_methods": {
+    "aap.v1.Agents": [
+      "authenticate"
+    ],
+    "aap.v1.Sessions": [
+      "delete"
+    ],
+    "aa.v3.Device": [
+      "update_settings",
+      "list_paired_clients",
+      "revoke_paired_client",
+      "delete_project",
+      "reorder_project",
+      "reorder_session",
+      "start_update",
+      "cancel_update",
+      "install_update"
+    ],
+    "aa.v3.Agents": [
+      "install",
+      "update",
+      "set_config",
+      "sign_out",
+      "subscription_usage"
+    ]
+  }
+}

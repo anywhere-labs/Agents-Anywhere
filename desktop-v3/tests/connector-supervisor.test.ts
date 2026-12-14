@@ -13,6 +13,7 @@ import { generateE2EKey, LocalRouter, Mesh, Router } from "meshcall";
 import { LocalAdminClient } from "../generated/local-admin.js";
 import {
   ConnectorSupervisor,
+  EXPECTED_CONNECTOR_VERSION,
   resolveEffectiveStatusDeviceName,
 } from "../src/main/connector-supervisor.js";
 import type {
@@ -545,7 +546,7 @@ test("ConnectorSupervisor incompatible version conflict -> user-confirmed resolv
   const state2 = await supervisor.resolveConflict("replace");
   assert.equal(state2.ownership, "managed");
   assert.equal(state2.conflict, null);
-  assert.equal(state2.status?.connector_version, "3.0.0-beta.7");
+  assert.equal(state2.status?.connector_version, EXPECTED_CONNECTOR_VERSION);
   assert.notEqual(state2.status?.pid, ext.ready.pid);
 });
 
