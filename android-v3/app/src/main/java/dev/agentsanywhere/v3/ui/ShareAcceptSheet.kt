@@ -1,7 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.AppState
@@ -47,7 +44,6 @@ import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
 import kotlinx.coroutines.launch
 
 private sealed interface ShareAcceptUiState {
@@ -414,74 +410,42 @@ fun PasteShareInviteDialog(
     var rawLink by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(24.dp))
-                .background(c.sheetBackgroundOpaque)
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AAText("接受设备共享邀请", font = AAFonts.headline, color = c.label)
-            AAText("粘贴对方发来的共享链接（/share/accept），即可核验并加入该设备。", font = AAFonts.footnote, color = c.secondaryLabel)
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(12.dp))
-                    .background(c.sheetCard)
-                    .border(1.dp, c.separator, continuousRect(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                if (rawLink.isEmpty()) {
-                    AAText("https://.../share/accept#token=...", font = AAFonts.subheadline, color = c.tertiaryLabel)
-                }
-                BasicTextField(
-                    value = rawLink,
-                    onValueChange = {
-                        rawLink = it
-                        error = null
-                    },
-                    singleLine = true,
-                    textStyle = AAFonts.subheadline.style(color = c.label),
-                    cursorBrush = SolidColor(c.label),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (error != null) {
-                AAText(error!!, font = AAFonts.caption, color = c.red)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.primaryControlBackground)
-                        .pressable(Press.Dim) {
-                            val parsed = ShareInviteLinkParser.parse(rawLink)
-                            if (parsed != null) {
-                                onParsed(parsed.token, parsed.serverOrigin)
-                            } else {
-                                error = "无法识别此链接，请确认已复制完整的 /share/accept 共享链接。"
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AAText("继续", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.groupedFill)
-                        .pressable(Press.Dim, onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AAText("取消", font = AAFonts.subheadline, weight = 500, color = c.label)
-                }
-            }
+    AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
+        AAText("接受设备共享邀请", font = AAFonts.headline, color = c.label)
+        AAText("粘贴对方发来的共享链接（/share/accept），即可核验并加入该设备。", font = AAFonts.subheadline, color = c.secondaryLabel)
+        AAAlertTextField(
+            value = rawLink,
+            placeholder = "https://.../share/accept#token=...",
+            onValueChange = {
+                rawLink = it
+                error = null
+            },
+        )
+        if (error != null) {
+            AAText(error!!, font = AAFonts.caption, color = c.red)
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AAAlertActionButton(
+                title = "取消",
+                role = AlertButtonRole.Cancel,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
+            )
+            AAAlertActionButton(
+                title = "继续",
+                role = AlertButtonRole.Primary,
+                modifier = Modifier.weight(1f),
+                enabled = rawLink.isNotBlank(),
+                onClick = {
+                    val parsed = ShareInviteLinkParser.parse(rawLink)
+                    if (parsed != null) {
+                        onParsed(parsed.token, parsed.serverOrigin)
+                    } else {
+                        error = "无法识别此链接，请确认已复制完整的 /share/accept 共享链接。"
+                    }
+                },
+            )
         }
     }
 }

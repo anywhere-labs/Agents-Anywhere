@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +59,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
@@ -64,6 +67,8 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.update.AppUpdateState
+import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
 import dev.agentsanywhere.v3.platform.SystemBrowserLauncher
 import dev.agentsanywhere.v3.design.AA
@@ -81,18 +86,29 @@ import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassSettings
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalGlassFrost
+import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.net.URI
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private sealed interface SettingsPage {
@@ -116,15 +132,13 @@ private sealed interface SettingsPage {
     data object About : SettingsPage { override val title = "关于" }
 }
 
-private const val APP_VERSION_LABEL = "3.0.0"
-
 /**
  * 1:1 Android counterpart to iOS `AccountSettingsSheet.swift`:
  * - Hierarchical Liquid Glass Settings sheet with smooth iOS push/pop stack navigation:
  *   Account Hero (`账号`), Group 1 `账号与云端` (`模型凭据` WebView / `云端服务` / `授权应用` /
  *   `同步加密（PIN）` WebView), Group 2 `此应用` (`通用` -> `显示与亮度` + `聊天字体大小` +
  *   `新对话输入框位置` + `步骤展开程度` + `运行中发送方式`, `通知`, `高级`, `关于`), and centered
- *   `Agents Anywhere · 3.0.0` footer.
+ *   `Agents Anywhere · <BuildConfig.VERSION_NAME>` footer.
  * - Preserves full Android Liquid Glass controls inside `通用 -> 显示与亮度`.
  */
 @Composable
@@ -141,7 +155,13 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember(visible) { mutableStateListOf<SettingsPage>(SettingsPage.Root) }
+        val stack = remember(visible, state.debugSettingsInitialAbout) {
+            if (state.debugSettingsInitialAbout) {
+                mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
+            } else {
+                mutableStateListOf<SettingsPage>(SettingsPage.Root)
+            }
+        }
         val currentPage = stack.lastOrNull() ?: SettingsPage.Root
 
         var driveQuota by remember(visible) { mutableStateOf<DriveQuotaResponse?>(null) }
@@ -283,6 +303,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 )
 
                 SettingsPage.About -> SettingsAboutPage(
+                    state = state,
                     hairline = hairline,
                     onOpenPrivacy = { privacyOpen = true },
                 )
@@ -401,13 +422,34 @@ private fun SettingsRootPage(
                 },
             )
             SettingsDivider(hairline)
-            SettingsNavRow("关于", "Info", value = APP_VERSION_LABEL, onClick = { onNavigate(SettingsPage.About) })
+            val update = state.appUpdateState
+            val (aboutValue, aboutValueColor) = when {
+                !update.latestVersion.isNullOrBlank() && update.status == AppUpdateStatus.READY ->
+                    "可安装更新" to c.green
+                !update.latestVersion.isNullOrBlank() && (
+                    update.status == AppUpdateStatus.DOWNLOADING ||
+                        update.status == AppUpdateStatus.VERIFYING ||
+                        update.status == AppUpdateStatus.INSTALLING ||
+                        (update.status == AppUpdateStatus.AVAILABLE && !update.isIgnored)
+                ) ->
+                    "有新版本" to c.orange
+                else ->
+                    BuildConfig.VERSION_NAME to c.secondaryLabel
+            }
+            SettingsNavRow(
+                title = "关于",
+                symbol = "Info",
+                value = aboutValue,
+                valueColor = aboutValueColor,
+                onClick = { onNavigate(SettingsPage.About) },
+            )
         }
 
         AAText(
-            "Agents Anywhere · $APP_VERSION_LABEL",
+            "Agents Anywhere · ${BuildConfig.VERSION_NAME}",
             font = AAFonts.footnote,
             color = c.secondaryLabel,
+            tabularNums = true,
             align = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
         )
@@ -748,7 +790,8 @@ private fun SettingsGeneralPage(
         !glass.supported -> "仅实色"
         !glass.enabled -> "已关闭"
         glass.powerSave && !glass.ignorePowerSaver -> "省电暂停"
-        else -> "已开启 · ${(glass.frost * 100).roundToInt()}%"
+        glass.isDefaultFrost -> "已开启 · 默认"
+        else -> "已开启 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)"
     }
     val fontSizeLabel = when (state.chatFontSize) {
         "small" -> "偏小 · 88%"
@@ -882,37 +925,71 @@ private fun SettingsLiquidGlassPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Live visual preview of glass vs solid chrome
+        // Real live optical Liquid Glass preview (uses live AGSL LayerBackdrop + .glass(), mirroring iOS 27's DBSLiquidGlassPreviewView)
         SettingsSection(title = "效果预览") {
+            val previewBackdrop = rememberLayerBackdrop()
+            val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(116.dp)
-                    .background(
-                        if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8),
-                    )
-                    .padding(16.dp),
+                    .height(156.dp)
+                    .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)),
             ) {
-                // Background mock conversation lines
-                Column(
-                    Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Sample colorful + text conversation backdrop recorded into `previewBackdrop`
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
+                        .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .align(Alignment.End)
-                            .size(width = 140.dp, height = 16.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (dark) Color(0xFF222226) else Color(0xFFE5E5EA)),
-                    )
-                    Box(Modifier.fillMaxWidth(0.86f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.28f)))
-                    Box(Modifier.fillMaxWidth(0.64f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.22f)))
-                    Box(Modifier.fillMaxWidth(0.75f).height(9.dp).clip(RoundedCornerShape(50)).background(c.secondaryLabel.copy(alpha = 0.18f)))
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (dark) Color(0xFF28282E) else Color(0xFFE4E4EA))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                AAText("检查折射边缘与背景文字清晰度", font = AAFonts.caption, color = c.label, maxLines = 1)
+                            }
+                        }
+                        AAText(
+                            "half4 main(float2 coord) { return refractLiquidGlass(coord); }",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            mono = true,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        // Vibrant color blocks + crisp code label rising right behind the floating glass pills
+                        Box(Modifier.fillMaxWidth().height(60.dp)) {
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (swatch in listOf(Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE))) {
+                                    Box(Modifier.weight(1f).fillMaxSize().clip(continuousRect(11.dp)).background(swatch))
+                                }
+                            }
+                            AAText(
+                                "Liquid Glass Optical Refraction · 0% Clear → 50% Default → 100% Tinted",
+                                font = AAFonts.caption2,
+                                weight = 600,
+                                color = Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                            )
+                        }
+                    }
                 }
 
                 // Optional soft-edge top fade preview reflecting 「柔和边缘效果」 live
                 if (glass.softEdge) {
-                    val edgeBg = if (dark) Color(0xFF0A0A0C) else Color(0xFFF6F6F8)
+                    val edgeBg = if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
@@ -928,49 +1005,63 @@ private fun SettingsLiquidGlassPage(
                     )
                 }
 
-                // Foreground floating glass pill preview responding live to toggle & frost level
-                val pillBg = if (effectiveOn) {
-                    val alpha = 0.35f + 0.50f * glass.frost
-                    (if (dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)).copy(alpha = alpha)
-                } else {
-                    c.glassTintOpaque
-                }
-                val rim = if (dark) Color.White.copy(alpha = if (effectiveOn) 0.24f else 0.12f) else Color.Black.copy(alpha = 0.10f)
-                Row(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(pillBg)
-                        .border(0.75.dp, rim, RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                // Real floating Liquid Glass controls refracting and blurring the live preview backdrop
+                CompositionLocalProvider(
+                    LocalGlassMode provides previewMode,
+                    LocalGlassFrost provides glass.frost,
+                    LocalWebBackdrop provides (if (effectiveOn) previewBackdrop else null),
                 ) {
-                    AASymbol("Sparkles", size = 16.dp, tint = c.label)
-                    AAText(
-                        if (effectiveOn) "液态玻璃 · 模糊 ${(glass.frost * 100).roundToInt()}%" else "实色质感表面",
-                        font = AAFonts.subheadline,
-                        weight = 500,
-                        color = c.label,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
+                    Row(
                         Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(c.primaryControlBackground),
-                        contentAlignment = Alignment.Center,
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        AASymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .glass(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AASymbol("Plus", size = 18.dp, tint = c.label)
+                        }
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .glass(RoundedCornerShape(50))
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AASymbol("Sparkles", size = 16.dp, tint = c.label)
+                            AAText(
+                                if (effectiveOn) "液态玻璃 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
+                                font = AAFonts.subheadline,
+                                weight = 500,
+                                color = c.label,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c.primaryControlBackground),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AASymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Master switch + Frost slider
-        SettingsSection(title = "材质与模糊") {
+        // Master switch + iOS-27-aligned Tint Amount slider
+        SettingsSection(title = "外观与色调") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsToggleRow(
                     title = "液态玻璃效果",
@@ -992,7 +1083,7 @@ private fun SettingsLiquidGlassPage(
                     subtitle = if (glass.softEdge) {
                         "顶栏与侧栏边缘启用渐变模糊与柔和淡出"
                     } else {
-                        "已关闭边缘渐变模糊，保持清晰边界并减少 GPU 采样"
+                        "关闭后保持清晰边界，滚动时更省电"
                     },
                     checked = glass.softEdge,
                     enabled = true,
@@ -1004,16 +1095,56 @@ private fun SettingsLiquidGlassPage(
                 if (glass.supported && glass.enabled) {
                     Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AAText("模糊程度", font = AAFonts.body, color = c.label)
-                            AAText("${(glass.frost * 100).roundToInt()}%", font = AAFonts.subheadline, color = c.secondaryLabel, mono = true)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AAText("色调值", font = AAFonts.body, color = c.label)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AAText(
+                                    "${glass.frostDescription()} · ${(glass.frost * 100).roundToInt()}%",
+                                    font = AAFonts.subheadline,
+                                    color = c.secondaryLabel,
+                                    mono = true,
+                                )
+                                if (!glass.isDefaultFrost) {
+                                    AAText(
+                                        "恢复默认",
+                                        font = AAFonts.footnote,
+                                        weight = 500,
+                                        color = c.label,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
+                                            .pressable(Press.Dim) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                                glass.resetFrost()
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                         }
-                        AASlider(value = glass.frost, onValueChange = { glass.updateFrost(it) })
+                        AASlider(
+                            value = glass.frost,
+                            defaultTick = GlassSettings.DEFAULT_FROST,
+                            onValueChange = { glass.updateFrost(it) },
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            AAText("通透", font = AAFonts.caption2, color = c.secondaryLabel)
-                            AAText("均衡", font = AAFonts.caption2, color = c.secondaryLabel)
-                            AAText("磨砂", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("透明", font = AAFonts.caption2, color = c.secondaryLabel)
+                            AAText("默认", font = AAFonts.caption2, color = if (glass.isDefaultFrost) c.label else c.secondaryLabel)
+                            AAText("色调", font = AAFonts.caption2, color = c.secondaryLabel)
                         }
+                        AAText(
+                            "「透明」更通透，「色调」可增加不透明度，提升内容与控制项的对比度。",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -1025,7 +1156,7 @@ private fun SettingsLiquidGlassPage(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SettingsToggleRow(
                         title = "面板和菜单的玻璃",
-                        subtitle = "关闭可降低 GPU 采样开销；顶栏与输入框仍保留液态玻璃",
+                        subtitle = "关闭后弹窗与菜单改用实色背景，更省电；顶栏与输入框保持不变",
                         checked = glass.sheetGlass,
                         enabled = true,
                         onCheckedChange = {
@@ -1545,9 +1676,39 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
 
 // ── About Subpage ──
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
+private fun SettingsAboutPage(
+    state: AppState,
+    hairline: Color,
+    onOpenPrivacy: () -> Unit,
+) {
     val c = AA.colors
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val update = state.appUpdateState
+    val currentClean = update.currentVersion.trim().removePrefix("v").removePrefix("V")
+    val latestClean = update.latestVersion?.trim()?.removePrefix("v")?.removePrefix("V")
+
+    val statusText = remember(
+        update.status,
+        latestClean,
+        update.progressPercent,
+        update.isIgnored,
+        update.lastCheckedAtMs,
+    ) {
+        formatAboutUpdateStatus(update, latestClean)
+    }
+
+    val autoDownloadSubtitle = if (update.supportsInAppApkUpdate) {
+        "发现新版本时在后台自动下载，就绪后提醒安装"
+    } else {
+        val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "应用商店"
+        val lead = if (storeName.first().code < 128 && storeName.first().isLetterOrDigit()) " " else ""
+        val trail = if (storeName.last().code < 128 && storeName.last().isLetterOrDigit()) " " else ""
+        "通过${lead}${storeName}${trail}安装，更新由商店统一管理"
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -1565,7 +1726,199 @@ private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             AAWordmark(fontSize = 30f)
-            AAText("版本 $APP_VERSION_LABEL · Android v3", font = AAFonts.footnote, color = c.secondaryLabel)
+            AAText(
+                "版本 ${BuildConfig.VERSION_NAME} · Android v3",
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+                tabularNums = true,
+            )
+        }
+
+        SettingsSection(title = "软件更新") {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        AAText(
+                            text = "当前版本 · v$currentClean",
+                            font = AAFonts.body,
+                            color = c.label,
+                            tabularNums = true,
+                            maxLines = 1,
+                        )
+                        AAText(
+                            text = statusText,
+                            font = AAFonts.caption,
+                            color = when (update.status) {
+                                AppUpdateStatus.READY -> c.green
+                                AppUpdateStatus.ERROR -> c.red
+                                else -> c.secondaryLabel
+                            },
+                            tabularNums = true,
+                            maxLines = 2,
+                        )
+                    }
+                    if (update.isBusy) {
+                        AASpinner(size = 16.dp, color = c.secondaryLabel)
+                    }
+                }
+
+                // Download progress bar
+                if (
+                    update.status == AppUpdateStatus.DOWNLOADING ||
+                    update.status == AppUpdateStatus.VERIFYING ||
+                    update.status == AppUpdateStatus.INSTALLING
+                ) {
+                    UpdateDownloadProgressCard(update = update, compact = true)
+                }
+
+                // Error alert
+                val cleanErr = update.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanErr != null) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(continuousRect(12.dp))
+                            .background(c.red.copy(alpha = 0.10f))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AASymbol("CircleAlert", size = 15.dp, tint = c.red, modifier = Modifier.padding(top = 1.dp))
+                        AAText(cleanErr, font = AAFonts.caption, color = c.red, modifier = Modifier.weight(1f))
+                    }
+                }
+
+                // Update action pills
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        !update.supportsInAppApkUpdate && !latestClean.isNullOrBlank() -> {
+                            SettingsUpdatePill(
+                                title = "前往商店更新",
+                                symbol = "ArrowUpRight",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.openStoreUpdatePage(context)
+                                },
+                            )
+                        }
+
+                        update.status == AppUpdateStatus.READY -> {
+                            SettingsUpdatePill(
+                                title = "立即安装",
+                                symbol = "RotateCcw",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.installAppUpdate(context)
+                                },
+                            )
+                        }
+
+                        update.status == AppUpdateStatus.DOWNLOADING -> {
+                            SettingsUpdatePill(
+                                title = "停止下载",
+                                symbol = "X",
+                                prominent = false,
+                                outlined = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.cancelAppUpdateDownload()
+                                },
+                            )
+                        }
+
+                        !latestClean.isNullOrBlank() && (
+                            update.status == AppUpdateStatus.AVAILABLE ||
+                                update.status == AppUpdateStatus.ERROR
+                        ) -> {
+                            SettingsUpdatePill(
+                                title = "立即下载",
+                                symbol = "ArrowDownToLine",
+                                prominent = true,
+                                enabled = !update.isBusy,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.downloadAppUpdate()
+                                },
+                            )
+                        }
+
+                        else -> {
+                            SettingsUpdatePill(
+                                title = if (update.status == AppUpdateStatus.CHECKING) "正在检查…" else "检查更新",
+                                symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
+                                prominent = false,
+                                enabled = !update.isBusy,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.checkForAppUpdates(manual = true)
+                                },
+                            )
+                        }
+                    }
+
+                    if (!latestClean.isNullOrBlank()) {
+                        SettingsUpdatePill(
+                            title = "查看更新详情",
+                            prominent = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.updateSheetOpen = true
+                            },
+                        )
+                        if (!update.isBusy) {
+                            SettingsUpdatePill(
+                                title = "检查更新",
+                                symbol = "RefreshCw",
+                                prominent = false,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.checkForAppUpdates(manual = true)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsDivider(hairline, indent = 16.dp)
+
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "自动下载更新",
+                    subtitle = autoDownloadSubtitle,
+                    checked = update.supportsInAppApkUpdate && update.autoDownload,
+                    enabled = update.supportsInAppApkUpdate && !update.isBusy,
+                    onCheckedChange = { state.updateAutoDownload(it) },
+                )
+            }
+
+            SettingsDivider(hairline, indent = 16.dp)
+
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "接收预览版更新",
+                    subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
+                    checked = update.allowPrerelease,
+                    enabled = update.status != AppUpdateStatus.CHECKING &&
+                        update.status != AppUpdateStatus.VERIFYING &&
+                        update.status != AppUpdateStatus.INSTALLING,
+                    onCheckedChange = { state.updateAllowPrerelease(it) },
+                )
+            }
         }
 
         Column(
@@ -1587,6 +1940,86 @@ private fun SettingsAboutPage(hairline: Color, onOpenPrivacy: () -> Unit) {
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
+    }
+}
+
+@Composable
+private fun SettingsUpdatePill(
+    title: String,
+    symbol: String? = null,
+    prominent: Boolean = false,
+    outlined: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val c = AA.colors
+    val shape = RoundedCornerShape(50)
+    val bgColor = when {
+        prominent -> if (enabled) c.primaryControlBackground else c.primaryControlBackground.copy(alpha = 0.45f)
+        outlined -> Color.Transparent
+        else -> c.groupedFill
+    }
+    val fgColor = when {
+        prominent -> c.primaryControlForeground
+        else -> if (enabled) c.label else c.tertiaryLabel
+    }
+
+    Row(
+        Modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(bgColor)
+            .then(if (outlined) Modifier.border(1.dp, c.secondaryControlStroke, shape) else Modifier)
+            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (symbol != null) {
+            AASymbol(symbol, size = 14.dp, tint = fgColor)
+        }
+        AAText(
+            text = title,
+            font = AAFonts.footnote,
+            weight = if (prominent) 600 else 500,
+            color = fgColor,
+            maxLines = 1,
+        )
+    }
+}
+
+private val ABOUT_CHECK_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
+
+private fun formatLastCheckedAgo(epochMs: Long?): String? {
+    val ts = epochMs?.takeIf { it > 0L } ?: return null
+    val seconds = Duration.between(Instant.ofEpochMilli(ts), Instant.now()).seconds.coerceAtLeast(0L)
+    return when {
+        seconds < 60L -> "刚刚"
+        seconds < 3600L -> "${(seconds + 30L) / 60L} 分钟前"
+        seconds < 86_400L -> "${(seconds + 1800L) / 3600L} 小时前"
+        else -> Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).format(ABOUT_CHECK_TIME_FMT)
+    }
+}
+
+private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
+    val lastChecked = formatLastCheckedAgo(update.lastCheckedAtMs)
+    return when (update.status) {
+        AppUpdateStatus.CHECKING -> "正在检查更新…"
+        AppUpdateStatus.READY -> if (!latestClean.isNullOrBlank()) "新版本 v$latestClean 已准备就绪" else "更新已准备就绪"
+        AppUpdateStatus.VERIFYING -> "正在校验安装包…"
+        AppUpdateStatus.INSTALLING -> "正在打开系统安装程序…"
+        AppUpdateStatus.DOWNLOADING -> {
+            val ver = latestClean?.let { " v$it" }.orEmpty()
+            val pct = update.progressPercent
+            if (pct != null) "正在下载$ver（$pct%）" else "正在下载$ver…"
+        }
+        AppUpdateStatus.AVAILABLE -> {
+            val base = if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean" else "发现新版本"
+            if (update.isIgnored) "$base（已忽略提醒）" else base
+        }
+        AppUpdateStatus.ERROR -> "检查或下载未完成"
+        AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) "已是最新版本 · 上次检查：$lastChecked" else "已是最新版本"
+        AppUpdateStatus.IDLE -> if (lastChecked != null) "上次检查：$lastChecked" else "自动检查新版本更新"
     }
 }
 
@@ -1622,6 +2055,7 @@ private fun SettingsNavRow(
     title: String,
     symbol: String,
     value: String? = null,
+    valueColor: Color = AA.colors.secondaryLabel,
     trailingSymbol: String = "ChevronRight",
     onClick: () -> Unit,
 ) {
@@ -1639,7 +2073,7 @@ private fun SettingsNavRow(
         }
         AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
         if (!value.isNullOrBlank()) {
-            AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+            AAText(value, font = AAFonts.subheadline, color = valueColor, tabularNums = true, maxLines = 1)
         }
         AASymbol(trailingSymbol, size = 14.dp, tint = c.tertiaryLabel)
     }
@@ -1693,13 +2127,16 @@ private fun AASlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    defaultTick: Float? = null,
 ) {
     val c = AA.colors
+    val haptics = LocalHapticFeedback.current
     val currentOnChange by rememberUpdatedState(onValueChange)
     val clamped = value.coerceIn(0f, 1f)
     val density = LocalDensity.current
     val thumbSize = 24.dp
     val thumbPx = with(density) { thumbSize.toPx() }
+    var snappedToTick by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth().height(32.dp),
@@ -1709,7 +2146,19 @@ private fun AASlider(
         val travelPx = (totalPx - thumbPx).coerceAtLeast(1f)
 
         fun updateFromX(x: Float) {
-            currentOnChange(((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f))
+            val raw = ((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
+            val tick = defaultTick
+            val finalVal = if (tick != null && kotlin.math.abs(raw - tick) < 0.028f) {
+                if (!snappedToTick) {
+                    snappedToTick = true
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
+                tick
+            } else {
+                snappedToTick = false
+                raw
+            }
+            currentOnChange(finalVal)
         }
 
         Box(
@@ -1734,6 +2183,17 @@ private fun AASlider(
                     .clip(RoundedCornerShape(50))
                     .background(c.label),
             )
+            // iOS 27 center detent tick mark (`_showExtraSliderTick`)
+            if (defaultTick != null) {
+                val tickX = (defaultTick.coerceIn(0f, 1f) * travelPx + thumbPx / 2f - with(density) { 1.dp.toPx() }).roundToInt()
+                Box(
+                    Modifier
+                        .offset { IntOffset(tickX, 0) }
+                        .size(width = 2.dp, height = 10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (LocalDark.current) Color.White.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.26f)),
+                )
+            }
             Box(
                 Modifier
                     .offset { IntOffset((clamped * travelPx).roundToInt(), 0) }

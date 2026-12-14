@@ -109,10 +109,21 @@ import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
+import dev.agentsanywhere.v3.core.update.AppUpdateClient
+import dev.agentsanywhere.v3.core.update.AppUpdateState
+import dev.agentsanywhere.v3.core.update.AppUpdateStatus
+import dev.agentsanywhere.v3.core.update.AppUpdateVersion
+import dev.agentsanywhere.v3.core.update.GitHubReleaseFeed
+import dev.agentsanywhere.v3.core.update.InstallChannel
+import dev.agentsanywhere.v3.core.update.InstallSourceClassification
+import dev.agentsanywhere.v3.core.update.UpdateCheckResult
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
+import dev.agentsanywhere.v3.platform.ApkVerificationResult
+import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
+import java.io.File
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.LiveUpdateManager
@@ -395,6 +406,7 @@ class AppState(
     var complexWebSheet by mutableStateOf<ComplexWebSheetState?>(null)
     var deviceSettingsRequest by mutableStateOf<DeviceSettingsRequest?>(null)
     var settingsOpen by mutableStateOf(false)
+    var updateSheetOpen by mutableStateOf(false)
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
     var sasPairingSheet by mutableStateOf<SasPairingUiState?>(null)
@@ -412,6 +424,31 @@ class AppState(
     var debugDemoActive by mutableStateOf(false); private set
     var debugForceScrollToBottom by mutableStateOf(false); private set
     var debugTodoExpanded by mutableStateOf(false); private set
+    var debugSettingsInitialAbout by mutableStateOf(false); private set
+
+    // In-app version check & direct-APK auto-updater state
+    private val appStartedAtMs: Long = System.currentTimeMillis()
+    private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient()
+    private var appUpdateCheckJob: Job? = null
+    private var appUpdateDownloadJob: Job? = null
+    @Volatile private var pendingManualUpdateCheckFeedback: Boolean = false
+    var appUpdateState by mutableStateOf(
+        AppUpdateState(
+            currentVersion = BuildConfig.VERSION_NAME,
+            channel = installChannelClassification.channel,
+            installerPackage = installChannelClassification.installerPackage,
+            storeDisplayName = installChannelClassification.storeDisplayName,
+            storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
+            allowPrerelease = prefs.getBoolean(
+                PREF_UPDATE_ALLOW_PRERELEASE,
+                AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
+            ),
+            autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
+            ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
+            lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
+        ),
+    ); private set
 
     // Pending OIDC state while Chrome Custom Tabs is active
     private var pendingOidcServerUrl: String? = null
@@ -562,6 +599,7 @@ class AppState(
         wireDeviceFileReader()
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
+        initAppUpdater()
         authResolved = true
         scope.launch {
             auth.state.collect { next ->
@@ -942,7 +980,12 @@ class AppState(
         keepAliveTimedOut = false
         backgroundIdleCloseJob?.cancel()
         backgroundIdleCloseJob = null
-        if (debugDemoActive || authState !is AuthState.SignedIn) return
+        if (debugDemoActive) return
+        resumePendingApkInstallIfPermitted(webPool.currentActivityOrApp)
+        if (hasEnteredBackground) {
+            maybeRunPeriodicUpdateCheckOnForeground()
+        }
+        if (authState !is AuthState.SignedIn) return
         // Match iOS `handleForegroundWake`: only recover connections when returning from background,
         // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
         if (!hasEnteredBackground) {
@@ -960,6 +1003,11 @@ class AppState(
         scope.launch {
             recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
         }
+    }
+
+    fun onActivityResumed(activityContext: Context) {
+        if (debugDemoActive) return
+        resumePendingApkInstallIfPermitted(activityContext)
     }
 
     /** Immediately wakes watch streams & refreshes projects on Android network recovery. */
@@ -4312,6 +4360,543 @@ class AppState(
         showToast("离线缓存已清空")
     }
 
+    // ── In-App Version Check & Direct-APK Auto-Updater ──
+
+    private fun initAppUpdater() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                AppUpdateManager.cleanupStaleApks(app, BuildConfig.VERSION_NAME)
+            }
+        }
+        scope.launch {
+            delay(UPDATE_INITIAL_CHECK_DELAY_MS)
+            while (isActive) {
+                if (!debugDemoActive && isAppForegrounded) {
+                    checkForAppUpdates(manual = false)
+                }
+                val deadlineMs = System.currentTimeMillis() + UPDATE_PERIODIC_CHECK_INTERVAL_MS
+                var remainingMs = UPDATE_PERIODIC_CHECK_INTERVAL_MS
+                while (remainingMs > 0L && isActive) {
+                    delay(remainingMs)
+                    remainingMs = deadlineMs - System.currentTimeMillis()
+                }
+            }
+        }
+    }
+
+    private fun resumePendingApkInstallIfPermitted(context: Context) {
+        if (appUpdateState.awaitingInstallPermission && AppUpdateManager.canRequestPackageInstalls(app)) {
+            appUpdateState = appUpdateState.copy(awaitingInstallPermission = false, errorMessage = null)
+            installAppUpdate(context)
+        }
+    }
+
+    private fun maybeRunPeriodicUpdateCheckOnForeground() {
+        if (debugDemoActive) return
+        val baselineMs = appUpdateState.lastCheckedAtMs ?: appStartedAtMs
+        if (System.currentTimeMillis() - baselineMs >= UPDATE_PERIODIC_CHECK_INTERVAL_MS) {
+            checkForAppUpdates(manual = false)
+        }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        if (debugDemoActive && !manual) return
+        val cur = appUpdateState
+        if (
+            appUpdateDownloadJob?.isActive == true ||
+            cur.status == AppUpdateStatus.DOWNLOADING ||
+            cur.status == AppUpdateStatus.VERIFYING ||
+            cur.status == AppUpdateStatus.INSTALLING
+        ) {
+            if (manual) {
+                updateSheetOpen = true
+            }
+            return
+        }
+        if (appUpdateCheckJob?.isActive == true) {
+            if (manual) {
+                pendingManualUpdateCheckFeedback = true
+            }
+            return
+        }
+
+        val previousState = cur
+        if (manual || (cur.status != AppUpdateStatus.READY && cur.status != AppUpdateStatus.AVAILABLE)) {
+            appUpdateState = cur.copy(status = AppUpdateStatus.CHECKING, errorMessage = null)
+        }
+
+        appUpdateCheckJob = scope.launch {
+            try {
+                val allowPre = appUpdateState.allowPrerelease
+                val directApk = appUpdateState.supportsInAppApkUpdate
+                val result = appUpdateClient.checkForUpdate(
+                    currentVersion = appUpdateState.currentVersion,
+                    allowPrerelease = allowPre,
+                    requireDirectApkAsset = directApk,
+                )
+                val now = System.currentTimeMillis()
+                prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply()
+                val notifyManual = manual || consumePendingManualUpdateFeedback()
+
+                when (result) {
+                    UpdateCheckResult.UpToDate -> {
+                        appUpdateState = appUpdateState.copy(
+                            status = AppUpdateStatus.UP_TO_DATE,
+                            latestVersion = null,
+                            latestTag = null,
+                            releaseDate = null,
+                            releaseNotes = null,
+                            releasePageUrl = null,
+                            apkUrl = null,
+                            expectedSha256 = null,
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            totalBytes = null,
+                            bytesPerSecond = null,
+                            awaitingInstallPermission = false,
+                            lastCheckedAtMs = now,
+                            errorMessage = null,
+                        )
+                        if (notifyManual) {
+                            showToast("当前已是最新版本", "success")
+                        }
+                    }
+
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val cand = result.candidate
+                        val entry = cand.entry
+                        val candSha256 = cand.expectedSha256
+                        val cachedReadyFile = if (directApk && !candSha256.isNullOrBlank()) {
+                            verifyExistingCachedApk(entry.version, candSha256)
+                        } else {
+                            null
+                        }
+
+                        if (cachedReadyFile != null) {
+                            val fileSize = cachedReadyFile.length()
+                            appUpdateState = appUpdateState.copy(
+                                status = AppUpdateStatus.READY,
+                                latestVersion = entry.version,
+                                latestTag = entry.tag,
+                                releaseDate = entry.releaseDate,
+                                releaseNotes = entry.releaseNotes,
+                                releasePageUrl = entry.htmlUrl,
+                                apkUrl = cand.apkUrl,
+                                expectedSha256 = cand.expectedSha256,
+                                downloadedApkPath = cachedReadyFile.absolutePath,
+                                downloadedBytes = fileSize,
+                                totalBytes = fileSize,
+                                bytesPerSecond = null,
+                                lastCheckedAtMs = now,
+                                errorMessage = null,
+                            )
+                            if (notifyManual) {
+                                updateSheetOpen = true
+                            }
+                        } else {
+                            val nextState = appUpdateState.copy(
+                                status = AppUpdateStatus.AVAILABLE,
+                                latestVersion = entry.version,
+                                latestTag = entry.tag,
+                                releaseDate = entry.releaseDate,
+                                releaseNotes = entry.releaseNotes,
+                                releasePageUrl = entry.htmlUrl,
+                                apkUrl = cand.apkUrl,
+                                expectedSha256 = cand.expectedSha256,
+                                downloadedApkPath = null,
+                                downloadedBytes = 0L,
+                                totalBytes = null,
+                                bytesPerSecond = null,
+                                awaitingInstallPermission = false,
+                                lastCheckedAtMs = now,
+                                errorMessage = null,
+                            )
+                            appUpdateState = nextState
+                            if (notifyManual) {
+                                updateSheetOpen = true
+                            }
+                            if (directApk && nextState.autoDownload && !nextState.isIgnored) {
+                                downloadAppUpdate()
+                            }
+                        }
+                    }
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val notifyManual = manual || consumePendingManualUpdateFeedback()
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法检查更新，请确认网络连接后重试。"
+                if (!notifyManual && (previousState.status == AppUpdateStatus.READY || previousState.status == AppUpdateStatus.AVAILABLE)) {
+                    appUpdateState = previousState
+                } else {
+                    appUpdateState = previousState.copy(
+                        status = AppUpdateStatus.ERROR,
+                        errorMessage = msg,
+                    )
+                    if (notifyManual) {
+                        showToast(msg, "danger")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun verifyExistingCachedApk(version: String, expectedSha256: String): File? =
+        withContext(Dispatchers.IO) {
+            val candidateFile = AppUpdateManager.apkFileForVersion(app, version)
+            if (!candidateFile.isFile || candidateFile.length() <= 0L) return@withContext null
+            val hashMatches = runCatching {
+                AppUpdateClient.computeFileSha256(candidateFile).equals(expectedSha256.trim(), ignoreCase = true)
+            }.getOrDefault(false)
+            if (!hashMatches) {
+                runCatching { candidateFile.delete() }
+                return@withContext null
+            }
+            when (AppUpdateManager.verifyApkPackageAndSignature(app, candidateFile)) {
+                ApkVerificationResult.Valid -> candidateFile
+                is ApkVerificationResult.Invalid -> {
+                    runCatching { candidateFile.delete() }
+                    null
+                }
+            }
+        }
+
+    private fun consumePendingManualUpdateFeedback(): Boolean {
+        val pending = pendingManualUpdateCheckFeedback
+        pendingManualUpdateCheckFeedback = false
+        return pending
+    }
+
+    fun downloadAppUpdate() {
+        val cur = appUpdateState
+        if (!cur.supportsInAppApkUpdate) return
+        if (
+            appUpdateDownloadJob?.isActive == true ||
+            cur.status == AppUpdateStatus.VERIFYING ||
+            cur.status == AppUpdateStatus.INSTALLING
+        ) {
+            return
+        }
+        val version = cur.latestVersion
+        val url = cur.apkUrl
+        val expectedSha = cur.expectedSha256
+        if (version.isNullOrBlank() || url.isNullOrBlank() || expectedSha.isNullOrBlank()) {
+            appUpdateState = cur.copy(
+                status = AppUpdateStatus.ERROR,
+                errorMessage = "当前版本暂未提供直装安装包。",
+            )
+            return
+        }
+
+        if (cur.ignoredVersion == version) {
+            prefs.edit().remove(PREF_UPDATE_IGNORED_VERSION).apply()
+        }
+
+        appUpdateState = cur.copy(
+            status = AppUpdateStatus.DOWNLOADING,
+            ignoredVersion = if (cur.ignoredVersion == version) null else cur.ignoredVersion,
+            downloadedApkPath = null,
+            downloadedBytes = 0L,
+            totalBytes = null,
+            bytesPerSecond = null,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+
+        appUpdateDownloadJob = scope.launch {
+            val targetFile = AppUpdateManager.apkFileForVersion(app, version)
+            try {
+                val downloadedFile = appUpdateClient.downloadAndVerifyApk(
+                    downloadUrl = url,
+                    expectedSha256 = expectedSha,
+                    targetFile = targetFile,
+                    onProgress = { downloaded, total, bps ->
+                        scope.launch {
+                            if (
+                                appUpdateState.status == AppUpdateStatus.DOWNLOADING &&
+                                appUpdateState.latestVersion == version
+                            ) {
+                                appUpdateState = appUpdateState.copy(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    bytesPerSecond = bps,
+                                )
+                            }
+                        }
+                    },
+                )
+                val finalBytes = downloadedFile.length()
+                appUpdateState = appUpdateState.copy(
+                    status = AppUpdateStatus.VERIFYING,
+                    downloadedBytes = finalBytes,
+                    totalBytes = finalBytes,
+                    bytesPerSecond = null,
+                    errorMessage = null,
+                )
+
+                val signatureCheck = withContext(Dispatchers.IO) {
+                    AppUpdateManager.verifyApkPackageAndSignature(app, downloadedFile)
+                }
+                when (signatureCheck) {
+                    ApkVerificationResult.Valid -> {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                AppUpdateManager.cleanupStaleApks(
+                                    context = app,
+                                    currentVersion = appUpdateState.currentVersion,
+                                    keepFile = downloadedFile,
+                                    deletePartFiles = true,
+                                )
+                            }
+                        }
+                        appUpdateState = appUpdateState.copy(
+                            status = AppUpdateStatus.READY,
+                            downloadedApkPath = downloadedFile.absolutePath,
+                            downloadedBytes = finalBytes,
+                            totalBytes = finalBytes,
+                            bytesPerSecond = null,
+                            errorMessage = null,
+                        )
+                        if (!updateSheetOpen) {
+                            showToast(
+                                message = "新版本 v$version 已准备就绪",
+                                tone = "success",
+                                actionLabel = "安装",
+                                onAction = { updateSheetOpen = true },
+                            )
+                        }
+                    }
+
+                    is ApkVerificationResult.Invalid -> {
+                        withContext(Dispatchers.IO) {
+                            runCatching { downloadedFile.delete() }
+                        }
+                        appUpdateState = appUpdateState.copy(
+                            status = AppUpdateStatus.ERROR,
+                            downloadedApkPath = null,
+                            bytesPerSecond = null,
+                            errorMessage = signatureCheck.message,
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Download cancelled by user; state is reset in `cancelAppUpdateDownload`.
+            } catch (err: Throwable) {
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
+                appUpdateState = appUpdateState.copy(
+                    status = AppUpdateStatus.ERROR,
+                    downloadedApkPath = null,
+                    bytesPerSecond = null,
+                    errorMessage = msg,
+                )
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = null
+        val cur = appUpdateState
+        appUpdateState = cur.copy(
+            status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.IDLE,
+            downloadedApkPath = null,
+            downloadedBytes = 0L,
+            totalBytes = null,
+            bytesPerSecond = null,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                AppUpdateManager.cleanupStaleApks(
+                    context = app,
+                    currentVersion = cur.currentVersion,
+                    deletePartFiles = true,
+                )
+            }
+        }
+    }
+
+    fun installAppUpdate(activityContext: Context) {
+        val cur = appUpdateState
+        if (!cur.supportsInAppApkUpdate) {
+            openStoreUpdatePage(activityContext)
+            return
+        }
+        if (cur.status == AppUpdateStatus.INSTALLING) return
+
+        if (!AppUpdateManager.canRequestPackageInstalls(app)) {
+            appUpdateState = cur.copy(awaitingInstallPermission = true, errorMessage = null)
+            val opened = AppUpdateManager.openUnknownSourcesSettings(activityContext)
+            if (!opened) {
+                appUpdateState = appUpdateState.copy(
+                    awaitingInstallPermission = false,
+                    errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
+                )
+            }
+            return
+        }
+
+        val version = cur.latestVersion
+        val targetFile = cur.downloadedApkPath?.let(::File)
+            ?: version?.let { AppUpdateManager.apkFileForVersion(app, it) }
+        if (targetFile == null) {
+            appUpdateState = cur.copy(
+                status = AppUpdateStatus.ERROR,
+                awaitingInstallPermission = false,
+                errorMessage = "找不到已下载的安装包，请重新下载。",
+            )
+            return
+        }
+
+        appUpdateState = cur.copy(
+            status = AppUpdateStatus.INSTALLING,
+            awaitingInstallPermission = false,
+            errorMessage = null,
+        )
+
+        scope.launch {
+            val expectedSha = cur.expectedSha256
+            val verification = withContext(Dispatchers.IO) {
+                if (!targetFile.isFile || targetFile.length() <= 0L) {
+                    return@withContext null
+                }
+                if (!expectedSha.isNullOrBlank()) {
+                    val hashOk = runCatching {
+                        AppUpdateClient.computeFileSha256(targetFile).equals(expectedSha.trim(), ignoreCase = true)
+                    }.getOrDefault(false)
+                    if (!hashOk) {
+                        runCatching { targetFile.delete() }
+                        return@withContext ApkVerificationResult.Invalid("安装包完整性校验失败，请重新下载。")
+                    }
+                }
+                AppUpdateManager.verifyApkPackageAndSignature(app, targetFile)
+            }
+
+            when (verification) {
+                null -> {
+                    appUpdateState = appUpdateState.copy(
+                        status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.ERROR,
+                        downloadedApkPath = null,
+                        downloadedBytes = 0L,
+                        errorMessage = "安装包缓存已被系统清理，请重新下载。",
+                    )
+                }
+
+                is ApkVerificationResult.Invalid -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching { targetFile.delete() }
+                    }
+                    appUpdateState = appUpdateState.copy(
+                        status = AppUpdateStatus.ERROR,
+                        downloadedApkPath = null,
+                        downloadedBytes = 0L,
+                        errorMessage = verification.message,
+                    )
+                }
+
+                ApkVerificationResult.Valid -> {
+                    val launched = AppUpdateManager.launchApkInstaller(activityContext, targetFile)
+                    if (launched) {
+                        // Return to READY after handing off to the system package installer so if the user cancels
+                        // the OS install dialog, they can tap "立即安装更新" again immediately.
+                        delay(500L)
+                        if (appUpdateState.status == AppUpdateStatus.INSTALLING) {
+                            appUpdateState = appUpdateState.copy(status = AppUpdateStatus.READY)
+                        }
+                    } else {
+                        appUpdateState = appUpdateState.copy(
+                            status = AppUpdateStatus.ERROR,
+                            errorMessage = "无法唤起系统安装程序，请稍后重试。",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openStoreUpdatePage(activityContext: Context) {
+        val cur = appUpdateState
+        val classification = InstallSourceClassification(
+            channel = cur.channel,
+            installerPackage = cur.installerPackage,
+            storeDisplayName = cur.storeDisplayName,
+            storeWebUrlTemplate = cur.storeWebUrlTemplate,
+        )
+        val fallbackUrl = cur.releasePageUrl ?: GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
+        if (!AppUpdateManager.openStoreUpdatePage(activityContext, classification, fallbackUrl)) {
+            copyToClipboard(fallbackUrl)
+            showToast("未找到可用应用商店或浏览器，已复制更新页面链接")
+        }
+    }
+
+    fun ignoreAppUpdate() {
+        val version = appUpdateState.latestVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (appUpdateDownloadJob?.isActive == true) {
+            appUpdateDownloadJob?.cancel()
+            appUpdateDownloadJob = null
+        }
+        prefs.edit().putString(PREF_UPDATE_IGNORED_VERSION, version).apply()
+        appUpdateState = appUpdateState.copy(
+            ignoredVersion = version,
+            status = if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) AppUpdateStatus.AVAILABLE else appUpdateState.status,
+            bytesPerSecond = null,
+            errorMessage = null,
+        )
+        updateSheetOpen = false
+        showToast("已忽略 v$version 更新提醒")
+    }
+
+    fun updateAllowPrerelease(allow: Boolean) {
+        if (appUpdateState.allowPrerelease == allow) return
+        prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply()
+        val curLatest = appUpdateState.latestVersion
+        val droppingPrereleaseCandidate = !allow && !curLatest.isNullOrBlank() && AppUpdateVersion.isPrerelease(curLatest)
+        if (droppingPrereleaseCandidate && appUpdateDownloadJob?.isActive == true) {
+            appUpdateDownloadJob?.cancel()
+            appUpdateDownloadJob = null
+        }
+        appUpdateState = if (droppingPrereleaseCandidate) {
+            appUpdateState.copy(
+                allowPrerelease = allow,
+                status = AppUpdateStatus.IDLE,
+                latestVersion = null,
+                latestTag = null,
+                releaseDate = null,
+                releaseNotes = null,
+                releasePageUrl = null,
+                apkUrl = null,
+                expectedSha256 = null,
+                downloadedApkPath = null,
+                downloadedBytes = 0L,
+                totalBytes = null,
+                bytesPerSecond = null,
+                awaitingInstallPermission = false,
+                errorMessage = null,
+            )
+        } else {
+            appUpdateState.copy(allowPrerelease = allow)
+        }
+        if (!debugDemoActive) {
+            checkForAppUpdates(manual = false)
+        }
+    }
+
+    fun updateAutoDownload(enabled: Boolean) {
+        if (appUpdateState.autoDownload == enabled) return
+        prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply()
+        appUpdateState = appUpdateState.copy(autoDownload = enabled)
+        if (
+            !debugDemoActive &&
+            enabled &&
+            appUpdateState.supportsInAppApkUpdate &&
+            appUpdateState.status == AppUpdateStatus.AVAILABLE &&
+            !appUpdateState.isIgnored
+        ) {
+            downloadAppUpdate()
+        }
+    }
+
     fun showToast(
         message: String,
         tone: String = "default",
@@ -4339,9 +4924,11 @@ class AppState(
         debugDemoActive = true
         debugForceScrollToBottom = false
         debugTodoExpanded = false
+        debugSettingsInitialAbout = false
         activeMenu = null
         drawerOpen = false
         settingsOpen = false
+        updateSheetOpen = false
         deviceSettingsRequest = null
         sasPairingSheet = null
         newConversationOpen = false
@@ -4615,6 +5202,10 @@ class AppState(
             "drawer", "sidebar" -> drawerOpen = true
             "new_session" -> destination = PrimaryDestination.NewSession("dev-mac")
             "settings" -> settingsOpen = true
+            "settings_about" -> {
+                debugSettingsInitialAbout = true
+                settingsOpen = true
+            }
             "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
             "e2ee_downgrade" -> {
@@ -4758,8 +5349,123 @@ class AppState(
         replayCurrentRouteToMain()
     }
 
+    /**
+     * Debug-only preview hook (`--es debug_update available|downloading|verifying|ready|store`)
+     * for visual verification on the emulator. Strict no-op in Release builds (`!BuildConfig.DEBUG`).
+     */
+    fun applyDebugUpdatePreview(mode: String?, demoScreen: String? = null) {
+        if (!BuildConfig.DEBUG || mode.isNullOrBlank()) return
+        val key = mode.trim().lowercase()
+        if (!debugDemoActive && authState !is AuthState.SignedIn) {
+            applyDebugDemoScreen("chat")
+        }
+        debugDemoActive = true
+        appUpdateCheckJob?.cancel()
+        appUpdateDownloadJob?.cancel()
+
+        val sampleNotes = """
+            ### 新增与改进
+            • 支持 **Android** 商店外直装应用内自动下载、完整性与签名校验及一键覆盖安装
+            • 侧边栏底部新增紧凑更新状态指示，实时展示下载进度环与安装就绪提醒
+            • 在 `设置 › 关于` 中支持手动检查更新、自动下载与预览版更新通道开关
+
+            ### 问题修复
+            • 修复内嵌页面操作菜单在平板分栏模式下的锚点偏移问题
+        """.trimIndent()
+
+        val parsedCur = AppUpdateVersion.parse(BuildConfig.VERSION_NAME)
+        val previewVersion = when {
+            parsedCur == null -> "3.0.1"
+            parsedCur.prerelease.size >= 2 && parsedCur.prerelease.last().all { it.isDigit() } -> {
+                val nextNum = (parsedCur.prerelease.last().toIntOrNull() ?: 1) + 1
+                val nextPre = (parsedCur.prerelease.dropLast(1) + nextNum.toString()).joinToString(".")
+                "${parsedCur.release.joinToString(".")}-$nextPre"
+            }
+            parsedCur.prerelease.isNotEmpty() -> parsedCur.release.joinToString(".")
+            else -> {
+                val parts = parsedCur.release.toMutableList()
+                while (parts.size < 3) parts.add(java.math.BigInteger.ZERO)
+                parts[parts.lastIndex] = parts.last().add(java.math.BigInteger.ONE)
+                parts.joinToString(".")
+            }
+        }
+        val previewTotalBytes = 38_400_000L
+        val now = System.currentTimeMillis()
+        val baseState = AppUpdateState(
+            currentVersion = BuildConfig.VERSION_NAME,
+            channel = InstallChannel.DIRECT_APK,
+            installerPackage = null,
+            storeDisplayName = null,
+            latestVersion = previewVersion,
+            latestTag = "v$previewVersion",
+            releaseDate = "2026-12-14T09:00:00Z",
+            releaseNotes = sampleNotes,
+            releasePageUrl = GitHubReleaseFeed.releasePageUrl("v$previewVersion"),
+            apkUrl = GitHubReleaseFeed.apkDownloadUrl("v$previewVersion", previewVersion),
+            expectedSha256 = "2".repeat(64),
+            allowPrerelease = true,
+            autoDownload = true,
+            ignoredVersion = null,
+            lastCheckedAtMs = now,
+        )
+
+        appUpdateState = when (key) {
+            "available" -> baseState.copy(
+                status = AppUpdateStatus.AVAILABLE,
+                autoDownload = false,
+            )
+            "downloading" -> baseState.copy(
+                status = AppUpdateStatus.DOWNLOADING,
+                downloadedBytes = 24_576_000L,
+                totalBytes = previewTotalBytes,
+                bytesPerSecond = 4_194_304L,
+            )
+            "verifying" -> baseState.copy(
+                status = AppUpdateStatus.VERIFYING,
+                downloadedBytes = previewTotalBytes,
+                totalBytes = previewTotalBytes,
+            )
+            "ready" -> baseState.copy(
+                status = AppUpdateStatus.READY,
+                downloadedApkPath = AppUpdateManager.apkFileForVersion(app, previewVersion).absolutePath,
+                downloadedBytes = previewTotalBytes,
+                totalBytes = previewTotalBytes,
+            )
+            "permission" -> baseState.copy(
+                status = AppUpdateStatus.READY,
+                downloadedApkPath = AppUpdateManager.apkFileForVersion(app, previewVersion).absolutePath,
+                downloadedBytes = previewTotalBytes,
+                totalBytes = previewTotalBytes,
+                awaitingInstallPermission = true,
+            )
+            "error" -> baseState.copy(
+                status = AppUpdateStatus.ERROR,
+                errorMessage = "下载安装包中断，请检查网络连接后重试。",
+            )
+            "store" -> baseState.copy(
+                channel = InstallChannel.APP_STORE,
+                installerPackage = "com.android.vending",
+                storeDisplayName = "Google Play",
+                storeWebUrlTemplate = "https://play.google.com/store/apps/details?id=%s",
+                status = AppUpdateStatus.AVAILABLE,
+                apkUrl = null,
+                expectedSha256 = null,
+            )
+            else -> return
+        }
+
+        val keepHostScreenVisible = demoScreen in setOf("drawer", "sidebar", "settings", "settings_about")
+        updateSheetOpen = !keepHostScreenVisible
+    }
+
     companion object {
         private const val TAG = "AAv3State"
+        private const val PREF_UPDATE_ALLOW_PRERELEASE = "update_allow_prerelease"
+        private const val PREF_UPDATE_AUTO_DOWNLOAD = "update_auto_download"
+        private const val PREF_UPDATE_IGNORED_VERSION = "update_ignored_version"
+        private const val PREF_UPDATE_LAST_CHECKED_MS = "update_last_checked_ms"
+        private const val UPDATE_INITIAL_CHECK_DELAY_MS = 15_000L
+        private const val UPDATE_PERIODIC_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
         const val NORMAL_DOWNGRADE_BLOCKED_MSG = "此设备已切换为标准保护，但本机仍要求端到端加密连接。"
         private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
         private const val HEALTHY_WATCH_RESET_MS = 10_000L

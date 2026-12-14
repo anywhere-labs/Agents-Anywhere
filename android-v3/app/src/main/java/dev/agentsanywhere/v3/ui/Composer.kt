@@ -78,7 +78,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.core.aap.AapCommand
@@ -105,7 +104,6 @@ import dev.agentsanywhere.v3.design.GlassKind
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.OnGlass
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.continuousRect
@@ -170,7 +168,6 @@ fun Composer(
     val ctx = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
-    val cardBackdrop = rememberLayerBackdrop()
 
     val draftPrefs = remember(ctx) { ctx.getSharedPreferences("aa.v3.drafts", Context.MODE_PRIVATE) }
     val initialDraft = remember(draftKey) {
@@ -491,6 +488,7 @@ fun Composer(
                     .fillMaxWidth()
                     .heightIn(max = 200.dp)
                     .glass(continuousRect(22.dp))
+                    .clip(continuousRect(22.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
             ) {
@@ -576,11 +574,13 @@ fun Composer(
                 }
             }
 
-            // Morphing Liquid Glass Composer Surface (constant 24.dp corner radius prevents SDF reallocation)
+            // Morphing Liquid Glass Composer Surface (constant 24.dp corner radius prevents SDF reallocation).
+            // No children inside the composer call `.glass()`, so omitting `exportTo` routes this large bar
+            // through our 0.50× downsampled + drawer-slide-frozen Liquid Glass pipeline (4× fewer GPU pixels!).
             Box(
                 Modifier
                     .weight(1f)
-                    .glass(continuousRect(24.dp), exportTo = cardBackdrop),
+                    .glass(continuousRect(24.dp)),
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     // Rich 13dp Draft Attachment Strip (tappable to open `DraftAttachmentPreviewSheet`)
@@ -715,7 +715,6 @@ fun Composer(
 
                     // Row 2: Persistent Expanded Bottom Toolbar (`[+]` + concentric `[ (Shield) Model Thought ⌄ ]` + ContextRing)
                     if (toolbarHeight > 0.5.dp) {
-                        OnGlass(cardBackdrop) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -881,14 +880,12 @@ fun Composer(
                                     }
                                 }
                             }
-                        }
                     }
                 }
 
                 // Trailing Cluster pinned to bottom-end: collapsed [Permission + ContextRing] + 34dp Send/Stop circle
                 val actionBottomPad by animateDpAsState(if (expanded) 10.dp else 7.dp, morphDpSpring, label = "actionBottom")
                 val actionEndPad by animateDpAsState(if (expanded) 10.dp else 7.dp, morphDpSpring, label = "actionEnd")
-                OnGlass(cardBackdrop) {
                     Row(
                         Modifier
                             .align(Alignment.BottomEnd)
@@ -994,7 +991,6 @@ fun Composer(
                             }
                         }
                     }
-                }
             }
         }
     }

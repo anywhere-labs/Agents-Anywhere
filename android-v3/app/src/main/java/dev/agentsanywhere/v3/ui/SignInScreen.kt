@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,9 +71,14 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
+import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.SheetInlineRootHeader
@@ -135,65 +141,76 @@ fun SignInScreen(
         )
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.background)
-            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
-    ) {
-        // Centered Welcome Lockup + 2 Liquid Glass Action Capsules
-        Column(
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(28.dp),
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                AAWordmark(fontSize = 42f)
-                AAText(
-                    "将这台设备连接到你的工作区。",
-                    font = AAFonts.body,
-                    color = c.secondaryLabel,
-                    align = TextAlign.Center,
-                )
-            }
+    val signInBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
-            Column(
-                Modifier.widthIn(max = 340.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GlassButton(
-                    title = "扫码登录",
-                    symbol = "ScanQrCode",
-                    prominent = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { activeSheet = ActiveSignInSheet.Qr() },
-                )
-                GlassButton(
-                    title = "手动登录",
-                    symbol = "Link",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { activeSheet = ActiveSignInSheet.Manual },
-                )
-            }
-        }
-
-        // Bottom safe-area Privacy Policy link
+    Box(Modifier.fillMaxSize().background(c.background)) {
         Box(
             Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
-                .height(44.dp)
-                .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
-                .padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            AAText("隐私政策", font = AAFonts.footnote, color = c.secondaryLabel)
+                .fillMaxSize()
+                .let { if (signInBackdrop != null) it.layerBackdrop(signInBackdrop) else it }
+                .background(c.background),
+        )
+        CompositionLocalProvider(LocalWebBackdrop provides signInBackdrop) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
+            ) {
+                // Centered Welcome Lockup + 2 Liquid Glass Action Capsules
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        AAWordmark(fontSize = 42f)
+                        AAText(
+                            "将这台设备连接到你的工作区。",
+                            font = AAFonts.body,
+                            color = c.secondaryLabel,
+                            align = TextAlign.Center,
+                        )
+                    }
+
+                    Column(
+                        Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        GlassButton(
+                            title = "扫码登录",
+                            symbol = "ScanQrCode",
+                            prominent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { activeSheet = ActiveSignInSheet.Qr() },
+                        )
+                        GlassButton(
+                            title = "手动登录",
+                            symbol = "Link",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { activeSheet = ActiveSignInSheet.Manual },
+                        )
+                    }
+                }
+
+                // Bottom safe-area Privacy Policy link
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .height(44.dp)
+                        .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AAText("隐私政策", font = AAFonts.footnote, color = c.secondaryLabel)
+                }
+            }
         }
     }
 

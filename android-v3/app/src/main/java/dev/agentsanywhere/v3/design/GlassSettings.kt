@@ -35,13 +35,24 @@ class GlassSettings(private val context: Context) {
     var enabled by mutableStateOf(prefs.getBoolean("enabled", true)); private set
     var ignorePowerSaver by mutableStateOf(prefs.getBoolean("ignorePowerSaver", false)); private set
     /**
-     * How frosted the glass over the thread is, 0…1 (the 「模糊程度」 slider; iOS has the same choice). 0: almost no
-     * blur and a faint tint, mostly refraction; 1: the strongest blur and tint (close to iOS's most opaque setting);
-     * default the middle.
+     * Liquid Glass tint/opacity level in `0…1`, aligned 1:1 with iOS 27's `UIViewGlassGetTintAmount`:
+     * - `0.0`: Clear (「透明」— lowest blur & lowest veil, crisp edge refraction)
+     * - `0.5`: Default (「默认」— Apple's standard Liquid Glass balance)
+     * - `1.0`: Tinted (「色调」— strongest blur & highest opacity veil for maximum contrast)
      */
-    private var frostSaved by mutableFloatStateOf(prefs.getFloat("frost", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f)
+    private var frostSaved by mutableFloatStateOf(prefs.getFloat("frost", DEFAULT_FROST).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FROST)
     var frostOverride by mutableStateOf<Float?>(null)
     val frost: Float get() = frostOverride ?: frostSaved
+    val isDefaultFrost: Boolean get() = kotlin.math.abs(frost - DEFAULT_FROST) < 0.015f
+
+    /** Localized label matching iOS 27 `LIQUID_GLASS_TINT_DESCRIPTION_*` stops. */
+    fun frostDescription(value: Float = frost): String = when {
+        value < 0.12f -> "透明"
+        value < 0.45f -> "更透明"
+        value <= 0.55f -> "默认"
+        value < 0.88f -> "色调更深"
+        else -> "色调"
+    }
     /**
      * Glass on the sheets and menus (「面板和菜单的玻璃」). Separate from the main switch because it costs the most power:
      * the whole screen (sidebar + conversation) is recorded and a sheet-sized area blurred every frame. Off: sheets and
@@ -97,5 +108,10 @@ class GlassSettings(private val context: Context) {
         frostSaved = value.coerceIn(0f, 1f)
         prefs.edit().putFloat("frost", frostSaved).apply()
     }
+    fun resetFrost() = updateFrost(DEFAULT_FROST)
     fun updateIgnorePowerSaver(value: Boolean) { ignorePowerSaver = value; prefs.edit().putBoolean("ignorePowerSaver", value).apply() }
+
+    companion object {
+        const val DEFAULT_FROST = 0.5f
+    }
 }

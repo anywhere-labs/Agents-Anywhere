@@ -64,18 +64,28 @@ class MainActivity : ComponentActivity() {
                 val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            Root(
-                app = appInstance,
-                darkOverride = debugOptions.darkOverride,
-                isUnfoldedPosture = isUnfoldedPosture,
-                debugDemoScreen = debugOptions.demoScreen,
-            )
+            val labPlate = debugOptions.glassLabPlate
+            if (BuildConfig.DEBUG && labPlate != null) {
+                dev.agentsanywhere.v3.debug.GlassLabScreen(
+                    plate = labPlate,
+                    dark = dark,
+                    frost = debugOptions.glassFrost ?: appInstance.glass.frost,
+                )
+            } else {
+                Root(
+                    app = appInstance,
+                    darkOverride = debugOptions.darkOverride,
+                    isUnfoldedPosture = isUnfoldedPosture,
+                    debugDemoScreen = debugOptions.demoScreen,
+                )
+            }
         }
     }
 
     override fun onResume() {
         super.onResume()
         appInstance.glass.refreshAccessibility()
+        appInstance.state.onActivityResumed(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -91,12 +101,26 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val parsedDebug = DebugLaunchOptions.parse(intent)
-        if (parsedDebug.darkOverride != null || parsedDebug.demoScreen != null || parsedDebug.previewSyncPhase != null) {
+        if (
+            parsedDebug.darkOverride != null ||
+            parsedDebug.demoScreen != null ||
+            parsedDebug.previewSyncPhase != null ||
+            parsedDebug.glassLabPlate != null ||
+            parsedDebug.glassFrost != null ||
+            parsedDebug.debugUpdate != null
+        ) {
             debugOptions = parsedDebug
+            appInstance.glass.frostOverride = parsedDebug.glassFrost
             if (parsedDebug.demoScreen != null) {
                 appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
             }
             appInstance.state.applyDebugSyncPhasePreview(parsedDebug.previewSyncPhase)
+            if (parsedDebug.debugUpdate != null) {
+                appInstance.state.applyDebugUpdatePreview(
+                    mode = parsedDebug.debugUpdate,
+                    demoScreen = parsedDebug.demoScreen,
+                )
+            }
         }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
         AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
