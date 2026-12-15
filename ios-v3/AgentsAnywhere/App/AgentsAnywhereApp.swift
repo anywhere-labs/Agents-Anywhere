@@ -201,6 +201,12 @@ private struct RootContainerView: View {
                     deviceID: "lan-debug-gpu-box",
                     initialSection: .lanRelay
                 )
+            } else if lanPreview == "cloud_relay_host_lan_settings" {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.deviceSettingsTarget = DeviceSettingsRequest(
+                    deviceID: "cloud-debug-mac-studio",
+                    initialSection: .lan
+                )
             }
         }
         if let sharePreview = env["AA_DEBUG_PREVIEW_SHARE"], !sharePreview.isEmpty {

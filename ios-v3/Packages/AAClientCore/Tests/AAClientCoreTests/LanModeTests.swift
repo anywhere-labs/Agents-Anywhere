@@ -690,6 +690,13 @@ struct LanModeTests {
             #expect(mc.code == .permissionDenied)
             #expect(mc.reason == LanErrorCode.relayHopLimit.rawValue)
         }
+        do {
+            _ = try await client.lanSetPeerRelay(peerDeviceID: "peer-c", allowRelay: true)
+            Issue.record("Expected lan_set_peer_relay to be blocked on relayed peer")
+        } catch let mc as MeshCallError {
+            #expect(mc.code == .permissionDenied)
+            #expect(mc.reason == LanErrorCode.relayHopLimit.rawValue)
+        }
 
         // Cloud Drive / Admin methods MUST be blocked locally with `lan_scope_forbidden`
         do {
@@ -746,5 +753,174 @@ struct LanModeTests {
 
         #expect(try store.remove(deviceID: "dev-1") == true)
         #expect(store.device(for: "dev-1") == nil)
+    }
+
+    @Test("Cloud-account 1-hop relay anti-detour, allow_relay filtering, and unsupported fallback classification")
+    func cloudRelayFilteringAndBackwardCompatibility() {
+        // Older <= beta.8 Connector and forbidden policy surfaces degrade silently; real transport errors do not.
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.methodNotFound, "unknown unary method")))
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(ErrorCode("unimplemented"), "not implemented")))
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(ErrorCode("not_found"), "not found")))
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.permissionDenied, "denied", details: ["reason": .string("collaborator_forbidden")])))
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.permissionDenied, "denied", details: ["reason": .string("lan_scope_forbidden")])))
+        #expect(DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.permissionDenied, "denied", details: ["reason": .string("lan_relay_hop_limit")])))
+        #expect(!DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.unavailable, "tunnel disconnected")))
+        #expect(!DeviceTunnelPool.isUnsupportedLanPeersError(MeshCallError(.deadlineExceeded, "timed out")))
+
+        // Anti-detour drops peers already in cloud list (by peer_device_id or cloud_device_id) AND disabled peers.
+        let cloudA = ListDevicesResponseDeviceRecord(
+            id: "cloud-host-a",
+            name: "Mac Studio",
+            color: "emerald",
+            platform: "macos",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-15T00:00:00Z",
+            ownership: "owned"
+        )
+        let cloudB = ListDevicesResponseDeviceRecord(
+            id: "cloud-dev-b",
+            name: "MacBook Pro",
+            color: "blue",
+            platform: "macos",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-15T00:00:00Z",
+            ownership: "owned"
+        )
+        let known = LanAntiDetour.firstLevelKnownIDs(cloudDevices: [cloudA, cloudB], directLanDevices: [])
+        let peers = [
+            LanRelayedPeerInfo(
+                peerDeviceID: "lan-gpu-1",
+                cloudDeviceID: nil,
+                name: "GPU Rig",
+                deviceColor: "violet",
+                platform: "linux",
+                status: "online",
+                relayHostDeviceID: "cloud-host-a",
+                relayHostName: "Mac Studio",
+                allowRelay: true,
+                activeEndpoint: "10.0.4.18:17420",
+                activeEndpointKind: "lan"
+            ),
+            LanRelayedPeerInfo(
+                peerDeviceID: "lan-disabled",
+                cloudDeviceID: nil,
+                name: "Hidden Box",
+                platform: "linux",
+                status: "online",
+                relayHostDeviceID: "cloud-host-a",
+                relayHostName: "Mac Studio",
+                allowRelay: false
+            ),
+            LanRelayedPeerInfo(
+                peerDeviceID: "lan-alias-of-cloud-b",
+                cloudDeviceID: "cloud-dev-b",
+                name: "MacBook Pro (LAN)",
+                platform: "darwin",
+                status: "online",
+                relayHostDeviceID: "cloud-host-a",
+                relayHostName: "Mac Studio",
+                allowRelay: true
+            ),
+        ]
+        let filtered = LanAntiDetour.filterRelayedPeers(peers, firstLevelKnownIDs: known)
+        #expect(filtered.map(\.peerDeviceID) == ["lan-gpu-1"])
+    }
+
+    @Test("BridgeDeviceListSerializer enriches direct LAN and cloud-relayed devices for WebView bridge")
+    func bridgeDeviceListSerialization() {
+        let host = ListDevicesResponseDeviceRecord(
+            id: "cloud-host-a",
+            name: "Mac Studio",
+            color: "emerald",
+            platform: "macos",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-15T00:00:00Z",
+            ownership: "owned"
+        )
+        let relayed = ListDevicesResponseDeviceRecord(
+            id: "lan-gpu-1",
+            name: "GPU Rig",
+            color: "violet",
+            platform: "linux",
+            connectorVersion: "3.0.0",
+            modeHint: "encrypted",
+            presence: "online",
+            createdAt: "2026-12-01T00:00:00Z",
+            lastSeenAt: "2026-12-15T00:00:00Z",
+            ownership: "owned"
+        )
+        let relayedMeta = LanRelayedDeviceMeta(
+            peerDeviceID: "lan-gpu-1",
+            name: "GPU Rig",
+            color: "violet",
+            platform: "linux",
+            status: "online",
+            relayHostDeviceID: "cloud-host-a",
+            relayHostName: "Mac Studio",
+            activeEndpoint: "10.0.4.18:17420",
+            activeEndpointKind: "lan",
+            viaCloud: true,
+            allowRelay: true
+        )
+        let encoded = BridgeDeviceListSerializer.encode(
+            devices: [host, relayed],
+            relayedPeers: [relayedMeta.peerDeviceID: relayedMeta]
+        )
+        guard case .array(let items) = encoded, items.count == 2 else {
+            Issue.record("Expected 2 serialized bridge devices")
+            return
+        }
+        // Normal cloud host stays clean without is_lan flags
+        #expect(items[0]["id"]?.stringValue == "cloud-host-a")
+        #expect(items[0]["is_lan"] == nil)
+
+        // Cloud-relayed peer carries full LAN + cloud relay metadata for EmbedDeviceSettingsView
+        #expect(items[1]["id"]?.stringValue == "lan-gpu-1")
+        #expect(items[1]["is_lan"]?.boolValue == true)
+        #expect(items[1]["lan_via_cloud"]?.boolValue == true)
+        #expect(items[1]["lan_relay_host_id"]?.stringValue == "cloud-host-a")
+        #expect(items[1]["lan_relay_host_name"]?.stringValue == "Mac Studio")
+        #expect(items[1]["lan_endpoint"]?.stringValue == "10.0.4.18:17420")
+        #expect(items[1]["lan_endpoint_kind"]?.stringValue == "lan")
+        #expect(items[1]["lan_allow_relay"]?.boolValue == true)
+    }
+
+    @Test("DeviceTunnelPool registers cloud-relayed peer without requiring direct LAN host record")
+    func tunnelPoolCloudRelayedRegistration() async {
+        let store = MemorySecretStore()
+        let trust = TrustStore(store: store)
+        let identity = ClientIdentityStore(store: store)
+        struct DummyIssuer: TunnelIssuer {
+            func openTunnel(deviceID: String, e2eKey: String?) async throws -> OpenTunnelResponse {
+                throw MeshCallError(.unavailable, "offline")
+            }
+        }
+        let pool = DeviceTunnelPool(issuer: DummyIssuer(), trust: trust, identity: identity)
+        let meta = LanRelayedDeviceMeta(
+            peerDeviceID: "lan-gpu-1",
+            name: "GPU Rig",
+            platform: "linux",
+            status: "online",
+            relayHostDeviceID: "cloud-host-a",
+            relayHostName: "Mac Studio",
+            viaCloud: true
+        )
+        await pool.registerLanRelayedPeer(meta)
+        #expect(await pool.isLanDevice("lan-gpu-1") == true)
+        #expect(await pool.isLanRelayedDevice("lan-gpu-1") == true)
+        #expect(await pool.isCloudRelayedDevice("lan-gpu-1") == true)
+        #expect(await pool.isLanDirectDevice("lan-gpu-1") == false)
+
+        await pool.unregisterLanRelayedPeers(hostedBy: "cloud-host-a")
+        #expect(await pool.isLanDevice("lan-gpu-1") == false)
     }
 }

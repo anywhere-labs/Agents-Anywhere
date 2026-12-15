@@ -1162,7 +1162,8 @@ struct NewSessionView: View {
                         device: device,
                         isPaired: controller.appModel.isDevicePaired(device.id),
                         isDowngradeProblem: controller.appModel.isDeviceDowngraded(device),
-                        isLan: controller.appModel.isLanDevice(device.id)
+                        isLan: controller.appModel.isLanDevice(device.id),
+                        isCloudRelayed: controller.appModel.isCloudRelayedLanDevice(device.id)
                     )
                 } else {
                     AppSymbol("laptopcomputer", size: 15)

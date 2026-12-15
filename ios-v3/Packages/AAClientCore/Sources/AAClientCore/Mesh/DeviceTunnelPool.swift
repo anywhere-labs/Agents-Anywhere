@@ -16,6 +16,7 @@ public struct DeviceTunnelInfo: Sendable, Hashable {
     public let tunnelID: String
     public let isLan: Bool
     public let isRelayed: Bool
+    public let isCloudRelayed: Bool
     public let activeEndpoint: String?
     public let activeEndpointKind: String?
     public let relayHostDeviceID: String?
@@ -26,6 +27,7 @@ public struct DeviceTunnelInfo: Sendable, Hashable {
         tunnelID: String,
         isLan: Bool = false,
         isRelayed: Bool = false,
+        isCloudRelayed: Bool = false,
         activeEndpoint: String? = nil,
         activeEndpointKind: String? = nil,
         relayHostDeviceID: String? = nil
@@ -35,9 +37,20 @@ public struct DeviceTunnelInfo: Sendable, Hashable {
         self.tunnelID = tunnelID
         self.isLan = isLan
         self.isRelayed = isRelayed
+        self.isCloudRelayed = isCloudRelayed
         self.activeEndpoint = activeEndpoint
         self.activeEndpointKind = activeEndpointKind
         self.relayHostDeviceID = relayHostDeviceID
+    }
+}
+
+public struct LanPeersListResult: Sendable, Hashable {
+    public let supported: Bool
+    public let peers: [LanRelayedPeerInfo]
+
+    public init(supported: Bool, peers: [LanRelayedPeerInfo]) {
+        self.supported = supported
+        self.peers = peers
     }
 }
 
@@ -195,8 +208,15 @@ public actor DeviceTunnelPool {
     }
 
     public func registerLanRelayedPeer(_ peer: LanRelayedDeviceMeta) {
-        // Strict 1-hop invariant: never register a relayed peer if its jump host isn't direct or if it duplicates a direct device.
-        guard lanDirectDevices[peer.peerDeviceID] == nil else { return }
+        // Strict 1-hop invariant: never register a relayed peer if it duplicates a direct device or points to itself.
+        guard lanDirectDevices[peer.peerDeviceID] == nil,
+              peer.relayHostDeviceID != peer.peerDeviceID
+        else { return }
+        if let existing = lanRelayedPeers[peer.peerDeviceID],
+           (existing.relayHostDeviceID != peer.relayHostDeviceID || existing.viaCloud != peer.viaCloud) {
+            generation[peer.peerDeviceID, default: 0] &+= 1
+            pool.removeValue(forKey: peer.peerDeviceID)
+        }
         lanRelayedPeers[peer.peerDeviceID] = peer
         modeHints[peer.peerDeviceID] = "encrypted"
     }
@@ -222,6 +242,10 @@ public actor DeviceTunnelPool {
 
     public func isLanRelayedDevice(_ deviceID: String) -> Bool {
         lanRelayedPeers[deviceID] != nil
+    }
+
+    public func isCloudRelayedDevice(_ deviceID: String) -> Bool {
+        lanRelayedPeers[deviceID]?.viaCloud == true
     }
 
     public func isLanDevice(_ deviceID: String) -> Bool {
@@ -649,14 +673,25 @@ public actor DeviceTunnelPool {
 
     private func openLanRelayedTunnel(peer: LanRelayedDeviceMeta) async throws -> PooledTunnel {
         let hostID = peer.relayHostDeviceID
-        guard lanDirectDevices[hostID] != nil else {
-            throw LanError(.relayHostOffline, "跳板设备「\(peer.relayHostName)」当前未连接，暂无法访问「\(peer.name)」。")
+        // Strict 1-hop invariant: never chain through another relayed peer.
+        guard lanRelayedPeers[hostID] == nil else {
+            throw LanError(.relayHopLimit, "中转设备不支持多级跳转（仅允许单跳中转）。")
         }
-        // Eagerly verify jump host A is reachable so callers get a clear relay-host-offline error immediately.
+        if !peer.viaCloud {
+            guard lanDirectDevices[hostID] != nil else {
+                throw LanError(.relayHostOffline, "中转主机「\(peer.relayHostName)」当前未连接，暂无法访问「\(peer.name)」。")
+            }
+        }
+        // Eagerly verify jump host A (direct LAN or owned cloud host) is reachable so callers
+        // receive a clear relay-host-offline or pairing error immediately.
+        let hostPooled: PooledTunnel
         do {
-            _ = try await tunnel(for: hostID)
+            hostPooled = try await tunnel(for: hostID)
         } catch {
-            throw LanError(.relayHostOffline, "跳板设备「\(peer.relayHostName)」当前离线或无法连接，暂无法跳转到「\(peer.name)」。")
+            if error is PairingError {
+                throw error
+            }
+            throw LanError(.relayHostOffline, "中转主机「\(peer.relayHostName)」当前离线或无法连接，暂无法访问「\(peer.name)」。")
         }
 
         let relayedRPC = LanRelayedMeshCallRPC(
@@ -669,22 +704,76 @@ public actor DeviceTunnelPool {
             }
             return try await self.tunnel(for: hostID).rpc
         }
+        let tunnelID = peer.viaCloud
+            ? "cloud-lan:\(hostID):\(peer.peerDeviceID)"
+            : "relay:\(hostID):\(peer.peerDeviceID)"
         return PooledTunnel(
             rpc: relayedRPC,
             mesh: nil,
             info: DeviceTunnelInfo(
                 deviceID: peer.peerDeviceID,
                 encrypted: true,
-                tunnelID: "relay:\(hostID):\(peer.peerDeviceID)",
+                tunnelID: tunnelID,
                 isLan: true,
                 isRelayed: true,
+                isCloudRelayed: peer.viaCloud,
                 activeEndpoint: peer.activeEndpoint,
                 activeEndpointKind: peer.activeEndpointKind,
                 relayHostDeviceID: hostID
             ),
-            expiresAt: nil,
+            expiresAt: hostPooled.expiresAt,
             pinnedPub: peer.e2ePublicKey
         )
+    }
+
+    /// True when an error from `aa.v3.Device/lan_list_peers` indicates an older `<= 3.0.0-beta.8`
+    /// Connector or a policy-denied surface (collaborator / chained hop / forbidden scope) that
+    /// should gracefully degrade to an empty relayed peer list instead of failing the device page.
+    public static func isUnsupportedLanPeersError(_ error: Error) -> Bool {
+        if let lan = error as? LanError {
+            return lan.code == .relayHopLimit || lan.code == .lanScopeForbidden
+        }
+        guard let mc = error as? MeshCallError else { return false }
+        if mc.code == .methodNotFound
+            || mc.code.rawValue == "unimplemented"
+            || mc.code.rawValue == "not_found" {
+            return true
+        }
+        if let reason = mc.reason,
+           reason == "collaborator_forbidden"
+            || reason == "lan_scope_forbidden"
+            || reason == "lan_relay_hop_limit" {
+            return true
+        }
+        let msg = mc.message.lowercased()
+        if msg.contains("unknown method")
+            || msg.contains("unknown unary method")
+            || msg.contains("unknown stream method")
+            || msg.contains("unimplemented")
+            || msg.contains("method not found")
+            || msg.contains("not found") {
+            return true
+        }
+        return false
+    }
+
+    /// Queries local direct peers attached to an owned cloud host or direct LAN host (`aa.v3.Device/lan_list_peers`).
+    /// Gracefully degrades to `(supported: false, peers: [])` when talking to older `<= 3.0.0-beta.8` Connectors.
+    public nonisolated func listDeviceLanPeers(
+        hostDeviceID: String,
+        includeDisabled: Bool = false
+    ) async throws -> LanPeersListResult {
+        do {
+            let response = try await withDeviceClient(for: hostDeviceID) { client in
+                try await client.lanListPeers(includeDisabled: includeDisabled ? true : nil)
+            }
+            return LanPeersListResult(supported: true, peers: response.peers)
+        } catch {
+            if Self.isUnsupportedLanPeersError(error) {
+                return LanPeersListResult(supported: false, peers: [])
+            }
+            throw error
+        }
     }
 
     // MARK: - Typed Business Service Accessors

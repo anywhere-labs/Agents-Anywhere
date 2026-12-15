@@ -120,13 +120,32 @@ final class ConversationPanelViewController: UIViewController {
         self.model = model
         self.request = request
         self.auxHost = warmHost ?? NativeWebViewHost(opaqueBackground: true)
-        self.auxHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
         self.onReturnWarmHost = onReturnWarmHost
         self.activeTab = Self.normalizeTab(request.initialTab)
-        self.activePath = request.path
         self.activeSlotID = request.slotID
         self.activeTerminalID = request.terminalID
         super.init(nibName: nil, bundle: nil)
+        self.activePath = request.path.map { SidebarTree.resolveDevicePath($0, cwd: self.sessionCwd()) }
+        self.auxHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(
+            tunnels: model.tunnels,
+            cwdProvider: { [weak self] in self?.sessionCwd() }
+        )
+    }
+
+    private func sessionCwd() -> String? {
+        if let observed = model.observedConversation,
+           observed.deviceID == request.deviceID,
+           observed.sessionID == request.sessionID,
+           let cwd = observed.session?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cwd.isEmpty {
+            return cwd
+        }
+        if let sid = request.sessionID,
+           let merged = model.mergedSessions.first(where: { $0.deviceID == request.deviceID && $0.id == sid }),
+           !merged.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return merged.cwd
+        }
+        return nil
     }
 
     @available(*, unavailable)
@@ -474,10 +493,11 @@ final class ConversationPanelViewController: UIViewController {
                 }
 
             case .navOpenFile(let deviceID, let path, _):
-                if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
-                    self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
+                let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
+                if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+                    self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
                 } else {
-                    self.activePath = path
+                    self.activePath = resolvedPath
                     self.switchTab("file")
                 }
 
@@ -487,7 +507,7 @@ final class ConversationPanelViewController: UIViewController {
                     self.dismiss(animated: true)
                     return
                 }
-                if let path { self.activePath = path }
+                if let path { self.activePath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd()) }
                 if let slotID { self.activeSlotID = slotID }
                 if let terminalID { self.activeTerminalID = terminalID }
                 self.switchTab(tab)

@@ -363,6 +363,9 @@ struct SASPairingView: View {
                 }
                 _ = try await model.tunnels.verifyPairedConnection(deviceID: device.id)
                 model.notifyTrustStateChanged()
+                if !device.isShared {
+                    Task { await model.refreshCloudRelayedPeers(hostDeviceID: device.id) }
+                }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 phase = .paired
             } catch {

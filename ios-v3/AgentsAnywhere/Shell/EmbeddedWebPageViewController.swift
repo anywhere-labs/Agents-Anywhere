@@ -389,13 +389,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var lastSyncedDeviceRouteRecord: ListDevicesResponseDeviceRecord?
     private var lastSyncedDeviceRoutePaired: Bool?
     private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
+    private var lastSyncedDeviceRouteLanRevision: UInt64 = 0
     private var lastConversationTrustRevision: UInt64 = 0
 
     private func encodedDevicesJSON() -> JSONValue? {
-        guard let data = try? JSONEncoder().encode(model.devices),
-              let val = try? JSONValue(json: data)
-        else { return nil }
-        return val
+        model.devicesJsonForBridge()
     }
 
     private func observeAppModelDevices() {
@@ -438,13 +436,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let isEncrypted = device?.modeHint == "encrypted"
         let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
         let trustRev = model.trustRevision
+        let lanRev = model.lanRevision
         guard device != lastSyncedDeviceRouteRecord
             || paired != lastSyncedDeviceRoutePaired
             || trustRev != lastSyncedDeviceRouteTrustRevision
+            || lanRev != lastSyncedDeviceRouteLanRevision
         else { return }
         lastSyncedDeviceRouteRecord = device
         lastSyncedDeviceRoutePaired = paired
         lastSyncedDeviceRouteTrustRevision = trustRev
+        lastSyncedDeviceRouteLanRevision = lanRev
         webHost.send(.chromeRoute(BridgeRoute(
             kind: "device",
             deviceID: deviceID,
@@ -2002,8 +2003,23 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     // MARK: - `aa.native/3` Bridge Dispatch
 
+    private func activeConversationCwd() -> String? {
+        if let live = conversationModel?.session?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !live.isEmpty {
+            return live
+        }
+        if case .conversation(let deviceID, let sessionID) = currentDestination,
+           let merged = model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.id == sessionID }),
+           !merged.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return merged.cwd
+        }
+        return nil
+    }
+
     private func bindBridge() {
-        webHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(tunnels: model.tunnels)
+        webHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(
+            tunnels: model.tunnels,
+            cwdProvider: { [weak self] in self?.activeConversationCwd() }
+        )
 
         webHost.onReady = { [weak self] in
             guard let self else { return }
@@ -2085,14 +2101,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             ))
 
         case .navOpenFile(let deviceID, let path, _):
-            if NativeOverlayCoordinator.shouldUseQuickLook(path: path) {
-                overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: path)
+            let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
+            if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+                overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
             } else {
                 presentPanelSheet(PanelSheetRequest(
                     deviceID: deviceID,
                     sessionID: conversationModel?.sessionID,
                     initialTab: "file",
-                    path: path,
+                    path: resolvedPath,
                     slotID: nil,
                     terminalID: nil
                 ))
@@ -2100,11 +2117,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         case .navOpenPanel(let tab, let path, let slotID, let terminalID):
             if let deviceID = activeDeviceID() {
+                let resolvedPath = path.map { SidebarTree.resolveDevicePath($0, cwd: activeConversationCwd()) }
                 presentPanelSheet(PanelSheetRequest(
                     deviceID: deviceID,
                     sessionID: conversationModel?.sessionID,
                     initialTab: tab,
-                    path: path,
+                    path: resolvedPath,
                     slotID: slotID,
                     terminalID: terminalID
                 ))
@@ -2134,7 +2152,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         case .navOpenDeviceSettings(let deviceID, let sectionRaw):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let parsedSection = sectionRaw.flatMap(DeviceSettingsSection.init(rawValue:)) ?? .general
+            let parsedSection = DeviceSettingsSection.fromBridgeSection(sectionRaw) ?? .general
             model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
 
         case .navPairDevice(let deviceID):
@@ -2173,11 +2191,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             overlays.presentToast(message: message, tone: tone)
 
         case .uiImageViewer(let title, let dataBase64, let path, let deviceID):
+            let resolvedPath = path.map { SidebarTree.resolveDevicePath($0, cwd: activeConversationCwd()) }
             overlays.presentImageViewer(
                 title: title,
                 dataBase64: dataBase64,
                 deviceID: deviceID ?? activeDeviceID(),
-                path: path
+                path: resolvedPath
             )
 
         case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
@@ -2240,6 +2259,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     payload: payload,
                     result: result
                 )
+                if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
+                    Task { @MainActor in
+                        await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                    }
+                }
                 webHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: result, errorCode: nil, errorMessage: nil))
             } catch {
                 let mapped = BridgeErrorMapper.wireError(for: error)
@@ -2348,7 +2372,7 @@ private struct DeviceRecoveryBannerOverlay: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(isOnline ? deviceColor : Color.secondary)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(isOnline ? "内网直连 · 端到端加密" : "内网直连 · 当前离线")
+                        Text(isOnline ? "本地直连 · 端到端加密" : "本地直连 · 当前离线")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -2392,35 +2416,49 @@ private struct DeviceRecoveryBannerOverlay: View {
             case .lanRelayed(let meta, let isHostOnline):
                 let peerOnline = isHostOnline && (meta.status == "online")
                 HStack(spacing: 8) {
-                    Image(systemName: "wifi")
+                    Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(peerOnline ? deviceColor : (isHostOnline ? Color.secondary : Color.orange))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("经由 \(meta.relayHostName) 跳转")
+                        Text("经由「\(meta.relayHostName)」中转连接")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Text(
                             !isHostOnline
-                                ? "跳板主机当前离线"
-                                : "本机 ⇄ \(meta.relayHostName) ⇄ \(meta.name)"
+                                ? "中转主机当前离线"
+                                : (meta.viaCloud
+                                    ? "通过云端账号单跳中转"
+                                    : "通过局域网单跳中转")
                         )
                         .font(.caption2)
                         .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
                         .lineLimit(1)
-                        .truncationMode(.middle)
                     }
                     Spacer(minLength: 4)
-                    Button("链路详情") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                            deviceID: deviceID,
-                            initialSection: .lanRelay
-                        )
+                    if meta.viaCloud {
+                        Button("本地直连设置") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                                deviceID: meta.relayHostDeviceID,
+                                initialSection: .lan
+                            )
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                    } else {
+                        Button("链路详情") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                                deviceID: deviceID,
+                                initialSection: .lanRelay
+                            )
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)

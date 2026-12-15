@@ -17,7 +17,7 @@ extension AppModel {
             return .lanDirect(record: record, status: status, isOnline: isOnline)
         }
         if let meta = lanRelayedPeers[deviceID] {
-            let hostOnline = lanDirectPresence[meta.relayHostDeviceID] == "online"
+            let hostOnline = isRelayHostAccessible(meta: meta)
             return .lanRelayed(meta: meta, isHostOnline: hostOnline)
         }
         return .cloud
@@ -31,8 +31,35 @@ extension AppModel {
         lanRelayedPeers[deviceID] != nil
     }
 
+    func isCloudRelayedLanDevice(_ deviceID: String) -> Bool {
+        _ = lanRevision
+        return lanRelayedPeers[deviceID]?.viaCloud == true
+    }
+
     func isLanDevice(_ deviceID: String) -> Bool {
         isLanDirectDevice(deviceID) || isLanRelayedDevice(deviceID)
+    }
+
+    func isRelayHostAccessible(meta: LanRelayedDeviceMeta) -> Bool {
+        if meta.viaCloud {
+            guard let host = cloudDevices.first(where: { $0.id == meta.relayHostDeviceID }),
+                  !host.isShared
+            else { return false }
+            return isDeviceAccessible(host)
+        }
+        return lanDirectPresence[meta.relayHostDeviceID] == "online"
+    }
+
+    /// Serializes `devices` for the `aa.native/3` WebView bridge, enriching LAN direct and 1-hop
+    /// relayed devices with `is_lan`, `lan_via_cloud`, `lan_relay_host_id`, and `lan_relay_host_name`.
+    func devicesJsonForBridge() -> JSONValue? {
+        _ = lanRevision
+        return BridgeDeviceListSerializer.encode(
+            devices: devices,
+            directLanDevices: lanDirectDevices,
+            directLanStatus: lanDirectStatus,
+            relayedPeers: lanRelayedPeers
+        )
     }
 
     func firstLevelKnownDeviceIDs() -> Set<String> {
@@ -101,6 +128,7 @@ extension AppModel {
         lanDirectPresence = [:]
         lanDirectStatus = [:]
         lanRelayedPeersByHost = [:]
+        cloudRelayedPeersByHost = [:]
         lanRelayedPeers = [:]
         mergedSessions = []
         devicesLoaded = false
@@ -142,42 +170,93 @@ extension AppModel {
         rebuildUnifiedDevicesList()
     }
 
-    func reconcileRelayedPeersAgainstFirstLevel() {
-        let firstLevelIDs = firstLevelKnownDeviceIDs()
-        var allRaw: [LanRelayedPeerInfo] = []
-        for (hostID, hostPeers) in lanRelayedPeersByHost {
-            guard lanDirectDevices.contains(where: { $0.deviceID == hostID }) else { continue }
-            for meta in hostPeers {
-                allRaw.append(LanRelayedPeerInfo(
-                    peerDeviceID: meta.peerDeviceID,
-                    cloudDeviceID: meta.cloudDeviceID,
-                    name: meta.name,
-                    deviceColor: meta.color,
-                    platform: meta.platform,
-                    e2ePublicKey: meta.e2ePublicKey,
-                    status: meta.status,
-                    lastError: meta.lastError,
-                    relayHostDeviceID: meta.relayHostDeviceID,
-                    relayHostName: meta.relayHostName,
-                    allowRelay: true,
-                    activeEndpoint: meta.activeEndpoint,
-                    activeEndpointKind: meta.activeEndpointKind
-                ))
+    @discardableResult
+    private func computeReconciledRelayedPeers() -> (removedIDs: Set<String>, nextMap: [String: LanRelayedDeviceMeta]) {
+        var nextMap: [String: LanRelayedDeviceMeta] = [:]
+
+        if isSignedIn {
+            let firstLevelIDs = LanAntiDetour.firstLevelKnownIDs(cloudDevices: cloudDevices, directLanDevices: [])
+            var allRaw: [LanRelayedPeerInfo] = []
+            for host in cloudDevices where !host.isShared {
+                guard let hostPeers = cloudRelayedPeersByHost[host.id] else { continue }
+                for meta in hostPeers where meta.allowRelay {
+                    allRaw.append(LanRelayedPeerInfo(
+                        peerDeviceID: meta.peerDeviceID,
+                        cloudDeviceID: meta.cloudDeviceID,
+                        name: meta.name,
+                        deviceColor: meta.color,
+                        platform: meta.platform,
+                        e2ePublicKey: meta.e2ePublicKey,
+                        status: meta.status,
+                        lastError: meta.lastError,
+                        relayHostDeviceID: host.id,
+                        relayHostName: resolveDeviceDisplayName(deviceID: host.id),
+                        allowRelay: meta.allowRelay,
+                        activeEndpoint: meta.activeEndpoint,
+                        activeEndpointKind: meta.activeEndpointKind
+                    ))
+                }
+            }
+            let filtered = LanAntiDetour.filterRelayedPeers(allRaw, firstLevelKnownIDs: firstLevelIDs)
+            for peer in filtered {
+                let liveHostName = resolveDeviceDisplayName(deviceID: peer.relayHostDeviceID)
+                nextMap[peer.peerDeviceID] = LanRelayedDeviceMeta(
+                    peer: peer,
+                    hostDeviceIDOverride: peer.relayHostDeviceID,
+                    hostNameOverride: liveHostName,
+                    viaCloud: true
+                )
+            }
+        } else if isLanOnlyMode {
+            let firstLevelIDs = firstLevelKnownDeviceIDs()
+            var allRaw: [LanRelayedPeerInfo] = []
+            for (hostID, hostPeers) in lanRelayedPeersByHost {
+                guard lanDirectDevices.contains(where: { $0.deviceID == hostID }) else { continue }
+                for meta in hostPeers where meta.allowRelay {
+                    allRaw.append(LanRelayedPeerInfo(
+                        peerDeviceID: meta.peerDeviceID,
+                        cloudDeviceID: meta.cloudDeviceID,
+                        name: meta.name,
+                        deviceColor: meta.color,
+                        platform: meta.platform,
+                        e2ePublicKey: meta.e2ePublicKey,
+                        status: meta.status,
+                        lastError: meta.lastError,
+                        relayHostDeviceID: meta.relayHostDeviceID,
+                        relayHostName: meta.relayHostName,
+                        allowRelay: meta.allowRelay,
+                        activeEndpoint: meta.activeEndpoint,
+                        activeEndpointKind: meta.activeEndpointKind
+                    ))
+                }
+            }
+            let filtered = LanAntiDetour.filterRelayedPeers(allRaw, firstLevelKnownIDs: firstLevelIDs)
+            for peer in filtered {
+                let liveHostName = lanDirectDevices.first(where: { $0.deviceID == peer.relayHostDeviceID })?.name ?? peer.relayHostName
+                nextMap[peer.peerDeviceID] = LanRelayedDeviceMeta(
+                    peer: peer,
+                    hostDeviceIDOverride: peer.relayHostDeviceID,
+                    hostNameOverride: liveHostName,
+                    viaCloud: false
+                )
             }
         }
-        let filtered = LanAntiDetour.filterRelayedPeers(allRaw, firstLevelKnownIDs: firstLevelIDs)
-        var nextMap: [String: LanRelayedDeviceMeta] = [:]
-        for peer in filtered {
-            let liveHostName = lanDirectDevices.first(where: { $0.deviceID == peer.relayHostDeviceID })?.name ?? peer.relayHostName
-            nextMap[peer.peerDeviceID] = LanRelayedDeviceMeta(peer: peer, hostNameOverride: liveHostName)
-        }
-        let removedIDs = Set(lanRelayedPeers.keys).subtracting(nextMap.keys)
-        lanRelayedPeers = nextMap
-        lanRevision &+= 1
 
+        let removedIDs = Set(lanRelayedPeers.keys).subtracting(nextMap.keys)
+        if lanRelayedPeers != nextMap {
+            lanRelayedPeers = nextMap
+            lanRevision &+= 1
+        }
         for removedID in removedIDs {
             stopDeviceSessionWatcher(deviceID: removedID)
             clearCachedDeviceState(deviceID: removedID)
+        }
+        return (removedIDs, nextMap)
+    }
+
+    func reconcileRelayedPeersAgainstFirstLevel() {
+        let (removedIDs, nextMap) = computeReconciledRelayedPeers()
+        for removedID in removedIDs {
             Task { await self.tunnels.unregisterLanRelayedPeer(deviceID: removedID) }
         }
         for meta in nextMap.values {
@@ -185,11 +264,56 @@ extension AppModel {
         }
     }
 
+    func reconcileRelayedPeersAndSyncTunnels() async {
+        let (removedIDs, nextMap) = computeReconciledRelayedPeers()
+        for removedID in removedIDs {
+            await tunnels.unregisterLanRelayedPeer(deviceID: removedID)
+        }
+        for meta in nextMap.values {
+            await tunnels.registerLanRelayedPeer(meta)
+        }
+    }
+
     func rebuildUnifiedDevicesList() {
-        // Signed-in cloud accounts exclusively use cloud devices; LAN mode is a standalone signed-out mode.
         if isSignedIn {
-            if devices != cloudDevices {
-                devices = cloudDevices
+            var combined = cloudDevices
+            var firstLevelIDs = Set<String>(cloudDevices.map(\.id))
+
+            // 1-hop Cloud-Account-relayed local direct peers hosted by owned cloud devices.
+            let sortedCloudRelayed = lanRelayedPeers.values
+                .filter { $0.viaCloud && $0.allowRelay }
+                .sorted { lhs, rhs in
+                    if lhs.relayHostDeviceID != rhs.relayHostDeviceID {
+                        return lhs.relayHostDeviceID < rhs.relayHostDeviceID
+                    }
+                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                }
+            for meta in sortedCloudRelayed {
+                if firstLevelIDs.contains(meta.peerDeviceID) { continue }
+                if let cid = meta.cloudDeviceID, !cid.isEmpty, firstLevelIDs.contains(cid) { continue }
+                guard let host = cloudDevices.first(where: { $0.id == meta.relayHostDeviceID && !$0.isShared }) else {
+                    continue
+                }
+                firstLevelIDs.insert(meta.peerDeviceID)
+                let hostOnline = host.presence == "online" && isDeviceAccessible(host)
+                let peerOnline = hostOnline && (meta.status == "online")
+                combined.append(ListDevicesResponseDeviceRecord(
+                    id: meta.peerDeviceID,
+                    name: meta.name,
+                    color: meta.color,
+                    platform: meta.platform,
+                    connectorVersion: "3.0.0",
+                    modeHint: "encrypted",
+                    presence: peerOnline ? "online" : "offline",
+                    createdAt: host.createdAt,
+                    lastSeenAt: host.lastSeenAt,
+                    e2ePublicKeyHint: meta.e2ePublicKey,
+                    ownership: "owned"
+                ))
+            }
+
+            if devices != combined {
+                devices = combined
             }
             return
         }
@@ -227,12 +351,14 @@ extension AppModel {
         }
 
         // 2) Strictly 1-hop relayed peers hosted by the primary LAN host (anti-detour deduped).
-        let sortedRelayed = lanRelayedPeers.values.sorted { lhs, rhs in
-            if lhs.relayHostDeviceID != rhs.relayHostDeviceID {
-                return lhs.relayHostDeviceID < rhs.relayHostDeviceID
+        let sortedRelayed = lanRelayedPeers.values
+            .filter { !$0.viaCloud && $0.allowRelay }
+            .sorted { lhs, rhs in
+                if lhs.relayHostDeviceID != rhs.relayHostDeviceID {
+                    return lhs.relayHostDeviceID < rhs.relayHostDeviceID
+                }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-        }
         for meta in sortedRelayed {
             if firstLevelIDs.contains(meta.peerDeviceID) { continue }
             if let cid = meta.cloudDeviceID, !cid.isEmpty, firstLevelIDs.contains(cid) { continue }
@@ -361,31 +487,109 @@ extension AppModel {
         guard isLanDirectDevice(hostDeviceID), !isLanRelayedDevice(hostDeviceID) else { return }
         let hostName = lanDirectDevices.first(where: { $0.deviceID == hostDeviceID })?.name ?? resolveDeviceDisplayName(deviceID: hostDeviceID)
         do {
-            let response = try await tunnels.withDeviceClient(for: hostDeviceID) { client in
-                try await client.lanListPeers()
+            let result = try await tunnels.listDeviceLanPeers(hostDeviceID: hostDeviceID, includeDisabled: false)
+            if !result.supported {
+                if lanRelayedPeersByHost.removeValue(forKey: hostDeviceID) != nil {
+                    await reconcileRelayedPeersAndSyncTunnels()
+                    rebuildUnifiedDevicesList()
+                }
+                return
             }
-            let metas = response.peers.map { LanRelayedDeviceMeta(peer: $0, hostNameOverride: hostName) }
+            let metas = result.peers
+                .filter { $0.allowRelay != false }
+                .map { LanRelayedDeviceMeta(peer: $0, hostDeviceIDOverride: hostDeviceID, hostNameOverride: hostName, viaCloud: false) }
             lanRelayedPeersByHost[hostDeviceID] = metas
-            reconcileRelayedPeersAgainstFirstLevel()
+            await reconcileRelayedPeersAndSyncTunnels()
             rebuildUnifiedDevicesList()
             syncDeviceSessionWatchers()
 
             // Eagerly hydrate projects and sessions for online relayed peers.
-            for peer in lanRelayedPeers.values where peer.relayHostDeviceID == hostDeviceID && peer.status == "online" {
+            for peer in lanRelayedPeers.values where peer.relayHostDeviceID == hostDeviceID && !peer.viaCloud && peer.status == "online" {
                 let peerID = peer.peerDeviceID
                 Task {
                     await self.refreshDeviceMetadata(deviceID: peerID)
                     await self.refreshEncryptedDeviceSessions(deviceID: peerID)
                 }
             }
-        } catch let mc as MeshCallError where mc.code == .methodNotFound || mc.code == .permissionDenied {
-            // Host has jump relay disabled or runs an older Connector without `lan_list_peers`.
-            if lanRelayedPeersByHost.removeValue(forKey: hostDeviceID) != nil {
-                reconcileRelayedPeersAgainstFirstLevel()
-                rebuildUnifiedDevicesList()
-            }
         } catch {
             // Keep last-known relayed list on transient blips so UI reflects jump status gracefully.
+        }
+    }
+
+    /// Queries `Device/lan_list_peers` on owned online cloud hosts when signed in (strictly 1 hop;
+    /// NEVER called on shared devices, offline/unpaired hosts, or relayed peers). Silently degrades
+    /// to empty when talking to older `<= 3.0.0-beta.8` Connectors.
+    func refreshCloudRelayedPeers(hostDeviceID: String? = nil) async {
+        guard isSignedIn else { return }
+        let eligibleHosts = cloudDevices.filter { dev in
+            if let hostDeviceID, dev.id != hostDeviceID { return false }
+            guard !dev.isShared, !isLanDevice(dev.id) else { return false }
+            return isDeviceAccessible(dev)
+        }
+        guard !eligibleHosts.isEmpty else { return }
+
+        let tasks = eligibleHosts.map { host in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let hostName = self.resolveDeviceDisplayName(deviceID: host.id)
+                let prevOnlineIDs = Set(
+                    self.lanRelayedPeers.values
+                        .filter { $0.viaCloud && $0.relayHostDeviceID == host.id && $0.status == "online" }
+                        .map(\.peerDeviceID)
+                )
+                do {
+                    let result = try await self.tunnels.listDeviceLanPeers(
+                        hostDeviceID: host.id,
+                        includeDisabled: false
+                    )
+                    if !result.supported {
+                        if self.cloudRelayedPeersByHost.removeValue(forKey: host.id) != nil {
+                            await self.reconcileRelayedPeersAndSyncTunnels()
+                            self.rebuildUnifiedDevicesList()
+                            self.syncDeviceSessionWatchers()
+                        }
+                        return
+                    }
+                    let nextList = result.peers
+                        .filter { $0.allowRelay != false }
+                        .map {
+                            LanRelayedDeviceMeta(
+                                peer: $0,
+                                hostDeviceIDOverride: host.id,
+                                hostNameOverride: hostName,
+                                viaCloud: true
+                            )
+                        }
+                    let existing = self.cloudRelayedPeersByHost[host.id] ?? []
+                    if existing == nextList {
+                        return
+                    }
+                    if nextList.isEmpty {
+                        self.cloudRelayedPeersByHost.removeValue(forKey: host.id)
+                    } else {
+                        self.cloudRelayedPeersByHost[host.id] = nextList
+                    }
+                    await self.reconcileRelayedPeersAndSyncTunnels()
+                    self.rebuildUnifiedDevicesList()
+                    self.syncDeviceSessionWatchers()
+
+                    for peer in self.lanRelayedPeers.values
+                    where peer.viaCloud && peer.relayHostDeviceID == host.id && peer.status == "online" {
+                        let peerID = peer.peerDeviceID
+                        if !prevOnlineIDs.contains(peerID) || self.deviceProjects[peerID] == nil {
+                            Task {
+                                await self.refreshDeviceMetadata(deviceID: peerID)
+                                await self.refreshEncryptedDeviceSessions(deviceID: peerID)
+                            }
+                        }
+                    }
+                } catch {
+                    // Keep last-known cloud-relayed peers on transient errors.
+                }
+            }
+        }
+        for task in tasks {
+            await task.value
         }
     }
 
@@ -461,9 +665,81 @@ extension AppModel {
     }
 
     #if DEBUG
-    /// Seeds in-memory-only (never written to Keychain/disk) sample single primary LAN host + optional
-    /// 1-hop relayed peer for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
+    /// Seeds in-memory-only (never written to Keychain/disk) sample LAN or cloud-account 1-hop relay
+    /// devices for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
     func seedDebugLanPreviewData(mode: String) {
+        if mode == "cloud_relay_sidebar"
+            || mode == "cloud_relay_device"
+            || mode == "cloud_relay_settings"
+            || mode == "cloud_relay_host_lan_settings" {
+            isSignedIn = true
+            isLanWorkbenchActive = false
+            devicesLoaded = true
+            devicesError = nil
+            let nowISO = ISO8601DateFormatter().string(from: Date())
+            let cloudHost = ListDevicesResponseDeviceRecord(
+                id: "cloud-debug-mac-studio",
+                name: "Mac Studio（办公室）",
+                color: "emerald",
+                platform: "macos",
+                connectorVersion: "3.0.0-beta.8",
+                modeHint: "normal",
+                presence: "online",
+                createdAt: nowISO,
+                lastSeenAt: nowISO,
+                ownership: "owned"
+            )
+            let cloudRelayedPeer = LanRelayedDeviceMeta(
+                peerDeviceID: "cloud-relay-gpu-4090",
+                name: "GPU Server 4090",
+                color: "violet",
+                platform: "linux",
+                status: "online",
+                relayHostDeviceID: cloudHost.id,
+                relayHostName: cloudHost.name,
+                activeEndpoint: "10.0.4.18:17420",
+                activeEndpointKind: "lan",
+                viaCloud: true,
+                allowRelay: true
+            )
+            let offlineRelayedPeer = LanRelayedDeviceMeta(
+                peerDeviceID: "cloud-relay-nas-box",
+                name: "机房 NAS 节点",
+                color: "blue",
+                platform: "linux",
+                status: "offline",
+                relayHostDeviceID: cloudHost.id,
+                relayHostName: cloudHost.name,
+                activeEndpoint: "10.0.4.22:17420",
+                activeEndpointKind: "lan",
+                viaCloud: true,
+                allowRelay: true
+            )
+            cloudDevices = [cloudHost]
+            lanDirectDevices = []
+            lanDirectPresence = [:]
+            lanDirectStatus = [:]
+            lanRelayedPeersByHost = [:]
+            cloudRelayedPeersByHost = [cloudHost.id: [cloudRelayedPeer, offlineRelayedPeer]]
+            lanRelayedPeers = [
+                cloudRelayedPeer.peerDeviceID: cloudRelayedPeer,
+                offlineRelayedPeer.peerDeviceID: offlineRelayedPeer,
+            ]
+            lanRevision &+= 1
+            rebuildUnifiedDevicesList()
+
+            if mode == "cloud_relay_device" {
+                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+            } else if mode == "cloud_relay_settings" {
+                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+                deviceSettingsTarget = DeviceSettingsRequest(
+                    deviceID: cloudRelayedPeer.peerDeviceID,
+                    initialSection: .general
+                )
+            }
+            return
+        }
+
         let directHost = LanDirectDeviceRecord(
             deviceID: "lan-debug-mac-studio",
             name: "Mac Studio（机房）",

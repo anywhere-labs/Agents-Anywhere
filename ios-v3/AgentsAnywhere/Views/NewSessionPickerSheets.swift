@@ -75,7 +75,8 @@ struct NewSessionDeviceSheet: View {
                     device: device,
                     isPaired: isPaired,
                     isDowngradeProblem: isDowngraded,
-                    isLan: appModel.isLanDevice(device.id)
+                    isLan: appModel.isLanDevice(device.id),
+                    isCloudRelayed: appModel.isCloudRelayedLanDevice(device.id)
                 )
                 .frame(width: 22, alignment: .center)
 
@@ -118,7 +119,7 @@ struct NewSessionDeviceSheet: View {
         guard device.presence == "online" else { return ("离线", false) }
         switch appModel.deviceConnectionKind(device.id) {
         case .lanDirect:
-            return ("内网直连", false)
+            return ("本地直连", false)
         case .lanRelayed(let meta, _):
             return ("经由 \(meta.relayHostName)", false)
         case .cloud:

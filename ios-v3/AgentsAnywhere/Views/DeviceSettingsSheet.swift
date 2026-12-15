@@ -16,6 +16,7 @@ import UIKit
 
 enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
+    case lan
     case lanConnection
     case lanRelay
     case encryption
@@ -28,8 +29,9 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: return "通用"
-        case .lanConnection: return "内网连接"
-        case .lanRelay: return "跳板链路"
+        case .lan: return "本地直连"
+        case .lanConnection: return "本地直连"
+        case .lanRelay: return "中转链路"
         case .encryption: return "远程与加密"
         case .permissions: return "外部控制"
         case .sharing: return "分享"
@@ -40,6 +42,7 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .general: return "sliders.horizontal"
+        case .lan: return "wifi"
         case .lanConnection: return "wifi"
         case .lanRelay: return "wifi"
         case .encryption: return "checkmark.shield"
@@ -47,6 +50,13 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .sharing: return "person.2"
         case .hidden: return "eye.slash"
         }
+    }
+
+    static func fromBridgeSection(_ raw: String?) -> DeviceSettingsSection? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return DeviceSettingsSection(rawValue: raw)
     }
 }
 
@@ -111,9 +121,9 @@ struct DeviceSettingsSheet: View {
     private var headerSubtitleText: String {
         switch connectionKind {
         case .lanDirect:
-            return "\(deviceName) · 内网直连"
+            return "\(deviceName) · 本地直连"
         case .lanRelayed(let meta, _):
-            return "\(deviceName) · 经由 \(meta.relayHostName) 跳转"
+            return "\(deviceName) · 经由 \(meta.relayHostName) 中转"
         case .cloud:
             return isShared ? "\(deviceName) · 由 \(sharedOwnerName) 共享" : deviceName
         }
@@ -127,13 +137,13 @@ struct DeviceSettingsSheet: View {
             return [.general, .lanRelay, .hidden]
         case .cloud:
             // Collaborators on shared devices only see General (read-only name + local color + leave share),
-            // Remote & Encryption (only if encrypted), and Hidden. Owners see Sharing as well.
+            // Remote & Encryption (only if encrypted), and Hidden. Owners see Local Direct & Sharing as well.
             if isShared {
                 return isEncrypted ? [.general, .encryption, .hidden] : [.general, .hidden]
             }
             return isEncrypted
-                ? [.general, .encryption, .sharing, .hidden]
-                : [.general, .encryption, .permissions, .sharing, .hidden]
+                ? [.general, .lan, .encryption, .sharing, .hidden]
+                : [.general, .lan, .encryption, .permissions, .sharing, .hidden]
         }
     }
 
@@ -148,8 +158,15 @@ struct DeviceSettingsSheet: View {
             return true
         case .general:
             return isShared || isLan
-        case .encryption, .permissions:
+        case .lan, .encryption, .permissions:
             return false
+        }
+    }
+
+    private func openHostLanSettings(_ hostDeviceID: String) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: hostDeviceID, initialSection: .lan)
         }
     }
 
@@ -168,20 +185,14 @@ struct DeviceSettingsSheet: View {
     }
 
     private func route(for section: DeviceSettingsSection) -> BridgeRoute {
-        let devicesJSON: JSONValue? = {
-            guard let data = try? JSONEncoder().encode(model.devices),
-                  let val = try? JSONValue(json: data)
-            else { return nil }
-            return val
-        }()
-        return BridgeRoute(
+        BridgeRoute(
             kind: "device_settings",
             deviceID: request.deviceID,
             tab: section.rawValue,
             encrypted: isEncrypted,
             paired: isEncrypted ? model.isDevicePaired(request.deviceID) : nil,
             userID: model.currentUser?.id,
-            devices: devicesJSON
+            devices: model.devicesJsonForBridge()
         )
     }
 
@@ -231,8 +242,11 @@ struct DeviceSettingsSheet: View {
                                     if section == .sharing {
                                         Image(systemName: "person.2")
                                             .font(.system(size: 15, weight: .medium))
-                                    } else if section == .lanConnection || section == .lanRelay {
+                                    } else if section == .lan || section == .lanConnection {
                                         Image(systemName: "wifi")
+                                            .font(.system(size: 15, weight: .medium))
+                                    } else if section == .lanRelay {
+                                        Image(systemName: connectionKind.isCloudRelayed ? "point.3.connected.trianglepath.dotted" : "wifi")
                                             .font(.system(size: 15, weight: .medium))
                                     } else {
                                         AppSymbol(symbol(for: section), size: 18)
@@ -262,6 +276,7 @@ struct DeviceSettingsSheet: View {
                                 isPaired: model.isDevicePaired(device.id),
                                 isDowngradeProblem: model.isDeviceDowngraded(device),
                                 isLan: isLan,
+                                isCloudRelayed: connectionKind.isCloudRelayed,
                                 compactLeading: true
                             )
                         }
@@ -359,6 +374,9 @@ struct DeviceSettingsSheet: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 model.destination = .device(deviceID: hostID)
                             }
+                        },
+                        onOpenHostLanSettings: { hostID in
+                            openHostLanSettings(hostID)
                         }
                     )
                     .navigationTitle(section.title)
@@ -372,7 +390,10 @@ struct DeviceSettingsSheet: View {
                     LanDeviceGeneralView(
                         model: model,
                         deviceID: request.deviceID,
-                        onRemoved: { dismiss() }
+                        onRemoved: { dismiss() },
+                        onOpenHostLanSettings: { hostID in
+                            openHostLanSettings(hostID)
+                        }
                     )
                     .navigationTitle(section.title)
                     .navigationBarTitleDisplayMode(.inline)

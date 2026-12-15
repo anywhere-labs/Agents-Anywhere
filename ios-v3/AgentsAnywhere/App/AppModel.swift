@@ -199,6 +199,11 @@ enum DeviceConnectionKind: Sendable, Hashable {
         if case .lanRelayed = self { return true }
         return false
     }
+
+    var isCloudRelayed: Bool {
+        if case .lanRelayed(let meta, _) = self { return meta.viaCloud }
+        return false
+    }
 }
 
 @MainActor
@@ -253,6 +258,7 @@ final class AppModel {
     var pendingLanPairingURI: String?
 
     var cloudDevices: [ListDevicesResponseDeviceRecord] = []
+    var cloudRelayedPeersByHost: [String: [LanRelayedDeviceMeta]] = [:]
     var lanDirectDevices: [LanDirectDeviceRecord] = []
     var lanDirectStatus: [String: LanDirectConnectionStatus] = [:]
     var lanDirectPresence: [String: String] = [:]
@@ -1003,6 +1009,7 @@ final class AppModel {
         self.serverWebOrigin = nil
         UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
         self.cloudDevices = []
+        self.cloudRelayedPeersByHost = [:]
         self.lanDirectPresence = [:]
         self.lanDirectStatus = [:]
         self.lanRelayedPeersByHost = [:]
@@ -1077,6 +1084,7 @@ final class AppModel {
             if !controlAlive || !prunedDevices.isEmpty {
                 refreshSessionLists()
             }
+            Task { await self.refreshCloudRelayedPeers() }
         }
         if isLanOnlyMode && !lanDirectDevices.isEmpty {
             await probeAndRefreshAllLanDirectDevices()
@@ -1450,8 +1458,8 @@ final class AppModel {
     func isDeviceAccessible(_ device: ListDevicesResponseDeviceRecord) -> Bool {
         if isLanRelayedDevice(device.id) {
             guard let meta = lanRelayedPeers[device.id] else { return false }
-            let hostOnline = lanDirectPresence[meta.relayHostDeviceID] == "online"
-            return hostOnline && device.presence == "online"
+            let hostAccessible = isRelayHostAccessible(meta: meta)
+            return hostAccessible && device.presence == "online"
         }
         if isLanDirectDevice(device.id) {
             return device.presence == "online" && isDevicePaired(device.id)
@@ -1531,6 +1539,10 @@ final class AppModel {
         await tunnels.invalidate(deviceID: deviceID)
         clearCachedDeviceState(deviceID: deviceID)
         await cache?.deleteSessionSlice(deviceID: deviceID)
+        if cloudRelayedPeersByHost.removeValue(forKey: deviceID) != nil {
+            await reconcileRelayedPeersAndSyncTunnels()
+            rebuildUnifiedDevicesList()
+        }
         if normalModeFallbackPromptDeviceID == deviceID {
             normalModeFallbackPromptDeviceID = nil
         }
@@ -1579,6 +1591,7 @@ final class AppModel {
             Task {
                 await self.refreshDeviceSessionsDirect(deviceID: deviceID)
                 await self.refreshDeviceMetadata(deviceID: deviceID)
+                await self.refreshCloudRelayedPeers(hostDeviceID: deviceID)
             }
         }
         connectivityEpoch &+= 1
@@ -2093,6 +2106,8 @@ final class AppModel {
         try await control.deleteDevice(deviceID: deviceID)
         stopDeviceSessionWatcher(deviceID: deviceID)
         cloudDevices.removeAll { $0.id == deviceID }
+        cloudRelayedPeersByHost.removeValue(forKey: deviceID)
+        await reconcileRelayedPeersAndSyncTunnels()
         rebuildUnifiedDevicesList()
         clearCachedDeviceState(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
@@ -2101,7 +2116,7 @@ final class AppModel {
         if case .device(let currentID) = destination, currentID == deviceID {
             destination = .newSession()
         }
-        await cache?.saveDevices(devices)
+        await cache?.saveDevices(cloudDevices)
         syncLiveActivity()
     }
 
@@ -2186,7 +2201,8 @@ final class AppModel {
     private func applyDeviceInfoUpdate(
         deviceID: String,
         info: DeviceWatchEventDeviceInfo,
-        propagateAppearanceToDeviceList: Bool
+        propagateAppearanceToDeviceList: Bool,
+        fromSettingsUpdated: Bool = false
     ) {
         let prevRelayEnabled = deviceInfos[deviceID]?.lanRelayEnabled
         if deviceInfos[deviceID] != info {
@@ -2210,9 +2226,15 @@ final class AppModel {
                 replaceLanDirectRecordInMemory(updated)
                 Task { await self.tunnels.registerLanDirectDevice(updated) }
             }
-            if prevRelayEnabled != info.lanRelayEnabled {
+            if fromSettingsUpdated || prevRelayEnabled != info.lanRelayEnabled {
                 Task { await self.refreshLanJumpPeers(hostDeviceID: deviceID) }
             }
+        } else if isSignedIn,
+                  fromSettingsUpdated,
+                  !isLanDevice(deviceID),
+                  let host = cloudDevices.first(where: { $0.id == deviceID }),
+                  !host.isShared {
+            Task { await self.refreshCloudRelayedPeers(hostDeviceID: deviceID) }
         }
         guard propagateAppearanceToDeviceList else { return }
         if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
@@ -2234,9 +2256,14 @@ final class AppModel {
             }
             if devices[idx] != updated {
                 devices[idx] = updated
+                if let cloudIdx = cloudDevices.firstIndex(where: { $0.id == deviceID }) {
+                    cloudDevices[cloudIdx] = updated
+                }
                 trust.updateDeviceNameHint(deviceID: deviceID, name: updated.name)
-                let snapshot = devices
-                Task { await self.cache?.saveDevices(snapshot) }
+                if isSignedIn {
+                    let snapshot = cloudDevices
+                    Task { await self.cache?.saveDevices(snapshot) }
+                }
                 syncLiveActivity()
             }
         }
@@ -2247,6 +2274,7 @@ final class AppModel {
         if isSignedIn {
             startWatchingDevices()
             refreshSessionLists()
+            Task { await self.refreshCloudRelayedPeers() }
         }
         if isLanOnlyMode && !lanDirectDevices.isEmpty {
             await probeAndRefreshAllLanDirectDevices()
@@ -2337,6 +2365,7 @@ final class AppModel {
                 for (oldID, oldDev) in prevMap where !validCloudIDs.contains(oldID) {
                     stopDeviceSessionWatcher(deviceID: oldID)
                     clearCachedDeviceState(deviceID: oldID)
+                    cloudRelayedPeersByHost.removeValue(forKey: oldID)
                     await tunnels.invalidate(deviceID: oldID)
                     await cache?.deleteSessionSlice(deviceID: oldID)
                     if oldDev.isShared {
@@ -2354,14 +2383,14 @@ final class AppModel {
                 }
 
                 if cloudDevices != list { cloudDevices = list }
-                reconcileRelayedPeersAgainstFirstLevel()
+                await reconcileRelayedPeersAndSyncTunnels()
                 rebuildUnifiedDevicesList()
                 let allValidIDs = Set(devices.map(\.id))
                 if !devicesLoaded { devicesLoaded = true }
                 merger.retainDevices(allValidIDs)
                 trust.syncDeviceNameHints(from: list)
                 await tunnels.updateModeHints(list)
-                await cache?.saveDevices(devices)
+                await cache?.saveDevices(cloudDevices)
                 await cache?.pruneSessionSlices(keeping: allValidIDs)
 
                 if !prevMap.isEmpty {
@@ -2379,6 +2408,7 @@ final class AppModel {
                 for device in list where isDeviceAccessible(device) {
                     Task { await self.refreshDeviceMetadata(deviceID: device.id) }
                 }
+                Task { await self.refreshCloudRelayedPeers() }
                 syncLiveActivity()
                 connectivityEpoch &+= 1
             }
@@ -2394,7 +2424,7 @@ final class AppModel {
                     deviceRecordChanged = true
                     cloudDevices.append(updated)
                 }
-                reconcileRelayedPeersAgainstFirstLevel()
+                await reconcileRelayedPeersAndSyncTunnels()
                 rebuildUnifiedDevicesList()
                 trust.updateDeviceNameHint(deviceID: updated.id, name: updated.name)
                 let modeChanged = previous?.modeHint != updated.modeHint
@@ -2413,7 +2443,7 @@ final class AppModel {
                     }
                 }
                 if deviceRecordChanged {
-                    await cache?.saveDevices(devices)
+                    await cache?.saveDevices(cloudDevices)
                 }
 
                 await applyDeviceTransitionEffects(
@@ -2426,6 +2456,9 @@ final class AppModel {
                 let needsMetadataRefresh = (previous == nil || becameOnline || modeChanged || deviceProjects[updated.id] == nil)
                 if needsMetadataRefresh && isDeviceAccessible(updated) {
                     Task { await self.refreshDeviceMetadata(deviceID: updated.id) }
+                    if !updated.isShared {
+                        Task { await self.refreshCloudRelayedPeers(hostDeviceID: updated.id) }
+                    }
                 }
                 syncDeviceSessionWatchers()
                 if becameOnline {
@@ -2437,7 +2470,8 @@ final class AppModel {
                 let removedWasShared = cloudDevices.first(where: { $0.id == removedID })?.isShared == true
                 stopDeviceSessionWatcher(deviceID: removedID)
                 cloudDevices.removeAll { $0.id == removedID }
-                reconcileRelayedPeersAgainstFirstLevel()
+                cloudRelayedPeersByHost.removeValue(forKey: removedID)
+                await reconcileRelayedPeersAndSyncTunnels()
                 rebuildUnifiedDevicesList()
                 clearCachedDeviceState(deviceID: removedID)
                 await tunnels.invalidate(deviceID: removedID)
@@ -2454,7 +2488,7 @@ final class AppModel {
                 } else if case .conversation(let activeID, _) = destination, activeID == removedID {
                     destination = .newSession()
                 }
-                await cache?.saveDevices(devices)
+                await cache?.saveDevices(cloudDevices)
                 syncLiveActivity()
             }
         default:
@@ -2480,6 +2514,12 @@ final class AppModel {
         if transition.wentOffline {
             stopDeviceSessionWatcher(deviceID: next.id)
             await tunnels.invalidate(deviceID: next.id)
+            if let hosted = cloudRelayedPeersByHost[next.id] {
+                for peer in hosted {
+                    stopDeviceSessionWatcher(deviceID: peer.peerDeviceID)
+                    await tunnels.invalidate(deviceID: peer.peerDeviceID)
+                }
+            }
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: next.id, status: "offline"))
             let nextMerged = merger.mergedSessions(sortMode: sortMode)
             if mergedSessions != nextMerged {
@@ -2494,6 +2534,10 @@ final class AppModel {
             await tunnels.invalidate(deviceID: next.id)
             clearCachedDeviceState(deviceID: next.id)
             await cache?.deleteSessionSlice(deviceID: next.id)
+            if cloudRelayedPeersByHost.removeValue(forKey: next.id) != nil {
+                await reconcileRelayedPeersAndSyncTunnels()
+                rebuildUnifiedDevicesList()
+            }
             syncLiveActivity()
         }
 
@@ -2505,6 +2549,10 @@ final class AppModel {
                 // while clearing any stale encrypted sessions/projects from memory and disk.
                 clearCachedDeviceState(deviceID: next.id)
                 await cache?.deleteSessionSlice(deviceID: next.id)
+                if cloudRelayedPeersByHost.removeValue(forKey: next.id) != nil {
+                    await reconcileRelayedPeersAndSyncTunnels()
+                    rebuildUnifiedDevicesList()
+                }
                 syncLiveActivity()
             }
         }
@@ -2515,6 +2563,9 @@ final class AppModel {
             Task {
                 await self.refreshEncryptedDeviceSessions(deviceID: next.id)
                 await self.refreshDeviceMetadata(deviceID: next.id)
+                if !next.isShared {
+                    await self.refreshCloudRelayedPeers(hostDeviceID: next.id)
+                }
             }
         }
 
@@ -2522,6 +2573,9 @@ final class AppModel {
             Task {
                 await self.refreshDeviceSessionsDirect(deviceID: next.id)
                 await self.refreshDeviceMetadata(deviceID: next.id)
+                if !next.isShared {
+                    await self.refreshCloudRelayedPeers(hostDeviceID: next.id)
+                }
             }
         }
 
@@ -2714,7 +2768,12 @@ final class AppModel {
             if let info = event.info {
                 let prevSortMode = deviceSortModes[deviceID]
                 let prevMode = devices.first(where: { $0.id == deviceID })?.modeHint
-                applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
+                applyDeviceInfoUpdate(
+                    deviceID: deviceID,
+                    info: info,
+                    propagateAppearanceToDeviceList: true,
+                    fromSettingsUpdated: true
+                )
                 if let reportedMode = info.mode,
                    (reportedMode == "normal" || reportedMode == "encrypted"),
                    let idx = devices.firstIndex(where: { $0.id == deviceID }),

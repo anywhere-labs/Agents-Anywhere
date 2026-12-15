@@ -14,6 +14,7 @@ struct LanDeviceGeneralView: View {
     @Bindable var model: AppModel
     let deviceID: String
     let onRemoved: () -> Void
+    var onOpenHostLanSettings: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var nameDraft = ""
@@ -68,7 +69,7 @@ struct LanDeviceGeneralView: View {
 
                 Section("连接信息") {
                     LabeledContent("状态", value: isOnline ? "在线" : "离线")
-                    LabeledContent("连接方式", value: "内网直连 · 端到端加密")
+                    LabeledContent("连接方式", value: "本地直连 · 端到端加密")
                     if let active = status.activeEndpoint ?? record.lastGoodEndpoint {
                         LabeledContent("当前地址", value: active)
                     }
@@ -99,11 +100,63 @@ struct LanDeviceGeneralView: View {
 
             case .lanRelayed(let meta, let isHostOnline):
                 Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(
+                                    (isHostOnline && meta.status == "online")
+                                        ? activeSwatch.color(for: colorScheme)
+                                        : .secondary
+                                )
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("经由「\(meta.relayHostName)」中转连接")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(
+                                    meta.viaCloud
+                                        ? "此设备由「\(meta.relayHostName)」本地直连并提供账号中转访问，其远程访问开关在「\(meta.relayHostName)」的本地直连设置中管理。"
+                                        : "此设备由「\(meta.relayHostName)」本地直连并提供单跳局域网中转，无需在本机二次配对。"
+                                )
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        if meta.viaCloud, let onOpenHostLanSettings {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onOpenHostLanSettings(meta.relayHostDeviceID)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text("前往「\(meta.relayHostName)」的本地直连设置")
+                                        .font(.subheadline.weight(.medium))
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    AppSymbol("chevron.right", size: 13)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("设备名称")
                                 .font(.body)
-                            Text("经由 \(meta.relayHostName) 跳转")
+                            Text("经由 \(meta.relayHostName) 中转")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -118,8 +171,8 @@ struct LanDeviceGeneralView: View {
 
                 Section("连接信息") {
                     LabeledContent("状态", value: (isHostOnline && meta.status == "online") ? "在线" : "离线")
-                    LabeledContent("连接方式", value: "单跳内网跳转")
-                    LabeledContent("跳板主机", value: meta.relayHostName)
+                    LabeledContent("连接方式", value: meta.viaCloud ? "云端账号中转（1 跳）" : "局域网中转（1 跳）")
+                    LabeledContent("中转主机", value: meta.relayHostName)
                     if !meta.platform.isEmpty && meta.platform != "unknown" {
                         LabeledContent("平台", value: Self.formatPlatform(meta.platform))
                     }
@@ -490,6 +543,7 @@ struct LanRelayedConnectionSettingsView: View {
     @Bindable var model: AppModel
     let deviceID: String
     let onOpenJumpHost: (String) -> Void
+    var onOpenHostLanSettings: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isRefreshing = false
@@ -511,15 +565,19 @@ struct LanRelayedConnectionSettingsView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 10) {
-                            Image(systemName: "wifi")
+                            Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi")
                                 .font(.system(size: 19, weight: .semibold))
                                 .foregroundStyle(peerOnline ? .green : .secondary)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("经由 \(meta.relayHostName) 跳转")
+                                Text("经由「\(meta.relayHostName)」中转连接")
                                     .font(.headline)
-                                Text(peerOnline ? "单跳内网加密连接正常" : (hostOnline ? "目标设备当前离线" : "跳板主机当前离线"))
-                                    .font(.footnote)
-                                    .foregroundStyle(peerOnline ? Color.secondary : Color.orange)
+                                Text(
+                                    peerOnline
+                                        ? (meta.viaCloud ? "通过账号单跳中转连接正常" : "单跳局域网加密连接正常")
+                                        : (hostOnline ? "目标设备当前离线" : "中转主机当前离线")
+                                )
+                                .font(.footnote)
+                                .foregroundStyle(peerOnline ? Color.secondary : Color.orange)
                             }
                         }
 
@@ -556,7 +614,7 @@ struct LanRelayedConnectionSettingsView: View {
                     }
                     .padding(.vertical, 6)
                 } header: {
-                    Text("跳转路径")
+                    Text("中转路径")
                 }
 
                 if !hostOnline {
@@ -565,7 +623,7 @@ struct LanRelayedConnectionSettingsView: View {
                             AppSymbol("exclamationmark.triangle", size: 16)
                                 .foregroundStyle(.orange)
                                 .padding(.top, 1)
-                            Text("跳板主机「\(meta.relayHostName)」当前离线，无法转发到这台设备。请检查跳板主机的网络连接后重试。")
+                            Text("中转主机「\(meta.relayHostName)」当前离线，无法转发到这台设备。请检查中转主机的网络连接后重试。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -575,32 +633,49 @@ struct LanRelayedConnectionSettingsView: View {
                 }
 
                 Section("链路状态") {
-                    LabeledContent("跳板主机", value: meta.relayHostName)
-                    LabeledContent("跳板状态", value: hostOnline ? "在线" : "离线")
+                    LabeledContent("中转主机", value: meta.relayHostName)
+                    LabeledContent("中转方式", value: meta.viaCloud ? "云端账号中转" : "局域网中转")
+                    LabeledContent("主机状态", value: hostOnline ? "在线" : "离线")
                     LabeledContent("目标状态", value: peerOnline ? "在线" : "离线")
                     if let activeEndpoint = meta.activeEndpoint, !activeEndpoint.isEmpty {
-                        LabeledContent("跳板连线地址", value: activeEndpoint)
+                        LabeledContent("直连地址", value: activeEndpoint)
                     }
                 }
 
                 Section {
+                    if meta.viaCloud, let onOpenHostLanSettings {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onOpenHostLanSettings(meta.relayHostDeviceID)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wifi")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                                Text("前往「\(meta.relayHostName)」的本地直连设置")
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onOpenJumpHost(meta.relayHostDeviceID)
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "wifi")
+                            Image(systemName: meta.viaCloud ? "desktopcomputer" : "wifi")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 22)
-                            Text("打开跳板主机「\(meta.relayHostName)」")
+                            Text("打开中转主机「\(meta.relayHostName)」")
                                 .foregroundStyle(.primary)
                         }
                     }
 
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        refreshRelayHost(hostID: meta.relayHostDeviceID)
+                        refreshRelayHost(meta: meta)
                     } label: {
                         HStack(spacing: 10) {
                             if isRefreshing {
@@ -611,17 +686,17 @@ struct LanRelayedConnectionSettingsView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 22)
                             }
-                            Text(isRefreshing ? "正在刷新链路…" : "刷新跳板主机与链路状态")
+                            Text(isRefreshing ? "正在刷新链路…" : "刷新中转主机与链路状态")
                                 .foregroundStyle(.primary)
                         }
                     }
                     .disabled(isRefreshing)
                 } footer: {
-                    Text("为避免回路和过多延迟，内网跳板严格限制为单跳转发，仅展示跳板主机直连的设备。")
+                    Text("为避免回路和过多延迟，本地直连中转严格限制为单跳转发，仅展示中转主机开启远程访问的本地直连设备。")
                 }
             } else {
                 Section {
-                    Text("未能读取这台设备的跳板信息，跳板主机可能已取消共享或离线。")
+                    Text("未能读取这台设备的中转信息，中转主机可能已关闭远程访问或离线。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -643,12 +718,16 @@ struct LanRelayedConnectionSettingsView: View {
         .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
     }
 
-    private func refreshRelayHost(hostID: String) {
+    private func refreshRelayHost(meta: LanRelayedDeviceMeta) {
         guard !isRefreshing else { return }
         isRefreshing = true
         Task {
             defer { isRefreshing = false }
-            await model.refreshLanDirectDevice(deviceID: hostID)
+            if meta.viaCloud {
+                await model.refreshCloudRelayedPeers(hostDeviceID: meta.relayHostDeviceID)
+            } else {
+                await model.refreshLanDirectDevice(deviceID: meta.relayHostDeviceID)
+            }
         }
     }
 }

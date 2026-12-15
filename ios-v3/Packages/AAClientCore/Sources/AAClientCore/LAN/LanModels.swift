@@ -193,7 +193,8 @@ public struct LanDirectDeviceRecord: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// Runtime metadata for a strictly 1-hop relayed device exposed by a direct LAN jump host.
+/// Runtime metadata for a strictly 1-hop relayed device exposed by either a direct LAN jump host
+/// (`viaCloud == false`) or an owned cloud account host (`viaCloud == true`).
 public struct LanRelayedDeviceMeta: Sendable, Hashable, Identifiable {
     public var id: String { peerDeviceID }
     public var peerDeviceID: String
@@ -208,6 +209,8 @@ public struct LanRelayedDeviceMeta: Sendable, Hashable, Identifiable {
     public var relayHostName: String
     public var activeEndpoint: String?
     public var activeEndpointKind: String?
+    public var viaCloud: Bool
+    public var allowRelay: Bool
 
     public init(
         peerDeviceID: String,
@@ -221,7 +224,9 @@ public struct LanRelayedDeviceMeta: Sendable, Hashable, Identifiable {
         relayHostDeviceID: String,
         relayHostName: String,
         activeEndpoint: String? = nil,
-        activeEndpointKind: String? = nil
+        activeEndpointKind: String? = nil,
+        viaCloud: Bool = false,
+        allowRelay: Bool = true
     ) {
         self.peerDeviceID = peerDeviceID
         self.cloudDeviceID = cloudDeviceID
@@ -235,9 +240,16 @@ public struct LanRelayedDeviceMeta: Sendable, Hashable, Identifiable {
         self.relayHostName = relayHostName
         self.activeEndpoint = activeEndpoint
         self.activeEndpointKind = activeEndpointKind
+        self.viaCloud = viaCloud
+        self.allowRelay = allowRelay
     }
 
-    public init(peer: LanRelayedPeerInfo, hostNameOverride: String? = nil) {
+    public init(
+        peer: LanRelayedPeerInfo,
+        hostDeviceIDOverride: String? = nil,
+        hostNameOverride: String? = nil,
+        viaCloud: Bool = false
+    ) {
         self.peerDeviceID = peer.peerDeviceID
         self.cloudDeviceID = peer.cloudDeviceID
         self.name = peer.name
@@ -246,10 +258,12 @@ public struct LanRelayedDeviceMeta: Sendable, Hashable, Identifiable {
         self.e2ePublicKey = peer.e2ePublicKey
         self.status = peer.status
         self.lastError = peer.lastError
-        self.relayHostDeviceID = peer.relayHostDeviceID
+        self.relayHostDeviceID = hostDeviceIDOverride ?? peer.relayHostDeviceID
         self.relayHostName = hostNameOverride ?? peer.relayHostName
         self.activeEndpoint = peer.activeEndpoint
         self.activeEndpointKind = peer.activeEndpointKind
+        self.viaCloud = viaCloud
+        self.allowRelay = peer.allowRelay ?? true
     }
 }
 

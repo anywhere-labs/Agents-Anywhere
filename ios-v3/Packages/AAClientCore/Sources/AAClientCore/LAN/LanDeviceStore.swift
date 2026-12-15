@@ -2,6 +2,7 @@
 // (`docs/v3/lan-mode-spec.md` §1.3 & §7).
 
 import Foundation
+import MeshCall
 
 public enum LanAntiDetourDecision: Sendable, Hashable {
     case allowed
@@ -55,6 +56,9 @@ public enum LanAntiDetour {
         var seenCloudIDs = Set<String>()
 
         for peer in peers {
+            if peer.allowRelay == false {
+                continue
+            }
             if firstLevelKnownIDs.contains(peer.peerDeviceID) {
                 continue
             }
@@ -240,5 +244,65 @@ public final class LanDeviceStore: @unchecked Sendable {
             records = [:]
             try store.remove(Self.storageKey)
         }
+    }
+}
+
+/// Serializes `ListDevicesResponseDeviceRecord` into the `chrome.route.devices` JSON array consumed
+/// by `web-v3` mobile-embed views, enriching LAN direct and 1-hop relayed (LAN or cloud-account)
+/// devices with `is_lan`, `lan_via_cloud`, `lan_relay_host_id`, `lan_relay_host_name`, and endpoint fields.
+public enum BridgeDeviceListSerializer {
+    public static func encode(
+        devices: [ListDevicesResponseDeviceRecord],
+        directLanDevices: [LanDirectDeviceRecord] = [],
+        directLanStatus: [String: LanDirectConnectionStatus] = [:],
+        relayedPeers: [String: LanRelayedDeviceMeta] = [:]
+    ) -> JSONValue? {
+        let directByID = Dictionary(uniqueKeysWithValues: directLanDevices.map { ($0.deviceID, $0) })
+        let encoder = JSONEncoder()
+        var out: [JSONValue] = []
+        out.reserveCapacity(devices.count)
+
+        for device in devices {
+            guard let data = try? encoder.encode(device),
+                  let raw = try? JSONValue(json: data),
+                  case .object(var dict) = raw
+            else {
+                continue
+            }
+            if let direct = directByID[device.id] {
+                let status = directLanStatus[device.id]
+                dict["is_lan"] = .bool(true)
+                dict["lan_via_cloud"] = .bool(false)
+                if let ep = status?.activeEndpoint ?? direct.lastGoodEndpoint, !ep.isEmpty {
+                    dict["lan_endpoint"] = .string(ep)
+                }
+                if let kind = status?.activeEndpointKind, !kind.isEmpty {
+                    dict["lan_endpoint_kind"] = .string(kind)
+                }
+                if let pinned = direct.pinnedEndpoint, !pinned.isEmpty {
+                    dict["lan_pinned_endpoint"] = .string(pinned)
+                }
+                if let cid = direct.cloudDeviceID, !cid.isEmpty {
+                    dict["lan_cloud_device_id"] = .string(cid)
+                }
+            } else if let relayed = relayedPeers[device.id] {
+                dict["is_lan"] = .bool(true)
+                dict["lan_via_cloud"] = .bool(relayed.viaCloud)
+                dict["lan_relay_host_id"] = .string(relayed.relayHostDeviceID)
+                dict["lan_relay_host_name"] = .string(relayed.relayHostName)
+                dict["lan_allow_relay"] = .bool(relayed.allowRelay)
+                if let ep = relayed.activeEndpoint, !ep.isEmpty {
+                    dict["lan_endpoint"] = .string(ep)
+                }
+                if let kind = relayed.activeEndpointKind, !kind.isEmpty {
+                    dict["lan_endpoint_kind"] = .string(kind)
+                }
+                if let cid = relayed.cloudDeviceID, !cid.isEmpty {
+                    dict["lan_cloud_device_id"] = .string(cid)
+                }
+            }
+            out.append(.object(dict))
+        }
+        return .array(out)
     }
 }

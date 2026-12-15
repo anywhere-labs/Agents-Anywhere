@@ -213,18 +213,12 @@ struct AccountSettingsSheet: View {
     }
 
     private func providersRoute(tab: String, path: String? = nil) -> BridgeRoute {
-        let encodedDevices: JSONValue? = {
-            guard let data = try? JSONEncoder().encode(model.devices),
-                  let val = try? JSONDecoder().decode(JSONValue.self, from: data)
-            else { return nil }
-            return val
-        }()
-        return BridgeRoute(
+        BridgeRoute(
             kind: "providers",
             tab: tab,
             path: path,
             userID: model.currentUser?.id,
-            devices: encodedDevices
+            devices: model.devicesJsonForBridge()
         )
     }
 

@@ -350,6 +350,7 @@ struct SidebarView: View {
                                     isPaired: model.isDevicePaired(device.id),
                                     isDowngradeProblem: model.isDeviceDowngraded(device),
                                     isLan: model.isLanDevice(device.id),
+                                    isCloudRelayed: model.isCloudRelayedLanDevice(device.id),
                                     isLanDirect: model.isLanDirectDevice(device.id),
                                     showsDrillChevron: isIsolated,
                                     isSelected: isSelected,
@@ -572,7 +573,9 @@ struct SidebarView: View {
                             DeviceStatusIconView(
                                 device: device,
                                 isPaired: isPaired,
-                                isDowngradeProblem: isDowngraded
+                                isDowngradeProblem: isDowngraded,
+                                isLan: model.isLanDevice(device.id),
+                                isCloudRelayed: model.isCloudRelayedLanDevice(device.id)
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.name)
@@ -1651,6 +1654,7 @@ private struct SidebarDeviceCapsuleRow: View {
     let isPaired: Bool
     let isDowngradeProblem: Bool
     let isLan: Bool
+    let isCloudRelayed: Bool
     let isLanDirect: Bool
     let showsDrillChevron: Bool
     let isSelected: Bool
@@ -1674,7 +1678,8 @@ private struct SidebarDeviceCapsuleRow: View {
                     device: device,
                     isPaired: isPaired,
                     isDowngradeProblem: isDowngradeProblem,
-                    isLan: isLan
+                    isLan: isLan,
+                    isCloudRelayed: isCloudRelayed
                 )
                 Text(device.name)
                     .font(isSelected ? .body.weight(.medium) : .body)

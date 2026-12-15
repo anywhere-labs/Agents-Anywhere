@@ -82,6 +82,7 @@ public struct DeviceEventStream<Item: Decodable & Sendable>: AsyncSequence, Send
 public enum LanRelayPolicy {
     public static let chainedRelayMethods: Set<String> = [
         "lan_list_peers",
+        "lan_set_peer_relay",
         "lan_relay_unary",
         "lan_relay_stream",
         "lan_relay_terminal_attach",

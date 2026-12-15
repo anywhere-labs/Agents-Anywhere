@@ -1288,6 +1288,16 @@ final class PrewarmedSettingsWebHost {
                     }
                 }
 
+            case .navOpenDeviceSettings(let deviceID, let sectionRaw):
+                let parsedSection = DeviceSettingsSection.fromBridgeSection(sectionRaw) ?? .general
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                        deviceID: deviceID,
+                        initialSection: parsedSection
+                    )
+                }
+
             case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):
                 self.overlays?.presentConfirm(
                     reqID: reqID,
@@ -1323,6 +1333,11 @@ final class PrewarmedSettingsWebHost {
                         let res = try await self.model.tunnels.invokeWhitelistedUnary(
                             deviceID: deviceID, service: service, method: method, payload: payload
                         )
+                        if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
+                            Task { @MainActor in
+                                await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                            }
+                        }
                         self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
                     } catch {
                         let mapped = BridgeErrorMapper.wireError(for: error)
