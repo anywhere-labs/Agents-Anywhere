@@ -133,12 +133,20 @@ h1 span { color:#9c9ca4; }
   position:absolute;
   left:1272px;
   right:72px;
-  top:426px;
-  height:218px;
+  top:422px;
+  height:224px;
   display:flex;
   flex-direction:column;
   align-items:center;
   justify-content:center;
+}
+.hero-cta-hint {
+  margin:0 0 14px;
+  color:#8c8c96;
+  font-size:16.5px;
+  font-weight:400;
+  letter-spacing:0.2px;
+  white-space:nowrap;
 }
 .hero-cta-btn {
   display:inline-flex;
@@ -146,24 +154,24 @@ h1 span { color:#9c9ca4; }
   justify-content:center;
   gap:14px;
   min-width:356px;
-  height:86px;
+  height:82px;
   padding:0 52px;
   border-radius:999px;
   background:#ffffff;
   color:#09090b;
-  font-size:29px;
+  font-size:28px;
   font-weight:600;
   letter-spacing:-0.4px;
   white-space:nowrap;
 }
 .hero-cta-platforms {
-  margin:22px 0 0;
+  margin:18px 0 0;
   display:flex;
   align-items:center;
   justify-content:center;
   gap:24px;
   color:#8c8c96;
-  font-size:17px;
+  font-size:16.5px;
   font-weight:400;
 }
 .hero-cta-platform {
@@ -172,9 +180,9 @@ h1 span { color:#9c9ca4; }
   gap:7px;
 }
 .hero-cta-sub {
-  margin:10px 0 0;
+  margin:8px 0 0;
   color:#666670;
-  font-size:16px;
+  font-size:15.5px;
   font-weight:400;
   letter-spacing:0.3px;
 }
@@ -358,6 +366,10 @@ try {
       locale === "zh"
         ? "内置 19 款主流 Agent · 支持任意 ACP / AAP"
         : "19 built-in agents · Any ACP / AAP agent";
+    const ctaHint =
+      locale === "zh"
+        ? "点击图片任意位置前往官网下载"
+        : "Click anywhere on this image to download";
     const cta = locale === "zh" ? "立即下载" : "Download Now";
     const ctaSub = "agents-anywhere.com";
 
@@ -380,6 +392,7 @@ try {
         <p class="agents-more">${more}</p>
       </div>
       <div class="hero-cta-wrap">
+        <p class="hero-cta-hint">${ctaHint}</p>
         <div class="hero-cta-btn">
           <span>${cta}</span>
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg>

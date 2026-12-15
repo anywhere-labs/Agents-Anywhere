@@ -1,10 +1,9 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 19 款主流 Agent。" width="100%"></a>
+  <a href="https://www.agents-anywhere.com/download"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 19 款主流 Agent。" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>连接工作设备，在桌面、手机、平板和 Web 管理你的所有 AI Agent。</strong><br>
-  开源 · 19 款内置 Agent · 本地执行与可选端到端加密 · 本地直连 · Orches 多 Agent 协同 · 原生模型网关 · 自托管
+  <strong>连接工作设备，在桌面、手机、平板和 Web 管理你的所有 AI Agent。</strong>
 </p>
 
 <p align="center">
@@ -22,7 +21,7 @@
   <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
-**Agents Anywhere** 是跨设备的开源 Agent 工作台。在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的所有编码 Agent，随时查看对话、审阅计划、审批操作、浏览文件与终端。所有任务均在你自己的工作设备上执行。
+在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的编码 Agent，随时审阅计划、审批操作、浏览工作区与终端。所有任务均在你自己的设备上本地执行，详见 [安全与隐私](#安全与隐私)。
 
 ## 一个工作台，驱动全部编码 Agent
 
@@ -30,9 +29,36 @@
   <img src="docs/images/readme-agents-zh.webp" alt="Agents Anywhere 内置兼容的 19 款主流编码 Agent 图标阵列（Claude Code、Codex、Antigravity、DeepSeek Harness、Pi、WorkBuddy、Oh My Pi、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie），并兼容更多 ACP v1 / v2 Agent 与 AAP 协议。" width="100%">
 </p>
 
-开箱内置兼容 **19 款**主流编码 Agent（自动发现、一键托管安装与检查更新），并兼容更多支持 **ACP v1 与 v2（Agent Client Protocol）** 的外部 Agent。
+Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——面向跨设备、多客户端工作台设计的统一协议，覆盖会话历史、实时流式时间线、高风险审批、计划审阅、子代理与能力协商，并内置 **ACP v1 / v2** 桥接。任何遵循 ACP 或 AAP 的外部 Agent 都可以直接接入；欢迎开发者参考与构建：[**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
 
-Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Protocol）**——一套面向跨设备、多客户端场景设计的统一 Agent 交互协议，用于标准化会话历史、实时流式时间线、审批与计划审阅、子代理以及能力协商，并内置对 ACP v1 / v2 的桥接能力。欢迎开发者参考与使用：[**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
+<details>
+<summary>查看全部 19 款内置 Agent 清单（协议 · 一键安装 · 原生模型网关）</summary>
+
+| Agent | 接入协议 | 一键托管安装 | 原生模型网关直写 |
+| --- | --- | --- | --- |
+| **Claude Code** | 原生 AAP | ✅ | ✅ |
+| **Codex** | 原生 AAP | ✅ | ✅ |
+| **DeepSeek Harness** | 原生 AAP | 桌面端 / 桥接插件 | 自有账号（只读诊断） |
+| **Pi** | 原生 AAP | ✅ | ✅ |
+| **WorkBuddy** | 原生 AAP | 桌面端自动发现 | 自有账号（只读诊断） |
+| **Antigravity** | ACP | ✅ | ✅ |
+| **Oh My Pi (`omp`)** | ACP | ✅ | ✅ |
+| **OpenCode** | ACP | ✅ | ✅ |
+| **Cursor** | ACP | ✅ | 自有账号（只读诊断） |
+| **GitHub Copilot** | ACP | ✅ | ✅ |
+| **Qoder** | ACP | ✅ | 自有账号（只读诊断） |
+| **CodeBuddy** | ACP | ✅ | 自有账号（只读诊断） |
+| **Qwen Code** | ACP | ✅ | ✅ |
+| **Kimi Code** | ACP | ✅ | ✅ |
+| **MiniMax Code** | ACP | ✅ | ✅ |
+| **Kilo Code** | ACP | ✅ | ✅ |
+| **Goose** | ACP | ✅ | ✅ |
+| **Amp** | ACP | ✅ | 自有账号（只读诊断） |
+| **Auggie** | ACP | ✅ | 自有账号（只读诊断） |
+
+> 原生模型网关同时支持 `Gemini CLI` 直写，共计 **13 款**；各 Agent 能力按协议动态呈现，模型账号与计费遵循对应工具规则。[DeepSeek Harness 桥接插件仓库（`dsh-agent-bridge`）→](https://github.com/anywhere-labs/dsh-agent-bridge)
+
+</details>
 
 ## 移动端：iOS、iPadOS 与 Android
 
@@ -40,7 +66,7 @@ Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Prot
   <img src="docs/images/readme-mobile.webp" alt="iPhone、Android 手机、iPad、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
 </p>
 
-离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备 Agent，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
+离开工位后，通过 **iOS 灵动岛实时进度**与**高风险审批即时推送**第一时间跟进任务、批准命令或审阅计划；在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备，回到电脑无缝接着做。在同一 Wi-Fi 或 Tailscale 内网下，还可开启免云端中转的**本地直连**（离线亦可直接配对使用）。**手机负责控制，工作电脑负责执行。**
 
 > 也许你发现了，我们的 Android 和 iOS 看起来「一模一样」，了解更多请见 [Android 客户端说明](android-v3/README.md#ios-parity)。
 
@@ -50,7 +76,7 @@ Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Prot
   <img src="docs/images/readme-orches-zh.webp" alt="Orches 多 Agent 编排与 @ 跨设备协同：左侧介绍 @ 跨对话引用、跨设备分工与测试、CLI 与 MCP 即装即用，右侧展示 iPhone 端 @ 资源引用选择器。" width="100%">
 </p>
 
-在任意对话中输入 `@` 即可引用其他会话、项目目录、Agent、设备或文件，配合零依赖 `orches` CLI 与 MCP，让多台设备上的编码 Agent 自动分工、接力与互审。
+比如在 Mac 的 Claude Code 对话里直接 `@windows-pc` 或 `@ios-重构对话`，即可让另一台机器上的 Agent 接力跑完构建测试、回传日志，或把刚写好的方案转给 Codex 互审，全程无需手动切窗口复制上下文。底层由纯 Go 零依赖的 **`orches` CLI** 驱动，本机调用走回环毫秒级直连，默认以极简自然语言返回以节省上下文 Token——详见 [Orches CLI 文档](orches-cli/README.md) 与 [MCP 与 Orches 指南](docs/v3/mcp-guide.md)。
 
 ---
 
@@ -60,15 +86,13 @@ Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Prot
 
 | 你想做的事 | 在 Agents Anywhere v3 中 |
 | --- | --- |
-| **统一驱动 19+ 款 Agent** | 内置发现、一键托管安装（内置运行时与国内镜像择优）与版本一键更新：**Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、Oh My Pi、OpenCode、CodeBuddy、Qoder、Cursor、GitHub Copilot、Kimi Code、Qwen Code、MiniMax Code、Goose、Kilo Code、Amp、Auggie**，并兼容更多 ACP v1 / v2 与 AAP Agent。 |
-| **审阅计划与远程审批** | 统一呈现思考过程、工具调用、文件 Diff、高风险命令审批、多步提问表单与实现计划审阅卡片；支持运行中排队消息、插话引导、上下文压缩进度与订阅用量查询。 |
-| **原生直连模型网关** | 零本地代理进程、零端口占用——按各 Agent 原生协议将筛选后的模型、自定义名称与思考强度原子写入真实配置文件（支持 **13 款**自定义网关 Agent），退出应用后在外部终端照常直连可用；支持首次接管前自动无损备份与跨设备一键应用矩阵（`anywhere-cli config` / `profile` 同步支持命令行）。 |
-| **本地直连与单跳中转** | 在同一 Wi-Fi、公司局域网或 Tailscale 等虚拟内网下，桌面端与移动端均可直接通过端到端加密连接本机（支持扫码一步配对或附近发现核对 8 位安全码）；桌面端还可添加内网工作站并按设备开关允许由本机安全中转远程控制。 |
-| **工作区、终端与预览** | 跨设备浏览工作区与 Git 改动、在线代码与 Markdown/图片/HTML/PDF 预览、持久化交互终端、带鉴权的本机网页端口预览，以及云盘转存与可撤销短下载链接。 |
-| **跨账号分享设备** | 生成可复用分享链接，把工作电脑按需分享给协作者使用对话、文件与终端；实时展示协作者在线连接状态，随时移除并立即断开通道。 |
-| **Orches CLI 与 MCP** | 桌面端一键安装 `orches` 并自动同步 Agent Skill；支持本机直连毫秒级快路径与跨设备云端 MCP、短会话句柄、幂等发送键以及多行标准输入。 |
-
-模型账号与调用费用遵循你所使用的 Agent 或模型服务规则；各 Agent 的能力按协议动态呈现，具体选项以界面显示为准。[DeepSeek Harness 桥接插件仓库（`dsh-agent-bridge`）→](https://github.com/anywhere-labs/dsh-agent-bridge)
+| **统一驱动 19+ 款 Agent** | **自动发现、内置运行时择优镜像一键安装与检查更新**；同时兼容任意外部 ACP v1 / v2 与自定义 AAP Agent（[查看 19 款清单](#一个工作台驱动全部编码-agent)）。 |
+| **审阅计划与远程审批** | 统一呈现思考过程、文件 Diff、**高风险命令审批与交互式计划审阅卡片**；支持运行中排队、插话引导、上下文压缩进度与订阅用量查询。 |
+| **原生直连模型网关** | **零本地代理进程、原子写入 13 款 Agent 原生配置（退出应用后终端照常可用）**；首次接管前自动无损备份，支持跨设备一键应用矩阵与 `anywhere-cli config`。 |
+| **本地直连与单跳中转** | 同一 Wi-Fi 或 Tailscale 内网下**免云端端到端直连（离线亦可）**，支持扫码一步配对或 8 位安全码核验；桌面端可按设备开关开启严格单跳安全中转。 |
+| **工作区、终端与预览** | 跨设备浏览文件树与 Git 改动、富格式预览、持久交互终端、**带鉴权的本机端口 HTTPS 预览**，以及云盘转存与可撤销短下载链接。 |
+| **跨账号分享设备** | 生成可复用分享链接，把工作电脑按需分享给协作者使用对话、文件与终端；实时查看在线状态，**随时一键撤销并立即断开通道**。 |
+| **Orches CLI 与 MCP** | 桌面端一键安装并同步 Agent Skill；支持**本机回环快路径与跨设备云端 MCP**、短会话句柄、幂等发送键与多行输入。 |
 
 ## 下载与入口
 
@@ -85,6 +109,16 @@ Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Prot
 | **Android** | [GitHub Releases（APK）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
 | **Web** | [立即打开 Web（v3）](https://v3.agents-anywhere.com) |
 | **CLI / 无界面服务器** | `npm install -g anywhere-cli@beta`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
+
+**无界面服务器 / CLI 快速接入**（Node.js ≥ 22.5）：
+
+```bash
+npm install -g anywhere-cli@beta
+anywhere-cli login          # 扫码或浏览器登录（自托管实例可加 --server https://<你的域名>）
+anywhere-cli serve          # 将当前主机接入工作台；详见 connector-v3/README.md
+```
+
+> 如需在自有服务器上私有化部署整套控制面与中继服务，请查阅 [Docker 自托管部署指南](docker/README.md)（支持直接交由 AI 助手协助完成部署）。
 
 <details>
 <summary>平台要求、自动更新与 v2.x 历史归档说明</summary>

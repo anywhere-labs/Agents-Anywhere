@@ -1,10 +1,9 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com/en"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro paired with iPhone Duo unfolded, with 19 built-in agents." width="100%"></a>
+  <a href="https://www.agents-anywhere.com/en/download"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro paired with iPhone Duo unfolded, with 19 built-in agents." width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>Connect your work machines. Manage all your AI agents from desktop, phone, tablet, and Web.</strong><br>
-  Open source · 19 built-in agents · Runs locally &amp; optional E2EE · Local Direct · Orches orchestration · Native Model Gateway · Self-hosted
+  <strong>Connect your work machines. Manage all your AI agents from desktop, phone, tablet, and Web.</strong>
 </p>
 
 <p align="center">
@@ -22,7 +21,7 @@
   <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
-**Agents Anywhere** is an open-source agent workbench across all your devices. Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes directly on your own work machines.
+Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes locally on your own hardware; see [Security and privacy](#security-and-privacy).
 
 ## One workbench. Every coding agent.
 
@@ -30,9 +29,36 @@
   <img src="docs/images/readme-agents-en.webp" alt="Agents Anywhere icon grid of 19 built-in coding agents (Claude Code, Codex, Antigravity, DeepSeek Harness, Pi, WorkBuddy, Oh My Pi, OpenCode, Cursor, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, and Auggie) plus more ACP v1 & v2 agents and the AAP protocol." width="100%">
 </p>
 
-Built-in compatibility with **19 coding agents** (automatic discovery, one-click managed installation, and updates out of the box), plus support for additional **ACP v1 & v2 (Agent Client Protocol)** agents.
+Under the hood, Agents Anywhere is built on our open-source **AAP (Anywhere Agent Protocol)**—a unified protocol for cross-device, multi-client agent workbenches covering session history, streaming timelines, command approvals, plan reviews, subagents, and capability negotiation, with built-in **ACP v1 & v2** bridging. Any external ACP or AAP agent plugs straight in; explore or build with it at [**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
 
-Under the hood, Agents Anywhere is built on and compatible with our open-source **AAP (Anywhere Agent Protocol)**—a unified protocol for cross-device, multi-client agent workbenches covering session history, streaming timelines, command approvals, plan reviews, subagents, and capability negotiation, with built-in ACP v1 & v2 bridging. Feel free to reference or build with it: [**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
+<details>
+<summary>View all 19 built-in agents (protocol · one-click install · native Model Gateway)</summary>
+
+| Agent | Protocol | Managed install | Native Model Gateway |
+| --- | --- | --- | --- |
+| **Claude Code** | Native AAP | ✅ | ✅ |
+| **Codex** | Native AAP | ✅ | ✅ |
+| **DeepSeek Harness** | Native AAP | Desktop / bridge plugin | Own account (read-only check) |
+| **Pi** | Native AAP | ✅ | ✅ |
+| **WorkBuddy** | Native AAP | Desktop auto-discovery | Own account (read-only check) |
+| **Antigravity** | ACP | ✅ | ✅ |
+| **Oh My Pi (`omp`)** | ACP | ✅ | ✅ |
+| **OpenCode** | ACP | ✅ | ✅ |
+| **Cursor** | ACP | ✅ | Own account (read-only check) |
+| **GitHub Copilot** | ACP | ✅ | ✅ |
+| **Qoder** | ACP | ✅ | Own account (read-only check) |
+| **CodeBuddy** | ACP | ✅ | Own account (read-only check) |
+| **Qwen Code** | ACP | ✅ | ✅ |
+| **Kimi Code** | ACP | ✅ | ✅ |
+| **MiniMax Code** | ACP | ✅ | ✅ |
+| **Kilo Code** | ACP | ✅ | ✅ |
+| **Goose** | ACP | ✅ | ✅ |
+| **Amp** | ACP | ✅ | Own account (read-only check) |
+| **Auggie** | ACP | ✅ | Own account (read-only check) |
+
+> Native Model Gateway also writes directly to `Gemini CLI` (**13 agents** total). Available controls adapt dynamically to each agent's declared capabilities, and accounts/billing follow your agent or provider's rules. [DeepSeek Harness bridge plugin (`dsh-agent-bridge`) →](https://github.com/anywhere-labs/dsh-agent-bridge)
+
+</details>
 
 ## Mobile: iOS, iPadOS, and Android
 
@@ -40,7 +66,7 @@ Under the hood, Agents Anywhere is built on and compatible with our open-source 
   <img src="docs/images/readme-mobile.webp" alt="Real native iPhone, Android phone, iPad, iPhone Duo foldable, and Android tablet clients showing conversations, high-risk command approvals, and multi-agent device management." width="100%">
 </p>
 
-Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a split workspace on iPad, **iPhone Duo**, or **Android tablets** to read logs and manage device agents; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**
+Away from your desk, track progress through **iOS Dynamic Island Live Activities** and **instant push alerts for risky approvals**; open a split workspace on iPad, **iPhone Duo**, or **Android tablets** to inspect logs and manage agents, then pick right back up at your computer. On the same Wi-Fi or Tailscale network, pair directly with **Local Direct**—bypassing the cloud entirely, even offline. **Your phone controls the work; your connected machine runs it.**
 
 > You may have noticed our Android and iOS apps look practically identical — learn more in [the Android v3 guide](android-v3/README.md#ios-parity).
 
@@ -50,7 +76,7 @@ Follow long-running tasks, approve risky commands, or review implementation plan
   <img src="docs/images/readme-orches-en.webp" alt="Orches multi-agent orchestration and @ cross-device collaboration: editorial overview on the left covering inline @ mentions, cross-device handoffs, and CLI & MCP setup, paired with the iPhone @ resource picker on the right." width="100%">
 </p>
 
-Type `@` in any chat to reference another session, project folder, agent, computer, or file, backed by the zero-dependency `orches` CLI and MCP so agents across machines can hand off, run tests, and review each other's work.
+For example, mention `@windows-pc` or `@ios-refactor` inside a Claude Code chat on your Mac to have an agent on another machine run builds and tests, send logs back, or have Codex review a finished plan—without switching windows or copy-pasting context. Under the hood, the zero-dependency Go **`orches` CLI** uses a millisecond loopback fast-path for local commands and defaults to compact, token-saving natural-language output—see [Orches CLI](orches-cli/README.md) and the [MCP & Orches guide](docs/v3/mcp-guide.md).
 
 ---
 
@@ -60,15 +86,13 @@ Type `@` in any chat to reference another session, project folder, agent, comput
 
 | What you want to do | In Agents Anywhere v3 |
 | --- | --- |
-| **Run 19+ coding agents in one place** | Automatic discovery, one-click managed installation, and one-click updates for **Claude Code, Codex, Antigravity, DeepSeek Harness, WorkBuddy, Pi, Oh My Pi, OpenCode, CodeBuddy, Qoder, Cursor, GitHub Copilot, Kimi Code, Qwen Code, MiniMax Code, Goose, Kilo Code, Amp, and Auggie**, plus additional ACP v1 / v2 and AAP agents. |
-| **Review plans and approve actions** | Unified timeline for reasoning, tool calls, file diffs, high-risk command approvals, multi-step questionnaires, and interactive plan review cards — with queued messages, mid-run steering, compaction progress, and subscription usage tracking. |
-| **Native direct Model Gateway** | Zero background local proxy or localhost ports — atomically writes curated models, display names, and reasoning levels directly into each agent's native config across **13 supported agents**, so external terminals keep working even after you quit the app, with lossless first-takeover backup & restore and a cross-device apply matrix (also via `anywhere-cli config` / `profile`). |
-| **Local Direct & 1-hop relay** | Connect directly over the same Wi-Fi, office LAN, or virtual LAN (such as Tailscale) on Desktop and mobile—even offline—with mandatory end-to-end encryption (one-step QR pairing or nearby discovery with 8-character security code) and per-device 1-hop relay controls. |
-| **Workspaces, terminals, and previews** | Cross-device file & Git browser, rich previews (code, Markdown, images, HTML, PDF), persistent interactive PTY terminals, authenticated localhost port previews, and Cloud Drive transfers with revocable short download links. |
-| **Share devices with collaborators** | Generate reusable links to share access to conversations, files, and terminals on a work machine, monitor live collaborator presence, and revoke access immediately at any time. |
-| **Orches CLI & MCP** | One-click install from Desktop with automatic Agent Skill sync, direct local fast-path for on-device commands, Cloud MCP for cross-device handoffs, short session handles, idempotent sends, and multiline `--stdin` / `--prompt-file` input. |
-
-Model accounts and usage charges follow the rules of the agent or provider you use. Available controls adapt dynamically to each agent's declared capabilities. [DeepSeek Harness bridge plugin (`dsh-agent-bridge`) →](https://github.com/anywhere-labs/dsh-agent-bridge)
+| **Run 19+ coding agents in one place** | **Automatic discovery, managed one-click installs with bundled runtime & fastest mirrors, and one-click updates**, plus any external ACP v1 / v2 or AAP agent ([full 19-agent list](#one-workbench-every-coding-agent)). |
+| **Review plans and approve actions** | Unified timeline for reasoning, file diffs, **high-risk command approvals, and interactive plan reviews** — with queued messages, mid-run steering, compaction progress, and subscription usage tracking. |
+| **Native direct Model Gateway** | **Zero local proxy process — atomically writes native configs for 13 agents (external terminals keep working after you quit the app)**, with automatic first-takeover backup, cross-device apply matrix, and `anywhere-cli config`. |
+| **Local Direct & 1-hop relay** | **Cloudless peer-to-peer E2EE over the same Wi-Fi or Tailscale network (works offline)** via one-step QR pairing or 8-character security code, with per-device 1-hop relay controls on Desktop. |
+| **Workspaces, terminals, and previews** | Cross-device file & Git browser, rich previews, persistent PTY terminals, **authenticated HTTPS localhost port previews**, and Cloud Drive transfers with revocable short download links. |
+| **Share devices with collaborators** | Share conversations, files, and terminals on a work machine via reusable links, monitor live presence, and **revoke access in one click to disconnect immediately**. |
+| **Orches CLI & MCP** | One-click Desktop setup with synced Agent Skills, **millisecond local fast-path plus cross-device Cloud MCP**, short session handles, idempotent sends, and multiline input. |
 
 ## Downloads and access
 
@@ -85,6 +109,16 @@ Sign in to our official cloud service (or your self-hosted server) for the compl
 | **Android** | [GitHub Releases (APK)](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [Download page](https://www.agents-anywhere.com/en/download) |
 | **Web** | [Open Web (v3)](https://v3.agents-anywhere.com) |
 | **CLI / Headless Linux** | `npm install -g anywhere-cli@beta` (includes `anywhere-cli` and `orches`; see [Connector v3 docs](connector-v3/README.md)) |
+
+**Headless Linux / CLI quick start** (Node.js ≥ 22.5):
+
+```bash
+npm install -g anywhere-cli@beta
+anywhere-cli login          # Sign in via browser/QR (add --server https://<domain> for self-hosted)
+anywhere-cli serve          # Connect this host to your workbench; see connector-v3/README.md
+```
+
+> Hosting your own control plane and relay server? Follow the [Docker self-hosting guide](docker/README.md) (ready to hand directly to your AI coding assistant).
 
 <details>
 <summary>Platform requirements, in-app updates, and legacy v2.x archive</summary>
