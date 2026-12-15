@@ -52,6 +52,8 @@ ANALYTICS_LAST_PREWARM_KEY = "aa:v3:analytics:last_prewarm"
 DRIVE_TRANSFERS_PREFIX = "aa:v3:drive:transfers:"
 DRIVE_TRANSFERS_ACTIVE_STATUSES = frozenset({"queued", "reading", "uploading"})
 TOKENS_ACCESS_CACHE_PREFIX = "aa:v3:tokens:access:"
+MCP_IDEMPOTENCY_PREFIX = "aa:v3:mcp:idem:"
+MCP_IDEMPOTENCY_DEFAULT_TTL_SECONDS = 900
 
 _RELEASE_LOCK_LUA = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -1770,6 +1772,34 @@ class RedisControlStore:
 
     async def delete_tokens_access_cache(self, user_id: str) -> None:
         await self._redis.delete(f"{TOKENS_ACCESS_CACHE_PREFIX}{user_id}")
+
+    # ------------------------------------------------------------------
+    # MCP write-tool idempotency cache (TTL-backed, metadata-only)
+    # ------------------------------------------------------------------
+
+    async def get_mcp_idempotency_result(self, scope_key: str) -> dict[str, Any] | None:
+        raw = await self._redis.get(f"{MCP_IDEMPOTENCY_PREFIX}{scope_key}")
+        if raw is None:
+            return None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else None
+        except (ValueError, TypeError):
+            return None
+
+    async def set_mcp_idempotency_result(
+        self,
+        scope_key: str,
+        payload: dict[str, Any],
+        *,
+        ttl_seconds: int = MCP_IDEMPOTENCY_DEFAULT_TTL_SECONDS,
+    ) -> None:
+        await self._redis.set(
+            f"{MCP_IDEMPOTENCY_PREFIX}{scope_key}",
+            json.dumps(payload, ensure_ascii=False),
+            ex=max(30, int(ttl_seconds)),
+        )
 
     # ------------------------------------------------------------------
     # Admin analytics snapshot cache, prewarm heartbeat & recent timezones

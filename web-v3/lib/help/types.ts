@@ -5,6 +5,7 @@ export type HelpPageId =
   | "settings"
   | "proxies"
   | "security"
+  | "security-boundary"
   | "agents"
   | "credentials"
   | "agents-claude"

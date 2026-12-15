@@ -1,107 +1,66 @@
-# 升级到 v2 主线
+# Agents Anywhere v3 升级与迁移指南
 
-## 先区分三个版本
+本文档面向自托管部署者和运维人员，说明 **Agents Anywhere v3** 的日常版本升级、数据库迁移与回滚边界，以及从历史 v2 过渡到 v3 的注意事项。
 
-本次产品版本为 **2.2.0**；当前源码中的数据库 revision 为 **`v2_55`**，schema version 为 **`2.55`**。各端的 PATCH 版本可以不同，数据库 revision 独立编号，不能用来推断兼容性，见[版本号规则](versioning.md)。
+## 1. v3 的向后兼容与升级原则
 
-`main` 现在承载 v2。本文所说的 **v1 / 旧主线** 指主线切换前的实现，源代码提交为 `6c47e419`，不再指当前 `main`。早期 [main-to-v2 文档](migrations/main-to-v2/README.md)保留作历史参考。
+- **数据库迁移严格 Expand-First（先扩后缩）**：`server-v3/migrations/versions/v3_N.py` 仅新增表或可空 / 带默认值的列，不破坏旧版控制面或旧版客户端的读写语义。
+- **协议响应只增不改**：跨端 HTTP / SSE / MeshCall RPC 新增字段一律可选，桌面端、Web、Connector、iOS 与 Android 允许在相近次版本间平滑混跑，无需停服强制全端同时升级。
+- **与历史 v2 完全隔离**：v3 使用独立的控制面数据库 schema（`v3_N`）、独立的本机数据目录（`~/.agents-anywhere/connector-v3`）与独立的 Docker Compose 编排（`docker/v3/`），部署 v3 **不会覆盖或破坏已有 v2 数据**。
 
-## 已经运行 v2 的部署
+## 2. Docker 自托管常规升级步骤
 
-1. 记录当前镜像或提交、环境配置、客户端版本和数据库 revision。备份 PostgreSQL、文件存储及 Connector 配置；保留原镜像。
-2. 在隔离环境演练迁移。所有旧 Server 和外部数据库写入进程都停止后，才执行生产迁移。
-3. 使用准备部署的同一份源码或镜像执行迁移：
+```bash
+cd docker/v3
 
-   ```bash
-   cd server
-   uv sync
-   uv run python -m agent_server.infra.db.migrations current --verbose
-   uv run python -m agent_server.infra.db.migrations upgrade
-   uv run python -m agent_server.infra.db.migrations current --verbose
-   ```
+# 1. 备份当前 .env 与 PostgreSQL 数据库
+cp .env ".env.bak.$(date +%Y%m%d%H%M%S)"
+docker compose exec postgres pg_dump -U agents_anywhere agents_anywhere > "backup-$(date +%Y%m%d%H%M%S).sql"
 
-   以上命令使用该环境的 `AGENT_SERVER_DB_URL`。当前目标应为 `v2_55`；以后升级时，以待部署源码的 `CURRENT_SCHEMA_REVISION` 为准。
-4. 启动同一版本的 Server/Web，检查 `/api/v2/health/ready`，再恢复入口流量和 Connector。验证账号登录、设备连接、会话恢复、消息、审批、文件和终端。
-5. 使用 [README 下载表](../README.md#下载与入口)升级客户端。从 2.1.0 起，Desktop（macOS、Windows）和 Android 的「立即更新」会从官网下载最新安装包。2.2.0 的安装包尚未记录，见[发布说明](releases/2.2.0.md)。
+# 2. 拉取最新代码与预构建多架构镜像（或从源码重建）
+git pull origin main
+docker compose pull
 
-Compose 的 `migrate-next` 会在新 Server 前执行迁移，但不会停止另一个 Compose 项目、旧容器或外部写入者。部署者需要先停止旧写入进程。不要把代码分支切换当成数据库迁移。
+# 3. 核对 .env.example 是否有新增必填或推荐项（见下方重点清单）
+diff -u .env.example .env || true
 
-## 从 v1 部署升级
-
-v1 数据导入只在 2.0.x 提供。仍在 v1 的部署要先检出 2.0.x 的源码，按该版本的本文档完成导入，再升级到 2.2.0。
-
-## Redis 与备份
-
-当前 Compose 使用 Redis AOF、`appendfsync everysec`、持久化卷和 `noeviction`。Redis 中存在尚未刷入 PostgreSQL 的 Timeline 数据，因此不能再按早期文档把它当成可随意清空的临时协调层。Redis ACL 还需要允许 `INFO server`。
-
-AOF 每秒同步仍存在最后未同步区间的数据丢失窗口。完整的 Timeline 刷写与 revision lease 语义见 [Server README](../server/README.md)；部署前结合实际数据量安排维护窗口。
-
-## 回滚
-
-保留旧应用、数据库和文件存储的配套备份。若新版已写入，直接换回旧二进制不等于安全回滚；默认采用停止流量并恢复旧环境的方式。不要让旧版 Server 连接迁移后的数据库，也不要让不同 schema 预期的写入者同时运行。恢复旧备份会失去切换后的新数据，需先明确如何保留这些数据。
-
-## 升级验收
-
-- 目标 revision 与待部署源码一致，readiness 成功。
-- PostgreSQL、文件存储、Connector 配置的备份和恢复已经演练。
-- 实际使用的 Runtime 能发现、启动、恢复会话，并报告可用能力。
-- 登录、设备连接、消息和审批、文件与终端在所用客户端可用。
-- 原有账号的邮箱绑定与登录流程确认可用。
-- 部署记录保留提交、镜像、安装包和验证结果，不包含凭据。
-
-这是运维验收清单；源码主线合并和安装包发布并不证明某个生产实例已经完成上述迁移。
-
-## 索引对齐（`v2_48`）
-
-`v2_48` 删除 `timeline_items` 上自 2.1.0 起不再被查询使用的 `idx_timeline_items_item_time_type_role`，并为 `connectors(user_id, revoked)` 建立 `idx_connectors_user_revoked`。两步分别使用 `DROP INDEX IF EXISTS` 和 `CREATE INDEX IF NOT EXISTS`，已经手工完成这两项调整的数据库执行后不发生变化。
-
-迁移与其他 revision 在同一事务里执行，不使用 `CONCURRENTLY`，请在停止所有 Server 和 worker 的维护窗口里运行。删除大表上的索引只需要很短的排他锁；`connectors` 表很小，建索引很快。执行前如果手工建过 `idx_connectors_user_revoked`，先确认它的定义和有效性，因为 `IF NOT EXISTS` 只按名字判断：
-
-```sql
-SELECT i.indexrelid::regclass, pg_get_indexdef(i.indexrelid), i.indisvalid
-FROM pg_index i
-WHERE i.indexrelid::regclass::text IN
-  ('idx_connectors_user_revoked', 'idx_timeline_items_item_time_type_role');
+# 4. 启动更新（内置 migrate 会在 control 启动前自动执行 alembic upgrade head）
+docker compose up -d
+# 若启用了内置云盘与端口预览：
+# docker compose --profile drive --profile previews up -d
 ```
 
-定义应为 `btree (user_id, revoked)` 且 `indisvalid` 为 true；否则先 `DROP INDEX` 再执行迁移。回滚到 `v2_47` 会重建时间线索引，在大库上耗时很长。
+若手动运行源码部署（非 Compose），在 `server-v3/` 下执行：
 
-## 会话清单扫描（`v2_49`）
-
-`v2_49` 新增一张记录进行中扫描的小表 `session_inventory_scans`，并给 `sessions` 增加可空列 `source_changed_seq`。这两步都不会重写 `sessions` 表，已有行保持 `NULL`。迁移后，内容没有变化的清单扫描不再改写 `sessions` 行，旧版 Connector 无须升级也能受益。
-
-- 接口字段 `sourceAvailabilityUpdatedAt` 现在表示来源状态最后一次写入的时间，不再随每次扫描刷新。
-- `source_scan_token` 列保留到后续版本再删除，以便回滚到上一版 Server；新版 Server 不再读写它。
-
-## 模型网关与 Tokens Anywhere 链接（`v2_50`–`v2_52`）
-
-`v2_50` 起新增模型配置、Tokens Anywhere 链接和渠道对账表，并给 Runtime 增加模型连接报告列。升级时先停止旧 Server worker，执行迁移后再启动新 Server，然后升级 Connector。保存手动填写的 Key 或链接 Tokens Anywhere 之前，`AGENT_SERVER_SECRET` 至少 32 个字符，且不能仍是开发默认值 `agent-server-dev-secret`。旧 Connector 会保留原配置并提示升级。已经执行过模型配置分支旧编号 `v2_47`–`v2_49` 的数据库不能直接套用这组新编号，需要从 main 的 `v2_49` 或空库升级。
-
-要链接 Tokens Anywhere，启动新 Server 前设好两个环境变量：`AGENT_SERVER_PUBLIC_ORIGIN` 填实例对外的 origin（例如 `https://agents.example.com`），未设置时回退到反向代理头或请求 URL；`AGENT_SERVER_TOKENS_URL` 填 Tokens Anywhere 的 origin，必须与 Tokens 一侧的 `TOKENS_PUBLIC_ORIGIN` 完全一致。管理员在「管理 → 常规」保存的地址优先于 `AGENT_SERVER_TOKENS_URL`；管理员保存空地址会关闭链接，即使设置了环境变量也不会回退。两者都没有，或值不是 origin 时，链接同样保持关闭。完整的变量表见 [2.2.0 发布说明](releases/2.2.0.md)。
-
-## 使用统计小时汇总（`v2_53`）
-
-`v2_53` 新建按小时汇总使用事件的表，并按已经记录的使用事件回填这些表。事件多的实例这一步会更久，请在停止所有 Server 和 worker 的维护窗口里执行。之后每次写入使用事件都会在同一事务里更新这些汇总。
-
-## 会话最新条目摘要（`v2_54`）
-
-`v2_54` 给 `sessions` 增加 5 个可空列（`latest_item_id`、`latest_item_time`、`latest_item_order_seq`、`latest_item_updated_seq`、`latest_item_at`），记录每个会话最新一条时间线条目的摘要，并从已有数据回填。之后每次写时间线都会在同一事务里更新这些列；仪表盘快照、`/sessions/list` 和分页的 `/sessions` 只读 `sessions`，不再为每个会话到 `timeline_items` 里查最新条目。接口字段 `lastItemAt`、`lastItemOrderSeq`、`sortAt` 的含义不变，客户端无须升级。
-
-回填按会话逐个通过 `idx_timeline_items_session_latest` 找到最新一条，并解析它的 `payload_json`，耗时随会话数增长，与 `timeline_items` 的总大小无关；每个会话会改写一次 `sessions` 行。请在停止所有 Server 和 worker 的维护窗口里运行：回填期间提交的时间线写入，要等该会话下次写入才会反映到摘要里。会话多的实例可以先估算规模：
-
-```sql
-SELECT count(*) FROM sessions s
-WHERE EXISTS (SELECT 1 FROM timeline_items t WHERE t.session_id = s.id);
+```bash
+cd server-v3
+uv sync
+uv run alembic current
+uv run alembic upgrade head
 ```
 
-回滚到 `v2_53` 只删除这 5 列。
+## 3. 近期 v3 升级须知检查清单
 
-## 设备设置（`v2_55`）
+升级前请核对 [`docker/v3/.env.example`](../docker/v3/.env.example) 与 [`CHANGELOG.md`](../CHANGELOG.md) 中的「升级须知」：
 
-`v2_55` 给 `connectors` 增加一个可空列 `device_settings`，保存用户为设备选择的开关（目前只有「关机时询问是否退出」）。不改写已有行，`NULL` 表示全部取默认值，迁移很快，不需要维护窗口。回滚到 `v2_54` 只删除这一列，用户保存过的设备设置随之丢失。
+- **云盘可撤销短下载链接（`v3_11`）**：需要执行 `v3_11` 迁移（新增 `drive_share_links` 表），并确认反向代理（见 [`docker/v3/Caddyfile`](../docker/v3/Caddyfile)）已将 `/d/*` 转发至 `control`，以便根路径短链 `https://<域名>/d/<短码>` 正常工作。
+- **共享与协作通知偏好（`v3_10`）**：新增默认关闭的 `users.notify_shared_activity` 列，兼容旧客户端。
+- **设备共享（`v3_9`）**：新增 `device_shares` 与 `device_share_invites` 表。
+- **统一模型网关同步（`v3_7` / `v3_8`）**：新增 `user_model_providers` 表及多协议/模型目录列。
+- **端口预览安全校验（`--profile previews`）**：启用端口预览时**必须配置非空的 `AA_PREVIEW_FRP_PLUGIN_SECRET`**，否则内部鉴权接口默认拒绝；反向代理信任网段通过 `AA_CONTROL_FORWARDED_ALLOW_IPS` 配置。
+- **移动端离线推送与灵动岛**：v3 服务端已移除旧版 FCM，支持极光推送（`AA_JPUSH_*`，覆盖 Android 与 iOS）及可选 iOS 直连 APNs（`AA_APNS_*`，通过 `AA_IOS_PUSH_PROVIDER=auto|apns|jpush` 选择），详细配置见 [CI/CD 与 APNs 配置指南](v3/release-cicd.md)。
 
-设备设置由 Server 保存，在设备连上时下发给 Connector，再由 Connector 交给 Desktop，见[设备设置 API](api/device-settings.md)。只升级 Server 时，客户端可以保存设置，但要等 Connector 和 Desktop 也升级后才在设备上生效；旧版 Desktop 关机时仍会弹窗确认。
+## 4. 升级后验收清单
 
-## 统一目标模式
+1. `curl -sf https://<你的域名>/api/control/healthz` 返回 HTTP 200 JSON。
+2. 已有工作电脑（Desktop / `anywhere-cli`）自动重连并显示在线，标准保护与端到端加密设备均能正常打开对话、浏览文件与终端。
+3. 若启用云盘与端口预览，验证云盘上传、短下载链接 `/d/<code>` 下载与撤销，以及端口预览鉴权访问正常。
+4. 客户端可按需更新至最新版本（Desktop 支持应用内自动更新及远程触发更新，CLI 运行 `npm install -g anywhere-cli@beta`，移动端通过 TestFlight / App Store / APK 更新）。
 
-使用 Goal 时，先升级 Server 数据库至 `v2_47` 和服务，再升级 Connector 及客户端。迁移只新增 Goal 表，旧会话无需回填；旧 Connector 不声明目标能力。详情见 [Goal API 与持久化](api/goals.md)。这项包含在产品版本 2.2.0 里。
+## 5. 回滚建议
+
+升级前务必保留 PostgreSQL 备份与旧镜像标签（如 `:v3.0.0-beta.7`）。由于 v3 遵循 Expand-First 原则，一般仅需切回旧镜像标签即可平滑回退；若新版本已写入新表数据，先确认是否需要导出保留，再按需决定是否从升级前的数据库备份恢复。
+
+## 6. 历史 v2 部署说明
+
+v2 代码、Docker 模板与迁移脚本已归档至 [`_deprecated/v2/`](../_deprecated/v2/)，不再接收新功能或常规维护。仍在使用 v2 的自托管实例建议按 [Docker 部署指南](../docker/README.md) 独立部署全新的 v3 实例并切换客户端接入（v2 与 v3 之间不做历史 Timeline 数据库原地转换，工作电脑上的本地 Agent 历史对话会在接入 v3 后由 `connector-v3` 自动扫描发现）。

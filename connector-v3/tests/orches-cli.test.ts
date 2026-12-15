@@ -609,3 +609,150 @@ test("orches login defaults to --access-level full, logout --cache-only keeps co
     assert.match(compIo.out(), /orches/);
   }
 });
+
+test("TS Orches CLI supports short handles, list index, implicit last session, write ambiguity guard, and idempotency keys", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-orches-handles-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const sid1 = "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e";
+  const sid2 = "antigravity:d916ffb2-e0f3-46f2-8df5-4aa01d95b54e";
+  const sid3 = "codex:c0de1234-1111-2222-3333-444444444444";
+  const devMac = "11111111-1111-4111-8111-111111111111";
+  const devGpu = "22222222-2222-4222-8222-222222222222";
+
+  const sentByKey = new Map<string, Record<string, unknown>>();
+  let sendCount = 0;
+  let lastSentArgs: Record<string, unknown> = {};
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+    const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      id?: number;
+      method?: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+    };
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? 1, result }));
+    };
+    if (rpc.method === "initialize") {
+      reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "mock", version: "3.0.0" } });
+      return;
+    }
+    const name = String(rpc.params?.name ?? "");
+    const args = rpc.params?.arguments ?? {};
+    const ok = (payload: unknown) => reply({ content: [{ type: "text", text: JSON.stringify(payload) }], isError: false });
+
+    if (name === "list_devices") {
+      ok({
+        devices: [
+          { id: devMac, name: "mac", platform: "macos", presence: "online" },
+          { id: devGpu, name: "gpu-box", platform: "linux", presence: "online" },
+        ],
+        total: 2,
+      });
+      return;
+    }
+    if (name === "list_sessions") {
+      ok({
+        sessions: [
+          { id: sid1, title: "aa 全站", agent: "antigravity", device_id: devMac, device_name: "mac", state: "idle", updated_at: new Date().toISOString() },
+          { id: sid2, title: "Dup Build", agent: "antigravity", device_id: devMac, device_name: "mac", state: "idle", updated_at: new Date().toISOString() },
+          { id: sid3, title: "Dup Build", agent: "codex", device_id: devGpu, device_name: "gpu-box", state: "idle", updated_at: new Date().toISOString() },
+        ],
+        total: 3,
+        offset: 0,
+        has_more: false,
+      });
+      return;
+    }
+    if (name === "read_session") {
+      const sid = String(args.session_id ?? "");
+      ok({
+        session: { id: sid, device_id: args.device_id, title: sid === sid1 ? "aa 全站" : "Dup Build", agent: "antigravity", status: "idle" },
+        turns: [{ seq: 1, status: "completed", items: [{ role: "assistant", text: "ready" }] }],
+      });
+      return;
+    }
+    if (name === "send_message") {
+      lastSentArgs = args;
+      const key = String(args.client_msg_id ?? "");
+      if (key && sentByKey.has(key)) {
+        ok({ outcome: "started", client_msg_id: key, deduplicated: true });
+        return;
+      }
+      sendCount += 1;
+      const payload = { outcome: "started", client_msg_id: key };
+      if (key) sentByKey.set(key, payload);
+      ok(payload);
+      return;
+    }
+    ok({ ok: true });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+  const endpoint = `http://127.0.0.1:${addr.port}/mcp`;
+  const baseArgs = ["--data-dir", dataDir, "--endpoint", endpoint, "--token", "tok_test"];
+
+  // 1. sessions list prints handles s1..s3 and shortened IDs; --json preserves full ID
+  const lsIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions"], lsIo), 0, lsIo.err());
+  assert.match(lsIo.out(), /\bs1\b/);
+  assert.match(lsIo.out(), /antigravity:d916ffa1/);
+  assert.equal(lsIo.out().includes("d916ffa1-e0f3-46f2"), false);
+
+  const lsJsonIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "--json"], lsJsonIo), 0);
+  assert.equal(lsJsonIo.out().includes(sid1), true);
+  assert.equal(lsJsonIo.out().includes('"handle":"s1"'), true);
+
+  // 2. List index `1`, implicit last session (0 args), prefix, and title all resolve
+  const readIdxIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "read", "1"], readIdxIo), 0, readIdxIo.err());
+  assert.match(readIdxIo.out(), /session=s1 \(antigravity:d916ffa1\)/);
+
+  const readImplicitIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "read"], readImplicitIo), 0, readImplicitIo.err());
+  assert.match(readImplicitIo.out(), /aa 全站/);
+
+  const readTitleIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "read", "aa 全站"], readTitleIo), 0, readTitleIo.err());
+  assert.match(readTitleIo.out(), /session=s1/);
+
+  // 3. Implicit last-session stdin send (`-`) strips trailing newline, auto-generates client_msg_id, echoes full target
+  const sendStdinIo = createMemoryIo("hello with `backticks`\n");
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "send", "-"], sendStdinIo), 0, sendStdinIo.err());
+  assert.equal(lastSentArgs.text, "hello with `backticks`");
+  assert.match(sendStdinIo.out(), /Sent message to "aa 全站" \(s1 · antigravity:d916ffa1\) on mac \(client_msg_id: msg_/);
+
+  // 4. Bare handle without message text is refused instead of sent as text
+  const bareHandleIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "send", "s1"], bareHandleIo), 2);
+  assert.match(bareHandleIo.err(), /Missing message text/);
+
+  // 5. Explicit --client-msg-id deduplicates on retry
+  const beforeCount = sendCount;
+  const retry1Io = createMemoryIo();
+  assert.equal(
+    await runOrchesCli([...baseArgs, "sessions", "send", "s1", "ping", "--client-msg-id", "msg_ts_1"], retry1Io),
+    0,
+  );
+  const retry2Io = createMemoryIo();
+  assert.equal(
+    await runOrchesCli([...baseArgs, "sessions", "send", "s1", "ping", "--client-msg-id", "msg_ts_1"], retry2Io),
+    0,
+  );
+  assert.equal(sendCount, beforeCount + 1);
+  assert.match(retry2Io.out(), /already delivered \(deduplicated\)/);
+
+  // 6. Write ambiguity guard refuses ambiguous title and lists candidate handles
+  const ambigIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "sessions", "send", "Dup Build", "hi"], ambigIo), 2);
+  assert.equal(sendCount, beforeCount + 1);
+  assert.match(ambigIo.err(), /ambiguous/i);
+  assert.match(ambigIo.err(), /\[s2\]/);
+  assert.match(ambigIo.err(), /\[s3\]/);
+});

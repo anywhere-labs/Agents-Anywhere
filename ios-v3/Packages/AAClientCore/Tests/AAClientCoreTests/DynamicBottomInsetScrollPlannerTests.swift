@@ -421,4 +421,70 @@ struct DynamicBottomInsetScrollPlannerTests {
         // liveTotal = 34 + 182 = 216, restingTotal = 100 -> dynamic = 116!
         #expect(closeKeepMultiline == 116)
     }
+
+    @Test("Sending from scrolled-up state with forceScrollToBottom glides directly to final resting bottom in one pass")
+    func sendFromScrolledUpForcesUnifiedGlideToBottom() {
+        var planner = DynamicBottomInsetScrollPlanner()
+
+        // 1. User scrolled up (y = 2000, showsScrollToBottom == true) opens keyboard -> NO lift.
+        let open = planner.planTransition(
+            targetInset: 352,
+            contentHeight: 5000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 2000,
+            showsScrollToBottom: true,
+            isUserInteracting: false,
+            allowOffsetFollow: true
+        )
+        #expect(open.targetOffsetY == nil)
+        #expect(planner.appliedLift == 0)
+
+        // 2. User taps Send: keyboard dismisses + composer collapses (`352 -> 0`) with `forceScrollToBottom: true`.
+        let sendDismiss = planner.planTransition(
+            targetInset: 0,
+            contentHeight: 5000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 2000,
+            showsScrollToBottom: true,
+            isUserInteracting: false,
+            allowOffsetFollow: true,
+            forceScrollToBottom: true
+        )
+        #expect(sendDismiss.isShrinking == true)
+        #expect(sendDismiss.nextInset == 0)
+        #expect(sendDismiss.targetOffsetY == 4200)
+        #expect(planner.appliedLift == 0)
+
+        // 3. Sending while keyboard was already closed (`inset 0 -> 0`) and scrolled up still targets bottom.
+        let sendNoKeyboard = planner.planTransition(
+            targetInset: 0,
+            contentHeight: 5000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 2600,
+            showsScrollToBottom: true,
+            isUserInteracting: false,
+            allowOffsetFollow: true,
+            forceScrollToBottom: true
+        )
+        #expect(sendNoKeyboard.isShrinking == false)
+        #expect(sendNoKeyboard.targetOffsetY == 4200)
+
+        // 4. Sending in a very short conversation (300pt < 800pt) stays at y = 0 with zero jump.
+        var shortPlanner = DynamicBottomInsetScrollPlanner()
+        let shortSend = shortPlanner.planTransition(
+            targetInset: 0,
+            contentHeight: 300,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 0,
+            showsScrollToBottom: false,
+            isUserInteracting: false,
+            allowOffsetFollow: true,
+            forceScrollToBottom: true
+        )
+        #expect(shortSend.targetOffsetY == nil)
+    }
 }

@@ -60,6 +60,7 @@ import {
 } from "@anywhere-labs/aap";
 
 import { getCurrentCaller, type CallerIdentity, type CallerRole } from "../../common/caller.js";
+import { TtlIdempotencyCache } from "../../common/idempotency-cache.js";
 import {
   allocateScratchWorkspaceSync,
   canonicalizePath,
@@ -312,6 +313,8 @@ export interface MultiAgentAapHubOptions {
   watchMaxBufferedBytes?: number;
   /** Minimum interval (ms) between hub-coalesced streaming item/log updates (default `50`; `0` disables throttling). */
   streamThrottleMs?: number;
+  /** TTL (ms) for hub-level create_session / send idempotency deduplication (default 15 minutes). */
+  idempotencyTtlMs?: number;
 }
 
 interface AgentRuntime {
@@ -419,6 +422,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly recentlyInterrupted = new Map<string, number>();
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
+  private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
+  private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -459,6 +464,16 @@ export class MultiAgentAapHub implements AapHandler {
     this.watchMaxBufferedFrames = Math.max(1, options.watchMaxBufferedFrames ?? DEFAULT_WATCH_MAX_BUFFERED_FRAMES);
     this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
     this.streamThrottleMs = Math.max(0, options.streamThrottleMs ?? DEFAULT_HUB_STREAM_THROTTLE_MS);
+    this.createIdempotency = new TtlIdempotencyCache<CreateSessionResponse>({
+      ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
+      maxEntries: 512,
+      now: this.now,
+    });
+    this.sendIdempotency = new TtlIdempotencyCache<SendResult>({
+      ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
+      maxEntries: 1024,
+      now: this.now,
+    });
     this.lastActivityAt = this.now();
   }
 
@@ -2280,101 +2295,118 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   async createSession(params: CreateSessionRequest, ctx: CallOptions): Promise<CreateSessionResponse> {
+    const { response } = await this.createSessionWithDedup(params, ctx);
+    return response;
+  }
+
+  async createSessionWithDedup(
+    params: CreateSessionRequest,
+    ctx: CallOptions,
+  ): Promise<{ response: CreateSessionResponse; deduplicated: boolean }> {
     this.touch();
     const agentId = this.pickAgent(params.agent);
-    const rt = await this.ensureRunning(agentId);
-    const handler = this.handlerOf(rt);
-    const explicit = params.selections ?? {};
-    const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
-    // Any title at creation can disable the runtime's own naming (including external AAP agents).
-    const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
-    void _agent;
-    const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
-    const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
-    const createdNow = new Date(this.now()).toISOString();
-    const initialSession = this.normalizeSessionTimestamps(created.session, createdNow);
-    const childId = initialSession.id;
-    const composite = this.composite(agentId, childId);
-    this.stateDb.undismissSession(composite);
-    rt.aligned.add(childId);
-    rt.childSessions.set(childId, initialSession);
-    this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
-    this.recordSessionActor(composite);
-    // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
-    if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
-      this.stateDb.setSessionCustomTitle(composite, title);
-    }
-
-    // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
-    // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
-    let session = initialSession;
-    const rememberedEntries = Object.entries(lastConfig)
-      .filter(([id]) => !(id in explicit))
-      .sort(([aId], [bId]) => {
-        const aSel = session.selections.find((s) => s.id === aId);
-        const bSel = session.selections.find((s) => s.id === bId);
-        const aIsModel = aSel?.role === "model" || aId === "model" ? 0 : 1;
-        const bIsModel = bSel?.role === "model" || bId === "model" ? 0 : 1;
-        return aIsModel - bIsModel;
-      });
-    for (const [id, value] of rememberedEntries) {
-      const sel = session.selections.find((s) => s.id === id);
-      if (
-        !sel ||
-        isPermissionSelection(sel) ||
-        !this.isRememberedSelectionCompatible(agentId, sel, id, value) ||
-        !valueFitsSelection(sel, value as SelectionValue)
-      ) {
-        continue;
+    const requestId = params.client_request_id?.trim();
+    const execute = async (): Promise<CreateSessionResponse> => {
+      const rt = await this.ensureRunning(agentId);
+      const handler = this.handlerOf(rt);
+      const explicit = params.selections ?? {};
+      const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
+      // Any title at creation can disable the runtime's own naming (including external AAP agents).
+      const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
+      void _agent;
+      const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
+      const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
+      const createdNow = new Date(this.now()).toISOString();
+      const initialSession = this.normalizeSessionTimestamps(created.session, createdNow);
+      const childId = initialSession.id;
+      const composite = this.composite(agentId, childId);
+      this.stateDb.undismissSession(composite);
+      rt.aligned.add(childId);
+      rt.childSessions.set(childId, initialSession);
+      this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
+      this.recordSessionActor(composite);
+      // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
+      if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
+        this.stateDb.setSessionCustomTitle(composite, title);
       }
-      try {
-        const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
-        if (updated?.selections) {
-          session = { ...session, selections: updated.selections };
-          rt.childSessions.set(childId, session);
+
+      // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
+      // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
+      let session = initialSession;
+      const rememberedEntries = Object.entries(lastConfig)
+        .filter(([id]) => !(id in explicit))
+        .sort(([aId], [bId]) => {
+          const aSel = session.selections.find((s) => s.id === aId);
+          const bSel = session.selections.find((s) => s.id === bId);
+          const aIsModel = aSel?.role === "model" || aId === "model" ? 0 : 1;
+          const bIsModel = bSel?.role === "model" || bId === "model" ? 0 : 1;
+          return aIsModel - bIsModel;
+        });
+      for (const [id, value] of rememberedEntries) {
+        const sel = session.selections.find((s) => s.id === id);
+        if (
+          !sel ||
+          isPermissionSelection(sel) ||
+          !this.isRememberedSelectionCompatible(agentId, sel, id, value) ||
+          !valueFitsSelection(sel, value as SelectionValue)
+        ) {
+          continue;
         }
-      } catch {
-        // stale option: the agent has its own default
+        try {
+          const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+          if (updated?.selections) {
+            session = { ...session, selections: updated.selections };
+            rt.childSessions.set(childId, session);
+          }
+        } catch {
+          // stale option: the agent has its own default
+        }
       }
-    }
-    try {
-      session = this.normalizeSessionTimestamps(
-        (await handler.getSession({ session_id: childId }, ctx)).session,
-        createdNow,
-      );
-      rt.childSessions.set(childId, session);
-    } catch {
-      // keep what create returned
-    }
-    this.persistChildSession(agentId, session);
-    this.stateDb.updateSessionMeta(composite, { selections: selectionValues(session.selections) });
-    this.stateDb.setLastSessionConfig(
-      agentId,
-      filterRememberedSelections(session.selections, { ...lastConfig, ...selectionValues(session.selections) }),
-    );
-    this.persistCaps(rt, {
-      session_capabilities: session.capabilities,
-      selections: session.selections,
-      commands: session.commands,
-    });
-
-    let sendResult: SendResult | undefined;
-    if (initialSend) {
-      const sentNow = new Date(this.now()).toISOString();
-      sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
       try {
         session = this.normalizeSessionTimestamps(
           (await handler.getSession({ session_id: childId }, ctx)).session,
-          sentNow,
+          createdNow,
         );
+        rt.childSessions.set(childId, session);
       } catch {
-        session = this.normalizeSessionTimestamps(session, sentNow);
+        // keep what create returned
       }
-      rt.childSessions.set(childId, session);
       this.persistChildSession(agentId, session);
+      this.stateDb.updateSessionMeta(composite, { selections: selectionValues(session.selections) });
+      this.stateDb.setLastSessionConfig(
+        agentId,
+        filterRememberedSelections(session.selections, { ...lastConfig, ...selectionValues(session.selections) }),
+      );
+      this.persistCaps(rt, {
+        session_capabilities: session.capabilities,
+        selections: session.selections,
+        commands: session.commands,
+      });
+
+      let sendResult: SendResult | undefined;
+      if (initialSend) {
+        const sentNow = new Date(this.now()).toISOString();
+        sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+        try {
+          session = this.normalizeSessionTimestamps(
+            (await handler.getSession({ session_id: childId }, ctx)).session,
+            sentNow,
+          );
+        } catch {
+          session = this.normalizeSessionTimestamps(session, sentNow);
+        }
+        rt.childSessions.set(childId, session);
+        this.persistChildSession(agentId, session);
+      }
+      this.broadcastSession(agentId, session);
+      return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
+    };
+
+    if (!requestId) {
+      return { response: await execute(), deduplicated: false };
     }
-    this.broadcastSession(agentId, session);
-    return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
+    const { value, deduplicated } = await this.createIdempotency.run(`${agentId}\0${requestId}`, execute);
+    return { response: value, deduplicated };
   }
 
   async renameSession(
@@ -2819,41 +2851,67 @@ export class MultiAgentAapHub implements AapHandler {
     },
     ctx: CallOptions,
   ): Promise<SendResult> {
-    return this.scoped(params.session_id, async (handler, childId, rt) => {
-      this.recentlyInterrupted.delete(params.session_id);
-      this.lastInterruptedAtBySession.delete(params.session_id);
-      const sentNow = new Date(this.now()).toISOString();
-      this.ensureMeta(rt, params.session_id, childId);
-      // Record caller identity & source platform BEFORE `handler.send` so live `turn_upsert`/`item_upsert`
-      // events emitted during send already carry `aa/author_platform` & `aa/author_label` for every watcher.
-      this.recordSidecar(params.session_id, {
-        itemKey: `msg:${params.client_msg_id}`,
-        kind: "user_message",
-        clientMsgId: params.client_msg_id,
-      });
-      const result = await handler.send({ ...params, session_id: childId }, ctx);
-      this.ensureMeta(rt, params.session_id, childId);
-      // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
-      const existing = this.stateDb.getSessionMeta(params.session_id);
-      const cached = rt.childSessions.get(childId);
-      if (existing && existing.updated_at < sentNow) {
-        this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
-        if (cached) {
-          const bumped = this.normalizeSessionTimestamps(cached, sentNow);
-          rt.childSessions.set(childId, bumped);
-          this.cacheDb.upsertCachedSession(rt.id, {
-            nativeSessionId: childId,
-            cwd: existing.cwd,
-            title: existing.title,
-            updatedAt: bumped.updated_at,
-          });
-          this.broadcastSession(rt.id, bumped);
+    const { result } = await this.sendWithDedup(params, ctx);
+    return result;
+  }
+
+  async sendWithDedup(
+    params: {
+      session_id: ID;
+      slot_id?: ID;
+      client_msg_id: string;
+      parts: ContentPart[];
+      command?: CommandInvocation;
+      delivery?: "auto" | "steer" | "queue";
+    },
+    ctx: CallOptions,
+  ): Promise<{ result: SendResult; deduplicated: boolean }> {
+    const dedupKey = params.client_msg_id.trim();
+    const execute = (): Promise<SendResult> =>
+      this.scoped(params.session_id, async (handler, childId, rt) => {
+        this.recentlyInterrupted.delete(params.session_id);
+        this.lastInterruptedAtBySession.delete(params.session_id);
+        const sentNow = new Date(this.now()).toISOString();
+        this.ensureMeta(rt, params.session_id, childId);
+        // Record caller identity & source platform BEFORE `handler.send` so live `turn_upsert`/`item_upsert`
+        // events emitted during send already carry `aa/author_platform` & `aa/author_label` for every watcher.
+        this.recordSidecar(params.session_id, {
+          itemKey: `msg:${params.client_msg_id}`,
+          kind: "user_message",
+          clientMsgId: params.client_msg_id,
+        });
+        const result = await handler.send({ ...params, session_id: childId }, ctx);
+        this.ensureMeta(rt, params.session_id, childId);
+        // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
+        const existing = this.stateDb.getSessionMeta(params.session_id);
+        const cached = rt.childSessions.get(childId);
+        if (existing && existing.updated_at < sentNow) {
+          this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
+          if (cached) {
+            const bumped = this.normalizeSessionTimestamps(cached, sentNow);
+            rt.childSessions.set(childId, bumped);
+            this.cacheDb.upsertCachedSession(rt.id, {
+              nativeSessionId: childId,
+              cwd: existing.cwd,
+              title: existing.title,
+              updatedAt: bumped.updated_at,
+            });
+            this.broadcastSession(rt.id, bumped);
+          }
+        } else if (cached) {
+          this.broadcastSession(rt.id, cached);
         }
-      } else if (cached) {
-        this.broadcastSession(rt.id, cached);
-      }
-      return result;
-    });
+        return result;
+      });
+
+    if (!dedupKey) {
+      return { result: await execute(), deduplicated: false };
+    }
+    const { value, deduplicated } = await this.sendIdempotency.run(
+      `${params.session_id}\0${params.slot_id ?? ""}\0${dedupKey}`,
+      execute,
+    );
+    return { result: value, deduplicated };
   }
 
   private ensureMeta(rt: AgentRuntime, composite: string, childId: string): void {
