@@ -230,7 +230,7 @@ try {
 
   // 3. Mobile, Tablet & Foldable Clients:
   //    Row 1: Official Apple iPhone + iPad Pro + clean unframed Android phone
-  //    Row 2: Official Apple iPhone Duo (Night Sky) + clean unframed Android Tablet
+  //    Row 2: Official Apple iPhone Duo (Star White) + clean unframed Android Tablet
   await render(
     "readme-mobile",
     1634,
@@ -247,7 +247,7 @@ try {
     <div class="device-label" style="left:382px;top:882px;width:1036px;">iPad</div>
     <div class="device-label" style="right:70px;top:882px;width:274px;">Android</div>
 
-    <img src="${iphoneDuo}" alt="iPhone Duo unfolded split workspace inside official Apple Night Sky bezel"
+    <img src="${iphoneDuo}" alt="iPhone Duo unfolded split workspace inside official Apple Star White bezel"
          style="position:absolute;left:69px;top:970px;width:768px;filter:drop-shadow(0 20px 32px rgba(0,0,0,0.7));">
     <img src="${androidTablet}" alt="Android tablet split workspace showing multi-agent device management"
          style="position:absolute;right:69px;top:990px;width:830px;border-radius:22px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 20px 32px rgba(0,0,0,0.7);">

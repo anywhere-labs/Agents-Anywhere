@@ -1,7 +1,7 @@
 {
   "version": "v3",
   "generatedAt": "2026-12-15",
-  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email, hostname, and shared-device emoji replaced with alex@example.com, studio-mac.local, and studio. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Night Sky Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
+  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email, hostname, and shared-device emoji replaced with alex@example.com, studio-mac.local, and studio. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Star White Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
   "appleDesignResourcesReference": {
     "source": "https://developer.apple.com/design/resources/",
     "bezels": [
@@ -18,8 +18,8 @@
         "sourceSha256": "28b1fd8588ebd69fe746294b462457ba7ba509f58d33f2b23f2ca6f20580a544"
       },
       {
-        "name": "PNG/iPhone Duo - Night Sky - Inner Open Landscape.png",
-        "sourceSha256": "bd684d4cd2b68756ca008c158b9c0cbfeeb134bf3b5e481b3d0dd02d783211f1"
+        "name": "PNG/iPhone Duo - Star White - Inner Open Landscape.png",
+        "sourceSha256": "7a5eb3f52238b68d53d887bd77667a21374cf781b7d18baebb3f69436fca65c0"
       }
     ]
   },
@@ -66,8 +66,8 @@
     },
     {
       "file": "iphone-duo-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat, shared-device label de-identified) inside Apple Design Resources iPhone Duo Night Sky Inner Open Landscape bezel",
-      "sha256": "6d60fea01c001f61173b2bf9599c1b1536b3b4584d101b6078642a4cd1e9e221"
+      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat, shared-device label de-identified) inside Apple Design Resources iPhone Duo Star White Inner Open Landscape bezel",
+      "sha256": "8774dec491780cc48a424ce4a8445cc87171025a25299188a9bd083e3c0fe083"
     },
     {
       "file": "android-chat.webp",
