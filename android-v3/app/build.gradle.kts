@@ -30,14 +30,14 @@ val releaseKeystoreFile: File? = releaseKeystorePath?.let { raw ->
     if (f.isAbsolute) f else rootProject.file(raw)
 }
 
-val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.0-beta.7"
+val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.0-beta.8"
 val resolvedVersionCode = resolveBuildOption("aa.versionCode", "AA_ANDROID_VERSION_CODE")?.let { raw ->
     val parsed = raw.toIntOrNull()
     if (parsed == null || parsed <= 0) {
         throw GradleException("Invalid aa.versionCode / AA_ANDROID_VERSION_CODE: '$raw' (must be a positive integer).")
     }
     parsed
-} ?: 300002007
+} ?: 300002008
 
 android {
     namespace = "dev.agentsanywhere.v3"
