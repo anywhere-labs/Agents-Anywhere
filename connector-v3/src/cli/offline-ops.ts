@@ -1,5 +1,5 @@
 /**
- * Offline data-dir operations for `aa-connector` CLI when no `serve` process is running (spec §1.8).
+ * Offline data-dir operations for `anywhere-cli` when no `serve` process is running (spec §1.8).
  *
  * Every mutating helper first verifies `connector.lock` is not held by a wedged Connector process
  * (throwing `ConnectorLockError` with `EXIT_LOCK_UNRESPONSIVE = 5` if so), and always closes its
@@ -39,7 +39,11 @@ import {
   scanAgents,
   type ProbeBinary,
 } from "../runtime/agents/agent-catalog.js";
-import { ccSwitchAppOf, CcSwitchStore } from "../runtime/agents/cc-switch.js";
+import {
+  AgentConfigEngine,
+  type AgentConfigApplyInput,
+  type UpsertLocalProfileInput,
+} from "../runtime/agent-config/index.js";
 import type {
   LocalAdminAccessLevel,
   LocalAdminAuthStatus,
@@ -470,7 +474,7 @@ export async function offlineMode(
       };
     }
     if (!profile?.binding) {
-      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'aa-connector online --mode <encrypted|normal>'");
+      throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'anywhere-cli online --mode <encrypted|normal>'");
     }
     const binding = profile.binding;
     const allowLocalMcp =
@@ -701,7 +705,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
 export async function offlineListAgents(ctx: OfflineContext, forceRefresh = false) {
   const db = new StateDb(ctx.dataDir);
   const cacheDb = new CacheDb(ctx.dataDir);
-  const ccSwitch = new CcSwitchStore();
+  const agentConfig = new AgentConfigEngine({ dataDir: ctx.dataDir, ...(ctx.env ? { env: ctx.env } : {}) });
   try {
     const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
     const customAgents = db.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
@@ -720,15 +724,8 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
       const catalog = findCatalogAgent(AGENT_CATALOG, id);
       const cfg = db.getAgentConfig(id);
       const entry = scanMap.get(id);
-      const ccApp = ccSwitchAppOf(id);
-      let providerId: string | null = null;
-      if (ccApp) {
-        try {
-          providerId = ccSwitch.currentId(ccApp) ?? null;
-        } catch {
-          providerId = null;
-        }
-      }
+      const providerId =
+        agentConfig.backups.getManagedState(id)?.profileId ?? agentConfig.legacyCurrentId(id) ?? null;
       const installed = entry?.installed ?? false;
       const customized = Boolean(
         !custom &&
@@ -775,15 +772,10 @@ export async function offlineSwitchProvider(
   providerId: string | null,
 ) {
   await assertNotWedged(ctx);
-  const app = ccSwitchAppOf(agentId);
-  if (!app) {
-    throw new InvalidArgumentError(`${agentId} cannot use CC Switch providers`, {
-      details: { reason: "provider_unsupported" },
-    });
-  }
+  const engine = new AgentConfigEngine({ dataDir: ctx.dataDir, ...(ctx.env ? { env: ctx.env } : {}) });
   const cacheDb = new CacheDb(ctx.dataDir);
   try {
-    const switched = new CcSwitchStore().switch(app, providerId);
+    const switched = engine.legacySwitchProvider(agentId, providerId);
     cacheDb.invalidateSubscriptionUsage(agentId);
     cacheDb.invalidateAgentCaps(agentId);
     return {
@@ -795,6 +787,88 @@ export async function offlineSwitchProvider(
   } finally {
     cacheDb.close();
   }
+}
+
+// ── Native Agent Config & Local Profile offline operations ──────────────────────────────────────────────────────
+
+function createOfflineAgentConfigEngine(ctx: OfflineContext): AgentConfigEngine {
+  return new AgentConfigEngine({
+    dataDir: ctx.dataDir,
+    ...(ctx.env ? { env: ctx.env } : {}),
+  });
+}
+
+export async function offlineListAgentConfigs(ctx: OfflineContext, agentIds?: readonly string[]) {
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return { configs: engine.listConfigs(agentIds) };
+}
+
+export async function offlineInspectAgentConfig(ctx: OfflineContext, agentId: string) {
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return engine.inspect(agentId);
+}
+
+export async function offlineDiffAgentConfig(
+  ctx: OfflineContext,
+  agentId: string,
+  input: AgentConfigApplyInput,
+) {
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return engine.diff(agentId, input);
+}
+
+export async function offlineApplyAgentConfig(
+  ctx: OfflineContext,
+  agentId: string,
+  input: AgentConfigApplyInput,
+  options: { skipOfficialAuth?: boolean } = {},
+) {
+  await assertNotWedged(ctx);
+  const engine = createOfflineAgentConfigEngine(ctx);
+  if (agentId.trim().toLowerCase() === "all") {
+    return engine.applyAll(input, options);
+  }
+  return engine.apply(agentId, input);
+}
+
+export async function offlineRestoreAgentConfig(ctx: OfflineContext, agentId: string) {
+  await assertNotWedged(ctx);
+  const engine = createOfflineAgentConfigEngine(ctx);
+  if (agentId.trim().toLowerCase() === "all") {
+    const results = engine.restoreAll();
+    return {
+      agent_id: "all",
+      restored: true,
+      had_backup: results.some((r) => r.had_backup),
+      files_restored: results.flatMap((r) => r.files_restored),
+      inspection: null,
+      results,
+    };
+  }
+  return engine.restore(agentId);
+}
+
+export async function offlineListLocalProfiles(ctx: OfflineContext) {
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return { profiles: engine.listLocalProfiles() };
+}
+
+export async function offlineShowLocalProfile(ctx: OfflineContext, idOrName: string) {
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return engine.getLocalProfileSummary(idOrName) ?? null;
+}
+
+export async function offlineUpsertLocalProfile(ctx: OfflineContext, input: UpsertLocalProfileInput) {
+  await assertNotWedged(ctx);
+  const engine = createOfflineAgentConfigEngine(ctx);
+  return engine.upsertLocalProfile(input);
+}
+
+export async function offlineDeleteLocalProfile(ctx: OfflineContext, idOrName: string) {
+  await assertNotWedged(ctx);
+  const engine = createOfflineAgentConfigEngine(ctx);
+  const res = engine.deleteLocalProfile(idOrName);
+  return { profile_id: res.id ?? idOrName, removed: res.removed };
 }
 
 export async function offlineAgentSettings(

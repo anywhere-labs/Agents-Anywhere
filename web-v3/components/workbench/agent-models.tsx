@@ -1,8 +1,8 @@
 "use client"
 
-// The 「模型与订阅 / 模型供应商」 section of an agent's settings: subscription usage windows read from the device's
-// own sign-in (when supported), and managed model providers (switching updates `~/.cc-switch/cc-switch.db` and the
-// agent's real native config or launch environment).
+// The 「模型与订阅 / 模型网关」 section of an agent's settings: subscription usage windows read from the device's
+// own sign-in (when supported), and first-party native direct model configuration (atomic native file writes,
+// immutable first-takeover backups, vendor/model filtering, dead-proxy cleanup; automatic `beta.7` fallback).
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
@@ -15,6 +15,8 @@ import {
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
+  SlidersHorizontalIcon,
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -31,11 +33,17 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
-import { MagpieAgentModelGroup } from "@/components/workbench/magpie-agent-models"
+import {
+  summarizeVisibleVendors,
+  VendorModelFilterPanel,
+  type VendorFilterModelItem,
+} from "@/components/workbench/vendor-model-filter"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import type { AgentConfigInspection } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import {
+  activeEndpoints,
   applyProfileToDeviceAgent,
   compatibleFormatsForAgent,
   enabledModelsForFormat,
@@ -45,7 +53,14 @@ import {
   type BindingDriftResult,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
-import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
+import {
+  cleanModelDisplayName,
+  defaultVisibleBareModelIdsForAgent,
+  isAgentConfigUnsupportedError,
+  isNativeConfigurableAgent,
+  profileToApplyConfigInput,
+  recommendModelFromProfileForAgent,
+} from "@/lib/providers/vendor-models"
 import { useOptionalAssistant } from "@/lib/state/assistant-context"
 import type {
   AgentEntry,
@@ -250,13 +265,13 @@ export function AgentModels({
   onSignIn?: () => void
 }) {
   const [usageNonce, setUsageNonce] = useState(0)
-  const [magpieUnsupported, setMagpieUnsupported] = useState(false)
+  const [nativeUnsupported, setNativeUnsupported] = useState(false)
 
   useEffect(() => {
-    setMagpieUnsupported(false)
+    setNativeUnsupported(false)
   }, [agentId, device?.id])
 
-  const useMagpie = isMagpieSupportedAgent(agentId) && !magpieUnsupported
+  const useNativeConfig = (isNativeConfigurableAgent(agentId) || Boolean(entry.cc_switch)) && !nativeUnsupported
 
   const handleSwitched = (providerId: string | null) => {
     if (device) subscriptionUsageCache.invalidate(tunnelManager, device.id, agentId)
@@ -277,15 +292,16 @@ export function AgentModels({
           onSignIn={onSignIn}
         />
       )}
-      {useMagpie ? (
-        <MagpieAgentModelGroup
+      {useNativeConfig ? (
+        <NativeAgentConfigGroup
           tunnelManager={tunnelManager}
           device={device}
           agentId={agentId}
+          agentName={name}
           entry={entry}
           online={online}
           onSwitched={handleSwitched}
-          onUnsupported={() => setMagpieUnsupported(true)}
+          onUnsupported={() => setNativeUnsupported(true)}
         />
       ) : (
         entry.cc_switch && (
@@ -300,6 +316,537 @@ export function AgentModels({
         )
       )}
     </>
+  )
+}
+
+// ── First-party Native Direct Model Config (zero proxy daemon, immutable backups, vendor/model filter) ──
+
+function NativeAgentConfigGroup({
+  tunnelManager,
+  device,
+  agentId,
+  agentName,
+  entry,
+  online,
+  onSwitched,
+  onUnsupported,
+}: {
+  tunnelManager: DeviceTunnelManager | null
+  device: TunnelDevice | null
+  agentId: string
+  agentName: string
+  entry: AgentEntry
+  online: boolean
+  onSwitched: (providerId: string | null) => void
+  onUnsupported: () => void
+}) {
+  const { t, locale } = useI18n()
+  const isZh = locale.toLowerCase().startsWith("zh")
+  const { openSettings } = useWorkbenchUi()
+  const assistant = useOptionalAssistant()
+
+  const [inspection, setInspection] = useState<AgentConfigInspection | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null)
+  const [modelByProfileId, setModelByProfileId] = useState<Record<string, string>>({})
+  const [visibleModelsByProfileId, setVisibleModelsByProfileId] = useState<Record<string, Set<string>>>({})
+  const [unlockPassword, setUnlockPassword] = useState("")
+  const [unlocking, setUnlocking] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!tunnelManager || !device || !online) return
+    setLoading(true)
+    try {
+      const res = await tunnelManager.inspectAgentConfig(device, agentId)
+      setInspection(res)
+      setFailure(null)
+    } catch (err) {
+      if (isAgentConfigUnsupportedError(err)) {
+        onUnsupported()
+        return
+      }
+      setFailure(inspectRpcError(err).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [agentId, device, onUnsupported, online, tunnelManager])
+
+  useEffect(() => {
+    queueMicrotask(() => void load())
+  }, [load])
+
+  const supportedFormatSet = useMemo(
+    () => new Set<ProviderApiFormat>(inspection?.supported_formats ?? []),
+    [inspection?.supported_formats]
+  )
+
+  const compatibleProfiles = useMemo<ModelProviderProfile[]>(() => {
+    if (!assistant || !inspection?.supports_model_config) return []
+    return assistant.modelProfiles.filter((profile) =>
+      activeEndpoints(profile).some((ep) => supportedFormatSet.has(ep.format))
+    )
+  }, [assistant, inspection?.supports_model_config, supportedFormatSet])
+
+  const getCompatibleModels = useCallback(
+    (profile: ModelProviderProfile): VendorFilterModelItem[] => {
+      const compatFmts = new Set(
+        activeEndpoints(profile)
+          .map((ep) => ep.format)
+          .filter((fmt) => supportedFormatSet.has(fmt))
+      )
+      const seen = new Set<string>()
+      const out: VendorFilterModelItem[] = []
+      for (const m of profile.models) {
+        if (m.enabled === false) continue
+        const id = m.id.trim()
+        if (!id || seen.has(id)) continue
+        if (m.formats && m.formats.length > 0 && !m.formats.some((f) => compatFmts.has(f))) continue
+        seen.add(id)
+        out.push({ id, displayName: cleanModelDisplayName(m.name?.trim() || id) })
+      }
+      return out
+    },
+    [supportedFormatSet]
+  )
+
+  const handleRestore = async () => {
+    if (!tunnelManager || !device || busyKey !== null) return
+    setBusyKey("__restore__")
+    try {
+      await tunnelManager.restoreAgentConfig(device, agentId, true)
+      await load()
+      onSwitched(null)
+      toast.success(t("gateway.agentRevertedOfficial"))
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const handleApplyProfile = async (profile: ModelProviderProfile) => {
+    if (!tunnelManager || !device || !inspection || busyKey !== null) return
+    setBusyKey(`profile::${profile.id}`)
+    try {
+      const compatModels = getCompatibleModels(profile)
+      const scopedProfile: ModelProviderProfile = {
+        ...profile,
+        models: profile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
+      }
+      const rec = recommendModelFromProfileForAgent(scopedProfile, agentId)
+      const chosenDefault = modelByProfileId[profile.id] || rec.modelId || null
+      let selectedModelIds: Set<string> | undefined
+      if (inspection.supports_multi_model && compatModels.length > 0) {
+        const base =
+          visibleModelsByProfileId[profile.id] ??
+          new Set(defaultVisibleBareModelIdsForAgent(agentId, compatModels, true))
+        selectedModelIds = new Set(base)
+        if (chosenDefault && compatModels.some((m) => m.id === chosenDefault)) {
+          selectedModelIds.add(chosenDefault)
+        }
+      }
+      const payload = profileToApplyConfigInput(profile, {
+        selectedModelIds,
+        defaultModel: chosenDefault,
+      })
+      await tunnelManager.applyAgentConfig(device, agentId, payload, true)
+      await load()
+      onSwitched(profile.id)
+      toast.success(
+        chosenDefault
+          ? t("gateway.agentModelSwitched", { model: cleanModelDisplayName(chosenDefault) })
+          : t("models.switched")
+      )
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const encryptionLocked = Boolean(
+    assistant && assistant.encryptionEnabled && !assistant.encryptionUnlocked
+  )
+
+  const canRestore = Boolean(
+    inspection?.supports_model_config &&
+      (inspection.mode === "aa_profile" ||
+        inspection.mode === "external_proxy" ||
+        inspection.has_backup)
+  )
+
+  return (
+    <div className="space-y-4">
+      {/* Dead localhost proxy recovery banner */}
+      {inspection?.mode === "external_proxy" && (
+        <div
+          role="status"
+          className="flex flex-col gap-2.5 rounded-2xl border border-warning/35 bg-warning/10 px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-medium">{t("gateway.agentProxyDetectedTitle")}</p>
+              <p className="break-all text-warning/90">
+                {t("gateway.agentProxyDetectedDesc", {
+                  url: inspection.proxy_url ?? inspection.base_url ?? "127.0.0.1",
+                })}
+              </p>
+            </div>
+          </div>
+          {inspection.supports_model_config && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={!online || busyKey !== null}
+              onClick={() => void handleRestore()}
+              className="w-fit shrink-0"
+            >
+              {busyKey === "__restore__" ? (
+                <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
+              ) : (
+                <RotateCcwIcon data-icon="inline-start" className="size-3" />
+              )}
+              {t("gateway.agentProxyClearRestore")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Current Live Config Status */}
+      <Group
+        title={entry.usage ? t("models.providers") : undefined}
+        action={
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("common.refresh")}
+            disabled={!online || loading}
+            onClick={() => void load()}
+          >
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+          </Button>
+        }
+      >
+        <Card>
+          {!online && !inspection ? (
+            <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
+          ) : failure && !inspection ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+              <span className="min-w-0 flex-1 break-words text-destructive">{failure}</span>
+              <Button variant="outline" size="xs" disabled={!online} onClick={() => void load()}>
+                {t("wb.retry")}
+              </Button>
+            </div>
+          ) : !inspection ? (
+            <div role="status" aria-busy="true" className="flex items-center justify-between gap-4 py-3">
+              <span className="sr-only">{t("common.loading")}</span>
+              <div aria-hidden="true" className="space-y-1.5">
+                <Skeleton className="h-4 w-28 rounded-full bg-foreground/10" />
+                <Skeleton className="h-3 w-44 rounded-full bg-foreground/10" />
+              </div>
+              <Skeleton className="h-5 w-16 rounded-full bg-foreground/10" />
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground">
+                    {inspection.mode === "official_auth"
+                      ? t("providers.agentTierOfficial")
+                      : inspection.mode === "aa_profile"
+                        ? inspection.active_profile_name || t("gateway.agentSectionTitle")
+                        : inspection.mode === "external_proxy"
+                          ? t("gateway.modeExternalProxy")
+                          : inspection.mode === "custom_external"
+                            ? t("gateway.modeCustomExternal")
+                            : t("gateway.modeUnconfigured")}
+                  </span>
+                  {(inspection.mode === "official_auth" || inspection.mode === "aa_profile") && (
+                    <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                      <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                      {t("providers.agentTierInUse")}
+                    </Badge>
+                  )}
+                </div>
+                <p className="truncate text-xs text-muted-foreground">
+                  {inspection.mode === "official_auth"
+                    ? t("providers.agentTierOfficialHint")
+                    : [
+                        inspection.default_model ? cleanModelDisplayName(inspection.default_model) : null,
+                        inspection.base_url ? inspection.base_url : null,
+                        inspection.models.length > 1
+                          ? t("providers.cardModelsCount", { count: inspection.models.length })
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || t("gateway.nativeNotConfiguredHint")}
+                </p>
+              </div>
+              {canRestore && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!online || busyKey !== null}
+                  onClick={() => void handleRestore()}
+                >
+                  {busyKey === "__restore__" ? (
+                    <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
+                  ) : (
+                    <RotateCcwIcon data-icon="inline-start" className="size-3" />
+                  )}
+                  {t("gateway.restoreOriginalAction")}
+                </Button>
+              )}
+            </div>
+          )}
+        </Card>
+      </Group>
+
+      {/* Read-only notice for accounts-only agents */}
+      {inspection && !inspection.supports_model_config && (
+        <p className="px-1 text-xs text-muted-foreground">
+          {t("gateway.nativeReadOnlyHint", { agent: agentName })}
+        </p>
+      )}
+
+      {/* Account Model Gateway Profiles */}
+      {assistant && inspection?.supports_model_config && (
+        <Group
+          title={t("providers.agentTierCredentials")}
+          action={
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="gap-1 text-muted-foreground hover:text-foreground"
+              onClick={() => openSettings("providers")}
+            >
+              {t("providers.agentTierManage")}
+              <ArrowRightIcon className="size-3" aria-hidden="true" />
+            </Button>
+          }
+        >
+          <Card>
+            {encryptionLocked && (
+              <div className="space-y-2.5 py-3">
+                <div className="flex items-start gap-2 text-xs text-warning">
+                  <LockIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("providers.agentTierCredentialsLocked")}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <PasswordInput
+                      value={unlockPassword}
+                      onChange={(e) => setUnlockPassword(e.target.value)}
+                      placeholder={t("signIn.passwordPlaceholder")}
+                      showLabel={t("common.showPassword")}
+                      hideLabel={t("common.hidePassword")}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!unlockPassword || unlocking}
+                    onClick={async () => {
+                      setUnlocking(true)
+                      try {
+                        await assistant.unlockEncryption(unlockPassword)
+                        setUnlockPassword("")
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err))
+                      } finally {
+                        setUnlocking(false)
+                      }
+                    }}
+                  >
+                    {unlocking && <LoaderCircleIcon data-icon="inline-start" className="animate-spin" />}
+                    {t("providers.unlockAction")}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {compatibleProfiles.length === 0 ? (
+              <p className="py-3 text-xs text-muted-foreground">
+                {t("providers.agentTierCredentialsEmpty")}
+              </p>
+            ) : (
+              compatibleProfiles.map((profile) => {
+                const compatModels = getCompatibleModels(profile)
+                const scopedProfile: ModelProviderProfile = {
+                  ...profile,
+                  models: profile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
+                }
+                const rec = recommendModelFromProfileForAgent(scopedProfile, agentId)
+                const orderedModels: VendorFilterModelItem[] =
+                  rec.sortedModels.length > 0
+                    ? rec.sortedModels.map((m) => ({ id: m.id, displayName: m.displayName }))
+                    : compatModels
+                const chosenDefault =
+                  modelByProfileId[profile.id] ??
+                  (inspection.mode === "aa_profile" &&
+                  inspection.active_profile_id === profile.id &&
+                  inspection.default_model &&
+                  orderedModels.some((m) => m.id === inspection.default_model)
+                    ? inspection.default_model
+                    : (rec.modelId ?? ""))
+                const visibleSet =
+                  visibleModelsByProfileId[profile.id] ??
+                  new Set(
+                    inspection.mode === "aa_profile" &&
+                      inspection.active_profile_id === profile.id &&
+                      inspection.models.length > 0
+                      ? inspection.models
+                          .map((m) => m.id)
+                          .filter((id) => orderedModels.some((cm) => cm.id === id))
+                      : defaultVisibleBareModelIdsForAgent(agentId, orderedModels, true)
+                  )
+                const isActive =
+                  inspection.mode === "aa_profile" && inspection.active_profile_id === profile.id
+                const isExpanded = expandedProfileId === profile.id
+                const isBusy = busyKey === `profile::${profile.id}`
+                const host = profileHostSummary(profile)
+                const missingRequiredModel = inspection.requires_model && orderedModels.length === 0
+                const vendorSummary =
+                  inspection.supports_multi_model && orderedModels.length > 1
+                    ? summarizeVisibleVendors(orderedModels, visibleSet, isZh, t)
+                    : null
+
+                return (
+                  <div key={profile.id} className="py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {profile.name}
+                          </span>
+                          {isActive && (
+                            <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                              <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                              {t("providers.agentTierInUse")}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {missingRequiredModel ? (
+                            <span className="text-warning">{t("providers.matrixStatusNeedsModel")}</span>
+                          ) : (
+                            [
+                              host,
+                              chosenDefault ? cleanModelDisplayName(chosenDefault) : null,
+                              vendorSummary,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {orderedModels.length > 0 && (
+                          <Button
+                            type="button"
+                            variant={isExpanded ? "secondary" : "ghost"}
+                            size="xs"
+                            disabled={!online || busyKey !== null}
+                            onClick={() =>
+                              setExpandedProfileId((cur) => (cur === profile.id ? null : profile.id))
+                            }
+                            className="gap-1 text-muted-foreground hover:text-foreground"
+                          >
+                            <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
+                            {t("gateway.customizeModelsAction")}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isActive ? "outline" : "default"}
+                          disabled={!online || missingRequiredModel || busyKey !== null}
+                          onClick={() => void handleApplyProfile(profile)}
+                        >
+                          {isBusy && (
+                            <LoaderCircleIcon data-icon="inline-start" className="size-3 animate-spin" />
+                          )}
+                          {isActive
+                            ? t("providers.agentTierUpdateConfig")
+                            : t("providers.agentTierApplyAndUse")}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isExpanded && orderedModels.length > 0 && (
+                      <div className="mt-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2">
+                          <span className="text-xs text-muted-foreground">
+                            {t("gateway.defaultModelLabel")}
+                          </span>
+                          <DropdownSelect
+                            value={chosenDefault}
+                            disabled={!online || busyKey !== null}
+                            size="xs"
+                            variant="outline"
+                            className="max-w-[15rem]"
+                            label={`${profile.name} default model`}
+                            options={[
+                              ...(!inspection.requires_model
+                                ? [{ value: "", label: t("providers.matrixFollowDefault") }]
+                                : []),
+                              ...orderedModels.map((m) => ({
+                                value: m.id,
+                                label:
+                                  m.id === rec.modelId
+                                    ? `${m.displayName} · ${t("gateway.recommendedBadge")}`
+                                    : m.displayName,
+                              })),
+                            ]}
+                            onChange={(next) => {
+                              setModelByProfileId((prev) => ({ ...prev, [profile.id]: next }))
+                              if (next && inspection.supports_multi_model) {
+                                setVisibleModelsByProfileId((prev) => {
+                                  const nextSet = new Set(prev[profile.id] ?? visibleSet)
+                                  nextSet.add(next)
+                                  return { ...prev, [profile.id]: nextSet }
+                                })
+                              }
+                            }}
+                          />
+                        </div>
+
+                        {inspection.supports_multi_model && orderedModels.length > 1 && (
+                          <VendorModelFilterPanel
+                            agentId={agentId}
+                            models={orderedModels}
+                            selectedIds={visibleSet}
+                            requiredModelId={chosenDefault || rec.modelId}
+                            disabled={!online || busyKey !== null}
+                            onChange={(nextSet) =>
+                              setVisibleModelsByProfileId((prev) => ({
+                                ...prev,
+                                [profile.id]: nextSet,
+                              }))
+                            }
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </Card>
+        </Group>
+      )}
+
+      {inspection?.supports_model_config && (
+        <p className="px-1 text-xs text-muted-foreground">{t("gateway.nativeDirectFooter")}</p>
+      )}
+    </div>
   )
 }
 

@@ -2662,6 +2662,1636 @@ export const RemoveProviderResponseSchema: JsonSchema = {
   ]
 };
 
+export interface AgentsServiceListAgentConfigsRequest {
+  agent_ids?: Array<string>;
+}
+
+export interface ListAgentConfigsResponseAgentConfigInspection {
+  agent_id: string;
+  supports_model_config: boolean;
+  can_inspect: boolean;
+  installed?: boolean;
+  mode: "official_auth" | "aa_profile" | "custom_external" | "external_proxy" | "unconfigured";
+  supported_formats: Array<"anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai">;
+  default_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  supports_multi_model: boolean;
+  requires_model: boolean;
+  config_paths: Array<string>;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  active_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  base_url: string | null;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  default_model: string | null;
+  models: Array<AgentConfigModelSpec>;
+  has_backup: boolean;
+  backup_created_at: string | null;
+  proxy_url: string | null;
+  warning: string | null;
+}
+
+export interface AgentConfigModelSpec {
+  id: string;
+  name?: string;
+  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | null;
+  format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+}
+
+export interface ListAgentConfigsResponse {
+  configs: Array<ListAgentConfigsResponseAgentConfigInspection>;
+}
+
+export const ListAgentConfigsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "configs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentConfigInspection"
+      }
+    }
+  },
+  "required": [
+    "configs"
+  ],
+  "$defs": {
+    "AgentConfigInspection": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supports_model_config": {
+          "type": "boolean"
+        },
+        "can_inspect": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "official_auth",
+            "aa_profile",
+            "custom_external",
+            "external_proxy",
+            "unconfigured"
+          ]
+        },
+        "supported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ]
+          }
+        },
+        "default_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supports_multi_model": {
+          "type": "boolean"
+        },
+        "requires_model": {
+          "type": "boolean"
+        },
+        "config_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "active_profile_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_profile_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentConfigModelSpec"
+          }
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "backup_created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supports_model_config",
+        "can_inspect",
+        "mode",
+        "supported_formats",
+        "default_format",
+        "supports_multi_model",
+        "requires_model",
+        "config_paths",
+        "active_profile_id",
+        "active_profile_name",
+        "active_format",
+        "base_url",
+        "has_key",
+        "key_fingerprint",
+        "default_model",
+        "models",
+        "has_backup",
+        "backup_created_at",
+        "proxy_url",
+        "warning"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceInspectAgentConfigRequest {
+  agent_id: string;
+}
+
+export interface AgentConfigInspection {
+  agent_id: string;
+  supports_model_config: boolean;
+  can_inspect: boolean;
+  installed?: boolean;
+  mode: "official_auth" | "aa_profile" | "custom_external" | "external_proxy" | "unconfigured";
+  supported_formats: Array<"anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai">;
+  default_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  supports_multi_model: boolean;
+  requires_model: boolean;
+  config_paths: Array<string>;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  active_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  base_url: string | null;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  default_model: string | null;
+  models: Array<AgentConfigModelSpec>;
+  has_backup: boolean;
+  backup_created_at: string | null;
+  proxy_url: string | null;
+  warning: string | null;
+}
+
+export const AgentConfigInspectionSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "supports_model_config": {
+      "type": "boolean"
+    },
+    "can_inspect": {
+      "type": "boolean"
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "official_auth",
+        "aa_profile",
+        "custom_external",
+        "external_proxy",
+        "unconfigured"
+      ]
+    },
+    "supported_formats": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "anthropic-messages",
+          "openai-completions",
+          "openai-responses",
+          "google-generative-ai"
+        ]
+      }
+    },
+    "default_format": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supports_multi_model": {
+      "type": "boolean"
+    },
+    "requires_model": {
+      "type": "boolean"
+    },
+    "config_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "active_profile_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_profile_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_format": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "has_key": {
+      "type": "boolean"
+    },
+    "key_fingerprint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "default_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentConfigModelSpec"
+      }
+    },
+    "has_backup": {
+      "type": "boolean"
+    },
+    "backup_created_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "proxy_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent_id",
+    "supports_model_config",
+    "can_inspect",
+    "mode",
+    "supported_formats",
+    "default_format",
+    "supports_multi_model",
+    "requires_model",
+    "config_paths",
+    "active_profile_id",
+    "active_profile_name",
+    "active_format",
+    "base_url",
+    "has_key",
+    "key_fingerprint",
+    "default_model",
+    "models",
+    "has_backup",
+    "backup_created_at",
+    "proxy_url",
+    "warning"
+  ],
+  "$defs": {
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceListLocalProfilesRequest {
+}
+
+export interface ListLocalProfilesResponseLocalProfileSummary {
+  id: string;
+  name: string;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  key_preview: string | null;
+  endpoints: Array<LocalProfileEndpointSummary>;
+  models: Array<AgentConfigModelSpec>;
+  updated_at: string;
+}
+
+export interface LocalProfileEndpointSummary {
+  format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  base_url: string;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  enabled: boolean;
+}
+
+export interface ListLocalProfilesResponse {
+  profiles: Array<ListLocalProfilesResponseLocalProfileSummary>;
+}
+
+export const ListLocalProfilesResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LocalProfileSummary"
+      }
+    }
+  },
+  "required": [
+    "profiles"
+  ],
+  "$defs": {
+    "LocalProfileSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocalProfileEndpointSummary"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentConfigModelSpec"
+          }
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "has_key",
+        "key_fingerprint",
+        "key_preview",
+        "endpoints",
+        "models",
+        "updated_at"
+      ]
+    },
+    "LocalProfileEndpointSummary": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "format",
+        "base_url",
+        "has_key",
+        "key_fingerprint",
+        "enabled"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface ProfileEndpointInput {
+  format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+  base_url: string;
+  api_key?: string | null;
+  enabled?: boolean;
+}
+
+export interface AgentsServiceUpsertLocalProfileRequest {
+  id?: string;
+  name: string;
+  default_api_key?: string | null;
+  endpoints: Array<ProfileEndpointInput>;
+  models?: Array<AgentConfigModelSpec>;
+}
+
+export interface LocalProfileSummary {
+  id: string;
+  name: string;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  key_preview: string | null;
+  endpoints: Array<LocalProfileEndpointSummary>;
+  models: Array<AgentConfigModelSpec>;
+  updated_at: string;
+}
+
+export const LocalProfileSummarySchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "has_key": {
+      "type": "boolean"
+    },
+    "key_fingerprint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "key_preview": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LocalProfileEndpointSummary"
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentConfigModelSpec"
+      }
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "has_key",
+    "key_fingerprint",
+    "key_preview",
+    "endpoints",
+    "models",
+    "updated_at"
+  ],
+  "$defs": {
+    "LocalProfileEndpointSummary": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "format",
+        "base_url",
+        "has_key",
+        "key_fingerprint",
+        "enabled"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceDeleteLocalProfileRequest {
+  profile_id: string;
+}
+
+export interface DeleteLocalProfileResponse {
+  profile_id: string;
+  removed: boolean;
+}
+
+export const DeleteLocalProfileResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "profile_id": {
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "profile_id",
+    "removed"
+  ]
+};
+
+export interface AgentsServiceDiffAgentConfigRequest {
+  agent_id: string;
+  profile_id?: string | null;
+  profile_name?: string | null;
+  base_url?: string | null;
+  api_key?: string | null;
+  api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  endpoints?: Array<ProfileEndpointInput> | null;
+  models?: Array<AgentConfigModelSpec> | null;
+  default_model?: string | null;
+  vendors?: Array<"anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other"> | null;
+  model_ids?: Array<string> | null;
+  best_only?: boolean;
+}
+
+export interface AgentConfigFileChange {
+  path: string;
+  action: "create" | "update" | "delete" | "unchanged";
+  changes: Array<string>;
+}
+
+export interface DiffAgentConfigResponse {
+  agent_id: string;
+  supports_model_config: boolean;
+  would_change: boolean;
+  files: Array<AgentConfigFileChange>;
+  resolved_format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  resolved_base_url: string | null;
+  resolved_default_model: string | null;
+  resolved_models: Array<AgentConfigModelSpec>;
+  will_create_backup: boolean;
+  warning: string | null;
+}
+
+export const DiffAgentConfigResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "supports_model_config": {
+      "type": "boolean"
+    },
+    "would_change": {
+      "type": "boolean"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentConfigFileChange"
+      }
+    },
+    "resolved_format": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "resolved_base_url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolved_default_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolved_models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentConfigModelSpec"
+      }
+    },
+    "will_create_backup": {
+      "type": "boolean"
+    },
+    "warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent_id",
+    "supports_model_config",
+    "would_change",
+    "files",
+    "resolved_format",
+    "resolved_base_url",
+    "resolved_default_model",
+    "resolved_models",
+    "will_create_backup",
+    "warning"
+  ],
+  "$defs": {
+    "AgentConfigFileChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "update",
+            "delete",
+            "unchanged"
+          ]
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "action",
+        "changes"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceApplyAgentConfigRequest {
+  agent_id: string;
+  profile_id?: string | null;
+  profile_name?: string | null;
+  base_url?: string | null;
+  api_key?: string | null;
+  api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null;
+  endpoints?: Array<ProfileEndpointInput> | null;
+  models?: Array<AgentConfigModelSpec> | null;
+  default_model?: string | null;
+  vendors?: Array<"anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other"> | null;
+  model_ids?: Array<string> | null;
+  best_only?: boolean;
+  restart_if_running?: boolean;
+}
+
+export interface ApplyAgentConfigResponse {
+  agent_id: string;
+  applied: boolean;
+  backup_created: boolean;
+  files_written: Array<string>;
+  inspection: ListAgentConfigsResponseAgentConfigInspection;
+  restart_required?: boolean;
+  restarted?: boolean;
+}
+
+export const ApplyAgentConfigResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "backup_created": {
+      "type": "boolean"
+    },
+    "files_written": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "inspection": {
+      "$ref": "#/$defs/AgentConfigInspection"
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "applied",
+    "backup_created",
+    "files_written",
+    "inspection"
+  ],
+  "$defs": {
+    "AgentConfigInspection": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supports_model_config": {
+          "type": "boolean"
+        },
+        "can_inspect": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "official_auth",
+            "aa_profile",
+            "custom_external",
+            "external_proxy",
+            "unconfigured"
+          ]
+        },
+        "supported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ]
+          }
+        },
+        "default_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supports_multi_model": {
+          "type": "boolean"
+        },
+        "requires_model": {
+          "type": "boolean"
+        },
+        "config_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "active_profile_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_profile_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentConfigModelSpec"
+          }
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "backup_created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supports_model_config",
+        "can_inspect",
+        "mode",
+        "supported_formats",
+        "default_format",
+        "supports_multi_model",
+        "requires_model",
+        "config_paths",
+        "active_profile_id",
+        "active_profile_name",
+        "active_format",
+        "base_url",
+        "has_key",
+        "key_fingerprint",
+        "default_model",
+        "models",
+        "has_backup",
+        "backup_created_at",
+        "proxy_url",
+        "warning"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceRestoreAgentConfigRequest {
+  agent_id: string;
+  restart_if_running?: boolean;
+}
+
+export interface RestoreAgentConfigItem {
+  agent_id: string;
+  restored: boolean;
+  had_backup: boolean;
+  files_restored: Array<string>;
+  inspection: ListAgentConfigsResponseAgentConfigInspection;
+  restart_required?: boolean;
+  restarted?: boolean;
+}
+
+export interface RestoreAgentConfigResponse {
+  agent_id: string;
+  restored: boolean;
+  had_backup: boolean;
+  files_restored: Array<string>;
+  inspection: ListAgentConfigsResponseAgentConfigInspection | null;
+  results?: Array<RestoreAgentConfigItem>;
+  restart_required?: boolean;
+  restarted?: boolean;
+}
+
+export const RestoreAgentConfigResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "restored": {
+      "type": "boolean"
+    },
+    "had_backup": {
+      "type": "boolean"
+    },
+    "files_restored": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "inspection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentConfigInspection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RestoreAgentConfigItem"
+      }
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "restored",
+    "had_backup",
+    "files_restored",
+    "inspection"
+  ],
+  "$defs": {
+    "AgentConfigInspection": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supports_model_config": {
+          "type": "boolean"
+        },
+        "can_inspect": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "official_auth",
+            "aa_profile",
+            "custom_external",
+            "external_proxy",
+            "unconfigured"
+          ]
+        },
+        "supported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "anthropic-messages",
+              "openai-completions",
+              "openai-responses",
+              "google-generative-ai"
+            ]
+          }
+        },
+        "default_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supports_multi_model": {
+          "type": "boolean"
+        },
+        "requires_model": {
+          "type": "boolean"
+        },
+        "config_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "active_profile_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_profile_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+                "google-generative-ai"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentConfigModelSpec"
+          }
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "backup_created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supports_model_config",
+        "can_inspect",
+        "mode",
+        "supported_formats",
+        "default_format",
+        "supports_multi_model",
+        "requires_model",
+        "config_paths",
+        "active_profile_id",
+        "active_profile_name",
+        "active_format",
+        "base_url",
+        "has_key",
+        "key_fingerprint",
+        "default_model",
+        "models",
+        "has_backup",
+        "backup_created_at",
+        "proxy_url",
+        "warning"
+      ]
+    },
+    "AgentConfigModelSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "anthropic-messages",
+            "openai-completions",
+            "openai-responses",
+            "google-generative-ai"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "RestoreAgentConfigItem": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "restored": {
+          "type": "boolean"
+        },
+        "had_backup": {
+          "type": "boolean"
+        },
+        "files_restored": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "inspection": {
+          "$ref": "#/$defs/AgentConfigInspection"
+        },
+        "restart_required": {
+          "type": "boolean"
+        },
+        "restarted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent_id",
+        "restored",
+        "had_backup",
+        "files_restored",
+        "inspection"
+      ]
+    }
+  }
+};
+
 export interface AgentsServiceSubscriptionUsageRequest {
   agent_id: string;
   refresh?: boolean;
@@ -2832,1041 +4462,6 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
     "cached",
     "usage"
   ]
-};
-
-export interface AgentsServiceMagpieStatusRequest {
-}
-
-export interface MagpieInstallProgress {
-  stage: "resolving" | "downloading" | "verifying" | "installing";
-  source: "mirror" | "github" | null;
-  downloaded_bytes: number;
-  total_bytes: number | null;
-  percent: number | null;
-}
-
-export interface MagpieStatus {
-  installed: boolean;
-  binary_path: string | null;
-  binary_source: "env" | "system" | "managed" | null;
-  version: string | null;
-  pinned_version: string;
-  update_available: boolean;
-  running: boolean;
-  ownership: "stopped" | "attached" | "starting" | "managed" | "error";
-  role: string | null;
-  pid: number | null;
-  gateway_url: string;
-  last_error: string | null;
-  installing: boolean;
-  install_progress: MagpieInstallProgress | null;
-  supported_agents: Array<string>;
-}
-
-export const MagpieStatusSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "installed": {
-      "type": "boolean"
-    },
-    "binary_path": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "binary_source": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "env",
-            "system",
-            "managed"
-          ]
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "version": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "pinned_version": {
-      "type": "string"
-    },
-    "update_available": {
-      "type": "boolean"
-    },
-    "running": {
-      "type": "boolean"
-    },
-    "ownership": {
-      "type": "string",
-      "enum": [
-        "stopped",
-        "attached",
-        "starting",
-        "managed",
-        "error"
-      ]
-    },
-    "role": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "pid": {
-      "anyOf": [
-        {
-          "type": "integer",
-          "exclusiveMinimum": 0
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "gateway_url": {
-      "type": "string"
-    },
-    "last_error": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "installing": {
-      "type": "boolean"
-    },
-    "install_progress": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/MagpieInstallProgress"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "supported_agents": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    }
-  },
-  "required": [
-    "installed",
-    "binary_path",
-    "binary_source",
-    "version",
-    "pinned_version",
-    "update_available",
-    "running",
-    "ownership",
-    "role",
-    "pid",
-    "gateway_url",
-    "last_error",
-    "installing",
-    "install_progress",
-    "supported_agents"
-  ],
-  "$defs": {
-    "MagpieInstallProgress": {
-      "type": "object",
-      "properties": {
-        "stage": {
-          "type": "string",
-          "enum": [
-            "resolving",
-            "downloading",
-            "verifying",
-            "installing"
-          ]
-        },
-        "source": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "mirror",
-                "github"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "downloaded_bytes": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "total_bytes": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "exclusiveMinimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "percent": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "stage",
-        "source",
-        "downloaded_bytes",
-        "total_bytes",
-        "percent"
-      ]
-    }
-  }
-};
-
-export interface AgentsServiceMagpieInstallRequest {
-  version?: string;
-}
-
-export interface MagpieInstallResponseMagpieStatus {
-  installed: boolean;
-  binary_path: string | null;
-  binary_source: "env" | "system" | "managed" | null;
-  version: string | null;
-  pinned_version: string;
-  update_available: boolean;
-  running: boolean;
-  ownership: "stopped" | "attached" | "starting" | "managed" | "error";
-  role: string | null;
-  pid: number | null;
-  gateway_url: string;
-  last_error: string | null;
-  installing: boolean;
-  install_progress: MagpieInstallProgress | null;
-  supported_agents: Array<string>;
-}
-
-export interface MagpieInstallResponse {
-  path: string;
-  version: string;
-  sha256: string;
-  download_source: "mirror" | "github";
-  status: MagpieInstallResponseMagpieStatus;
-}
-
-export const MagpieInstallResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "path": {
-      "type": "string"
-    },
-    "version": {
-      "type": "string"
-    },
-    "sha256": {
-      "type": "string"
-    },
-    "download_source": {
-      "type": "string",
-      "enum": [
-        "mirror",
-        "github"
-      ]
-    },
-    "status": {
-      "$ref": "#/$defs/MagpieStatus"
-    }
-  },
-  "required": [
-    "path",
-    "version",
-    "sha256",
-    "download_source",
-    "status"
-  ],
-  "$defs": {
-    "MagpieStatus": {
-      "type": "object",
-      "properties": {
-        "installed": {
-          "type": "boolean"
-        },
-        "binary_path": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "binary_source": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "env",
-                "system",
-                "managed"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "version": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pinned_version": {
-          "type": "string"
-        },
-        "update_available": {
-          "type": "boolean"
-        },
-        "running": {
-          "type": "boolean"
-        },
-        "ownership": {
-          "type": "string",
-          "enum": [
-            "stopped",
-            "attached",
-            "starting",
-            "managed",
-            "error"
-          ]
-        },
-        "role": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pid": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "exclusiveMinimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "gateway_url": {
-          "type": "string"
-        },
-        "last_error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "installing": {
-          "type": "boolean"
-        },
-        "install_progress": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MagpieInstallProgress"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "supported_agents": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "installed",
-        "binary_path",
-        "binary_source",
-        "version",
-        "pinned_version",
-        "update_available",
-        "running",
-        "ownership",
-        "role",
-        "pid",
-        "gateway_url",
-        "last_error",
-        "installing",
-        "install_progress",
-        "supported_agents"
-      ]
-    },
-    "MagpieInstallProgress": {
-      "type": "object",
-      "properties": {
-        "stage": {
-          "type": "string",
-          "enum": [
-            "resolving",
-            "downloading",
-            "verifying",
-            "installing"
-          ]
-        },
-        "source": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "mirror",
-                "github"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "downloaded_bytes": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "total_bytes": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "exclusiveMinimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "percent": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 100
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "stage",
-        "source",
-        "downloaded_bytes",
-        "total_bytes",
-        "percent"
-      ]
-    }
-  }
-};
-
-export interface AgentsServiceMagpieStartRequest {
-}
-
-export interface AgentsServiceMagpieStopRequest {
-}
-
-export interface AgentsServiceMagpieListProvidersRequest {
-}
-
-export interface MagpieListProvidersResponseMagpieProviderSummary {
-  id: string;
-  name: string;
-  preset: string | null;
-  managed_by_aa: boolean;
-  has_key: boolean;
-  key_fingerprint: string | null;
-  protocols: Array<"chat" | "responses" | "anthropic" | "gemini">;
-  endpoints: MagpieProviderEndpoints;
-  models: Array<string>;
-  off: boolean;
-  searches: boolean;
-}
-
-export interface MagpieProviderEndpoints {
-  chat: string | null;
-  responses: string | null;
-  anthropic: string | null;
-  gemini: string | null;
-}
-
-export interface MagpieListProvidersResponse {
-  providers: Array<MagpieListProvidersResponseMagpieProviderSummary>;
-}
-
-export const MagpieListProvidersResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "providers": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MagpieProviderSummary"
-      }
-    }
-  },
-  "required": [
-    "providers"
-  ],
-  "$defs": {
-    "MagpieProviderSummary": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "preset": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "managed_by_aa": {
-          "type": "boolean"
-        },
-        "has_key": {
-          "type": "boolean"
-        },
-        "key_fingerprint": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "protocols": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "chat",
-              "responses",
-              "anthropic",
-              "gemini"
-            ]
-          }
-        },
-        "endpoints": {
-          "$ref": "#/$defs/MagpieProviderEndpoints"
-        },
-        "models": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "off": {
-          "type": "boolean"
-        },
-        "searches": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "preset",
-        "managed_by_aa",
-        "has_key",
-        "key_fingerprint",
-        "protocols",
-        "endpoints",
-        "models",
-        "off",
-        "searches"
-      ]
-    },
-    "MagpieProviderEndpoints": {
-      "type": "object",
-      "properties": {
-        "chat": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "responses": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "anthropic": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "gemini": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "chat",
-        "responses",
-        "anthropic",
-        "gemini"
-      ]
-    }
-  }
-};
-
-export interface MagpieSyncEndpointInput {
-  protocol: "chat" | "responses" | "anthropic" | "gemini";
-  base_url: string;
-  api_key?: string | null;
-}
-
-export interface AgentsServiceMagpieSyncProviderRequest {
-  source_provider_id: string;
-  magpie_provider_id?: string | null;
-  name: string;
-  default_api_key?: string | null;
-  endpoints: Array<MagpieSyncEndpointInput>;
-  models?: Array<string>;
-  headers?: Record<string, string>;
-  searches?: boolean;
-  catalog?: string | null;
-  off?: boolean;
-}
-
-export interface MagpieProviderSummary {
-  id: string;
-  name: string;
-  preset: string | null;
-  managed_by_aa: boolean;
-  has_key: boolean;
-  key_fingerprint: string | null;
-  protocols: Array<"chat" | "responses" | "anthropic" | "gemini">;
-  endpoints: MagpieProviderEndpoints;
-  models: Array<string>;
-  off: boolean;
-  searches: boolean;
-}
-
-export const MagpieProviderSummarySchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "id": {
-      "type": "string"
-    },
-    "name": {
-      "type": "string"
-    },
-    "preset": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "managed_by_aa": {
-      "type": "boolean"
-    },
-    "has_key": {
-      "type": "boolean"
-    },
-    "key_fingerprint": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "protocols": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "enum": [
-          "chat",
-          "responses",
-          "anthropic",
-          "gemini"
-        ]
-      }
-    },
-    "endpoints": {
-      "$ref": "#/$defs/MagpieProviderEndpoints"
-    },
-    "models": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
-    "off": {
-      "type": "boolean"
-    },
-    "searches": {
-      "type": "boolean"
-    }
-  },
-  "required": [
-    "id",
-    "name",
-    "preset",
-    "managed_by_aa",
-    "has_key",
-    "key_fingerprint",
-    "protocols",
-    "endpoints",
-    "models",
-    "off",
-    "searches"
-  ],
-  "$defs": {
-    "MagpieProviderEndpoints": {
-      "type": "object",
-      "properties": {
-        "chat": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "responses": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "anthropic": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "gemini": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "chat",
-        "responses",
-        "anthropic",
-        "gemini"
-      ]
-    }
-  }
-};
-
-export interface AgentsServiceMagpieRemoveProviderRequest {
-  provider_id: string;
-}
-
-export interface MagpieRemoveProviderResponse {
-  provider_id: string;
-  removed: boolean;
-}
-
-export const MagpieRemoveProviderResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "provider_id": {
-      "type": "string"
-    },
-    "removed": {
-      "type": "boolean"
-    }
-  },
-  "required": [
-    "provider_id",
-    "removed"
-  ]
-};
-
-export interface AgentsServiceMagpieListModelsRequest {
-  agent_id?: string | null;
-}
-
-export interface MagpieModelEntry {
-  id: string;
-  provider_id: string;
-  display_name: string;
-  label: string;
-  native_endpoints: Array<string>;
-  native_match: boolean;
-  context_length: number | null;
-  reasoning: boolean;
-  reasoning_levels: Array<string>;
-}
-
-export interface MagpieListModelsResponse {
-  agent_id: string | null;
-  models: Array<MagpieModelEntry>;
-}
-
-export const MagpieListModelsResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "agent_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "models": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MagpieModelEntry"
-      }
-    }
-  },
-  "required": [
-    "agent_id",
-    "models"
-  ],
-  "$defs": {
-    "MagpieModelEntry": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "provider_id": {
-          "type": "string"
-        },
-        "display_name": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "native_endpoints": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "native_match": {
-          "type": "boolean"
-        },
-        "context_length": {
-          "anyOf": [
-            {
-              "type": "integer",
-              "exclusiveMinimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "reasoning": {
-          "type": "boolean"
-        },
-        "reasoning_levels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "id",
-        "provider_id",
-        "display_name",
-        "label",
-        "native_endpoints",
-        "native_match",
-        "context_length",
-        "reasoning",
-        "reasoning_levels"
-      ]
-    }
-  }
-};
-
-export interface AgentsServiceMagpieListAgentsRequest {
-}
-
-export interface MagpieAgentState {
-  agent_id: string;
-  supported: boolean;
-  magpie_agent_id: string | null;
-  supports_model_selection: boolean;
-  wired: boolean;
-  active_model: string | null;
-  active_provider_id: string | null;
-}
-
-export interface MagpieListAgentsResponse {
-  agents: Array<MagpieAgentState>;
-}
-
-export const MagpieListAgentsResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "agents": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/MagpieAgentState"
-      }
-    }
-  },
-  "required": [
-    "agents"
-  ],
-  "$defs": {
-    "MagpieAgentState": {
-      "type": "object",
-      "properties": {
-        "agent_id": {
-          "type": "string"
-        },
-        "supported": {
-          "type": "boolean"
-        },
-        "magpie_agent_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "supports_model_selection": {
-          "type": "boolean"
-        },
-        "wired": {
-          "type": "boolean"
-        },
-        "active_model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "active_provider_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "agent_id",
-        "supported",
-        "magpie_agent_id",
-        "supports_model_selection",
-        "wired",
-        "active_model",
-        "active_provider_id"
-      ]
-    }
-  }
-};
-
-export interface AgentsServiceMagpieSetAgentModelRequest {
-  agent_id: string;
-  model_ref: string | null;
-  restart_if_running?: boolean;
-}
-
-export interface MagpieSetAgentModelResponse {
-  agent: MagpieAgentState;
-  gateway_running: boolean;
-  restart_required: boolean;
-  restarted: boolean;
-}
-
-export const MagpieSetAgentModelResponseSchema: JsonSchema = {
-  "type": "object",
-  "properties": {
-    "agent": {
-      "$ref": "#/$defs/MagpieAgentState"
-    },
-    "gateway_running": {
-      "type": "boolean"
-    },
-    "restart_required": {
-      "type": "boolean"
-    },
-    "restarted": {
-      "type": "boolean"
-    }
-  },
-  "required": [
-    "agent",
-    "gateway_running",
-    "restart_required",
-    "restarted"
-  ],
-  "$defs": {
-    "MagpieAgentState": {
-      "type": "object",
-      "properties": {
-        "agent_id": {
-          "type": "string"
-        },
-        "supported": {
-          "type": "boolean"
-        },
-        "magpie_agent_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "supports_model_selection": {
-          "type": "boolean"
-        },
-        "wired": {
-          "type": "boolean"
-        },
-        "active_model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "active_provider_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "agent_id",
-        "supported",
-        "magpie_agent_id",
-        "supports_model_selection",
-        "wired",
-        "active_model",
-        "active_provider_id"
-      ]
-    }
-  }
 };
 
 /**
@@ -4223,7 +4818,7 @@ export class AgentsClient {
   }
 
   /**
-   * List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.
+   * List the model providers and capabilities of a supported agent on this device, without API keys. Routed through the native Agent Configuration Engine (zero external SQLite dependency).
    */
   public list_providers(
     agent_id: string,
@@ -4240,7 +4835,7 @@ export class AgentsClient {
   }
 
   /**
-   * List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.
+   * List all provider bindings on this device together with each supported agent's installation, active provider, proxy state, and capabilities in a single lightweight query. Never returns API keys.
    */
   public list_provider_bindings(
     options?: Omit<CallOptions, "instance">,
@@ -4254,7 +4849,7 @@ export class AgentsClient {
   }
 
   /**
-   * Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
+   * Switch an agent's active model provider (writes the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.
    */
   public switch_provider(
     agent_id: string,
@@ -4275,7 +4870,7 @@ export class AgentsClient {
   }
 
   /**
-   * Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.
+   * Add or edit a legacy per-agent model provider entry. Editing the currently active provider also reapplies the agent's native live config on disk. The key is write-only.
    */
   public save_provider(
     agent_id: string,
@@ -4316,7 +4911,7 @@ export class AgentsClient {
   }
 
   /**
-   * Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.
+   * Remove a saved provider entry. Refuses the currently active provider.
    */
   public remove_provider(
     agent_id: string,
@@ -4331,6 +4926,195 @@ export class AgentsClient {
         provider_id: provider_id,
       },
       { ...options, instance: this.#instance, responseSchema: RemoveProviderResponseSchema },
+    );
+  }
+
+  /**
+   * List real-time native model configuration diagnostics for all supported and read-only inspectable agents on this device (mode, active profile, masked key fingerprint, models, backup status, dead-proxy warnings). Never returns plaintext API keys.
+   */
+  public list_agent_configs(
+    agent_ids?: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ListAgentConfigsResponse> {
+    return this.rpc.unary<AgentsServiceListAgentConfigsRequest, ListAgentConfigsResponse>(
+      "aa.v3.Agents",
+      "list_agent_configs",
+      {
+        agent_ids: agent_ids,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ListAgentConfigsResponseSchema },
+    );
+  }
+
+  /**
+   * Inspect a single agent's real-time native configuration state on this device (official_auth, aa_profile, custom_external, external_proxy, or unconfigured). Never returns plaintext API keys.
+   */
+  public inspect_agent_config(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<AgentConfigInspection> {
+    return this.rpc.unary<AgentsServiceInspectAgentConfigRequest, AgentConfigInspection>(
+      "aa.v3.Agents",
+      "inspect_agent_config",
+      {
+        agent_id: agent_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentConfigInspectionSchema },
+    );
+  }
+
+  /**
+   * List device-local Model Profiles stored on this machine (endpoints, models, key fingerprints and masked previews). Never returns plaintext API keys.
+   */
+  public list_local_profiles(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ListLocalProfilesResponse> {
+    return this.rpc.unary<AgentsServiceListLocalProfilesRequest, ListLocalProfilesResponse>(
+      "aa.v3.Agents",
+      "list_local_profiles",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ListLocalProfilesResponseSchema },
+    );
+  }
+
+  /**
+   * Create or update a device-local Model Profile stored privately (0600) on this machine. API keys are write-only and never returned.
+   */
+  public upsert_local_profile(
+    id: string | undefined,
+    name: string,
+    default_api_key: string | null | undefined,
+    endpoints: Array<ProfileEndpointInput>,
+    models?: Array<AgentConfigModelSpec>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<LocalProfileSummary> {
+    return this.rpc.unary<AgentsServiceUpsertLocalProfileRequest, LocalProfileSummary>(
+      "aa.v3.Agents",
+      "upsert_local_profile",
+      {
+        id: id,
+        name: name,
+        default_api_key: default_api_key,
+        endpoints: endpoints,
+        models: models,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: LocalProfileSummarySchema },
+    );
+  }
+
+  /**
+   * Delete a device-local Model Profile by id or name.
+   */
+  public delete_local_profile(
+    profile_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DeleteLocalProfileResponse> {
+    return this.rpc.unary<AgentsServiceDeleteLocalProfileRequest, DeleteLocalProfileResponse>(
+      "aa.v3.Agents",
+      "delete_local_profile",
+      {
+        profile_id: profile_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: DeleteLocalProfileResponseSchema },
+    );
+  }
+
+  /**
+   * Dry-run preview of applying a local or inline Model Profile to an agent's real native config files without modifying disk.
+   */
+  public diff_agent_config(
+    agent_id: string,
+    profile_id?: string | null,
+    profile_name?: string | null,
+    base_url?: string | null,
+    api_key?: string | null,
+    api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null,
+    endpoints?: Array<ProfileEndpointInput> | null,
+    models?: Array<AgentConfigModelSpec> | null,
+    default_model?: string | null,
+    vendors?: Array<"anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other"> | null,
+    model_ids?: Array<string> | null,
+    best_only?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<DiffAgentConfigResponse> {
+    return this.rpc.unary<AgentsServiceDiffAgentConfigRequest, DiffAgentConfigResponse>(
+      "aa.v3.Agents",
+      "diff_agent_config",
+      {
+        agent_id: agent_id,
+        profile_id: profile_id,
+        profile_name: profile_name,
+        base_url: base_url,
+        api_key: api_key,
+        api_format: api_format,
+        endpoints: endpoints,
+        models: models,
+        default_model: default_model,
+        vendors: vendors,
+        model_ids: model_ids,
+        best_only: best_only,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: DiffAgentConfigResponseSchema },
+    );
+  }
+
+  /**
+   * Atomically write direct native model configuration (endpoints, write-only API keys, vendor/model-filtered clean models, custom display names & reasoning) into an agent's real config files. Captures an immutable first-takeover backup before modifying non-AA configs and refreshes agent state.
+   */
+  public apply_agent_config(
+    agent_id: string,
+    profile_id?: string | null,
+    profile_name?: string | null,
+    base_url?: string | null,
+    api_key?: string | null,
+    api_format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai" | null,
+    endpoints?: Array<ProfileEndpointInput> | null,
+    models?: Array<AgentConfigModelSpec> | null,
+    default_model?: string | null,
+    vendors?: Array<"anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other"> | null,
+    model_ids?: Array<string> | null,
+    best_only?: boolean,
+    restart_if_running?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ApplyAgentConfigResponse> {
+    return this.rpc.unary<AgentsServiceApplyAgentConfigRequest, ApplyAgentConfigResponse>(
+      "aa.v3.Agents",
+      "apply_agent_config",
+      {
+        agent_id: agent_id,
+        profile_id: profile_id,
+        profile_name: profile_name,
+        base_url: base_url,
+        api_key: api_key,
+        api_format: api_format,
+        endpoints: endpoints,
+        models: models,
+        default_model: default_model,
+        vendors: vendors,
+        model_ids: model_ids,
+        best_only: best_only,
+        restart_if_running: restart_if_running,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ApplyAgentConfigResponseSchema },
+    );
+  }
+
+  /**
+   * Restore a single agent (or 'all' managed/proxied agents) losslessly back to its pre-takeover original backup configuration while preserving user settings added later.
+   */
+  public restore_agent_config(
+    agent_id: string,
+    restart_if_running?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<RestoreAgentConfigResponse> {
+    return this.rpc.unary<AgentsServiceRestoreAgentConfigRequest, RestoreAgentConfigResponse>(
+      "aa.v3.Agents",
+      "restore_agent_config",
+      {
+        agent_id: agent_id,
+        restart_if_running: restart_if_running,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: RestoreAgentConfigResponseSchema },
     );
   }
 
@@ -4350,183 +5134,6 @@ export class AgentsClient {
         refresh: refresh,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: SubscriptionUsageResponseSchema },
-    );
-  }
-
-  /**
-   * Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.
-   */
-  public magpie_status(
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieStatus> {
-    return this.rpc.unary<AgentsServiceMagpieStatusRequest, MagpieStatus>(
-      "aa.v3.Agents",
-      "magpie_status",
-      {},
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
-    );
-  }
-
-  /**
-   * Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).
-   */
-  public magpie_install(
-    version?: string,
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieInstallResponse> {
-    return this.rpc.unary<AgentsServiceMagpieInstallRequest, MagpieInstallResponse>(
-      "aa.v3.Agents",
-      "magpie_install",
-      {
-        version: version,
-      },
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieInstallResponseSchema },
-    );
-  }
-
-  /**
-   * Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.
-   */
-  public magpie_start(
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieStatus> {
-    return this.rpc.unary<AgentsServiceMagpieStartRequest, MagpieStatus>(
-      "aa.v3.Agents",
-      "magpie_start",
-      {},
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
-    );
-  }
-
-  /**
-   * Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.
-   */
-  public magpie_stop(
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieStatus> {
-    return this.rpc.unary<AgentsServiceMagpieStopRequest, MagpieStatus>(
-      "aa.v3.Agents",
-      "magpie_stop",
-      {},
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
-    );
-  }
-
-  /**
-   * List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.
-   */
-  public magpie_list_providers(
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieListProvidersResponse> {
-    return this.rpc.unary<AgentsServiceMagpieListProvidersRequest, MagpieListProvidersResponse>(
-      "aa.v3.Agents",
-      "magpie_list_providers",
-      {},
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListProvidersResponseSchema },
-    );
-  }
-
-  /**
-   * Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.
-   */
-  public magpie_sync_provider(
-    source_provider_id: string,
-    magpie_provider_id: string | null | undefined,
-    name: string,
-    default_api_key: string | null | undefined,
-    endpoints: Array<MagpieSyncEndpointInput>,
-    models?: Array<string>,
-    headers?: Record<string, string>,
-    searches?: boolean,
-    catalog?: string | null,
-    off?: boolean,
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieProviderSummary> {
-    return this.rpc.unary<AgentsServiceMagpieSyncProviderRequest, MagpieProviderSummary>(
-      "aa.v3.Agents",
-      "magpie_sync_provider",
-      {
-        source_provider_id: source_provider_id,
-        magpie_provider_id: magpie_provider_id,
-        name: name,
-        default_api_key: default_api_key,
-        endpoints: endpoints,
-        models: models,
-        headers: headers,
-        searches: searches,
-        catalog: catalog,
-        off: off,
-      },
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieProviderSummarySchema },
-    );
-  }
-
-  /**
-   * Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.
-   */
-  public magpie_remove_provider(
-    provider_id: string,
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieRemoveProviderResponse> {
-    return this.rpc.unary<AgentsServiceMagpieRemoveProviderRequest, MagpieRemoveProviderResponse>(
-      "aa.v3.Agents",
-      "magpie_remove_provider",
-      {
-        provider_id: provider_id,
-      },
-      { ...options, instance: this.#instance, responseSchema: MagpieRemoveProviderResponseSchema },
-    );
-  }
-
-  /**
-   * List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.
-   */
-  public magpie_list_models(
-    agent_id?: string | null,
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieListModelsResponse> {
-    return this.rpc.unary<AgentsServiceMagpieListModelsRequest, MagpieListModelsResponse>(
-      "aa.v3.Agents",
-      "magpie_list_models",
-      {
-        agent_id: agent_id,
-      },
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListModelsResponseSchema },
-    );
-  }
-
-  /**
-   * Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.
-   */
-  public magpie_list_agents(
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieListAgentsResponse> {
-    return this.rpc.unary<AgentsServiceMagpieListAgentsRequest, MagpieListAgentsResponse>(
-      "aa.v3.Agents",
-      "magpie_list_agents",
-      {},
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListAgentsResponseSchema },
-    );
-  }
-
-  /**
-   * Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `"default"`). Optionally restarts the running agent.
-   */
-  public magpie_set_agent_model(
-    agent_id: string,
-    model_ref: string | null,
-    restart_if_running?: boolean,
-    options?: Omit<CallOptions, "instance">,
-  ): Promise<MagpieSetAgentModelResponse> {
-    return this.rpc.unary<AgentsServiceMagpieSetAgentModelRequest, MagpieSetAgentModelResponse>(
-      "aa.v3.Agents",
-      "magpie_set_agent_model",
-      {
-        agent_id: agent_id,
-        model_ref: model_ref,
-        restart_if_running: restart_if_running,
-      },
-      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieSetAgentModelResponseSchema },
     );
   }
 }

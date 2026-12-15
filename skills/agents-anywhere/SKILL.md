@@ -1,12 +1,12 @@
 ---
 name: agents-anywhere
 description: |
-  Orchestrate coding agents (Claude Code, Codex, Antigravity, DSH, and custom ACP/AAP agents), read/write device files, transfer files to Cloud Drive, run one-shot shell commands, and drive persistent interactive terminals across connected machines using the native `orches` CLI (also available via `aa-connector orches`) — a fast, zero-dependency CLI proxy over Agents Anywhere MCP sharing Connector credentials — or native Agents Anywhere MCP. Use when the user asks to inspect connected devices, projects, files, terminals, or coding sessions, read or summarize agent history, dispatch tasks to remote or local agents, run commands or interactive shells on a device, transfer files to Cloud Drive, wait for agent runs to finish, stop running turns, or handle pending approvals/interactions.
+  Orchestrate coding agents (Claude Code, Codex, Antigravity, DSH, and custom ACP/AAP agents), read/write device files, transfer files to Cloud Drive, run one-shot shell commands, and drive persistent interactive terminals across connected machines using the native `orches` CLI (also available via `anywhere-cli orches`) — a fast, zero-dependency CLI proxy over Agents Anywhere MCP sharing Connector credentials — or native Agents Anywhere MCP. Use when the user asks to inspect connected devices, projects, files, terminals, or coding sessions, read or summarize agent history, dispatch tasks to remote or local agents, run commands or interactive shells on a device, transfer files to Cloud Drive, wait for agent runs to finish, stop running turns, or handle pending approvals/interactions.
 ---
 
 # Agents Anywhere Orchestration (`orches` CLI)
 
-Use the **`orches`** CLI (also available as `aa-connector orches`) to orchestrate coding agents, files, Cloud Drive transfers, shell commands, and persistent terminals across connected machines.
+Use the **`orches`** CLI (also available as `anywhere-cli orches`) to orchestrate coding agents, files, Cloud Drive transfers, shell commands, and persistent terminals across connected machines.
 
 `orches` shares your local Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`):
 - **Default Natural Language output (recommended for agents)**: concise, low-token summaries with exact inline IDs/paths, explicit read-only/approval constraints, and ready-to-run `Next:` CLI commands. Omit `--json` unless you explicitly need strict JSON for a shell pipeline (`jq`).
@@ -20,7 +20,7 @@ Before acting, verify that `orches` is available and authenticated:
 orches status
 ```
 
-- If `orches` is not found in `PATH`, check `aa-connector orches status` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `@agents-anywhere/connector`.
+- If `orches` is not found in `PATH`, check `anywhere-cli orches status` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `npm install -g anywhere-cli`.
 - If status reports `not signed in` or `local` only when cross-device access is needed, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login` (pass `--server <url>` for self-hosted deployments; signs in with `full` access and shares credentials with Connector).
 
 ## Core Principles

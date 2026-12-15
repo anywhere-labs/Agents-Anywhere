@@ -184,7 +184,7 @@ struct ShareAcceptSheet: View {
 
             permissionBullet("查看并参与这台电脑上的对话、项目与终端", allowed: true)
             permissionBullet("浏览、编辑工作区文件，并创建仅自己可见的私有端口预览", allowed: true)
-            permissionBullet("无法修改设备设置、查看运行日志或更改 Agent 与模型凭据", allowed: false)
+            permissionBullet("无法修改设备设置、查看运行日志或更改 Agent 与模型网关", allowed: false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

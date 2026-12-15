@@ -52,7 +52,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
         actions.push({
           id: "profile.apply",
           label: t("providers.editorApply"),
-          symbol: "paperplane",
+          symbol: "desktopcomputer.and.arrow.down",
           disabled: editorBarState.saving,
         })
       }

@@ -39,7 +39,7 @@ test("renderPosixShim and renderWindowsShim safely quote paths with spaces and c
   assert.match(win, /set "ELECTRON_RUN_AS_NODE=1"/);
   assert.match(win, /orches %\*/);
 
-  // Native Go `orchesBin` skips Electron completely for `orches` while keeping `aa-connector` on Electron.
+  // Native Go `orchesBin` skips Electron completely for `orches` while keeping `anywhere-cli` on Electron.
   const nativePosix = renderPosixShim(
     "orches",
     "/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere",
@@ -51,7 +51,7 @@ test("renderPosixShim and renderWindowsShim safely quote paths with spaces and c
   assert.match(nativePosix, /exec '\/Applications\/Agents Anywhere\.app\/Contents\/Resources\/connector\/bin\/orches-darwin-arm64' "\$@"/);
 
   const nativeConnPosix = renderPosixShim(
-    "aa-connector",
+    "anywhere-cli",
     "/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere",
     "/Applications/Agents Anywhere.app/Contents/Resources/connector/cli-entry.mjs",
     "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches-darwin-arm64",
@@ -118,7 +118,7 @@ echo '{"ok":true,"data":{"entries":[{"id":"agents","label":"Shared Agents","dir"
   const staleStatus = await getDesktopCliStatus(nativeOpts);
   assert.equal(staleStatus.commands.orches.managed, true);
   assert.equal(staleStatus.commands.orches.upToDate, false);
-  assert.equal(staleStatus.commands.aaConnector.upToDate, true);
+  assert.equal(staleStatus.commands.anywhereCli.upToDate, true);
   assert.equal(staleStatus.skillTargets.length, 1);
   assert.equal(staleStatus.skillTargets[0]?.id, "agents");
 
@@ -157,23 +157,35 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
   assert.equal(before.inPath, false);
   assert.ok(before.skillTargets.length >= 2);
 
+  // Seed a legacy Desktop-managed `aa-connector` shim to verify install automatically cleans it up
+  mkdirSync(binDir, { recursive: true });
+  const legacyShimPath = path.join(binDir, process.platform === "win32" ? "aa-connector.cmd" : "aa-connector");
+  writeFileSync(
+    legacyShimPath,
+    process.platform === "win32"
+      ? `@echo off\r\n${WIN_SHIM_MARKER}\r\necho legacy\r\n`
+      : `#!/bin/sh\n${POSIX_SHIM_MARKER}\necho legacy\n`,
+    "utf8",
+  );
+
   // Install shims
   const installed = await installDesktopCli(opts);
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.status.installed, true);
   assert.equal(installed.status.upToDate, true);
   assert.equal(installed.status.commands.orches.managed, true);
-  assert.equal(installed.status.commands.aaConnector.managed, true);
+  assert.equal(installed.status.commands.anywhereCli.managed, true);
+  assert.equal(existsSync(legacyShimPath), false, "legacy managed aa-connector shim must be cleaned up on install");
 
   if (process.platform !== "win32") {
     const orchesPath = path.join(binDir, "orches");
-    const connPath = path.join(binDir, "aa-connector");
+    const cliPath = path.join(binDir, "anywhere-cli");
     assert.equal(statSync(orchesPath).mode & 0o111, 0o111, "shim must be executable");
 
     // Actually execute the installed shims end-to-end!
     const orchesVer = execFileSync(orchesPath, ["--version"], { encoding: "utf8" }).trim();
-    const connVer = execFileSync(connPath, ["--version"], { encoding: "utf8" }).trim();
-    assert.equal(orchesVer, connVer);
+    const cliVer = execFileSync(cliPath, ["--version"], { encoding: "utf8" }).trim();
+    assert.equal(orchesVer, cliVer);
     assert.match(orchesVer, /^\d+\.\d+\.\d+/);
 
     // Shell profile was updated once and re-installing does NOT duplicate the export block
@@ -197,7 +209,7 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
   assert.equal(removed.ok, true);
   assert.equal(removed.status.installed, false);
   assert.equal(existsSync(removed.status.commands.orches.path), false);
-  assert.equal(existsSync(removed.status.commands.aaConnector.path), false);
+  assert.equal(existsSync(removed.status.commands.anywhereCli.path), false);
 
   // Conflict guard: refuses to overwrite a non-managed `orches` binary
   mkdirSync(binDir, { recursive: true });

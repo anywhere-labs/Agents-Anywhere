@@ -64,8 +64,8 @@ export function buildExternalMcpJsonSnippets(config: LocalAdminLocalMcpConfig): 
   const stdioEnv = config.stdio_env ?? {}
   const hasEnv = Object.keys(stdioEnv).length > 0
   const stdioEntry: Record<string, unknown> = {
-    command: config.stdio_command ?? "aa-connector",
-    args: config.stdio_args ?? ["mcp-stdio"],
+    command: config.stdio_command ?? "anywhere-cli",
+    args: config.stdio_args ?? ["mcp", "serve"],
     ...(hasEnv ? { env: stdioEnv } : {}),
   }
   const stdioJson = JSON.stringify(

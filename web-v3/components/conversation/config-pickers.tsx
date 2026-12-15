@@ -41,6 +41,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { cleanModelDisplayName } from "@/lib/providers/vendor-models"
 import type { ConfigOption } from "@/lib/types/v3"
 import {
   formatUsageAge,
@@ -297,7 +298,8 @@ function ModePicker({
   )
 }
 
-const modelName = (c: Choice) => c.name.replace(/\s*\((recommended|latest)\)\s*$/i, "")
+const modelName = (c: Choice) =>
+  cleanModelDisplayName(c.name.replace(/\s*\((recommended|latest)\)\s*$/i, ""))
 
 export interface ConfigPickerSummary {
   hasModelPicker: boolean
@@ -316,7 +318,11 @@ export function resolveConfigPickerSummary(
   const { mode, model, thought, rest } = partitionConfigOptions(config)
 
   const curModel = model?.options.find((x) => x.value === model.current)
-  const modelLabel = model ? (curModel ? modelName(curModel) : model.current || defaultModelLabel) : agent
+  const modelLabel = model
+    ? curModel
+      ? modelName(curModel)
+      : cleanModelDisplayName(model.current) || defaultModelLabel
+    : agent
   const level = thought?.options.find((x) => x.value === thought.current)
   const levelText = level && level.value !== "default" ? level.name : null
 

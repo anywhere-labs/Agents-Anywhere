@@ -369,9 +369,9 @@ export function PairDeviceDialog({
                     <div className="space-y-1">
                       <p className="text-muted-foreground">{t("devices.sasCliInteractiveHint")}</p>
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
-                        <code className="min-w-0 truncate select-all">aa-connector pair</code>
+                        <code className="min-w-0 truncate select-all">anywhere-cli pair</code>
                         <CopyButton
-                          value="aa-connector pair"
+                          value="anywhere-cli pair"
                           copyLabel={t("common.copy")}
                           copyFailedLabel={t("common.copyFailed")}
                           size="icon-xs"
@@ -382,9 +382,9 @@ export function PairDeviceDialog({
                     <div className="space-y-1">
                       <p className="text-muted-foreground">{t("devices.sasCliNonInteractiveHint")}</p>
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-muted-foreground">
-                        <code className="min-w-0 truncate select-all">aa-connector pair allow</code>
+                        <code className="min-w-0 truncate select-all">anywhere-cli pair allow</code>
                         <CopyButton
-                          value="aa-connector pair allow"
+                          value="anywhere-cli pair allow"
                           copyLabel={t("common.copy")}
                           copyFailedLabel={t("common.copyFailed")}
                           size="icon-xs"
@@ -466,10 +466,10 @@ export function PairDeviceDialog({
                   <p className="text-muted-foreground">{t("devices.sasCliApproveHint")}</p>
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
                     <code className="min-w-0 break-all select-all">
-                      aa-connector pair approve --code {challenge.sasCode}
+                      anywhere-cli pair approve --code {challenge.sasCode}
                     </code>
                     <CopyButton
-                      value={`aa-connector pair approve --code ${challenge.sasCode}`}
+                      value={`anywhere-cli pair approve --code ${challenge.sasCode}`}
                       copyLabel={t("common.copy")}
                       copyFailedLabel={t("common.copyFailed")}
                       size="icon-xs"

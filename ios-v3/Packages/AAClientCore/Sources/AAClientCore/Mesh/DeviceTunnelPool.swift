@@ -542,10 +542,12 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
-        if callOptions.timeout == nil,
-           service == "aa.v3.Agents",
-           method == "subscription_usage" {
-            callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+        if callOptions.timeout == nil, service == "aa.v3.Agents" {
+            if method == "subscription_usage" {
+                callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+            } else if method == "apply_agent_config" || method == "restore_agent_config" {
+                callOptions.timeout = .seconds(30)
+            }
         }
         let finalOptions = callOptions
         return try await withTunnel(for: deviceID) { pooled in
@@ -565,10 +567,12 @@ public actor DeviceTunnelPool {
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
-        if callOptions.timeout == nil,
-           service == "aa.v3.Agents",
-           method == "subscription_usage" {
-            callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+        if callOptions.timeout == nil, service == "aa.v3.Agents" {
+            if method == "subscription_usage" {
+                callOptions.timeout = SubscriptionUsageLogic.rpcTimeout
+            } else if method == "apply_agent_config" || method == "restore_agent_config" {
+                callOptions.timeout = .seconds(30)
+            }
         }
         let finalOptions = callOptions
         return try await withTunnel(for: deviceID) { pooled in

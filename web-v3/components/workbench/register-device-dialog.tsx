@@ -274,7 +274,7 @@ export function RegisterDeviceDialog({
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState<RegisterDeviceResponse | null>(null)
 
-  const loginCommand = formatCliLoginCommand("aa-connector", activeAccount?.serverUrl)
+  const loginCommand = formatCliLoginCommand("anywhere-cli", activeAccount?.serverUrl)
 
   const normalized = normalizeCrockfordCode8(codeInput)
   const formatted = normalized ? `${normalized.slice(0, 4)}-${normalized.slice(4)}` : null
@@ -663,7 +663,7 @@ export function RegisterDeviceDialog({
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground">{t("devices.addCliStep1")}</p>
               <CopyableValue
-                label="Connector CLI"
+                label="anywhere-cli"
                 value={loginCommand}
                 copyLabel={t("common.copy")}
                 copyFailedLabel={t("common.copyFailed")}

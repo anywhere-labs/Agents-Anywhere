@@ -8,7 +8,7 @@
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "bin": {
-    "aa-connector": "./dist/src/cli.js",
+    "anywhere-cli": "./dist/src/cli.js",
     "orches": "./dist/src/orches-cli.js"
   },
   "engines": {

@@ -130,7 +130,7 @@ export const IPC = {
   factoryResetExecute: "aa:factory-reset:execute",
   factoryResetProgressEvent: "aa:factory-reset:progress-event",
 
-  // One-click CLI PATH installer (`orches` & `aa-connector`) & bundled Agent Skill installer
+  // One-click CLI PATH installer (`orches` & `anywhere-cli`) & bundled Agent Skill installer
   cliGetStatus: "aa:cli:get-status",
   cliInstall: "aa:cli:install",
   cliUninstall: "aa:cli:uninstall",
@@ -399,7 +399,7 @@ export interface FactoryResetResult {
 }
 
 export interface DesktopCliCommandStatus {
-  command: "orches" | "aa-connector";
+  command: "orches" | "anywhere-cli" | "aa-connector";
   path: string;
   installed: boolean;
   managed: boolean;
@@ -426,7 +426,9 @@ export interface DesktopCliStatus {
   pathExportLine: string;
   commands: {
     orches: DesktopCliCommandStatus;
-    aaConnector: DesktopCliCommandStatus;
+    anywhereCli: DesktopCliCommandStatus;
+    /** @deprecated Alias kept for backward compatibility with older Web views. */
+    aaConnector?: DesktopCliCommandStatus;
   };
   skillTargets: DesktopCliSkillTargetStatus[];
 }

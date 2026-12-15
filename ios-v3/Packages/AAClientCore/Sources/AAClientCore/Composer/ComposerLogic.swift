@@ -175,13 +175,46 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
         return sel.options?.first(where: { $0.value == cur })
     }
 
-    /// 1:1 port of `modelName` in `web-v3/components/conversation/config-pickers.tsx`.
+    /// 1:1 port of `modelName` + `cleanModelDisplayName` in `web-v3/components/conversation/config-pickers.tsx`
+    /// and `web-v3/lib/providers/vendor-models.ts`:
+    /// - Strips trailing `(recommended)` / `(latest)` and ` · routing group`.
+    /// - Strips raw provider/gateway wrappers when an agent echoes a bare prefixed ID (no whitespace),
+    ///   while keeping human-friendly display names intact.
     public static func cleanModelName(_ raw: String) -> String {
-        raw.replacingOccurrences(
+        let strippedSuffix = raw.replacingOccurrences(
             of: #"\s*\((recommended|latest)\)\s*$"#,
             with: "",
             options: [.regularExpression, .caseInsensitive]
-        )
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !strippedSuffix.isEmpty else { return strippedSuffix }
+        if strippedSuffix.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return strippedSuffix.replacingOccurrences(
+                of: #"\s*·\s*routing group\s*$"#,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var cleaned = strippedSuffix
+        for pattern in [
+            #"^custom_provider:magpie/"#,
+            #"^custom_provider:[^/]+/"#,
+            #"^magpie/"#,
+            #"^auto/"#,
+            #"^group/"#,
+            #"^aa-[a-z0-9._-]+/"#,
+            #"^aa-[a-z0-9._-]+~"#,
+        ] {
+            let next = cleaned.replacingOccurrences(
+                of: pattern,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            if next != cleaned {
+                cleaned = next
+                break
+            }
+        }
+        return cleaned
     }
 
     public static func displayLabel(for sel: AAPSelection) -> String {

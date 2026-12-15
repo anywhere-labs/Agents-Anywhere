@@ -142,7 +142,7 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
   assert.match(cap.out, /Opened your browser automatically/);
   assert.equal(cap.out.includes("Login status: pending"), false, "must never spam Login status: pending");
   assert.match(cap.out, /Signed in as alice@example\.com \(device access\)/);
-  assert.match(cap.out, /aa-connector online/);
+  assert.match(cap.out, /anywhere-cli online/);
 
   // 2. --no-browser suppresses browser launch; `orches login` gives `orches devices` next-step hint.
   pollCalls = 0;

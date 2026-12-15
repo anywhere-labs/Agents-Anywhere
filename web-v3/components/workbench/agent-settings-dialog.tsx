@@ -44,7 +44,7 @@ import { openExternalUrl } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
+import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
@@ -558,7 +558,7 @@ function AgentSettingsBody({
   }
 
   const signInMethods = entry?.sign_in ?? []
-  const supportsModelGateway = isMagpieSupportedAgent(agent.id) || Boolean(entry?.cc_switch)
+  const supportsModelGateway = isNativeConfigurableAgent(agent.id) || Boolean(entry?.cc_switch)
   const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in) || supportsModelGateway
   const canSignOut = Boolean(authStatus?.can_sign_out && authStatus.status === "authenticated")
   const authHint =

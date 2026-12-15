@@ -2,7 +2,7 @@ let installed = false;
 
 /**
  * Suppresses Node.js ExperimentalWarning emitted when importing `node:sqlite`
- * so `aa-connector serve --rpc` never writes noisy warnings to `stderr`.
+ * so `anywhere-cli serve --rpc` never writes noisy warnings to `stderr`.
  */
 export function installSqliteWarningFilter(): void {
   if (installed) return;

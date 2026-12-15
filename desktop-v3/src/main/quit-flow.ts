@@ -25,15 +25,9 @@ export interface QuitDialogContent {
   type: "warning";
 }
 
-export interface BuildQuitDialogOptions {
-  /** True when the managed Connector is currently running a local `magpie serve` model gateway. */
-  modelGatewayManaged?: boolean;
-}
-
 export function buildQuitDialogContent(
   tr: (zh: string, en: string) => string,
   ownership: DesktopOwnershipMode,
-  options: BuildQuitDialogOptions = {},
 ): QuitDialogContent {
   const title = tr("退出 Agents Anywhere？", "Quit Agents Anywhere?");
   const detail =
@@ -42,15 +36,10 @@ export function buildQuitDialogContent(
           "退出桌面端后，外部本机服务仍会继续运行。你也可以直接关闭窗口让桌面端留在托盘中。",
           "The external local service will keep running after you quit the desktop app. You can also close the window to keep it in the tray.",
         )
-      : options.modelGatewayManaged
-        ? tr(
-            "退出后，这台电脑将离线，由本应用托管的本地模型网关也会同时停止；其他设备将无法在本机发起对话，外部终端中使用本机模型网关的 Agent 也将暂停响应。你可以直接关闭窗口让它在后台托盘继续运行。",
-            "If you quit, this computer will go offline and the local model gateway managed by this app will stop. Other devices won't be able to start sessions on it, and agents in external terminals using the local model gateway will pause until it starts again. You can close the window instead to keep it running in the tray.",
-          )
-        : tr(
-            "退出后，这台电脑将离线，其他设备将无法在本机发起对话或访问文件。你可以直接关闭窗口让它在后台托盘继续运行。",
-            "If you quit, this computer will go offline and other devices won't be able to start sessions or access files on it. You can close the window instead to keep it running in the tray.",
-          );
+      : tr(
+          "退出后，这台电脑将离线，其他设备将无法在本机发起对话或访问文件。你可以直接关闭窗口让它在后台托盘继续运行。",
+          "If you quit, this computer will go offline and other devices won't be able to start sessions or access files on it. You can close the window instead to keep it running in the tray.",
+        );
   return {
     type: "warning",
     title,

@@ -189,14 +189,14 @@ export async function defaultIsConnectorProcess(pid: number): Promise<boolean> {
         ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
         { timeout: 1_500 },
       );
-      return /node\.exe|electron\.exe|aa-connector/i.test(stdout);
+      return /node\.exe|electron\.exe|anywhere-cli|aa-connector/i.test(stdout);
     }
     const { stdout } = await execFileAsync("ps", ["-p", String(pid), "-o", "command="], {
       timeout: 1_500,
     });
     const cmd = stdout.trim();
     if (!cmd) return false;
-    return /aa-connector|connector-v3|desktop-entry\.mjs|serve\s+--rpc/i.test(cmd);
+    return /anywhere-cli|aa-connector|connector-v3|desktop-entry\.mjs|serve\s+--rpc/i.test(cmd);
   } catch {
     // If inspection fails while PID is alive, err on the safe side and treat as stuck Connector.
     return true;

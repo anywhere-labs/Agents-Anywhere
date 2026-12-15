@@ -18,12 +18,12 @@ export function isOfficialCloudServer(serverUrl?: string | null, origin?: string
 }
 
 /**
- * Formats `aa-connector login` or `orches login` cleanly for human copy/paste:
+ * Formats `anywhere-cli login` or `orches login` cleanly for human copy/paste:
  * - Official cloud server (`https://v3.agents-anywhere.com/api/control` or bare origin) omits `--server`.
  * - Self-hosted servers strip `/api/control` so humans copy `--server https://my.host`.
  */
 export function formatCliLoginCommand(
-  binary: "aa-connector" | "orches",
+  binary: "anywhere-cli" | "orches",
   serverUrl?: string | null
 ): string {
   const trimmed = (serverUrl ?? "").trim()

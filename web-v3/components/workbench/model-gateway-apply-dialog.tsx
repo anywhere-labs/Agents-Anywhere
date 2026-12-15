@@ -1,9 +1,12 @@
 "use client"
 
-// Unified "Apply to Devices" matrix dialog:
-//   Merges first-time distribution and drift-tracked updates across all online devices,
-//   shows non-secret change summary when outdated bindings exist, auto-preselects affected
-//   agents, grays out offline devices, and respects CC Switch local proxy takeover locks.
+// Unified "Apply to Devices & Agents" matrix dialog:
+//   - Primary path: first-party native `list_agent_configs` + `apply_agent_config`
+//     (direct native file writes, zero local proxy daemon, official-auth unchecked by default,
+//     dead localhost proxy warning badges, numeric flagship recommendations, and per-agent
+//     Vendor & Model filtering via `VendorModelFilterPanel`).
+//   - Automatic `beta.7` fallback: for older Connectors that predate `list_agent_configs`,
+//     seamlessly falls back to `list_provider_bindings` + `applyProfileToDeviceAgent`.
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
@@ -13,6 +16,7 @@ import {
   LaptopIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -31,9 +35,16 @@ import {
 } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import {
+  summarizeVisibleVendors,
+  VendorModelFilterPanel,
+  type VendorFilterModelItem,
+} from "@/components/workbench/vendor-model-filter"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import type { AgentConfigInspection } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import {
+  activeEndpoints,
   applyProfileToDeviceAgent,
   compatibleFormatsForAgent,
   enabledModelsForFormat,
@@ -43,6 +54,13 @@ import {
   type DriftChangeKind,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
+import {
+  cleanModelDisplayName,
+  defaultVisibleBareModelIdsForAgent,
+  isAgentConfigUnsupportedError,
+  profileToApplyConfigInput,
+  recommendModelFromProfileForAgent,
+} from "@/lib/providers/vendor-models"
 import {
   isSharedDevice,
   type DeviceProviderBindings,
@@ -56,6 +74,7 @@ import { cn } from "@/lib/utils"
 const AGENT_DISPLAY_NAMES: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
+  gemini: "Gemini CLI",
   antigravity: "Antigravity",
   pi: "Pi",
   opencode: "OpenCode",
@@ -65,19 +84,50 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   qwen: "Qwen Code",
   goose: "Goose",
   copilot: "GitHub Copilot",
+  dsh: "DeepSeek Harness",
+  cursor: "Cursor",
+  workbuddy: "WorkBuddy",
+  codebuddy: "CodeBuddy",
+  qoder: "Qoder",
+  amp: "Amp",
+  auggie: "Auggie",
 }
 
 function agentDisplayName(agentId: string): string {
   return AGENT_DISPLAY_NAMES[agentId] ?? agentId
 }
 
-interface MatrixAgentRow {
+interface NativeMatrixRow {
+  kind: "native"
+  rowKey: string
+  device: DeviceRecord
+  config: AgentConfigInspection
+  compatibleFormats: ProviderApiFormat[]
+  compatibleModels: VendorFilterModelItem[]
+  recommendedModelId: string | null
+}
+
+interface LegacyMatrixRow {
+  kind: "legacy"
   rowKey: string
   device: DeviceRecord
   agent: ProviderBindingAgentState
   compatibleFormats: ProviderApiFormat[]
   binding: ProviderBindingInfo | null
   drift: BindingDriftResult | null
+}
+
+type MatrixRow = NativeMatrixRow | LegacyMatrixRow
+
+type DeviceLoadSnapshot =
+  | { kind: "native"; configs: AgentConfigInspection[] }
+  | { kind: "legacy"; data: DeviceProviderBindings }
+  | { kind: "error"; error: string }
+
+interface SecondaryAgentItem {
+  agentId: string
+  reason: "not_installed" | "read_only" | "incompatible"
+  mode?: AgentConfigInspection["mode"]
 }
 
 type RowRunState = "idle" | "running" | "ok" | { error: string }
@@ -99,6 +149,34 @@ function driftKindLabelKey(kind: DriftChangeKind) {
   }
 }
 
+function compatibleModelsForFormats(
+  profile: ModelProviderProfile,
+  formats: readonly ProviderApiFormat[]
+): VendorFilterModelItem[] {
+  const fmtSet = new Set<ProviderApiFormat>(formats)
+  const seen = new Set<string>()
+  const out: VendorFilterModelItem[] = []
+  for (const m of profile.models) {
+    if (m.enabled === false) continue
+    const id = m.id.trim()
+    if (!id || seen.has(id)) continue
+    if (m.formats && m.formats.length > 0 && !m.formats.some((f) => fmtSet.has(f))) {
+      continue
+    }
+    seen.add(id)
+    out.push({
+      id,
+      displayName: cleanModelDisplayName(m.name?.trim() || id),
+    })
+  }
+  return out
+}
+
+function isRecommendedAutoCheck(cfg: AgentConfigInspection): boolean {
+  // Never overwrite official sign-in or custom user configs unless explicitly checked.
+  return cfg.mode === "unconfigured" || cfg.mode === "aa_profile" || cfg.mode === "external_proxy"
+}
+
 export function ModelGatewayApplyDialog({
   profile,
   devices,
@@ -114,15 +192,17 @@ export function ModelGatewayApplyDialog({
   onClose: () => void
   onApplied?: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const isZh = locale.toLowerCase().startsWith("zh")
+
   const [loading, setLoading] = useState(false)
-  const [deviceSnapshots, setDeviceSnapshots] = useState<
-    Record<string, { data?: DeviceProviderBindings; error?: string }>
-  >({})
+  const [deviceSnapshots, setDeviceSnapshots] = useState<Record<string, DeviceLoadSnapshot>>({})
   const [driftByRowKey, setDriftByRowKey] = useState<Record<string, BindingDriftResult | null>>({})
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
   const [formatByRowKey, setFormatByRowKey] = useState<Record<string, ProviderApiFormat>>({})
   const [modelByRowKey, setModelByRowKey] = useState<Record<string, string>>({})
+  const [visibleModelsByRowKey, setVisibleModelsByRowKey] = useState<Record<string, Set<string>>>({})
+  const [expandedFilterRows, setExpandedFilterRows] = useState<Record<string, boolean>>({})
   const [switchNow, setSwitchNow] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [rowStatus, setRowStatus] = useState<Record<string, RowRunState>>({})
@@ -146,87 +226,174 @@ export function ModelGatewayApplyDialog({
     [devices]
   )
 
+  const profileActiveEndpoints = useMemo(
+    () => (profile ? activeEndpoints(profile) : []),
+    [profile]
+  )
+  const profileActiveFormatSet = useMemo(
+    () => new Set<ProviderApiFormat>(profileActiveEndpoints.map((ep) => ep.format)),
+    [profileActiveEndpoints]
+  )
+  const enabledModelsTotal = useMemo(
+    () => (profile ? profile.models.filter((m) => m.enabled !== false && m.id.trim()).length : 0),
+    [profile]
+  )
+
   const loadAllDevices = useCallback(async () => {
     if (!profile || !tunnelManager) return
     setLoading(true)
     setRowStatus({})
     try {
       const results = await Promise.all(
-        sortedOnlineDevices.map(async (device) => {
+        sortedOnlineDevices.map(async (device): Promise<[string, DeviceLoadSnapshot]> => {
           try {
-            const data = await tunnelManager.listProviderBindings(device)
-            return [device.id, { data }] as const
+            const res = await tunnelManager.listAgentConfigs(device)
+            return [device.id, { kind: "native", configs: res.configs }]
           } catch (err) {
+            if (isAgentConfigUnsupportedError(err)) {
+              try {
+                const legacy = await tunnelManager.listProviderBindings(device)
+                return [device.id, { kind: "legacy", data: legacy }]
+              } catch (legacyErr) {
+                return [
+                  device.id,
+                  {
+                    kind: "error",
+                    error: legacyErr instanceof Error ? legacyErr.message : String(legacyErr),
+                  },
+                ]
+              }
+            }
             return [
               device.id,
-              { error: err instanceof Error ? err.message : String(err) },
-            ] as const
+              { kind: "error", error: err instanceof Error ? err.message : String(err) },
+            ]
           }
         })
       )
       const nextSnaps = Object.fromEntries(results)
       setDeviceSnapshots(nextSnaps)
 
-      // Compute drift and initial format/model selections across all online devices
       const nextDrift: Record<string, BindingDriftResult | null> = {}
       const nextFormat: Record<string, ProviderApiFormat> = {}
       const nextModel: Record<string, string> = {}
-      const outdatedSelectable: string[] = []
-      const freshSelectable: string[] = []
+      const nextVisible: Record<string, Set<string>> = {}
+      const initialSelected = new Set<string>()
+      const legacyOutdated: string[] = []
+      const legacyFresh: string[] = []
 
       for (const device of sortedOnlineDevices) {
         const snap = nextSnaps[device.id]
-        if (!snap?.data) continue
-        const bindingByAgent = new Map<string, ProviderBindingInfo>()
-        for (const b of snap.data.bindings) {
-          if (b.source_provider_id !== profile.id) continue
-          const prev = bindingByAgent.get(b.agent_id)
-          if (!prev || b.is_current) bindingByAgent.set(b.agent_id, b)
-        }
+        if (!snap) continue
+        if (snap.kind === "native") {
+          for (const cfg of snap.configs) {
+            if (!cfg.supports_model_config || cfg.installed === false) continue
+            const compatFormats = cfg.supported_formats.filter((f) => profileActiveFormatSet.has(f))
+            if (compatFormats.length === 0) continue
 
-        for (const agent of snap.data.agents) {
-          const compat = compatibleFormatsForAgent(profile, agent.capabilities)
-          if (!agent.installed || compat.length === 0) continue
-          const rowKey = `${device.id}::${agent.agent_id}`
-          const binding = bindingByAgent.get(agent.agent_id) ?? null
-          const chosenFmt =
-            binding && compat.includes(binding.source_format) ? binding.source_format : compat[0]!
-          nextFormat[rowKey] = chosenFmt
+            const rowKey = `${device.id}::${cfg.agent_id}`
+            const chosenFmt =
+              cfg.active_format && compatFormats.includes(cfg.active_format)
+                ? cfg.active_format
+                : compatFormats[0]!
+            nextFormat[rowKey] = chosenFmt
 
-          const formatModels = enabledModelsForFormat(profile, chosenFmt)
-          if (!agent.capabilities.supports_multi_model) {
-            const prevModel = binding?.applied_summary.models[0] ?? ""
-            if (prevModel && formatModels.some((m) => m.id === prevModel)) {
-              nextModel[rowKey] = prevModel
-            } else {
-              nextModel[rowKey] = agent.capabilities.requires_model ? (formatModels[0]?.id ?? "") : ""
+            const formatScope = cfg.supports_multi_model ? compatFormats : [chosenFmt]
+            const compatModels = compatibleModelsForFormats(profile, formatScope)
+            const scopedProfile: ModelProviderProfile = {
+              ...profile,
+              models: profile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
+            }
+            const rec = recommendModelFromProfileForAgent(scopedProfile, cfg.agent_id)
+
+            // Default model: keep current model if already on this profile and still present; else pick flagship.
+            const prevDefault =
+              cfg.mode === "aa_profile" && cfg.active_profile_id === profile.id
+                ? (cfg.default_model ?? "")
+                : ""
+            const chosenDefault =
+              prevDefault && compatModels.some((m) => m.id === prevDefault)
+                ? prevDefault
+                : (rec.modelId ?? (cfg.requires_model ? (compatModels[0]?.id ?? "") : ""))
+            nextModel[rowKey] = chosenDefault
+
+            // Visible model set for multi-model agents: native vendor only by default for family agents.
+            if (cfg.supports_multi_model && compatModels.length > 0) {
+              const existingIds =
+                cfg.mode === "aa_profile" && cfg.active_profile_id === profile.id && cfg.models.length > 0
+                  ? cfg.models.map((m) => m.id).filter((id) => compatModels.some((cm) => cm.id === id))
+                  : []
+              const initialIds =
+                existingIds.length > 0
+                  ? existingIds
+                  : defaultVisibleBareModelIdsForAgent(cfg.agent_id, compatModels, true)
+              const set = new Set(initialIds)
+              if (chosenDefault && compatModels.some((m) => m.id === chosenDefault)) {
+                set.add(chosenDefault)
+              }
+              nextVisible[rowKey] = set
+            }
+
+            const blocked = cfg.requires_model && compatModels.length === 0
+            if (!blocked && isRecommendedAutoCheck(cfg)) {
+              initialSelected.add(rowKey)
             }
           }
+        } else if (snap.kind === "legacy") {
+          const bindingByAgent = new Map<string, ProviderBindingInfo>()
+          for (const b of snap.data.bindings) {
+            if (b.source_provider_id !== profile.id) continue
+            const prev = bindingByAgent.get(b.agent_id)
+            if (!prev || b.is_current) bindingByAgent.set(b.agent_id, b)
+          }
 
-          const drift = binding
-            ? await evaluateBindingDrift(profile, binding, agent.capabilities)
-            : null
-          nextDrift[rowKey] = drift
+          for (const agent of snap.data.agents) {
+            const compat = compatibleFormatsForAgent(profile, agent.capabilities)
+            if (!agent.installed || compat.length === 0) continue
+            const rowKey = `${device.id}::${agent.agent_id}`
+            const binding = bindingByAgent.get(agent.agent_id) ?? null
+            const chosenFmt =
+              binding && compat.includes(binding.source_format) ? binding.source_format : compat[0]!
+            nextFormat[rowKey] = chosenFmt
 
-          const blocked =
-            agent.proxy_active || (agent.capabilities.requires_model && formatModels.length === 0)
-          if (!blocked) {
-            if (drift?.outdated) outdatedSelectable.push(rowKey)
-            else if (!binding) freshSelectable.push(rowKey)
+            const formatModels = enabledModelsForFormat(profile, chosenFmt)
+            if (!agent.capabilities.supports_multi_model) {
+              const prevModel = binding?.applied_summary.models[0] ?? ""
+              if (prevModel && formatModels.some((m) => m.id === prevModel)) {
+                nextModel[rowKey] = prevModel
+              } else {
+                nextModel[rowKey] = agent.capabilities.requires_model ? (formatModels[0]?.id ?? "") : ""
+              }
+            }
+
+            const drift = binding
+              ? await evaluateBindingDrift(profile, binding, agent.capabilities)
+              : null
+            nextDrift[rowKey] = drift
+
+            const blocked =
+              agent.proxy_active || (agent.capabilities.requires_model && formatModels.length === 0)
+            if (!blocked) {
+              if (drift?.outdated) legacyOutdated.push(rowKey)
+              else if (!binding) legacyFresh.push(rowKey)
+            }
           }
         }
+      }
+
+      for (const key of legacyOutdated.length > 0 ? legacyOutdated : legacyFresh) {
+        initialSelected.add(key)
       }
 
       setDriftByRowKey(nextDrift)
       setFormatByRowKey(nextFormat)
       setModelByRowKey(nextModel)
-      setSelectedKeys(
-        new Set(outdatedSelectable.length > 0 ? outdatedSelectable : freshSelectable)
-      )
+      setVisibleModelsByRowKey(nextVisible)
+      setSelectedKeys(initialSelected)
     } finally {
       setLoading(false)
     }
-  }, [profile, sortedOnlineDevices, tunnelManager])
+  }, [profile, profileActiveFormatSet, sortedOnlineDevices, tunnelManager])
 
   useEffect(() => {
     if (!profile) return
@@ -240,14 +407,85 @@ export function ModelGatewayApplyDialog({
     if (!profile) return []
     return sortedOnlineDevices.map((device) => {
       const snap = deviceSnapshots[device.id]
-      if (!snap?.data) {
+      if (!snap || snap.kind === "error") {
         return {
           device,
-          error: snap?.error,
-          compatibleRows: [] as MatrixAgentRow[],
-          incompatibleAgents: [] as { agent: ProviderBindingAgentState; reason: "not_installed" | "incompatible" }[],
+          isLegacy: false,
+          error: snap?.kind === "error" ? snap.error : undefined,
+          compatibleRows: [] as MatrixRow[],
+          secondaryAgents: [] as SecondaryAgentItem[],
         }
       }
+
+      if (snap.kind === "native") {
+        const compatibleRows: NativeMatrixRow[] = []
+        const secondaryAgents: SecondaryAgentItem[] = []
+
+        for (const cfg of snap.configs) {
+          if (cfg.installed === false) {
+            secondaryAgents.push({ agentId: cfg.agent_id, reason: "not_installed", mode: cfg.mode })
+            continue
+          }
+          if (!cfg.supports_model_config) {
+            secondaryAgents.push({ agentId: cfg.agent_id, reason: "read_only", mode: cfg.mode })
+            continue
+          }
+          const compatFormats = cfg.supported_formats.filter((f) => profileActiveFormatSet.has(f))
+          if (compatFormats.length === 0) {
+            secondaryAgents.push({ agentId: cfg.agent_id, reason: "incompatible", mode: cfg.mode })
+            continue
+          }
+          const rowKey = `${device.id}::${cfg.agent_id}`
+          const chosenFmt = formatByRowKey[rowKey] ?? compatFormats[0]!
+          const formatScope = cfg.supports_multi_model ? compatFormats : [chosenFmt]
+          const compatModels = compatibleModelsForFormats(profile, formatScope)
+          const scopedProfile: ModelProviderProfile = {
+            ...profile,
+            models: profile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
+          }
+          const rec = recommendModelFromProfileForAgent(scopedProfile, cfg.agent_id)
+          const orderedModels: VendorFilterModelItem[] =
+            rec.sortedModels.length > 0
+              ? rec.sortedModels.map((m) => ({ id: m.id, displayName: m.displayName }))
+              : compatModels
+
+          compatibleRows.push({
+            kind: "native",
+            rowKey,
+            device,
+            config: cfg,
+            compatibleFormats: compatFormats,
+            compatibleModels: orderedModels,
+            recommendedModelId: rec.modelId,
+          })
+        }
+
+        // Sort: external_proxy first (needs fix), then active/unconfigured, then official_auth alphabetically
+        compatibleRows.sort((a, b) => {
+          const score = (r: NativeMatrixRow) =>
+            r.config.mode === "external_proxy"
+              ? 0
+              : r.config.mode === "aa_profile" && r.config.active_profile_id === profile.id
+                ? 1
+                : r.config.mode === "unconfigured"
+                  ? 2
+                  : 3
+          return (
+            score(a) - score(b) ||
+            agentDisplayName(a.config.agent_id).localeCompare(agentDisplayName(b.config.agent_id))
+          )
+        })
+
+        return {
+          device,
+          isLegacy: false,
+          error: undefined,
+          compatibleRows,
+          secondaryAgents,
+        }
+      }
+
+      // Legacy (`beta.7`) device
       const bindingByAgent = new Map<string, ProviderBindingInfo>()
       for (const b of snap.data.bindings) {
         if (b.source_provider_id !== profile.id) continue
@@ -255,24 +493,22 @@ export function ModelGatewayApplyDialog({
         if (!prev || b.is_current) bindingByAgent.set(b.agent_id, b)
       }
 
-      const compatibleRows: MatrixAgentRow[] = []
-      const incompatibleAgents: {
-        agent: ProviderBindingAgentState
-        reason: "not_installed" | "incompatible"
-      }[] = []
+      const compatibleRows: LegacyMatrixRow[] = []
+      const secondaryAgents: SecondaryAgentItem[] = []
 
       for (const agent of snap.data.agents) {
         const compat = compatibleFormatsForAgent(profile, agent.capabilities)
         if (!agent.installed) {
-          incompatibleAgents.push({ agent, reason: "not_installed" })
+          secondaryAgents.push({ agentId: agent.agent_id, reason: "not_installed" })
           continue
         }
         if (compat.length === 0) {
-          incompatibleAgents.push({ agent, reason: "incompatible" })
+          secondaryAgents.push({ agentId: agent.agent_id, reason: "incompatible" })
           continue
         }
         const rowKey = `${device.id}::${agent.agent_id}`
         compatibleRows.push({
+          kind: "legacy",
           rowKey,
           device,
           agent,
@@ -282,26 +518,39 @@ export function ModelGatewayApplyDialog({
         })
       }
 
-      // Sort outdated first, then active, then unbound
       compatibleRows.sort((a, b) => {
-        const score = (r: MatrixAgentRow) =>
+        const score = (r: LegacyMatrixRow) =>
           r.drift?.outdated ? 0 : r.binding?.is_current ? 1 : r.binding ? 2 : 3
-        return score(a) - score(b) || agentDisplayName(a.agent.agent_id).localeCompare(agentDisplayName(b.agent.agent_id))
+        return (
+          score(a) - score(b) ||
+          agentDisplayName(a.agent.agent_id).localeCompare(agentDisplayName(b.agent.agent_id))
+        )
       })
 
-      return { device, error: undefined, compatibleRows, incompatibleAgents }
+      return {
+        device,
+        isLegacy: true,
+        error: undefined,
+        compatibleRows,
+        secondaryAgents,
+      }
     })
-  }, [deviceSnapshots, driftByRowKey, profile, sortedOnlineDevices])
+  }, [deviceSnapshots, driftByRowKey, formatByRowKey, profile, profileActiveFormatSet, sortedOnlineDevices])
 
   const allCompatibleRows = useMemo(
     () => deviceGroups.flatMap((g) => g.compatibleRows),
     [deviceGroups]
   )
 
+  const hasAnyLegacyDevice = useMemo(
+    () => deviceGroups.some((g) => g.isLegacy),
+    [deviceGroups]
+  )
+
   const driftKindsSummary = useMemo(() => {
     const set = new Set<DriftChangeKind>()
     for (const row of allCompatibleRows) {
-      if (row.drift?.outdated) {
+      if (row.kind === "legacy" && row.drift?.outdated) {
         for (const k of row.drift.kinds) set.add(k)
       }
     }
@@ -311,8 +560,14 @@ export function ModelGatewayApplyDialog({
   const hasOutdated = driftKindsSummary.length > 0
 
   const isRowDisabled = useCallback(
-    (row: MatrixAgentRow): { disabled: boolean; reason?: "proxy" | "needs_model" } => {
+    (row: MatrixRow): { disabled: boolean; reason?: "proxy" | "needs_model" } => {
       if (!profile) return { disabled: true }
+      if (row.kind === "native") {
+        if (row.config.requires_model && row.compatibleModels.length === 0) {
+          return { disabled: true, reason: "needs_model" }
+        }
+        return { disabled: false }
+      }
       if (row.agent.proxy_active) return { disabled: true, reason: "proxy" }
       const fmt = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
       const models = enabledModelsForFormat(profile, fmt)
@@ -333,9 +588,49 @@ export function ModelGatewayApplyDialog({
     })
   }
 
-  const handleFormatChange = (row: MatrixAgentRow, nextFormat: ProviderApiFormat) => {
+  const selectDeviceRows = (rows: readonly MatrixRow[], mode: "recommended" | "all" | "none") => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev)
+      for (const r of rows) {
+        if (isRowDisabled(r).disabled) continue
+        if (mode === "none") {
+          next.delete(r.rowKey)
+        } else if (mode === "all") {
+          next.add(r.rowKey)
+        } else {
+          if (r.kind === "native") {
+            if (isRecommendedAutoCheck(r.config)) next.add(r.rowKey)
+            else next.delete(r.rowKey)
+          } else {
+            next.add(r.rowKey)
+          }
+        }
+      }
+      return next
+    })
+  }
+
+  const handleFormatChange = (row: MatrixRow, nextFormat: ProviderApiFormat) => {
     if (!profile) return
     setFormatByRowKey((prev) => ({ ...prev, [row.rowKey]: nextFormat }))
+    if (row.kind === "native") {
+      if (!row.config.supports_multi_model) {
+        const models = compatibleModelsForFormats(profile, [nextFormat])
+        const curModel = modelByRowKey[row.rowKey] ?? ""
+        if (curModel && !models.some((m) => m.id === curModel)) {
+          const scopedProfile: ModelProviderProfile = {
+            ...profile,
+            models: profile.models.filter((m) => models.some((cm) => cm.id === m.id.trim())),
+          }
+          const rec = recommendModelFromProfileForAgent(scopedProfile, row.config.agent_id)
+          setModelByRowKey((prev) => ({
+            ...prev,
+            [row.rowKey]: rec.modelId ?? (row.config.requires_model ? (models[0]?.id ?? "") : ""),
+          }))
+        }
+      }
+      return
+    }
     if (!row.agent.capabilities.supports_multi_model) {
       const models = enabledModelsForFormat(profile, nextFormat)
       const curModel = modelByRowKey[row.rowKey] ?? ""
@@ -366,19 +661,40 @@ export function ModelGatewayApplyDialog({
 
     await Promise.allSettled(
       targets.map(async (row) => {
-        const chosenFormat = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
-        const chosenModel = row.agent.capabilities.supports_multi_model
-          ? undefined
-          : (modelByRowKey[row.rowKey] ?? "")
         try {
-          await applyProfileToDeviceAgent(tunnelManager, row.device, row.agent.agent_id, profile, {
-            format: chosenFormat,
-            selectedModelId: chosenModel,
-            switchAfter: switchNow,
-            existingLocalProviderId: row.binding?.local_provider_id,
-            existingBinding: row.binding,
-            fallbackCapabilities: row.agent.capabilities,
-          })
+          if (row.kind === "native") {
+            const chosenDefault = modelByRowKey[row.rowKey] || row.recommendedModelId || null
+            const chosenFormat = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
+            let selectedModelIds: Set<string> | undefined
+            if (row.config.supports_multi_model) {
+              const base =
+                visibleModelsByRowKey[row.rowKey] ??
+                new Set(defaultVisibleBareModelIdsForAgent(row.config.agent_id, row.compatibleModels, true))
+              selectedModelIds = new Set(base)
+              if (chosenDefault && row.compatibleModels.some((m) => m.id === chosenDefault)) {
+                selectedModelIds.add(chosenDefault)
+              }
+            }
+            const payload = profileToApplyConfigInput(profile, {
+              selectedModelIds,
+              defaultModel: chosenDefault,
+              apiFormat: row.config.supports_multi_model ? undefined : chosenFormat,
+            })
+            await tunnelManager.applyAgentConfig(row.device, row.config.agent_id, payload, true)
+          } else {
+            const chosenFormat = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
+            const chosenModel = row.agent.capabilities.supports_multi_model
+              ? undefined
+              : (modelByRowKey[row.rowKey] ?? "")
+            await applyProfileToDeviceAgent(tunnelManager, row.device, row.agent.agent_id, profile, {
+              format: chosenFormat,
+              selectedModelId: chosenModel,
+              switchAfter: switchNow,
+              existingLocalProviderId: row.binding?.local_provider_id,
+              existingBinding: row.binding,
+              fallbackCapabilities: row.agent.capabilities,
+            })
+          }
           okCount += 1
           setRowStatus((prev) => ({ ...prev, [row.rowKey]: "ok" }))
         } catch (err) {
@@ -412,10 +728,29 @@ export function ModelGatewayApplyDialog({
           <DialogTitle>
             {t("providers.matrixTitle", { name: profile?.name ?? "" })}
           </DialogTitle>
-          <DialogDescription>{t("providers.matrixDesc")}</DialogDescription>
+          <DialogDescription>{t("gateway.applyMatrixDesc")}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
+          {/* Compact protocol & model count summary */}
+          {profileActiveEndpoints.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              {profileActiveEndpoints.map((ep) => (
+                <span
+                  key={ep.format}
+                  className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground"
+                >
+                  {formatShortLabel(ep.format)}
+                </span>
+              ))}
+              {enabledModelsTotal > 0 && (
+                <span className="tabular-nums">
+                  · {t("providers.cardModelsCount", { count: enabledModelsTotal })}
+                </span>
+              )}
+            </div>
+          )}
+
           {hasOutdated && (
             <div
               role="status"
@@ -445,7 +780,7 @@ export function ModelGatewayApplyDialog({
             </div>
           ) : (
             <div className="space-y-3">
-              {deviceGroups.map(({ device, error, compatibleRows, incompatibleAgents }) => {
+              {deviceGroups.map(({ device, isLegacy, error, compatibleRows, secondaryAgents }) => {
                 const isLocal = device.id === preferredDeviceId
                 const showIncompat = Boolean(expandedIncompat[device.id])
                 return (
@@ -453,7 +788,7 @@ export function ModelGatewayApplyDialog({
                     key={device.id}
                     className="overflow-hidden rounded-2xl border border-border bg-card"
                   >
-                    <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="truncate text-sm font-medium text-foreground">{device.name}</span>
@@ -462,11 +797,45 @@ export function ModelGatewayApplyDialog({
                             {t("providers.matrixThisComputer")}
                           </Badge>
                         )}
+                        {isLegacy && (
+                          <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                            {t("gateway.syncStatusLegacy")}
+                          </Badge>
+                        )}
                       </div>
-                      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-                        {t("devices.online")}
-                      </span>
+                      {compatibleRows.length > 0 && !error ? (
+                        <div className="flex shrink-0 items-center gap-1 text-xs">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => selectDeviceRows(compatibleRows, "recommended")}
+                            className="rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                          >
+                            {t("gateway.matrixSelectRecommended")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => selectDeviceRows(compatibleRows, "all")}
+                            className="rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                          >
+                            {t("gateway.matrixSelectAll")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => selectDeviceRows(compatibleRows, "none")}
+                            className="rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:opacity-50"
+                          >
+                            {t("gateway.matrixSelectNone")}
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                          {t("devices.online")}
+                        </span>
+                      )}
                     </div>
 
                     {error ? (
@@ -491,9 +860,189 @@ export function ModelGatewayApplyDialog({
                         {compatibleRows.map((row) => {
                           const { disabled, reason } = isRowDisabled(row)
                           const checked = !disabled && selectedKeys.has(row.rowKey)
+                          const status = rowStatus[row.rowKey] ?? "idle"
+
+                          if (row.kind === "native") {
+                            const { config } = row
+                            const chosenFormat = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
+                            const chosenDefault = modelByRowKey[row.rowKey] ?? ""
+                            const visibleSet =
+                              visibleModelsByRowKey[row.rowKey] ??
+                              new Set(defaultVisibleBareModelIdsForAgent(config.agent_id, row.compatibleModels, true))
+                            const filterOpen = Boolean(expandedFilterRows[row.rowKey])
+                            const vendorSummary =
+                              config.supports_multi_model && row.compatibleModels.length > 1
+                                ? summarizeVisibleVendors(row.compatibleModels, visibleSet, isZh, t)
+                                : null
+
+                            return (
+                              <div key={row.rowKey} className={cn("py-3", disabled && "opacity-60")}>
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div className="flex min-w-[12rem] flex-1 items-start gap-2.5">
+                                    <Checkbox
+                                      checked={checked}
+                                      disabled={disabled || submitting}
+                                      aria-label={`${device.name} ${agentDisplayName(config.agent_id)}`}
+                                      className="mt-0.5"
+                                      onCheckedChange={(v) => toggleRow(row.rowKey, Boolean(v))}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <AgentIcon agent={config.agent_id} className="size-3.5 shrink-0" />
+                                        <span className="text-sm font-medium text-foreground">
+                                          {agentDisplayName(config.agent_id)}
+                                        </span>
+                                        {config.mode === "official_auth" ? (
+                                          <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                                            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                                            {t("gateway.modeOfficialAuth")}
+                                          </Badge>
+                                        ) : config.mode === "aa_profile" ? (
+                                          <Badge variant="secondary" className="h-4.5 max-w-44 gap-1 px-1.5 text-[10px] font-normal">
+                                            <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                                            <span className="truncate">
+                                              {config.default_model
+                                                ? t("gateway.modeActiveModel", {
+                                                    model: cleanModelDisplayName(config.default_model),
+                                                  })
+                                                : config.active_profile_name || t("providers.matrixStatusActive")}
+                                            </span>
+                                          </Badge>
+                                        ) : config.mode === "external_proxy" ? (
+                                          <Badge
+                                            variant="warning"
+                                            title={config.proxy_url ?? config.base_url ?? undefined}
+                                            className="h-4.5 px-1.5 text-[10px] font-normal"
+                                          >
+                                            {t("gateway.modeExternalProxy")}
+                                          </Badge>
+                                        ) : config.mode === "custom_external" ? (
+                                          <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                                            {t("gateway.modeCustomExternal")}
+                                          </Badge>
+                                        ) : (
+                                          <span className="text-[11px] text-muted-foreground">
+                                            {t("gateway.modeUnconfigured")}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {reason === "needs_model" && (
+                                        <p className="mt-0.5 text-xs text-warning">
+                                          {t("providers.matrixStatusNeedsModel")}
+                                        </p>
+                                      )}
+                                      {typeof status === "object" && status.error && (
+                                        <p className="mt-0.5 text-xs text-destructive">{status.error}</p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Right controls: model selector & vendor filter button */}
+                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                    {status === "running" ? (
+                                      <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
+                                    ) : status === "ok" ? (
+                                      <span className="inline-flex items-center gap-1 text-xs text-success">
+                                        <CheckCircle2Icon className="size-3.5" />
+                                        {t("providers.matrixAppliedSuccess")}
+                                      </span>
+                                    ) : (
+                                      <>
+                                        {!config.supports_multi_model && row.compatibleFormats.length > 1 && (
+                                          <DropdownSelect
+                                            value={chosenFormat}
+                                            disabled={disabled || submitting}
+                                            size="xs"
+                                            variant="outline"
+                                            label={`${agentDisplayName(config.agent_id)} protocol`}
+                                            options={row.compatibleFormats.map((fmt) => ({
+                                              value: fmt,
+                                              label: formatShortLabel(fmt),
+                                            }))}
+                                            onChange={(next) => handleFormatChange(row, next)}
+                                          />
+                                        )}
+
+                                        {row.compatibleModels.length > 0 && (
+                                          <DropdownSelect
+                                            value={chosenDefault}
+                                            disabled={disabled || submitting}
+                                            size="xs"
+                                            variant="outline"
+                                            className="max-w-[13rem]"
+                                            label={`${agentDisplayName(config.agent_id)} model`}
+                                            options={[
+                                              ...(!config.requires_model
+                                                ? [{ value: "", label: t("providers.matrixFollowDefault") }]
+                                                : []),
+                                              ...row.compatibleModels.map((m) => ({
+                                                value: m.id,
+                                                label:
+                                                  m.id === row.recommendedModelId
+                                                    ? `${m.displayName} · ${t("gateway.recommendedBadge")}`
+                                                    : m.displayName,
+                                              })),
+                                            ]}
+                                            onChange={(next) => {
+                                              setModelByRowKey((prev) => ({ ...prev, [row.rowKey]: next }))
+                                              if (next && config.supports_multi_model) {
+                                                setVisibleModelsByRowKey((prev) => {
+                                                  const cur = new Set(prev[row.rowKey] ?? visibleSet)
+                                                  cur.add(next)
+                                                  return { ...prev, [row.rowKey]: cur }
+                                                })
+                                              }
+                                            }}
+                                          />
+                                        )}
+
+                                        {vendorSummary && (
+                                          <Button
+                                            type="button"
+                                            variant={filterOpen ? "secondary" : "ghost"}
+                                            size="xs"
+                                            disabled={disabled || submitting}
+                                            onClick={() =>
+                                              setExpandedFilterRows((prev) => ({
+                                                ...prev,
+                                                [row.rowKey]: !prev[row.rowKey],
+                                              }))
+                                            }
+                                            className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                                          >
+                                            <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
+                                            <span className="max-w-32 truncate">{vendorSummary}</span>
+                                          </Button>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {filterOpen && config.supports_multi_model && row.compatibleModels.length > 1 && (
+                                  <div className="mt-2.5 pl-6">
+                                    <VendorModelFilterPanel
+                                      agentId={config.agent_id}
+                                      models={row.compatibleModels}
+                                      selectedIds={visibleSet}
+                                      requiredModelId={chosenDefault || row.recommendedModelId}
+                                      disabled={disabled || submitting}
+                                      onChange={(nextSet) =>
+                                        setVisibleModelsByRowKey((prev) => ({
+                                          ...prev,
+                                          [row.rowKey]: nextSet,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          }
+
+                          // Legacy `beta.7` device row
                           const chosenFormat = formatByRowKey[row.rowKey] ?? row.compatibleFormats[0]!
                           const formatModels = profile ? enabledModelsForFormat(profile, chosenFormat) : []
-                          const status = rowStatus[row.rowKey] ?? "idle"
 
                           return (
                             <div
@@ -556,7 +1105,6 @@ export function ModelGatewayApplyDialog({
                                 </div>
                               </div>
 
-                              {/* Adaptive inline format & model controls */}
                               <div className="flex shrink-0 flex-wrap items-center gap-2">
                                 {status === "running" ? (
                                   <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
@@ -600,7 +1148,7 @@ export function ModelGatewayApplyDialog({
                                             : []),
                                           ...formatModels.map((m) => ({
                                             value: m.id,
-                                            label: m.name?.trim() || m.id,
+                                            label: cleanModelDisplayName(m.name?.trim() || m.id),
                                           })),
                                         ]}
                                         onChange={(next) =>
@@ -623,7 +1171,7 @@ export function ModelGatewayApplyDialog({
                       </div>
                     )}
 
-                    {incompatibleAgents.length > 0 && (
+                    {secondaryAgents.length > 0 && (
                       <div className="border-t border-border/60 px-4 py-2">
                         <button
                           type="button"
@@ -644,23 +1192,27 @@ export function ModelGatewayApplyDialog({
                           {showIncompat
                             ? t("providers.matrixIncompatibleHide")
                             : t("providers.matrixIncompatibleToggle", {
-                                count: incompatibleAgents.length,
+                                count: secondaryAgents.length,
                               })}
                         </button>
                         {showIncompat && (
                           <div className="mt-2 flex flex-wrap gap-1.5 pb-1">
-                            {incompatibleAgents.map(({ agent, reason }) => (
+                            {secondaryAgents.map(({ agentId, reason, mode }) => (
                               <span
-                                key={agent.agent_id}
+                                key={agentId}
                                 className="inline-flex items-center gap-1.5 rounded-full border border-border/70 px-2.5 py-0.5 text-[11px] text-muted-foreground"
                               >
-                                <AgentIcon agent={agent.agent_id} className="size-3 shrink-0" />
-                                <span>{agentDisplayName(agent.agent_id)}</span>
+                                <AgentIcon agent={agentId} className="size-3 shrink-0" />
+                                <span>{agentDisplayName(agentId)}</span>
                                 <span className="opacity-70">
                                   ·{" "}
                                   {reason === "not_installed"
                                     ? t("providers.notInstalledTag")
-                                    : t("providers.matrixIncompatibleReason")}
+                                    : reason === "read_only"
+                                      ? mode === "official_auth"
+                                        ? t("gateway.modeOfficialAuth")
+                                        : t("gateway.modeReadOnlyTag")
+                                      : t("providers.matrixIncompatibleReason")}
                                 </span>
                               </span>
                             ))}
@@ -698,14 +1250,20 @@ export function ModelGatewayApplyDialog({
         </div>
 
         <DialogFooter className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <Checkbox
-              checked={switchNow}
-              disabled={submitting}
-              onCheckedChange={(v) => setSwitchNow(Boolean(v))}
-            />
-            <span>{t("providers.matrixSwitchNow")}</span>
-          </label>
+          {hasAnyLegacyDevice ? (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
+                checked={switchNow}
+                disabled={submitting}
+                onCheckedChange={(v) => setSwitchNow(Boolean(v))}
+              />
+              <span>{t("providers.matrixSwitchNow")}</span>
+            </label>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              {t("gateway.applyMatrixBackupNote")}
+            </span>
+          )}
           <div className="flex items-center justify-end gap-2">
             <Button type="button" variant="ghost" disabled={submitting} onClick={onClose}>
               {t("common.cancel")}
