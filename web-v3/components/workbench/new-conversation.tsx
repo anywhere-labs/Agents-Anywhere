@@ -309,7 +309,7 @@ function NewConversationInner() {
   const handOver = (id: string, text: string) => {
     if (!deviceId) return false
     if (text) writeDraft(`${deviceId}:${id}`, text)
-    void refreshSessions()
+    void refreshSessions(deviceId)
     router.push(sessionHref(deviceId, id))
     return true
   }
@@ -404,7 +404,7 @@ function NewConversationInner() {
         reorderDeviceProject,
         reorderDeviceSession,
       })
-      void refreshSessions()
+      void refreshSessions(deviceId)
       router.push(sessionHref(deviceId, session.id))
       return true
     } catch (err) {

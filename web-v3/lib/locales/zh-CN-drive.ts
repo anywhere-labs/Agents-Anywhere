@@ -5,7 +5,7 @@ import type { enDrive } from "./en-drive"
 export const zhCNDrive: Record<keyof typeof enDrive, string> = {
   // 页面
   "drive.title": "云盘",
-  "drive.needsAccountTitle": "云盘在云端服务器上，需要先登录账号。",
+  "drive.needsAccountTitle": "登录账号后使用云盘",
   "drive.needsAccountHint": "离线模式下没有云盘；登录账号后，这里会显示你的文件。",
   "drive.description": "账号里的文件和文件夹，每个文件到期后自动删除。",
   "drive.usage": "已用 {used}，共 {quota}",
@@ -85,7 +85,7 @@ export const zhCNDrive: Record<keyof typeof enDrive, string> = {
   "drive.rootEmptyTitle": "云盘里还没有文件",
   "drive.rootEmptyDesc": "可以上传文件或新建文件夹。发给设备的大附件也会存在这里的「临时中转」中。",
   "drive.disabledTitle": "云盘不可用",
-  "drive.disabledDesc": "这台服务器没有配置对象存储，暂时不能存放文件。请联系管理员配置。",
+  "drive.disabledDesc": "这台服务器尚未开启云盘存储，暂时不能存放文件。请联系管理员配置。",
   "drive.notFoundTitle": "找不到这个文件夹",
   "drive.notFoundDesc": "它可能已被移动、重命名或删除。",
   "drive.backToRoot": "回到云盘",
@@ -147,7 +147,7 @@ export const zhCNDrive: Record<keyof typeof enDrive, string> = {
   "drive.uploadStartedMany": "已开始上传 {count} 个文件到云盘",
   "drive.viewTransfers": "查看进度",
   "drive.uploadReading": "正在从设备读取…",
-  "drive.uploadHashing": "正在设备上计算校验…",
+  "drive.uploadHashing": "正在设备上准备文件…",
   "drive.uploadUploading": "正在上传…",
   "drive.uploadDirectStreaming": "正在从设备直传云盘…",
   "drive.savedToDriveDone": "已转存「{name}」到云盘",

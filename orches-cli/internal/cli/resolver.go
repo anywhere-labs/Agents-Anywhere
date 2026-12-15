@@ -4,13 +4,63 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/config"
+	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/format"
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/mcp"
 )
 
-var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var (
+	uuidRe               = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	sessionHandleRe      = regexp.MustCompile(`(?i)^s[1-9][0-9]*$`)
+	listIndexRe          = regexp.MustCompile(`^[1-9][0-9]*$`)
+	compositeSessionIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+:[^\s]+$`)
+	bareIDPrefixRe       = regexp.MustCompile(`^[0-9a-fA-F-]{6,}$`)
+)
+
+type resolvedDevice struct {
+	ID   string
+	Name string
+}
+
+type resolvedSession struct {
+	DeviceID   string
+	DeviceName string
+	SessionID  string
+	Title      string
+	Agent      string
+	Handle     string
+	Source     string
+}
+
+func formatDeviceLabel(id, name string) string {
+	short := format.ShortID(id)
+	if name != "" && name != id {
+		return fmt.Sprintf("%s (%s)", name, short)
+	}
+	return short
+}
+
+func formatSessionTarget(s resolvedSession, st format.Style) string {
+	shortSID := format.ShortSessionID(s.SessionID)
+	title := strings.TrimSpace(s.Title)
+	var idPart string
+	if s.Handle != "" {
+		idPart = fmt.Sprintf("%s · %s", st.Cyan(s.Handle), shortSID)
+	} else {
+		idPart = st.Cyan(shortSID)
+	}
+	devLabel := s.DeviceName
+	if devLabel == "" {
+		devLabel = format.ShortID(s.DeviceID)
+	}
+	if title != "" && title != s.SessionID && title != shortSID {
+		return fmt.Sprintf("\"%s\" (%s) on %s", format.Truncate(title, 60), idPart, devLabel)
+	}
+	return fmt.Sprintf("session %s on %s", idPart, devLabel)
+}
 
 type smartResolver struct {
 	client    *mcp.Client
@@ -221,73 +271,453 @@ func (r *smartResolver) resolveDevice(ctx context.Context, explicit string) (str
 	}
 }
 
-// resolveDeviceAndSession handles both 1-arg (`<session_id>`) and 2-arg (`<device> <session_id>`) commands.
-func (r *smartResolver) resolveDeviceAndSession(ctx context.Context, flagDevice string, pos []string) (string, string, error) {
-	if len(pos) == 0 {
-		return "", "", newUsageError("Missing <session_id>.", "Run 'orches sessions --help' for usage.")
+func (r *smartResolver) lookupDeviceName(devID string) string {
+	if devID == "" {
+		return ""
 	}
-	if flagDevice != "" {
-		devID, err := r.resolveDevice(ctx, flagDevice)
-		if err != nil {
-			return "", "", err
-		}
-		return devID, pos[0], nil
+	if localID, localName, ok := r.client.LocalDevice(); ok && localID == devID && localName != "" {
+		return localName
 	}
-	if len(pos) >= 2 {
-		devID, err := r.resolveDevice(ctx, pos[0])
-		if err != nil {
-			return "", "", err
-		}
-		return devID, pos[1], nil
-	}
-	// 1-arg form: pos[0] is session_id!
-	sid := pos[0]
-	// 1. Zero-RPC disk cache hit!
-	if cachedDev, ok := config.LookupCachedSessionDevice(r.dataDir, sid); ok {
-		return cachedDev, sid, nil
-	}
-	// 2. Local mode or single-device / default-device fast path
-	if def := r.savedDefaultDevice(); def != "" {
-		if devID, err := r.resolveDevice(ctx, def); err == nil {
-			return devID, sid, nil
+	for _, d := range r.memDevs {
+		if d.ID == devID && d.Name != "" {
+			return d.Name
 		}
 	}
-	if r.client.Preference() == "local" {
-		if localID, _, ok := r.client.LocalDevice(); ok && localID != "" {
-			return localID, sid, nil
+	if name := config.LookupCachedDeviceName(r.dataDir, devID); name != "" {
+		return name
+	}
+	return ""
+}
+
+func (r *smartResolver) resolveDeviceWithMeta(ctx context.Context, explicit string) (resolvedDevice, error) {
+	id, err := r.resolveDevice(ctx, explicit)
+	if err != nil {
+		return resolvedDevice{}, err
+	}
+	return resolvedDevice{ID: id, Name: r.lookupDeviceName(id)}, nil
+}
+
+// tryMatchKnownDevice checks if `candidate` unambiguously identifies a known device (without failing on unknown text).
+func (r *smartResolver) tryMatchKnownDevice(ctx context.Context, candidate string) (resolvedDevice, bool) {
+	c := strings.TrimSpace(candidate)
+	if c == "" || sessionHandleRe.MatchString(c) || listIndexRe.MatchString(c) || compositeSessionIDRe.MatchString(c) {
+		return resolvedDevice{}, false
+	}
+	if uuidRe.MatchString(c) {
+		return resolvedDevice{ID: c, Name: r.lookupDeviceName(c)}, true
+	}
+	if localID, localName, ok := r.client.LocalDevice(); ok && localID != "" {
+		if c == localID || strings.EqualFold(c, localName) {
+			return resolvedDevice{ID: localID, Name: localName}, true
 		}
 	}
-	// 3. Fallback: search via list_sessions with query=sid
-	out, err := r.client.CallTool(ctx, "list_sessions", map[string]any{"query": sid, "limit": 20})
-	if err == nil {
-		if m, ok := out.Data.(map[string]any); ok {
-			if items, ok := m["sessions"].([]any); ok {
-				for _, raw := range items {
-					sm, ok := raw.(map[string]any)
-					if !ok {
-						continue
-					}
-					id, _ := sm["id"].(string)
-					devID, _ := sm["device_id"].(string)
-					if id == sid && devID != "" {
-						config.RememberSessionDevices(r.dataDir, map[string]string{sid: devID})
-						return devID, sid, nil
-					}
+	devs, err := r.listDevices(ctx, false)
+	if err != nil {
+		return resolvedDevice{}, false
+	}
+	for _, d := range devs {
+		if d.ID == c || strings.EqualFold(d.Name, c) {
+			return resolvedDevice{ID: d.ID, Name: d.Name}, true
+		}
+	}
+	return resolvedDevice{}, false
+}
+
+func (r *smartResolver) isLikelySessionRef(token string) bool {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return false
+	}
+	if sessionHandleRe.MatchString(tok) || listIndexRe.MatchString(tok) || compositeSessionIDRe.MatchString(tok) {
+		return true
+	}
+	cached := config.ListFreshCachedSessions(r.dataDir)
+	lower := strings.ToLower(tok)
+	for _, s := range cached {
+		if s.SessionID == tok {
+			return true
+		}
+		if s.Title != "" && strings.EqualFold(s.Title, tok) {
+			return true
+		}
+		if bareIDPrefixRe.MatchString(tok) {
+			if strings.HasPrefix(strings.ToLower(s.SessionID), lower) {
+				return true
+			}
+			if idx := strings.IndexByte(s.SessionID, ':'); idx >= 0 {
+				if strings.HasPrefix(strings.ToLower(s.SessionID[idx+1:]), lower) {
+					return true
 				}
 			}
 		}
 	}
-	// 4. Last fallback: single online device
-	devID, err := r.resolveDevice(ctx, "")
+	return false
+}
+
+func matchSessionsByPrefixOrTitle(ref string, sessions []config.CachedSessionRef) ([]config.CachedSessionRef, string) {
+	lower := strings.ToLower(ref)
+
+	// 1. Exact full session ID match
+	for _, s := range sessions {
+		if s.SessionID == ref {
+			return []config.CachedSessionRef{s}, "exact_id"
+		}
+	}
+
+	// 2. Session ID prefix match (`agent:prefix` with >=4 chars after ':', or bare >=6-char suffix/id prefix)
+	var prefixMatches []config.CachedSessionRef
+	if compositeSessionIDRe.MatchString(ref) {
+		colon := strings.IndexByte(ref, ':')
+		if colon >= 0 && len(ref)-(colon+1) >= 4 {
+			for _, s := range sessions {
+				if strings.HasPrefix(strings.ToLower(s.SessionID), lower) {
+					prefixMatches = append(prefixMatches, s)
+				}
+			}
+		}
+	} else if !strings.ContainsAny(ref, " \t\r\n") && len(ref) >= 6 {
+		for _, s := range sessions {
+			if strings.HasPrefix(strings.ToLower(s.SessionID), lower) {
+				prefixMatches = append(prefixMatches, s)
+				continue
+			}
+			if idx := strings.IndexByte(s.SessionID, ':'); idx >= 0 {
+				if strings.HasPrefix(strings.ToLower(s.SessionID[idx+1:]), lower) {
+					prefixMatches = append(prefixMatches, s)
+				}
+			}
+		}
+	}
+	if len(prefixMatches) > 0 {
+		return prefixMatches, "prefix"
+	}
+
+	// 3. Exact case-insensitive title match
+	var exactTitles []config.CachedSessionRef
+	for _, s := range sessions {
+		if s.Title != "" && strings.EqualFold(s.Title, ref) {
+			exactTitles = append(exactTitles, s)
+		}
+	}
+	if len(exactTitles) > 0 {
+		return exactTitles, "title_exact"
+	}
+
+	// 4. Case-insensitive title substring match
+	var subTitles []config.CachedSessionRef
+	for _, s := range sessions {
+		if s.Title != "" && strings.Contains(strings.ToLower(s.Title), lower) {
+			subTitles = append(subTitles, s)
+		}
+	}
+	if len(subTitles) > 0 {
+		return subTitles, "title_substring"
+	}
+	return nil, ""
+}
+
+func ambiguousSessionError(ref string, matches []config.CachedSessionRef, isWrite bool) error {
+	var lines []string
+	limit := len(matches)
+	if limit > 8 {
+		limit = 8
+	}
+	for _, m := range matches[:limit] {
+		handlePart := ""
+		if m.Handle != "" {
+			handlePart = "[" + m.Handle + "] "
+		}
+		titlePart := m.Title
+		if titlePart == "" {
+			titlePart = "(untitled)"
+		}
+		devPart := m.DeviceName
+		if devPart == "" {
+			devPart = format.ShortID(m.DeviceID)
+		}
+		lines = append(lines, fmt.Sprintf("  %s\"%s\" (%s) on %s", handlePart, format.Truncate(titlePart, 50), format.ShortSessionID(m.SessionID), devPart))
+	}
+	verb := "matches"
+	if isWrite {
+		verb = "is ambiguous for a write operation and matches"
+	}
+	return &mcp.ClientError{
+		Code:     "ambiguous_session",
+		Message:  fmt.Sprintf("Session %q %s %d sessions:\n%s", ref, verb, len(matches), strings.Join(lines, "\n")),
+		ExitCode: mcp.ExitUsage,
+		Hint:     "Specify an exact short handle (e.g. s1), a longer ID prefix, or pass -d <device>.",
+	}
+}
+
+func (r *smartResolver) fetchLiveSessions(ctx context.Context, deviceID string, query string) ([]config.CachedSessionRef, bool, error) {
+	toolArgs := map[string]any{"limit": 50}
+	if deviceID != "" {
+		toolArgs["device_ids"] = []string{deviceID}
+	}
+	if query != "" {
+		toolArgs["query"] = query
+	}
+	out, err := r.client.CallTool(ctx, "list_sessions", toolArgs)
 	if err != nil {
-		return "", "", &mcp.ClientError{
+		return nil, false, err
+	}
+	m, _ := out.Data.(map[string]any)
+	rawItems, _ := m["sessions"].([]any)
+	hasMore, _ := m["has_more"].(bool)
+	upserts := make([]config.SessionCacheUpsert, 0, len(rawItems))
+	for _, raw := range rawItems {
+		sm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		sid, _ := sm["id"].(string)
+		devID, _ := sm["device_id"].(string)
+		if sid == "" || devID == "" {
+			continue
+		}
+		devName, _ := sm["device_name"].(string)
+		if devName == "" {
+			devName = r.lookupDeviceName(devID)
+		}
+		title, _ := sm["title"].(string)
+		agent, _ := sm["agent"].(string)
+		upserts = append(upserts, config.SessionCacheUpsert{
+			SessionID:  sid,
+			DeviceID:   devID,
+			DeviceName: devName,
+			Title:      title,
+			Agent:      agent,
+		})
+	}
+	handles := config.UpsertSessionsCache(r.dataDir, upserts)
+	refs := make([]config.CachedSessionRef, 0, len(upserts))
+	for i, u := range upserts {
+		handle := ""
+		if i < len(handles) {
+			handle = handles[i]
+		}
+		refs = append(refs, config.CachedSessionRef{
+			SessionID:  u.SessionID,
+			DeviceID:   u.DeviceID,
+			DeviceName: u.DeviceName,
+			Title:      u.Title,
+			Agent:      u.Agent,
+			Handle:     handle,
+		})
+	}
+	return refs, hasMore, nil
+}
+
+func (r *smartResolver) toResolvedSession(ref config.CachedSessionRef, source string) resolvedSession {
+	devName := ref.DeviceName
+	if devName == "" {
+		devName = r.lookupDeviceName(ref.DeviceID)
+	}
+	return resolvedSession{
+		DeviceID:   ref.DeviceID,
+		DeviceName: devName,
+		SessionID:  ref.SessionID,
+		Title:      ref.Title,
+		Agent:      ref.Agent,
+		Handle:     ref.Handle,
+		Source:     source,
+	}
+}
+
+// resolveSession resolves `[device] [session_ref]` supporting:
+//  1. Implicit last session (when ref is omitted)
+//  2. Stable short handles (`s1`, `s2`, ...)
+//  3. Recent `sessions list` 1-based indices (`1`, `2`, ...)
+//  4. Exact session IDs (zero-RPC cache hit when seen recently)
+//  5. Session ID prefixes (`antigravity:d916ffa1` or bare `d916ffa1`)
+//  6. Session titles (exact case-insensitive, then unique substring)
+//
+// When `isWrite` is true, prefix and title matches are verified against live `list_sessions`
+// and refuse with a candidate list on any ambiguity.
+func (r *smartResolver) resolveSession(ctx context.Context, flagDevice string, pos []string, isWrite bool) (resolvedSession, error) {
+	var devArg, ref string
+	switch {
+	case len(pos) == 0:
+		devArg = flagDevice
+	case flagDevice != "":
+		devArg = flagDevice
+		ref = pos[0]
+	case len(pos) >= 2:
+		devArg = pos[0]
+		ref = pos[1]
+	default:
+		ref = pos[0]
+	}
+
+	var explicitDev resolvedDevice
+	if devArg != "" {
+		var err error
+		explicitDev, err = r.resolveDeviceWithMeta(ctx, devArg)
+		if err != nil {
+			return resolvedSession{}, err
+		}
+	}
+
+	ref = strings.TrimSpace(ref)
+
+	// 1. Implicit last session
+	if ref == "" {
+		last, ok := config.LookupLastSession(r.dataDir)
+		if !ok {
+			return resolvedSession{}, newUsageError(
+				"No recent session cached.",
+				"Run 'orches sessions' or specify a session handle/index/ID (e.g. s1, 1, or <session_id>).",
+			)
+		}
+		if explicitDev.ID != "" && last.DeviceID != explicitDev.ID {
+			return resolvedSession{}, newUsageError(
+				fmt.Sprintf("Your last session (%s) is on %s, not %s.", last.Handle, formatDeviceLabel(last.DeviceID, last.DeviceName), formatDeviceLabel(explicitDev.ID, explicitDev.Name)),
+				"Pass a session handle/ID on the target device or omit -d.",
+			)
+		}
+		return r.toResolvedSession(last, "last_session"), nil
+	}
+
+	// 2. Short handle (`s1`, `s2`, ...)
+	if sessionHandleRe.MatchString(ref) {
+		entry, ok := config.LookupSessionByHandle(r.dataDir, ref)
+		if !ok {
+			return resolvedSession{}, &mcp.ClientError{
+				Code:     "session_handle_not_found",
+				Message:  fmt.Sprintf("Unknown or expired session handle %q.", ref),
+				ExitCode: mcp.ExitError,
+				Hint:     "Run 'orches sessions' to view current handles (s1, s2, ...).",
+			}
+		}
+		if explicitDev.ID != "" && entry.DeviceID != explicitDev.ID {
+			return resolvedSession{}, newUsageError(
+				fmt.Sprintf("Handle %s belongs to %s, not %s.", entry.Handle, formatDeviceLabel(entry.DeviceID, entry.DeviceName), formatDeviceLabel(explicitDev.ID, explicitDev.Name)),
+				"Omit the conflicting device or pick a handle on that device.",
+			)
+		}
+		return r.toResolvedSession(entry, "handle"), nil
+	}
+
+	// 3. List index (`1`, `2`, ...)
+	if listIndexRe.MatchString(ref) {
+		idx, _ := strconv.Atoi(ref)
+		entry, ok := config.LookupSessionByListIndex(r.dataDir, idx)
+		if !ok {
+			return resolvedSession{}, &mcp.ClientError{
+				Code:     "session_index_not_found",
+				Message:  fmt.Sprintf("Session index %d is not in your recent 'orches sessions' list (or expired).", idx),
+				ExitCode: mcp.ExitError,
+				Hint:     "Run 'orches sessions' first, or use a stable handle (s1) / session ID.",
+			}
+		}
+		if explicitDev.ID != "" && entry.DeviceID != explicitDev.ID {
+			return resolvedSession{}, newUsageError(
+				fmt.Sprintf("List item #%d (%s) belongs to %s, not %s.", idx, entry.Handle, formatDeviceLabel(entry.DeviceID, entry.DeviceName), formatDeviceLabel(explicitDev.ID, explicitDev.Name)),
+				"Omit the conflicting device or run 'orches sessions -d <device>' first.",
+			)
+		}
+		return r.toResolvedSession(entry, "list_index"), nil
+	}
+
+	// 4. Exact session ID hit in local cache (zero-RPC fast path)
+	if cached, ok := config.LookupCachedSession(r.dataDir, ref); ok {
+		if explicitDev.ID == "" || cached.DeviceID == explicitDev.ID {
+			return r.toResolvedSession(cached, "exact_id"), nil
+		}
+	}
+
+	// 5. Cached prefix / title check (zero-RPC for reads; writes verify live to guarantee zero ambiguity)
+	if !isWrite {
+		cachedAll := config.ListFreshCachedSessions(r.dataDir)
+		var scoped []config.CachedSessionRef
+		for _, s := range cachedAll {
+			if explicitDev.ID == "" || s.DeviceID == explicitDev.ID {
+				scoped = append(scoped, s)
+			}
+		}
+		if matches, kind := matchSessionsByPrefixOrTitle(ref, scoped); len(matches) == 1 {
+			return r.toResolvedSession(matches[0], kind), nil
+		} else if len(matches) > 1 {
+			return resolvedSession{}, ambiguousSessionError(ref, matches, false)
+		}
+	}
+
+	// 6. Live `list_sessions` lookup (handles cache misses, prefix/title resolution, and write ambiguity checks)
+	// Fast bypass: if an explicit device was passed AND ref looks like a full long composite ID (suffix > 12 chars),
+	// no prefix expansion is needed.
+	looksFullComposite := false
+	if compositeSessionIDRe.MatchString(ref) {
+		if colon := strings.IndexByte(ref, ':'); colon >= 0 && len(ref)-(colon+1) > 12 {
+			looksFullComposite = true
+		}
+	}
+	if explicitDev.ID != "" && looksFullComposite {
+		return resolvedSession{
+			DeviceID:   explicitDev.ID,
+			DeviceName: explicitDev.Name,
+			SessionID:  ref,
+			Source:     "literal_id",
+		}, nil
+	}
+
+	live, hasMore, liveErr := r.fetchLiveSessions(ctx, explicitDev.ID, "")
+	if liveErr == nil {
+		matches, kind := matchSessionsByPrefixOrTitle(ref, live)
+		if len(matches) == 0 && hasMore {
+			if queried, _, qErr := r.fetchLiveSessions(ctx, explicitDev.ID, ref); qErr == nil {
+				matches, kind = matchSessionsByPrefixOrTitle(ref, queried)
+			}
+		}
+		if len(matches) == 1 {
+			return r.toResolvedSession(matches[0], kind), nil
+		}
+		if len(matches) > 1 {
+			return resolvedSession{}, ambiguousSessionError(ref, matches, isWrite)
+		}
+	}
+
+	// 7. Literal composite ID fallback (e.g. older session outside pagination window)
+	if compositeSessionIDRe.MatchString(ref) {
+		dev := explicitDev
+		if dev.ID == "" {
+			if def := r.savedDefaultDevice(); def != "" {
+				if resolved, err := r.resolveDeviceWithMeta(ctx, def); err == nil {
+					dev = resolved
+				}
+			}
+		}
+		if dev.ID == "" && r.client.Preference() == "local" {
+			if localID, localName, ok := r.client.LocalDevice(); ok && localID != "" {
+				dev = resolvedDevice{ID: localID, Name: localName}
+			}
+		}
+		if dev.ID == "" {
+			if resolved, err := r.resolveDeviceWithMeta(ctx, ""); err == nil {
+				dev = resolved
+			}
+		}
+		if dev.ID != "" {
+			return resolvedSession{
+				DeviceID:   dev.ID,
+				DeviceName: dev.Name,
+				SessionID:  ref,
+				Source:     "literal_id",
+			}, nil
+		}
+		return resolvedSession{}, &mcp.ClientError{
 			Code:     "session_device_unknown",
-			Message:  fmt.Sprintf("Could not determine which device owns session %q.", sid),
+			Message:  fmt.Sprintf("Could not determine which device owns session %q.", ref),
 			ExitCode: mcp.ExitUsage,
 			Hint:     "Pass the device explicitly: `orches sessions read <device> <session_id>`.",
 		}
 	}
-	return devID, sid, nil
+
+	return resolvedSession{}, &mcp.ClientError{
+		Code:     "session_not_found",
+		Message:  fmt.Sprintf("No session matching %q.", ref),
+		ExitCode: mcp.ExitError,
+		Hint:     "Run 'orches sessions' to see available sessions and short handles (s1, s2, ...).",
+	}
 }
 
 // resolveDeviceAndArg handles `[device] <arg>` for files/term/etc.

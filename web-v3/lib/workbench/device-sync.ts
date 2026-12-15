@@ -1,4 +1,4 @@
-import type { ClientDeviceTrustRecord, DeviceRecord } from "@/lib/types/v3"
+import type { ClientDeviceTrustRecord, DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
 
 export interface DeviceUpsertTransition {
   wentOffline: boolean
@@ -103,4 +103,87 @@ export function reconcileDeviceColorPreferences(
     else delete next[dev.id]
   }
   return next
+}
+
+/**
+ * Compare all UI/routing-significant fields of a `DeviceRecord`, intentionally ignoring
+ * volatile presence heartbeat fields (`last_seen_at`, `summary`) so 20s heartbeats do not
+ * replace object references or re-render every consumer of `devices`.
+ */
+export function deviceRecordVisuallyEqual(a: DeviceRecord, b: DeviceRecord): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    (a.color ?? null) === (b.color ?? null) &&
+    a.platform === b.platform &&
+    a.connector_version === b.connector_version &&
+    a.mode_hint === b.mode_hint &&
+    a.presence === b.presence &&
+    (a.e2e_public_key_hint ?? null) === (b.e2e_public_key_hint ?? null) &&
+    Boolean(a.is_local) === Boolean(b.is_local) &&
+    (a.ownership ?? null) === (b.ownership ?? null) &&
+    (a.share_id ?? null) === (b.share_id ?? null) &&
+    (a.share_role ?? null) === (b.share_role ?? null) &&
+    (a.shared_at ?? null) === (b.shared_at ?? null) &&
+    (a.owner_user_id ?? null) === (b.owner_user_id ?? null) &&
+    (a.owner_display_name ?? null) === (b.owner_display_name ?? null) &&
+    a.created_at === b.created_at
+  )
+}
+
+/**
+ * Reconcile a full `watch_devices` snapshot or `listDevices` response against the previous list,
+ * preserving identical `DeviceRecord` object references and returning `prev` unchanged when
+ * nothing UI-visible changed.
+ */
+export function reconcileCloudDeviceList(prev: DeviceRecord[], next: DeviceRecord[]): DeviceRecord[] {
+  const prevById = new Map<string, DeviceRecord>()
+  for (const d of prev) prevById.set(d.id, d)
+  let anyChanged = prev.length !== next.length
+  const merged = next.map((dev, i) => {
+    const existing = prevById.get(dev.id)
+    if (existing && deviceRecordVisuallyEqual(existing, dev)) {
+      if (prev[i] !== existing) anyChanged = true
+      return existing
+    }
+    anyChanged = true
+    return dev
+  })
+  return anyChanged ? merged : prev
+}
+
+/**
+ * Apply a single `watch_devices` `upsert`, returning `prev` unchanged when only volatile
+ * heartbeat metadata (`last_seen_at`, `summary`) changed.
+ */
+export function mergeCloudDeviceUpsert(prev: DeviceRecord[], incoming: DeviceRecord): DeviceRecord[] {
+  const idx = prev.findIndex((d) => d.id === incoming.id)
+  if (idx < 0) return [...prev, incoming]
+  if (deviceRecordVisuallyEqual(prev[idx]!, incoming)) return prev
+  return prev.map((d, i) => (i === idx ? incoming : d))
+}
+
+export function projectRecordEqual(a: ProjectRecordView, b: ProjectRecordView): boolean {
+  return (
+    a.id === b.id &&
+    a.cwd === b.cwd &&
+    a.name === b.name &&
+    a.pinned === b.pinned &&
+    a.sort_key === b.sort_key &&
+    a.archived === b.archived &&
+    Boolean(a.manual) === Boolean(b.manual) &&
+    a.created_at === b.created_at &&
+    a.updated_at === b.updated_at
+  )
+}
+
+export function projectRecordsEqual(
+  prev: readonly ProjectRecordView[] | undefined,
+  next: readonly ProjectRecordView[]
+): boolean {
+  if (!prev || prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i++) {
+    if (!projectRecordEqual(prev[i]!, next[i]!)) return false
+  }
+  return true
 }

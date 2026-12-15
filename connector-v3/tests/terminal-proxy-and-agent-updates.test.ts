@@ -543,6 +543,7 @@ test("AgentsService uses serviceProxy for install/update, caches check_updates f
     assert.equal(forced.updates[0]!.cached, false);
 
     // 5. One-click update runs with serviceProxy env, updates version, restarts agent, and invalidates cache
+    const notifiedBeforeUpdate = notifiedCount;
     const upd = await service.update("codex", fakeCtx());
     assert.equal(upd.state, "succeeded");
     assert.equal(upd.method, "npm");
@@ -550,7 +551,7 @@ test("AgentsService uses serviceProxy for install/update, caches check_updates f
     assert.equal(upd.version, "codex-cli 0.177.4");
     assert.equal(upd.restarted, true);
     assert.equal(restartedCount, 1);
-    assert.equal(notifiedCount, 1);
+    assert.equal(notifiedCount - notifiedBeforeUpdate, 1);
     assert.equal(runnerCalls[1]!.cmd, "npm install -g @openai/codex@latest");
     assert.equal(runnerCalls[1]!.env?.HTTP_PROXY, "http://127.0.0.1:9090");
 

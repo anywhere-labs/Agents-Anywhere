@@ -161,6 +161,7 @@ private enum SettingsSubpageRoute: Hashable {
     case chatFontSize
     case language
     case chatDetail
+    case subagentDetail
     case sendWhileRunning
     case newSessionComposer
     case notifications
@@ -181,6 +182,7 @@ private enum SettingsSubpageRoute: Hashable {
         case "chatFontSize": self = .chatFontSize
         case "language": self = .language
         case "chatDetail": self = .chatDetail
+        case "subagentDetail": self = .subagentDetail
         case "sendWhileRunning": self = .sendWhileRunning
         case "newSessionComposer": self = .newSessionComposer
         case "notifications": self = .notifications
@@ -491,7 +493,9 @@ struct AccountSettingsSheet: View {
                 case .language:
                     SettingsLanguagePage()
                 case .chatDetail:
-                    ChatStepDetailSettingsPage(model: model)
+                    ChatStepDetailSettingsPage(model: model, target: .chat)
+                case .subagentDetail:
+                    ChatStepDetailSettingsPage(model: model, target: .subagent)
                 case .sendWhileRunning:
                     SendWhileRunningSettingsPage(model: model)
                 case .newSessionComposer:
@@ -565,7 +569,7 @@ struct AccountSettingsSheet: View {
                    let target = SettingsSubpageRoute(debugName: raw)
                 {
                     didApplyDebugSubpage = true
-                    if [.appearance, .chatFontSize, .language, .chatDetail, .sendWhileRunning, .newSessionComposer].contains(target) {
+                    if [.appearance, .chatFontSize, .language, .chatDetail, .subagentDetail, .sendWhileRunning, .newSessionComposer].contains(target) {
                         path = [.general, target]
                     } else if target == .providerNewCustom {
                         path = [.providers, .providerNewCustom]
@@ -682,6 +686,14 @@ private struct GeneralSettingsPage: View {
                         title: "步骤展开程度",
                         symbol: "slider.horizontal.2",
                         value: model.chatDetail.title
+                    )
+                }
+
+                NavigationLink(value: SettingsSubpageRoute.subagentDetail) {
+                    SettingsRow(
+                        title: "侧栏子代理展开程度",
+                        symbol: "panel.bottom",
+                        value: model.subagentDetail.title
                     )
                 }
 
@@ -1096,9 +1108,42 @@ private struct SettingsLanguagePage: View {
 }
 
 private struct ChatStepDetailSettingsPage: View {
+    enum Target {
+        case chat
+        case subagent
+    }
+
     @Bindable var model: AppModel
+    var target: Target = .chat
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var selectedDetail: ChatStepDetail {
+        target == .subagent ? model.subagentDetail : model.chatDetail
+    }
+
+    private func setSelectedDetail(_ level: ChatStepDetail) {
+        if target == .subagent {
+            model.subagentDetail = level
+        } else {
+            model.chatDetail = level
+        }
+    }
+
+    private var pageTitle: String {
+        target == .subagent ? "侧栏子代理展开程度" : "步骤展开程度"
+    }
+
+    private var previewSectionTitle: String {
+        target == .subagent ? "子代理面板预览" : "对话效果预览"
+    }
+
+    private var footerDescription: String {
+        if target == .subagent {
+            return "在工作区面板查看子代理时，步骤一开始展开多少（默认「详细」，与主对话独立）；手动展开或收起过的步骤会保留你的选择。"
+        }
+        return "与网页版保持一致，控制步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。"
+    }
 
     /// Mirrors `web-v3/components/conversation/steps.tsx` (`DetailMode`):
     /// - `minimal` / `compact`: completed & running step groups start folded; `compact` shows how
@@ -1106,25 +1151,25 @@ private struct ChatStepDetailSettingsPage: View {
     /// - `normal`: completed turn folds to a single summary line, while a running turn unfolds with live output.
     /// - `verbose`: both completed and running turns unfold every reasoning block, diff, and tool output.
     private var completedGroupOpen: Bool {
-        model.chatDetail == .verbose || model.chatDetail == .compact
+        selectedDetail == .verbose || selectedDetail == .compact
     }
 
     private var completedToolDetailsOpen: Bool {
-        model.chatDetail == .verbose
+        selectedDetail == .verbose
     }
 
     private var runningGroupOpen: Bool {
-        model.chatDetail == .normal || model.chatDetail == .verbose
+        selectedDetail == .normal || selectedDetail == .verbose
     }
 
     private var runningIdleDetailsOpen: Bool {
-        model.chatDetail == .verbose
+        selectedDetail == .verbose
     }
 
     var body: some View {
         WebAlignedList {
             // Live Conversation Preview matching Web v3 `TraceLine` / `TraceCollapsible`
-            Section("对话效果预览") {
+            Section(previewSectionTitle) {
                 VStack(alignment: .leading, spacing: 14) {
                     // User message bubble
                     HStack {
@@ -1250,7 +1295,7 @@ private struct ChatStepDetailSettingsPage: View {
                     }
                 }
                 .padding(.vertical, 8)
-                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: model.chatDetail)
+                .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: selectedDetail)
             }
 
             Section {
@@ -1258,19 +1303,19 @@ private struct ChatStepDetailSettingsPage: View {
                     InlineSelectionButton(
                         title: level.title,
                         detail: detailSubtitle(for: level),
-                        isSelected: model.chatDetail == level
+                        isSelected: selectedDetail == level
                     ) {
                         UISelectionFeedbackGenerator().selectionChanged()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
-                            model.chatDetail = level
+                            setSelectedDetail(level)
                         }
                     }
                 }
             } footer: {
-                Text("与网页版保持一致，控制步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。")
+                Text(footerDescription)
             }
         }
-        .settingsPage("步骤展开程度")
+        .settingsPage(pageTitle)
     }
 
     private func detailSubtitle(for level: ChatStepDetail) -> String {

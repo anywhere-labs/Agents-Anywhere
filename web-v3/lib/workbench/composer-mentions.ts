@@ -77,6 +77,31 @@ export interface CompilePromptContext {
   locale?: "zh-CN" | "en"
 }
 
+export interface ParsedCompiledPrompt {
+  /** Lossless inline text & mention segments ready to render as composer-matched pills. */
+  segments: ComposerSegment[]
+  /** Deduplicated referenced mentions in order of declaration inside `<aa-refs>`. */
+  mentions: ComposerMention[]
+  /** Clean human-readable text (`@label` inline, `<aa-refs>` stripped) for copy, previews, and fold heuristics. */
+  displayText: string
+}
+
+/** Human-readable tooltip shared by both the live composer editor and sent message pills. */
+export function mentionTooltip(mention: ComposerMention): string {
+  switch (mention.kind) {
+    case "session":
+      return `${mention.label} · ${mention.agentName} · ${mention.deviceName}`
+    case "project":
+      return `${mention.cwd} · ${mention.deviceName}`
+    case "agent":
+      return `${mention.agentName} (${mention.agentId}) · ${mention.deviceName}`
+    case "device":
+      return `${mention.deviceName} (${mention.deviceId})`
+    case "file":
+      return `${mention.path} · ${mention.deviceName}`
+  }
+}
+
 const DRAFT_ENVELOPE_PREFIX = '{"__aaComposerDraft":1,'
 
 const VALID_KINDS = new Set<string>(["session", "project", "agent", "device", "file"])
@@ -135,6 +160,15 @@ export function segmentsEqual(a: readonly ComposerSegment[], b: readonly Compose
   return true
 }
 
+/** Join segments into clean readable text (`@label` for each mention pill, no `<aa-refs>` metadata). */
+export function segmentsToDisplayText(segments: readonly ComposerSegment[]): string {
+  let out = ""
+  for (const seg of segments) {
+    out += seg.type === "text" ? seg.text : `@${seg.mention.label}`
+  }
+  return out
+}
+
 /** Append injected plain text on a new line if the draft already has content. */
 export function appendTextToSegments(
   segments: readonly ComposerSegment[],
@@ -146,6 +180,25 @@ export function appendTextToSegments(
     return [{ type: "text", text }]
   }
   return normalizeSegments([...current, { type: "text", text: `\n${text}` }])
+}
+
+/**
+ * Append a previously sent or queued prompt back into the composer (used on rewind & queue edit).
+ * If `rawPrompt` uses the self-contained `<aa-refs>` format, its exact inline mention pills are restored;
+ * otherwise falls back to `appendTextToSegments`.
+ */
+export function appendPromptToSegments(
+  segments: readonly ComposerSegment[],
+  rawPrompt: string
+): ComposerSegment[] {
+  if (!rawPrompt) return normalizeSegments(segments)
+  const parsed = parseCompiledComposerPrompt(rawPrompt)
+  if (!parsed) return appendTextToSegments(segments, rawPrompt)
+  const current = normalizeSegments(segments)
+  if (!hasComposerContent(current)) {
+    return normalizeSegments(parsed.segments)
+  }
+  return normalizeSegments([...current, { type: "text", text: "\n" }, ...parsed.segments])
 }
 
 /** Encode composer segments for `localStorage` persistence while keeping plain-text drafts byte-compatible. */
@@ -210,6 +263,8 @@ export function decodeComposerDraft(raw: string): ComposerSegment[] {
       // Fall through to plain text if corrupted.
     }
   }
+  const compiled = parseCompiledComposerPrompt(raw)
+  if (compiled) return compiled.segments
   return [{ type: "text", text: raw }]
 }
 
@@ -253,197 +308,168 @@ function shellPath(value: string): string {
   return `"${escaped}"`
 }
 
-function pathBasename(p: string): string {
-  const trimmed = p.trim().replace(/[\\/]+$/, "")
-  if (!trimmed) return p
-  const parts = trimmed.split(/[\\/]/)
-  return parts[parts.length - 1] || trimmed
+function escapeInlineLabel(label: string): string {
+  return label.replace(/\r\n|\r|\n/g, " ").replace(/\\/g, "\\\\").replace(/\]/g, "\\]")
 }
 
-function formatMentionInline(mention: ComposerMention, context: CompilePromptContext): string {
-  const sameDevice = Boolean(context.currentDeviceId && mention.deviceId === context.currentDeviceId)
-  const zh = context.locale !== "en"
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r/g, "&#13;")
+    .replace(/\n/g, "&#10;")
+}
 
+function escapeXmlText(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+function unescapeXml(value: string): string {
+  return value.replace(/&(?:quot|apos|lt|gt|amp|#10|#13);/g, (entity) => {
+    switch (entity) {
+      case "&quot;":
+        return '"'
+      case "&apos;":
+        return "'"
+      case "&lt;":
+        return "<"
+      case "&gt;":
+        return ">"
+      case "&#10;":
+        return "\n"
+      case "&#13;":
+        return "\r"
+      case "&amp;":
+        return "&"
+      default:
+        return entity
+    }
+  })
+}
+
+function canonicalMentionKey(mention: ComposerMention): string {
   switch (mention.kind) {
-    case "file":
-      return sameDevice ? `\`${mention.path}\`` : `\`${mention.path}\` (${mention.deviceName})`
-    case "project": {
-      const base = pathBasename(mention.cwd)
-      const hasDistinctLabel = Boolean(mention.label && mention.label !== base && mention.label !== mention.cwd)
-      if (sameDevice) {
-        return hasDistinctLabel ? `${mention.label} (\`${mention.cwd}\`)` : `\`${mention.cwd}\``
-      }
-      return `${mention.label} (\`${mention.cwd}\`, ${mention.deviceName})`
-    }
     case "session":
-      return zh
-        ? `「${mention.label}」(\`session:${mention.sessionId}\`, ${mention.agentName} @ ${mention.deviceName})`
-        : `"${mention.label}" (\`session:${mention.sessionId}\`, ${mention.agentName} on ${mention.deviceName})`
+      return `session:${mention.deviceId}:${mention.sessionId}`
+    case "project":
+      return `project:${mention.deviceId}:${mention.cwd}`
     case "agent":
-      return `${mention.agentName} (\`${mention.agentId}\` @ ${mention.deviceName})`
+      return `agent:${mention.deviceId}:${mention.agentId}`
     case "device":
-      return `${mention.deviceName} (\`device:${mention.deviceId}\`)`
+      return `device:${mention.deviceId}`
+    case "file":
+      return `file:${mention.deviceId}:${mention.path}`
   }
 }
 
-const NO_SPACE_BEFORE = /^[\s,.;:!?)\]}>，。、；：！？）》】」』”’]/
-const NO_SPACE_AFTER = /[\s([<{，。、；：！？（《【「『“‘]$/
-const ASCII_ALNUM_END = /[A-Za-z0-9`]$/
-const ASCII_ALNUM_START = /^[A-Za-z0-9`]/
-
-function joinInlineSegments(segments: readonly ComposerSegment[], context: CompilePromptContext): string {
-  let out = ""
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!
-    if (seg.type === "text") {
-      if (out && seg.text && ASCII_ALNUM_END.test(out) && ASCII_ALNUM_START.test(seg.text)) {
-        out += " "
-      }
-      out += seg.text
-    } else {
-      const expanded = formatMentionInline(seg.mention, context)
-      if (out && !NO_SPACE_AFTER.test(out) && ASCII_ALNUM_END.test(out) && !NO_SPACE_BEFORE.test(expanded)) {
-        out += " "
-      }
-      out += expanded
-      const next = segments[i + 1]
-      if (
-        next &&
-        next.type === "text" &&
-        next.text &&
-        !NO_SPACE_BEFORE.test(next.text) &&
-        ASCII_ALNUM_END.test(expanded) &&
-        ASCII_ALNUM_START.test(next.text)
-      ) {
-        out += " "
-      }
-    }
-  }
-  return out.trim()
-}
-
-function formatMentionGuidanceLine(mention: ComposerMention, context: CompilePromptContext): string {
+function formatRefGuidance(mention: ComposerMention, context: CompilePromptContext): string {
   const zh = context.locale !== "en"
   const sameDevice = Boolean(context.currentDeviceId && mention.deviceId === context.currentDeviceId)
   const devArg = shellArg(mention.deviceId)
   const encryptedNote = zh
-    ? "该设备已开启端到端加密，云端 `orches` MCP 无法访问；仅在同设备本机（直接访问本地路径，或已开启本机回环 MCP 时）可操作。"
-    : "End-to-end encrypted device (excluded from cloud `orches` MCP); only accessible locally on that device."
+    ? "端到端加密设备（云端 orches MCP 不可访问；仅在本机同设备或本机显式开启回环 MCP 时可用）"
+    : "End-to-end encrypted device (excluded from cloud orches MCP; only accessible locally on that device)"
 
   if (context.isOrchesAssistant) {
+    if (mention.deviceEncrypted) return encryptedNote
     switch (mention.kind) {
-      case "session": {
-        const head = zh
-          ? `- 会话「${mention.label}」：device_id=\`${mention.deviceId}\`，session_id=\`${mention.sessionId}\`，agent=\`${mention.agent}\`${mention.cwd ? `，cwd=\`${mention.cwd}\`` : ""}`
-          : `- Session "${mention.label}": device_id=\`${mention.deviceId}\`, session_id=\`${mention.sessionId}\`, agent=\`${mention.agent}\`${mention.cwd ? `, cwd=\`${mention.cwd}\`` : ""}`
-        if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-        return `${head}\n  - ${zh ? "查看或发送" : "Inspect / send"}: \`get_session\` / \`send_message\` (device_id=\`${mention.deviceId}\`, session_id=\`${mention.sessionId}\`)`
-      }
-      case "project": {
-        const head = zh
-          ? `- 项目 \`${mention.label}\`：device_id=\`${mention.deviceId}\`，cwd=\`${mention.cwd}\``
-          : `- Project \`${mention.label}\`: device_id=\`${mention.deviceId}\`, cwd=\`${mention.cwd}\``
-        if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-        return `${head}\n  - ${zh ? "浏览或执行" : "Inspect / run"}: \`list_files\` / \`search_files\` / \`run_shell\` (device_id=\`${mention.deviceId}\`, cwd=\`${mention.cwd}\`)`
-      }
-      case "agent": {
-        const head = zh
-          ? `- Agent \`${mention.agentName}\`：device_id=\`${mention.deviceId}\`，agent_id=\`${mention.agentId}\``
-          : `- Agent \`${mention.agentName}\`: device_id=\`${mention.deviceId}\`, agent_id=\`${mention.agentId}\``
-        if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-        return `${head}\n  - ${zh ? "发起会话" : "Start session"}: \`create_session\` (device_id=\`${mention.deviceId}\`, agent=\`${mention.agentId}\`)`
-      }
-      case "device": {
-        const head = zh
-          ? `- 设备 \`${mention.deviceName}\`：device_id=\`${mention.deviceId}\``
-          : `- Device \`${mention.deviceName}\`: device_id=\`${mention.deviceId}\``
-        if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-        return `${head}\n  - ${zh ? "查看资源" : "Inspect"}: \`list_projects\` / \`list_agents\` / \`list_sessions\` / \`run_shell\` (device_id=\`${mention.deviceId}\`)`
-      }
-      case "file": {
-        const kindLabel = mention.isDir ? (zh ? "目录" : "Directory") : zh ? "文件" : "File"
-        const head = zh
-          ? `- ${kindLabel} \`${mention.label}\`：device_id=\`${mention.deviceId}\`，path=\`${mention.path}\``
-          : `- ${kindLabel} \`${mention.label}\`: device_id=\`${mention.deviceId}\`, path=\`${mention.path}\``
-        if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-        return `${head}\n  - ${zh ? "访问方式" : "Access"}: \`${mention.isDir ? "list_files" : "read_file"}\` (device_id=\`${mention.deviceId}\`, path=\`${mention.path}\`)`
-      }
+      case "session":
+        return `read_session / send_message (device_id=${mention.deviceId}, session_id=${mention.sessionId})`
+      case "project":
+        return `list_files / search_files / run_shell (device_id=${mention.deviceId}, cwd=${mention.cwd})`
+      case "agent":
+        return `create_session (device_id=${mention.deviceId}, agent=${mention.agentId})`
+      case "device":
+        return `list_projects / list_agents / list_sessions / run_shell (device_id=${mention.deviceId})`
+      case "file":
+        return `${mention.isDir ? "list_files" : "read_file"} (device_id=${mention.deviceId}, path=${mention.path})`
     }
   }
 
-  // Standard coding agent (`orches` CLI guidance)
   switch (mention.kind) {
     case "session": {
+      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
       const sidArg = shellArg(mention.sessionId)
-      const head = zh
-        ? `- 会话「${mention.label}」：device_id=\`${mention.deviceId}\`，session_id=\`${mention.sessionId}\`，agent=\`${mention.agent}\`${mention.cwd ? `，cwd=\`${mention.cwd}\`` : ""}`
-        : `- Session "${mention.label}": device_id=\`${mention.deviceId}\`, session_id=\`${mention.sessionId}\`, agent=\`${mention.agent}\`${mention.cwd ? `, cwd=\`${mention.cwd}\`` : ""}`
-      if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-      return zh
-        ? `${head}\n  - 查看上下文：\`orches sessions read ${devArg} ${sidArg} --max-turns 6\`；发送消息：\`orches sessions send ${devArg} ${sidArg} "<message>" --delivery auto --wait\``
-        : `${head}\n  - Read context: \`orches sessions read ${devArg} ${sidArg} --max-turns 6\`; follow up: \`orches sessions send ${devArg} ${sidArg} "<message>" --delivery auto --wait\``
+      return `orches sessions read ${devArg} ${sidArg} --max-turns 6 | orches sessions send ${devArg} ${sidArg} - --delivery auto --wait`
     }
     case "project": {
+      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
       const cwdArg = shellPath(mention.cwd)
-      const sameTag = sameDevice ? (zh ? "（当前设备）" : " (this device)") : ""
-      const head = zh
-        ? `- 项目 \`${mention.label}\`${sameTag}：device_id=\`${mention.deviceId}\`，cwd=\`${mention.cwd}\``
-        : `- Project \`${mention.label}\`${sameTag}: device_id=\`${mention.deviceId}\`, cwd=\`${mention.cwd}\``
-      if (mention.deviceEncrypted && !sameDevice) return `${head}\n  - ${encryptedNote}`
       if (sameDevice) {
         return zh
-          ? `${head}\n  - 当前设备可直接访问该目录，或用 \`orches files ls ${devArg} ${cwdArg}\` / \`orches exec ${devArg} -C ${cwdArg} -- <cmd>\``
-          : `${head}\n  - Accessible directly on this device, or via \`orches files ls ${devArg} ${cwdArg}\` / \`orches exec ${devArg} -C ${cwdArg} -- <cmd>\``
+          ? `当前设备可直接访问本地目录，或 orches files ls ${devArg} ${cwdArg} | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
+          : `Local on this device, or orches files ls ${devArg} ${cwdArg} | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
       }
-      return zh
-        ? `${head}\n  - 浏览与执行：\`orches files ls ${devArg} ${cwdArg}\` / \`orches files search ${devArg} ${cwdArg} "<query>"\` / \`orches exec ${devArg} -C ${cwdArg} -- <cmd>\``
-        : `${head}\n  - Browse / run: \`orches files ls ${devArg} ${cwdArg}\` / \`orches files search ${devArg} ${cwdArg} "<query>"\` / \`orches exec ${devArg} -C ${cwdArg} -- <cmd>\``
+      return `orches files ls ${devArg} ${cwdArg} | orches files search ${devArg} ${cwdArg} "<query>" | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
     }
     case "agent": {
+      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
       const agentArg = shellArg(mention.agentId)
-      const head = zh
-        ? `- Agent \`${mention.agentName}\`：device_id=\`${mention.deviceId}\`，agent=\`${mention.agentId}\``
-        : `- Agent \`${mention.agentName}\`: device_id=\`${mention.deviceId}\`, agent=\`${mention.agentId}\``
-      if (mention.deviceEncrypted) return `${head}\n  - ${encryptedNote}`
-      return zh
-        ? `${head}\n  - 委派新会话：\`orches sessions create ${devArg} ${agentArg} -C "<cwd>" -p "<prompt>" --wait\``
-        : `${head}\n  - Delegate a new session: \`orches sessions create ${devArg} ${agentArg} -C "<cwd>" -p "<prompt>" --wait\``
+      return `orches sessions create ${devArg} ${agentArg} -C "<cwd>" -p "<prompt>" --wait (or --prompt-file <file>)`
     }
     case "device": {
-      const head = zh
-        ? `- 设备 \`${mention.deviceName}\`：device_id=\`${mention.deviceId}\``
-        : `- Device \`${mention.deviceName}\`: device_id=\`${mention.deviceId}\``
-      if (mention.deviceEncrypted && !sameDevice) return `${head}\n  - ${encryptedNote}`
-      return zh
-        ? `${head}\n  - 探索与执行：\`orches projects ${devArg}\` / \`orches agents ${devArg}\` / \`orches sessions --device ${devArg}\` / \`orches exec ${devArg} -- <cmd>\``
-        : `${head}\n  - Explore / run: \`orches projects ${devArg}\` / \`orches agents ${devArg}\` / \`orches sessions --device ${devArg}\` / \`orches exec ${devArg} -- <cmd>\``
+      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
+      return `orches projects ${devArg} | orches agents ${devArg} | orches sessions --device ${devArg} | orches exec ${devArg} -- <cmd>`
     }
     case "file": {
+      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
       const fileArg = shellPath(mention.path)
-      const sameTag = sameDevice ? (zh ? "（当前设备）" : " (this device)") : ""
-      const kindLabel = mention.isDir ? (zh ? "目录" : "Directory") : zh ? "文件" : "File"
-      const head = zh
-        ? `- ${kindLabel} \`${mention.label}\`${sameTag}：device_id=\`${mention.deviceId}\`，path=\`${mention.path}\``
-        : `- ${kindLabel} \`${mention.label}\`${sameTag}: device_id=\`${mention.deviceId}\`, path=\`${mention.path}\``
-      if (mention.deviceEncrypted && !sameDevice) return `${head}\n  - ${encryptedNote}`
       const cmd = mention.isDir
         ? `orches files ls ${devArg} ${fileArg}`
         : `orches files read ${devArg} ${fileArg}`
       if (sameDevice) {
-        return zh
-          ? `${head}\n  - 当前设备可直接读取本地路径，或使用 \`${cmd}\``
-          : `${head}\n  - Accessible directly on this device, or via \`${cmd}\``
+        return zh ? `当前设备可直接读取本地路径，或 ${cmd}` : `Local on this device, or ${cmd}`
       }
-      return zh ? `${head}\n  - 访问命令：\`${cmd}\`` : `${head}\n  - Access command: \`${cmd}\``
+      return cmd
     }
   }
 }
 
+function serializeRefElement(refId: string, mention: ComposerMention, context: CompilePromptContext): string {
+  const attrs: Array<[string, string]> = [
+    ["id", refId],
+    ["kind", mention.kind],
+    ["label", mention.label],
+    ["device", mention.deviceId],
+    ["device_name", mention.deviceName],
+  ]
+  if (mention.deviceColor) attrs.push(["color", mention.deviceColor])
+  if (mention.deviceEncrypted) attrs.push(["encrypted", "true"])
+
+  switch (mention.kind) {
+    case "session":
+      attrs.push(["session", mention.sessionId], ["agent", mention.agent], ["agent_name", mention.agentName])
+      if (mention.cwd) attrs.push(["cwd", mention.cwd])
+      break
+    case "project":
+      attrs.push(["cwd", mention.cwd])
+      break
+    case "agent":
+      attrs.push(["agent", mention.agentId], ["agent_name", mention.agentName])
+      break
+    case "device":
+      if (mention.platform) attrs.push(["platform", mention.platform])
+      if (mention.presence) attrs.push(["presence", mention.presence])
+      break
+    case "file":
+      attrs.push(["path", mention.path])
+      if (mention.isDir) attrs.push(["is_dir", "true"])
+      break
+  }
+
+  const attrStr = attrs.map(([k, v]) => `${k}="${escapeXmlAttr(v)}"`).join(" ")
+  const guidance = escapeXmlText(formatRefGuidance(mention, context))
+  return `<ref ${attrStr}>${guidance}</ref>`
+}
+
 /**
- * Compile structured composer segments into the final prompt string sent to the agent.
+ * Compile structured composer segments into the self-contained prompt string sent to the agent.
  * - Zero mentions: returns plain trimmed text byte-for-byte unchanged.
- * - With mentions: expands each pill inline to its exact path/ID and appends a concise,
- *   deduplicated `orches` CLI (or built-in Orches MCP tool) guidance block.
+ * - With mentions: writes compact inline `@[label](#rN)` anchors and appends a structured,
+ *   deduplicated `<aa-refs>...</aa-refs>` block that is both LLM-readable and deterministically
+ *   parsed back into composer-matched mention pills across Web, Desktop, iOS, and Android.
  */
 export function compileComposerPrompt(
   segments: readonly ComposerSegment[],
@@ -454,26 +480,262 @@ export function compileComposerPrompt(
     return segmentsToPlainText(normalized).trim()
   }
 
-  const body = joinInlineSegments(normalized, context)
+  const refIdByKey = new Map<string, string>()
+  const uniqueEntries: Array<{ id: string; mention: ComposerMention }> = []
+  let body = ""
 
-  const uniqueMentions: ComposerMention[] = []
-  const seen = new Set<string>()
   for (const seg of normalized) {
-    if (seg.type !== "mention") continue
-    if (seen.has(seg.mention.key)) continue
-    seen.add(seg.mention.key)
-    uniqueMentions.push(seg.mention)
+    if (seg.type === "text") {
+      body += seg.text
+    } else {
+      let refId = refIdByKey.get(seg.mention.key)
+      if (!refId) {
+        refId = `r${uniqueEntries.length + 1}`
+        refIdByKey.set(seg.mention.key, refId)
+        uniqueEntries.push({ id: refId, mention: seg.mention })
+      }
+      body += `@[${escapeInlineLabel(seg.mention.label)}](#${refId})`
+    }
   }
 
+  const trimmedBody = body.trim()
   const zh = context.locale !== "en"
-  const header = context.isOrchesAssistant
+  const comment = context.isOrchesAssistant
     ? zh
-      ? "引用资源（请使用已挂载的 Agents Anywhere 工具按以下精确标识访问）："
-      : "Referenced resources (use your Agents Anywhere tools with these exact identifiers):"
+      ? "<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下精确标识访问 -->"
+      : "<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->"
     : zh
-      ? "引用资源（可通过 `orches` CLI 读取或协同，不确定环境时先运行 `orches status`）："
-      : "Referenced resources (use the `orches` CLI to inspect or coordinate; run `orches status` first if needed):"
+      ? "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
+      : "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
 
-  const lines = uniqueMentions.map((m) => formatMentionGuidanceLine(m, context))
-  return `${body}\n\n---\n${header}\n${lines.join("\n")}`
+  const refLines = uniqueEntries.map(({ id, mention }) => serializeRefElement(id, mention, context))
+  return `${trimmedBody}\n\n<aa-refs>\n${comment}\n${refLines.join("\n")}\n</aa-refs>`
+}
+
+const AA_REFS_CLOSE = "</aa-refs>"
+const REF_ID_RE = /^r[1-9][0-9]*$/
+const REF_LINE_RE = /^<ref\s+([^>]+?)(?:\s*\/>|>([\s\S]*?)<\/ref>)$/
+const XML_ATTR_RE = /([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]*)"/g
+
+function parseXmlAttributes(rawAttrs: string): Record<string, string> | null {
+  const attrs: Record<string, string> = {}
+  let cursor = 0
+  XML_ATTR_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = XML_ATTR_RE.exec(rawAttrs)) !== null) {
+    if (rawAttrs.slice(cursor, match.index).trim() !== "") return null
+    attrs[match[1]!] = unescapeXml(match[2]!)
+    cursor = match.index + match[0].length
+  }
+  if (rawAttrs.slice(cursor).trim() !== "") return null
+  return attrs
+}
+
+function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; mention: ComposerMention } | null {
+  const id = attrs.id
+  const kind = attrs.kind
+  const label = attrs.label
+  const deviceId = attrs.device
+  const deviceName = attrs.device_name
+  if (!id || !REF_ID_RE.test(id) || !kind || !VALID_KINDS.has(kind) || !label || !deviceId || !deviceName) {
+    return null
+  }
+  const base: Omit<MentionBase, "kind" | "key"> = {
+    label,
+    deviceId,
+    deviceName,
+    ...(attrs.color ? { deviceColor: attrs.color } : {}),
+    ...(attrs.encrypted === "true" ? { deviceEncrypted: true } : {}),
+  }
+
+  let mention: ComposerMention
+  switch (kind as MentionKind) {
+    case "session": {
+      if (!attrs.session || !attrs.agent || !attrs.agent_name) return null
+      mention = {
+        ...base,
+        kind: "session",
+        key: "",
+        sessionId: attrs.session,
+        agent: attrs.agent,
+        agentName: attrs.agent_name,
+        ...(attrs.cwd ? { cwd: attrs.cwd } : {}),
+      }
+      break
+    }
+    case "project": {
+      if (!attrs.cwd) return null
+      mention = { ...base, kind: "project", key: "", cwd: attrs.cwd }
+      break
+    }
+    case "agent": {
+      if (!attrs.agent || !attrs.agent_name) return null
+      mention = { ...base, kind: "agent", key: "", agentId: attrs.agent, agentName: attrs.agent_name }
+      break
+    }
+    case "device": {
+      const presence = attrs.presence === "online" || attrs.presence === "offline" ? attrs.presence : undefined
+      mention = {
+        ...base,
+        kind: "device",
+        key: "",
+        ...(attrs.platform ? { platform: attrs.platform } : {}),
+        ...(presence ? { presence } : {}),
+      }
+      break
+    }
+    case "file": {
+      if (!attrs.path) return null
+      mention = {
+        ...base,
+        kind: "file",
+        key: "",
+        path: attrs.path,
+        ...(attrs.is_dir === "true" ? { isDir: true } : {}),
+      }
+      break
+    }
+  }
+  mention.key = canonicalMentionKey(mention)
+  return { id, mention }
+}
+
+/**
+ * Scan inline `@[escapedLabel](#rN)` anchors in the message body, skipping fenced code blocks
+ * (` ``` ` or `~~~`) so literal code snippets are never misparsed as mentions.
+ */
+function parseBodyWithRefs(
+  body: string,
+  refsById: ReadonlyMap<string, ComposerMention>
+): { segments: ComposerSegment[]; matchedCount: number } {
+  const segments: ComposerSegment[] = []
+  let matchedCount = 0
+  let textStart = 0
+  let i = 0
+  let activeFence: { char: string; len: number } | null = null
+
+  const flushText = (end: number) => {
+    if (end > textStart) {
+      segments.push({ type: "text", text: body.slice(textStart, end) })
+    }
+  }
+
+  while (i < body.length) {
+    // Track fenced code blocks only at start of a line.
+    if (i === 0 || body[i - 1] === "\n") {
+      let lead = i
+      while (lead < body.length && lead - i < 3 && body[lead] === " ") lead++
+      const ch = body[lead]
+      if (ch === "`" || ch === "~") {
+        let runEnd = lead
+        while (runEnd < body.length && body[runEnd] === ch) runEnd++
+        const runLen = runEnd - lead
+        if (runLen >= 3) {
+          const lineEnd = body.indexOf("\n", runEnd)
+          const restOfLine = body.slice(runEnd, lineEnd < 0 ? body.length : lineEnd)
+          if (!activeFence) {
+            if (ch === "~" || !restOfLine.includes("`")) {
+              activeFence = { char: ch, len: runLen }
+              i = lineEnd < 0 ? body.length : lineEnd + 1
+              continue
+            }
+          } else if (activeFence.char === ch && runLen >= activeFence.len && restOfLine.trim() === "") {
+            activeFence = null
+            i = lineEnd < 0 ? body.length : lineEnd + 1
+            continue
+          }
+        }
+      }
+    }
+
+    if (!activeFence && body[i] === "@" && body[i + 1] === "[") {
+      // Scan escape-aware label inside @[...].
+      let j = i + 2
+      let closed = false
+      while (j < body.length) {
+        const c = body[j]!
+        if (c === "\\" && j + 1 < body.length && (body[j + 1] === "]" || body[j + 1] === "\\")) {
+          j += 2
+          continue
+        }
+        if (c === "]") {
+          closed = true
+          break
+        }
+        if (c === "\n" || c === "\r") break
+        j++
+      }
+      if (closed && body[j + 1] === "(" && body[j + 2] === "#") {
+        const closeParen = body.indexOf(")", j + 3)
+        if (closeParen > j + 3) {
+          const refId = body.slice(j + 3, closeParen)
+          const ref = refsById.get(refId)
+          if (ref) {
+            flushText(i)
+            segments.push({ type: "mention", mention: ref })
+            matchedCount++
+            i = closeParen + 1
+            textStart = i
+            continue
+          }
+        }
+      }
+    }
+
+    i++
+  }
+
+  flushText(body.length)
+  return { segments: normalizeSegments(segments), matchedCount }
+}
+
+/**
+ * Deterministically parse a compiled `<aa-refs>` user prompt back into inline text & mention pills.
+ * Returns `null` for plain text, legacy messages, or any structurally invalid block so ordinary user
+ * messages are never altered or hidden.
+ */
+export function parseCompiledComposerPrompt(raw: string): ParsedCompiledPrompt | null {
+  if (!raw || !raw.includes(AA_REFS_CLOSE)) return null
+  const trimmed = raw.replace(/\s+$/, "")
+  if (!trimmed.endsWith(AA_REFS_CLOSE)) return null
+
+  const closeIdx = trimmed.length - AA_REFS_CLOSE.length
+  const openTag = "<aa-refs>\n"
+  const openIdx = trimmed.lastIndexOf(openTag, closeIdx)
+  if (openIdx <= 0) return null
+
+  // Require `\n` immediately before `<aa-refs>\n` (either `\n\n<aa-refs>` or `\n<aa-refs>`).
+  if (trimmed[openIdx - 1] !== "\n") return null
+  const bodyEnd = openIdx >= 2 && trimmed[openIdx - 2] === "\n" ? openIdx - 2 : openIdx - 1
+  const body = trimmed.slice(0, bodyEnd)
+  if (!body.trim()) return null
+
+  const refsInner = trimmed.slice(openIdx + openTag.length, closeIdx)
+  const refsById = new Map<string, ComposerMention>()
+  const mentions: ComposerMention[] = []
+
+  for (const rawLine of refsInner.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (line.startsWith("<!--") && line.endsWith("-->")) continue
+    const match = REF_LINE_RE.exec(line)
+    if (!match) return null
+    const attrs = parseXmlAttributes(match[1]!)
+    if (!attrs) return null
+    const built = buildMentionFromAttrs(attrs)
+    if (!built || refsById.has(built.id)) return null
+    refsById.set(built.id, built.mention)
+    mentions.push(built.mention)
+  }
+
+  if (mentions.length === 0) return null
+
+  const { segments, matchedCount } = parseBodyWithRefs(body, refsById)
+  if (matchedCount === 0) return null
+
+  return {
+    segments,
+    mentions,
+    displayText: segmentsToDisplayText(segments),
+  }
 }

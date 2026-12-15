@@ -823,3 +823,115 @@ test("Local MCP distinguishes turn_running (queue/steer capable) from true read_
   );
   assert.equal(legacyText.includes("READ-ONLY"), false);
 });
+
+test("Local MCP create_session and send_message deduplicate retries by idempotency key and remain backward compatible", async (t) => {
+  const dataDir = makeTempDir(t, "aa-v3-s4-idem-");
+  const workDir = makeTempDir(t, "aa-v3-s4-idem-work-");
+  const probeBinary: ProbeBinary = async (programs) => {
+    const hit = programs.includes("claude");
+    return { path: hit ? "/usr/local/bin/claude" : undefined, version: hit ? "1.0.0" : null };
+  };
+
+  const host = new ConnectorHost({
+    dataDir,
+    mode: "rpc",
+    deviceName: "Idem Mac",
+    skipLock: true,
+    mcpPort: 0,
+    enablePresence: false,
+    agentHandlerFactory: mockAgentFactory,
+    hubOptions: { probeBinary, refreshIntervalMs: 0 },
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop();
+  });
+
+  await host.hub.enableAgent("claude");
+  const cfg = await host.getLocalMcpConfig();
+  assert.ok(cfg.url && cfg.token);
+
+  // 1. create_session with explicit idempotency_key deduplicates on replay
+  const c1 = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "create_session",
+      arguments: { agent: "claude", cwd: workDir, title: "Idem Session", idempotency_key: "req_local_1" },
+    },
+  });
+  const c1Out = c1.json?.result as { isError: boolean; structuredContent: { session_id: string; idempotency_key: string; deduplicated?: boolean } };
+  assert.equal(c1Out.isError, false);
+  assert.equal(c1Out.structuredContent.idempotency_key, "req_local_1");
+  assert.equal(c1Out.structuredContent.deduplicated, undefined);
+
+  const c2 = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "create_session",
+      arguments: { agent: "claude", cwd: workDir, title: "Idem Session", idempotency_key: "req_local_1" },
+    },
+  });
+  const c2Out = c2.json?.result as { isError: boolean; structuredContent: { session_id: string; idempotency_key: string; deduplicated?: boolean } };
+  assert.equal(c2Out.isError, false);
+  assert.equal(c2Out.structuredContent.session_id, c1Out.structuredContent.session_id);
+  assert.equal(c2Out.structuredContent.deduplicated, true);
+
+  // 2. send_message with client_msg_id deduplicates and only adds one turn
+  const sid = c1Out.structuredContent.session_id;
+  const s1 = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "send_message", arguments: { session_id: sid, text: "hello once", client_msg_id: "msg_local_1" } },
+  });
+  const s1Out = s1.json?.result as { isError: boolean; structuredContent: { client_msg_id: string; deduplicated?: boolean } };
+  assert.equal(s1Out.isError, false);
+  assert.equal(s1Out.structuredContent.client_msg_id, "msg_local_1");
+  assert.equal(s1Out.structuredContent.deduplicated, undefined);
+
+  const s2 = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: { name: "send_message", arguments: { session_id: sid, text: "hello once", idempotency_key: "msg_local_1" } },
+  });
+  const s2Out = s2.json?.result as { isError: boolean; structuredContent: { client_msg_id: string; deduplicated?: boolean } };
+  assert.equal(s2Out.isError, false);
+  assert.equal(s2Out.structuredContent.client_msg_id, "msg_local_1");
+  assert.equal(s2Out.structuredContent.deduplicated, true);
+
+  const readAfter = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 5,
+    method: "tools/call",
+    params: { name: "read_session", arguments: { session_id: sid } },
+  });
+  const turns = ((readAfter.json?.result as { structuredContent: { turns: unknown[] } }).structuredContent.turns ?? []);
+  assert.equal(turns.length, 1, "deduplicated retry must not create a second turn");
+
+  // 3. Conflicting aliases return error; omitting keys (legacy CLI) still succeeds
+  const bad = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 6,
+    method: "tools/call",
+    params: {
+      name: "send_message",
+      arguments: { session_id: sid, text: "conflict", client_msg_id: "msg_a", idempotency_key: "msg_b" },
+    },
+  });
+  assert.equal((bad.json?.result as { isError: boolean }).isError, true);
+
+  const legacy = await postJsonRpc(cfg.url, cfg.token, {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: { name: "send_message", arguments: { session_id: sid, text: "legacy no key" } },
+  });
+  const legacyOut = legacy.json?.result as { isError: boolean; structuredContent: { client_msg_id?: string } };
+  assert.equal(legacyOut.isError, false);
+  assert.match(String(legacyOut.structuredContent.client_msg_id ?? ""), /^mcp_/u);
+});

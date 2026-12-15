@@ -91,6 +91,7 @@ enum ChatStepDetail: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     static let storageKey = "aa.v3.chatDetail"
+    static let subagentStorageKey = "aa.v3.subagentDetail"
 
     var title: String {
         switch self {
@@ -404,6 +405,17 @@ final class AppModel {
         }
     }
 
+    /// Independent step detail level for Subagent tabs inside the workspace panel (defaults to `.verbose`,
+    /// matching Web v3 PR #1102 `DEFAULT_SUBAGENT_DETAIL`).
+    var subagentDetail: ChatStepDetail = ChatStepDetail(
+        rawValue: UserDefaults.standard.string(forKey: ChatStepDetail.subagentStorageKey) ?? "verbose"
+    ) ?? .verbose {
+        didSet {
+            UserDefaults.standard.set(subagentDetail.rawValue, forKey: ChatStepDetail.subagentStorageKey)
+            broadcastChromePrefs()
+        }
+    }
+
     var sendWhileRunning: SendWhileRunningMode = SendWhileRunningMode(
         rawValue: UserDefaults.standard.string(forKey: SendWhileRunningMode.storageKey) ?? "queue"
     ) ?? .queue {
@@ -502,6 +514,7 @@ final class AppModel {
     func chromePrefsPayload() -> [String: JSONValue] {
         [
             "detail": .string(chatDetail.rawValue),
+            "subagent_detail": .string(subagentDetail.rawValue),
             "send_while_running": .string(sendWhileRunning.rawValue),
             "auto_reorder_session_on_send": .bool(autoReorderSessionOnSend),
             "auto_reorder_project_on_send": .bool(autoReorderProjectOnSend),

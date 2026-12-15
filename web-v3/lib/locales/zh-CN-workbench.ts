@@ -237,7 +237,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "attach.driveDisabled": "超过 {limit}：设备只直接接收这么大的文件，更大的文件需要云盘，而云盘目前不可用",
   "attach.tooLarge": "文件太大（{size}），云盘单个文件最多 {limit}",
   "attach.quota": "云盘空间不够（还剩 {limit}）",
-  "attach.unimplemented": "这台设备的 Connector 还不能接收大文件，请先升级，或发送 {limit} 以内的文件",
+  "attach.unimplemented": "这台电脑的应用版本较旧，暂不支持接收大文件，请更新后重试或发送 {limit} 以内的文件",
   "attach.failed": "没传上去：{error}",
   "attach.blocked": "先去掉不能发送的附件",
   "attach.busy": "等附件上传完再发送",
@@ -594,7 +594,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "gateway.modelOptional": "模型（可选）",
   "gateway.remove": "停用",
   "gateway.urlInvalid": "地址须以 http:// 或 https:// 开头。",
-  "gateway.keyRequired": "请填写 API Key。",
+  "gateway.keyRequired": "请填写 API 密钥。",
   "gateway.modelRequired": "请填写模型名称。",
 
   // 登录 Agent
@@ -763,7 +763,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "exportContext.scopeCustom": "自定义",
   "exportContext.scopeCustomPlaceholder": "轮数",
   "exportContext.contentSection": "包含内容",
-  "exportContext.includeMetadata": "对话元信息",
+  "exportContext.includeMetadata": "对话基本信息",
   "exportContext.includeMetadataHint": "标题、源 Agent、设备与工作目录",
   "exportContext.includeAttachments": "附件与文件引用清单",
   "exportContext.includeThinking": "思考过程",

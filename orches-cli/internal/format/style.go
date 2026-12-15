@@ -140,3 +140,17 @@ func ShortID(id string) string {
 	}
 	return id[:8]
 }
+
+// ShortSessionID shortens long composite UUID session IDs (`agent:d916ffa1-...` -> `agent:d916ffa1`)
+// while preserving short/human IDs (suffix <= 12 chars) verbatim.
+func ShortSessionID(id string) string {
+	if idx := strings.IndexByte(id, ':'); idx >= 0 {
+		prefix := id[:idx+1]
+		rest := id[idx+1:]
+		if len(rest) <= 12 {
+			return id
+		}
+		return prefix + rest[:8]
+	}
+	return ShortID(id)
+}

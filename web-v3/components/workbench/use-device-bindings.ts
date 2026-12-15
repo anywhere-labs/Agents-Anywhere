@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import {
@@ -61,18 +61,23 @@ export function useDevicesProviderBindings(params: {
     () => devices.filter((d) => d.presence === "online"),
     [devices]
   )
-  const onlineKey = useMemo(
-    () => onlineDevices.map((d) => `${d.id}:${d.name}`).join("|"),
-    [onlineDevices]
-  )
+  const onlineDevicesRef = useRef(onlineDevices)
+  onlineDevicesRef.current = onlineDevices
+  const hasOnlineDevices = onlineDevices.length > 0
+  const hasLoadedOnceRef = useRef(false)
+  const lastFetchedNonceRef = useRef(-1)
 
   const refresh = useCallback(() => {
     setNonce((n) => n + 1)
   }, [])
 
+  // Fetch once on entry (and thereafter only on explicit `refresh()`), never on presence heartbeats.
   useEffect(() => {
     let cancelled = false
-    if (!enabled || !tunnelManager || onlineDevices.length === 0) {
+    const currentOnline = onlineDevicesRef.current
+    if (!enabled || !tunnelManager) {
+      hasLoadedOnceRef.current = false
+      lastFetchedNonceRef.current = -1
       queueMicrotask(() => {
         if (cancelled) return
         setSnapshots({})
@@ -82,11 +87,26 @@ export function useDevicesProviderBindings(params: {
         cancelled = true
       }
     }
+    if (currentOnline.length === 0) {
+      if (!hasLoadedOnceRef.current) {
+        queueMicrotask(() => {
+          if (cancelled) return
+          setSnapshots({})
+          setLoading(false)
+        })
+      }
+      return () => {
+        cancelled = true
+      }
+    }
+    if (hasLoadedOnceRef.current && lastFetchedNonceRef.current === nonce) {
+      return
+    }
     queueMicrotask(() => {
-      if (!cancelled) setLoading(true)
+      if (!cancelled && !hasLoadedOnceRef.current) setLoading(true)
     })
     void Promise.all(
-      onlineDevices.map(async (device): Promise<[string, DeviceBindingsSnapshot]> => {
+      currentOnline.map(async (device): Promise<[string, DeviceBindingsSnapshot]> => {
         try {
           const data = await tunnelManager.listProviderBindings(device)
           return [device.id, { deviceId: device.id, status: "loaded", data }]
@@ -103,13 +123,15 @@ export function useDevicesProviderBindings(params: {
       })
     ).then((pairs) => {
       if (cancelled) return
+      hasLoadedOnceRef.current = true
+      lastFetchedNonceRef.current = nonce
       setSnapshots(Object.fromEntries(pairs))
       setLoading(false)
     })
     return () => {
       cancelled = true
     }
-  }, [enabled, nonce, onlineDevices, onlineKey, tunnelManager])
+  }, [enabled, hasOnlineDevices, nonce, tunnelManager])
 
   useEffect(() => {
     let cancelled = false

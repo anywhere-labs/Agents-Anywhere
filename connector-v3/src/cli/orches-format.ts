@@ -69,6 +69,19 @@ export function formatTable(headers: readonly string[], rows: readonly (readonly
   return `${headerLine}\n${bodyLines.join("\n")}\n`;
 }
 
+export function shortId(id: string): string {
+  return id.length <= 12 ? id : id.slice(0, 8);
+}
+
+export function shortSessionId(id: string): string {
+  const idx = id.indexOf(":");
+  if (idx >= 0) {
+    const rest = id.slice(idx + 1);
+    return rest.length <= 12 ? id : `${id.slice(0, idx + 1)}${rest.slice(0, 8)}`;
+  }
+  return shortId(id);
+}
+
 export function formatBytes(bytes: number | undefined): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "-";
   if (bytes < 1024) return `${bytes} B`;
@@ -277,17 +290,34 @@ export function formatSessions(data: unknown, style: FormatStyle): string {
   if (sessions.length === 0) {
     return `${paint.dim("No matching sessions found.", style)}\n`;
   }
-  const rows = sessions.map((s) => [
-    statusBadge(String(s.state ?? "idle"), style),
-    paint.bold(truncate(String(s.title || "(untitled)"), 36), style),
-    truncate(formatAgentLabel(s.agent), 16),
-    truncate(String(s.device_name || s.device_id || "-"), 20),
-    formatShortTime(s.updated_at),
-    paint.dim(String(s.id ?? ""), style),
-  ]);
-  let out = formatTable(["STATE", "TITLE", "AGENT", "DEVICE", "UPDATED", "SESSION ID"], rows, style);
+  const offset = typeof rec.offset === "number" && Number.isFinite(rec.offset) ? rec.offset : 0;
+  let firstRef = "";
+  const rows = sessions.map((s, idx) => {
+    const sid = String(s.id ?? "");
+    const handle = typeof s.handle === "string" ? s.handle : "";
+    const shortSid = shortSessionId(sid);
+    if (!firstRef) firstRef = handle || shortSid;
+    return [
+      String(offset + idx + 1),
+      handle ? paint.cyan(handle, style) : paint.dim("-", style),
+      statusBadge(String(s.state ?? "idle"), style),
+      paint.bold(truncate(String(s.title || "(untitled)"), 36), style),
+      truncate(formatAgentLabel(s.agent), 16),
+      truncate(String(s.device_name || shortId(String(s.device_id ?? "")) || "-"), 20),
+      formatShortTime(s.updated_at),
+      paint.dim(shortSid, style),
+    ];
+  });
+  let out = formatTable(["#", "HANDLE", "STATE", "TITLE", "AGENT", "DEVICE", "UPDATED", "SESSION"], rows, style);
+  const hints: string[] = [];
+  if (firstRef) {
+    hints.push(`'orches sessions read ${firstRef}' (or '1' / title) to inspect recent turns`);
+  }
   if (rec.has_more && typeof rec.next_offset === "number") {
-    out += paint.dim(`More sessions available: rerun with --offset ${rec.next_offset}\n`, style);
+    hints.push(`rerun with --offset ${rec.next_offset} for older sessions`);
+  }
+  if (hints.length > 0) {
+    out += paint.dim(`Next: ${hints.join("; ")}\n`, style);
   }
   return out;
 }
@@ -297,16 +327,22 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
   const session = asObj(rec.session);
   const lines: string[] = [];
 
-  const title = String(session.title || session.id || "(session)");
-  const status = String(rec.status ?? session.status ?? "unknown");
   const deviceId = String(session.device_id ?? rec.device_id ?? "");
+  const deviceName = String(session.device_name ?? rec.device_name ?? "");
   const sessionId = String(session.id ?? rec.session_id ?? "");
+  const handle = String(session.handle ?? rec.handle ?? "");
+  const shortSid = shortSessionId(sessionId);
+  const cmdRef = handle || shortSid || "<session>";
+  const title = String(session.title || shortSid || "(session)");
+  const status = String(rec.status ?? session.status ?? "unknown");
 
   lines.push(`${paint.bold(title, style)}  [${statusBadge(status, style)}]`);
   const metaParts: string[] = [];
   if (session.agent) metaParts.push(`agent=${formatAgentLabel(session.agent)}`);
-  if (deviceId) metaParts.push(`device=${deviceId}`);
-  if (sessionId) metaParts.push(`session=${sessionId}`);
+  if (deviceName) metaParts.push(`device=${deviceName}`);
+  else if (deviceId) metaParts.push(`device=${shortId(deviceId)}`);
+  if (handle) metaParts.push(`session=${handle} (${shortSid})`);
+  else if (shortSid) metaParts.push(`session=${shortSid}`);
   if (session.cwd) metaParts.push(`cwd=${session.cwd}`);
   if (typeof rec.elapsed_ms === "number") metaParts.push(`waited=${(rec.elapsed_ms / 1000).toFixed(1)}s`);
   if (metaParts.length > 0) lines.push(paint.dim(metaParts.join("  "), style));
@@ -375,7 +411,7 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
         const firstAction = String(actions[0]?.id ?? "allow_once");
         lines.push(
           paint.dim(
-            `    Run: orches sessions approve ${deviceId || "<device>"} ${sessionId || "<session>"} ${pid} --action ${firstAction}`,
+            `    Run: orches sessions approve ${cmdRef} ${pid} --action ${firstAction}`,
             style,
           ),
         );

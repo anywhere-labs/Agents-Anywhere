@@ -444,6 +444,7 @@ final class ConversationPanelViewController: UIViewController {
         )))
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         auxHost.send(.chromeLocale(lang))
+        auxHost.send(.chromePrefs(model.chromePrefsPayload()))
         syncPanelHeaderCSSVariables()
     }
 
