@@ -368,6 +368,42 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   >("fs_read", { file_path: bigFilePath, max_bytes: MAX_FS_READ_BYTES + 4096 });
   assert.equal(readBig.bytes_read, MAX_FS_READ_BYTES);
   assert.equal(readBig.size_bytes, MAX_FS_READ_BYTES + 1024);
+
+  // 3b. fs_mkdir: create, duplicate error, recursive idempotency, conflict with existing file
+  const createdSubDir = path.join(fsDir, "new-folder");
+  const mkdirRes = await call<
+    { dir_path: string; recursive?: boolean },
+    { path: string; name: string; created: boolean; mtime: string }
+  >("fs_mkdir", { dir_path: createdSubDir });
+  assert.equal(mkdirRes.created, true);
+  assert.equal(mkdirRes.name, "new-folder");
+  assert.ok(mkdirRes.path.endsWith("new-folder"));
+  assert.ok(mkdirRes.mtime.length > 0);
+
+  await assert.rejects(
+    () => call("fs_mkdir", { dir_path: createdSubDir }),
+    (err: unknown) => err instanceof MeshCallError && err.code === "failed_precondition" && err.details?.reason === "already_exists",
+  );
+
+  const mkdirIdempotent = await call<
+    { dir_path: string; recursive?: boolean },
+    { path: string; name: string; created: boolean; mtime: string }
+  >("fs_mkdir", { dir_path: createdSubDir, recursive: true });
+  assert.equal(mkdirIdempotent.created, false);
+  assert.equal(mkdirIdempotent.name, "new-folder");
+
+  const nestedDir = path.join(fsDir, "nested", "deep");
+  const mkdirNested = await call<
+    { dir_path: string; recursive?: boolean },
+    { path: string; name: string; created: boolean; mtime: string }
+  >("fs_mkdir", { dir_path: nestedDir, recursive: true });
+  assert.equal(mkdirNested.created, true);
+  assert.equal(mkdirNested.name, "deep");
+
+  await assert.rejects(
+    () => call("fs_mkdir", { dir_path: path.join(fsDir, "hello.txt"), recursive: true }),
+    (err: unknown) => err instanceof MeshCallError && err.code === "failed_precondition" && err.details?.reason === "already_exists",
+  );
   assert.equal(readBig.offset_bytes, 0);
   assert.equal(readBig.truncated, true);
   assert.equal(readBig.eof, false);

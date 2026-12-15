@@ -57,6 +57,7 @@ import {
   devicePlatform,
   fetchDriveFile,
   fsList,
+  fsMkdir,
   fsRead,
   fsSearch,
   fsStat,
@@ -224,6 +225,15 @@ export const FsWriteResponseSchema = z
     sha256: z.string(),
   })
   .meta({ id: "FsWriteResponse" });
+
+export const FsMkdirResponseSchema = z
+  .object({
+    path: z.string(),
+    name: z.string(),
+    created: z.boolean(),
+    mtime: z.string(),
+  })
+  .meta({ id: "FsMkdirResponse" });
 
 export const GitStatusEntrySchema = z
   .object({
@@ -1247,6 +1257,27 @@ export class DeviceService {
     this.assertClientOrMcpAllowed(ctx);
     try {
       return await fsWrite(file_path, content, encoding ?? "utf8");
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
+  @mutates({
+    description: "Create a new directory on this device.",
+    input: {
+      dir_path: z.string().min(1),
+      recursive: z.boolean().optional(),
+    },
+    output: FsMkdirResponseSchema,
+  })
+  async fs_mkdir(
+    dir_path: string,
+    recursive: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await fsMkdir(dir_path, { recursive: recursive === true });
     } catch (err) {
       throw toDeviceMeshCallError(err);
     }

@@ -38,6 +38,7 @@ import dev.agentsanywhere.v3.core.aap.AapUsageSummary
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.generated.FsListResponse
+import dev.agentsanywhere.v3.core.generated.FsMkdirResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.AuthSession
@@ -4221,6 +4222,13 @@ class AppState(
 
     suspend fun listDeviceDirectory(deviceId: String, dirPath: String): FsListResponse =
         tunnelPool.withDeviceClient(deviceId) { it.fsList(dirPath = dirPath) }
+
+    suspend fun createDeviceDirectory(
+        deviceId: String,
+        dirPath: String,
+        recursive: Boolean = false,
+    ): FsMkdirResponse =
+        tunnelPool.withDeviceClient(deviceId) { it.fsMkdir(dirPath = dirPath, recursive = recursive) }
 
     suspend fun readRemoteDeviceFileBytes(deviceId: String, path: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
