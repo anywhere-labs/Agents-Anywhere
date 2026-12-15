@@ -11,13 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `dc476b69505490ddcf900cf7b8d5f4ad1d3b86d5` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/pi` |
 
+`8142d04` (on top of `f17d165` and `fa9a088`) guards `PiAgentAdapter.detectPiVersion()` `execFile` with `try/catch` (alongside `fa9a088`'s Windows `.cmd` shim unwrapping and `windowsHide` preload that fix Windows `spawn EINVAL` on `pi.cmd`), fixes `ClaudeAgentAdapter` marking denied-tool interruptions cleanly as `interrupted` (suppressing Claude CLI's raw `[ede_diagnostic]` `result_type=user` / `stop_reason=tool_use` error bubble), and updates `ClaudeAgentAdapter` / `PiAgentAdapter` `text_input` handlers to accept both spec `string` and `{ text: string }` payloads.
 `dc476b6` adds the first-party native `@anywhere-labs/aap-adapter-pi` adapter (`adapters/pi/`) driven via `pi --mode rpc` with zero-process JSONL history, tree rewind/inclusive fork, embedded permission & Plan Mode extension hooks, Project Trust interactions, dynamic vision capability, compaction/retry notices, and third-party extension event-bus bridging.
 `5d06c5c` replaces the hardcoded `auth: { status: "authenticated" }` in `ClaudeAgentAdapter` and `CodexAdapter` with real auth status inspection (SDK `init.account` / env credentials for Claude Code, and `getAuthStatus` / env credentials for Codex) and makes `authenticate()` verify real sign-in state instead of returning a stub success.
 `de18196` fixes `AcpAgentAdapter.ensureManagedSession` so `session/list` entries that supply a historical `updatedAt` without `createdAt` (as in Pi and MiniMax Code) derive `created_at` from `updatedAt` instead of stamping `created_at = now` and clamping `updated_at` forward downstream.
@@ -48,12 +49,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-21ffc8d1b511e4d2c772e644c163d152b49c9d71092ec68fb111bae842d0e546  anywhere-labs-aap-0.1.0.tgz
-22ea7ce8efe7dafee6a445b9d35df40adf1194485eedb35660c18dc0b3bbe322  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-61ec51ccf64bfe5e5e308e36bd4e128f1931ef9a641d97217dba5c1b3053ffbf  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-571564c29c01e6715f30711110d6704a4962d6a625850f318738169b09675838  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-b01feedf04be63b775896d9e686d473be5db28b90c51b0cc66c3ea7af7afa236  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-06fc55e9706c72fce9690fe0293bf552ae235096828ef1226a5b77abf4a9faa6  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+f4a72ab106a4a4ea6945fb87812b179bec226edd26eb17fae47716f0a9f8db2f  anywhere-labs-aap-0.1.0.tgz
+48ab032d36d0ffacafcaaf7d82ede95b640c5e66557c978190d4d6c07f161102  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+79a10c6ffbcd74a8b96c06e021e459da47149421caae94c4ca95b98f16710a2c  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+f20fa64ae8d6bd9496829f58e34ef2679b1003d533c12ddc03be8fa47755bc63  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+ff68e32d4b901066a69457563f69a4d70137ca660f6bf21682f7929c3f6df38a  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+79e4af0f30c1deadbda64308225d2e8607e2ab4acea90eb15a39987c6da99be0  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
