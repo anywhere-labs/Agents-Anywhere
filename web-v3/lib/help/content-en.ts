@@ -63,6 +63,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 body: "Standard Protection vs. End-to-End Encryption, 8-character security code pairing, and Sync Encryption (PIN).",
               },
               {
+                href: "/help/security/boundary",
+                title: "Who can see your data",
+                body: "What Agents Anywhere protects, which external services or devices see parts of your data, and what stays in your hands.",
+              },
+              {
                 href: "/help/agents",
                 title: "Agents & updates",
                 body: "Automatic agent discovery, version checks and one-click updates, three model sources, and subscription usage.",
@@ -153,7 +158,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 question: "Are my conversations and files stored in the cloud?",
                 answer:
-                  "No. With either Standard Protection or End-to-End Encryption, **the cloud never stores any of your conversation contents or code files**. Standard Protection uses transport-layer encryption for instant sign-in across devices; End-to-End Encryption uses a purpose-built cryptographic protocol designed to resist even a malicious server, keeping titles, folders, and contents completely unreadable. If you use our official cloud service, we guarantee we never store your private data.",
+                  "No — your conversation contents and code files are never stored. With either protection level, the cloud never stores what you and your agents say or the files they touch. The difference is how much basic information the cloud temporarily keeps: Standard Protection keeps session titles, device names, agent names, and to-do progress so your cross-device list, notifications, and Live Activities work; End-to-End Encryption keeps none of that, so the server never obtains session titles, folder names, or contents.",
               },
             ],
           },
@@ -656,6 +661,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     description:
       "This chapter explains what Standard Protection and End-to-End Encryption each protect against, how 8-character security code pairing works, and how Sync Encryption (PIN) differs from device encryption so you can choose the right setup.",
     keywords: ["security", "encryption", "e2ee", "standard protection", "security code", "pairing", "verified app", "web browser", "pin"],
+    actions: [{ href: "/help/security/boundary", label: "Who Can See Your Data", variant: "outline" }],
     sections: [
       {
         id: "protection-levels",
@@ -664,7 +670,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Each work computer chooses its own protection level, and you can switch anytime under **Device Settings › Remote & Encryption**. With either choice, **the cloud never stores any of your conversation contents or code files**.",
+            text: "Each work computer chooses its own protection level, and you can switch anytime under **Device Settings › Remote & Encryption**. With either choice, the cloud never stores your conversation contents or code files; the only difference is how much basic information the cloud temporarily keeps, as shown below.",
           },
           {
             type: "table",
@@ -672,13 +678,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             rows: [
               [
                 "Encryption model",
-                "**Transport-layer encryption**—the server relays traffic in real time without storing conversations or code files",
+                "**Transport-layer encryption**—the server relays traffic without storing conversation contents or code files, and temporarily keeps basic info like session titles",
                 "**End-to-end encryption**—a carefully designed protocol built to resist attacks even from a malicious server",
               ],
               [
                 "Best for",
                 "Instant access across devices, notification previews, and cross-device orchestration",
-                "Keeping conversation titles, folder names, and contents unreadable even against a hostile server",
+                "Preventing even a hostile server from obtaining conversation titles, folder names, or contents",
               ],
               [
                 "Benefits",
@@ -694,8 +700,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Official cloud service privacy guarantee",
-            text: "If you use our official cloud service, we guarantee we never store your private data—your conversation contents, repositories, and local files always remain on your own devices.",
+            title: "What our official cloud service keeps — and what it doesn't",
+            text: "When you use our official cloud service, your conversation contents, repositories, and local files stay on your own devices. Under Standard Protection, the cloud temporarily keeps session titles, device names, agent names, and to-do progress. Under End-to-End Encryption, none of that is kept.",
           },
           {
             type: "figure",
@@ -799,6 +805,160 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "Device End-to-End Encryption tunnels are established using a Noise_IK handshake over X25519 with ChaCha20-Poly1305 authenticated encryption. The relay server only forwards opaque ciphertext and never holds session keys or indexes session titles and directory metadata.",
               "New client pairing uses a commit-reveal 8-character Crockford Base32 security code bound to both peers' static identity keys to defend against man-in-the-middle substitution. Once approved, clients pin the device's public key; if a pinned encrypted device later advertises Standard Protection, the client halts connection and displays a downgrade warning.",
               "Sync Encryption (PIN) derives keys locally from your passphrase and encrypts cloud sync payloads with authenticated encryption (AEAD) before upload, so the server stores only ciphertext and salt parameters.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  "security-boundary": {
+    id: "security-boundary",
+    title: "Who Can See Your Data",
+    description:
+      "A plain-language map of your data boundaries: what Agents Anywhere protects, who else sees parts of your traffic or files, and what stays in your own hands.",
+    keywords: [
+      "who can see",
+      "data boundary",
+      "security boundary",
+      "privacy",
+      "e2ee",
+      "standard protection",
+      "model provider",
+      "push",
+      "live activity",
+      "web browser",
+      "grey lock",
+      "green lock",
+      "collaborators",
+    ],
+    actions: [{ href: "/help/security", label: "Security & pairing guide", variant: "outline" }],
+    sections: [
+      {
+        id: "what-we-protect",
+        title: "What We Protect",
+        keywords: ["protection scope", "e2ee", "standard protection", "sync encryption", "access boundaries"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere connects your own computers and clients rather than hosting your repositories in the cloud. Layered protections narrow what is exposed while you work across devices:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Conversations and code stay local**: Under both Standard Protection and End-to-End Encryption, your conversation contents, repositories, and local files remain on your own work computers and are never stored in the cloud.",
+              "**Transport and end-to-end encryption**: Standard Protection encrypts every connection in transit; turning on **End-to-End Encryption** restricts access to devices you approve with an 8-character security code, so the server never obtains session titles, folder names, contents, or files.",
+              "**Optional Sync Encryption (PIN)**: If you sync Model Gateway profiles or Orches history across devices, you can set a passphrase under **Settings › Account & Cloud › Sync Encryption (PIN)** so not even the server can read the encrypted cloud copy.",
+              "**Scoped access and instant revocation**: Encrypted computers let you remove any approved device immediately, and device sharing prevents collaborators from changing device settings, viewing logs, or editing your model configs.",
+            ],
+          },
+          {
+            type: "callout",
+            title: "No single encryption layer covers every hop",
+            text: "Agents Anywhere controls the path between your computers, your clients, and our servers. When an agent calls an external model, sends a mobile notification, or shares a machine with a collaborator, each party sees the slice needed to do its job—detailed below.",
+          },
+        ],
+      },
+      {
+        id: "who-else-sees",
+        title: "Who Else Can See Your Data",
+        keywords: ["third parties", "model providers", "cloud server", "push notifications", "web browser", "collaborators", "local machine"],
+        blocks: [
+          {
+            type: "prose",
+            text: "In everyday use, these other services, devices, or people may see specific parts of your data:",
+          },
+          {
+            type: "table",
+            head: ["Who", "What They Can See", "What You Can Do"],
+            rows: [
+              [
+                "**Model providers & relays** (such as Anthropic, OpenAI, Google, DeepSeek, Tokens Anywhere, or custom gateways)",
+                "Prompts sent by your agents along with code snippets and context read by tools. These requests go directly from your work computer's agent to the model provider—outside the Agents Anywhere control plane and outside device End-to-End Encryption.",
+                "Pick providers that match your privacy or compliance requirements, and choose each agent's endpoint under **Settings › Account & Cloud › Model Gateway** or per-agent settings.",
+              ],
+              [
+                "**Agents Anywhere server** (our official cloud service or your self-hosted server)",
+                "Account details and device online status. Under **Standard Protection**, it relays traffic and temporarily keeps session titles, device names, agent names, and to-do progress; under **End-to-End Encryption**, it never obtains session titles, folder names, or contents and sees only online status and encrypted traffic. Without Sync Encryption (PIN), it can also read Model Gateway profiles, Orches records, and Cloud Drive files you choose to sync or upload.",
+                "Switch sensitive machines to **End-to-End Encryption** under **Device Settings › Remote & Encryption**, turn on **Settings › Account & Cloud › Sync Encryption (PIN)** for synced data, or self-host the server.",
+              ],
+              [
+                "**Mobile push delivery services** (Apple push and vendor push channels)",
+                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews.",
+                "Turn on **End-to-End Encryption** on sensitive computers so alerts automatically strip details, or disable push notifications under **Settings › Notifications**.",
+              ],
+              [
+                "**Web app host server** (only when using a browser)",
+                "A browser downloads fresh frontend code on every visit. If the web host were ever compromised and served malicious scripts, those scripts could inspect what you view in the browser even when End-to-End Encryption is enabled.",
+                "The top lock badge shows a **grey lock** for **Web Browser** sessions and a **green lock** for signed **Verified Apps** (Desktop, iOS, Android). Use native apps for your most sensitive computers.",
+              ],
+              [
+                "**Collaborators & external tools you authorize** (device sharing, Orches CLI, and MCP tools)",
+                "Collaborators invited through device sharing can access projects, conversations, workspace files, and terminals on that machine; authorized external tools can read or act within their granted scopes.",
+                "Remove collaborators or turn off sharing anytime under **Device Settings › Sharing**, manage local vs. cloud automation under **Device Settings › External Control** (cloud control stays off on encrypted machines), and revoke grants under **Settings › Authorized Apps**.",
+              ],
+              [
+                "**Your work computer & operating system**",
+                "Repositories, local configs, agent history, and logs live on your computer's disk, accessible to anyone with your OS login or administrator privileges on that machine.",
+                "Protect your computer with a strong OS password and full-disk encryption (such as FileVault or BitLocker), and avoid staying signed in on shared machines.",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "what-you-do",
+        title: "What Stays in Your Hands",
+        keywords: ["user responsibility", "verify security code", "downgrade warning", "passphrase", "remove devices", "approvals"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Strong encryption protects against network eavesdropping and server inspection, but a few critical checks always depend on you:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Verify the 8-character security code in person**: When pairing a new client with an encrypted computer, visually confirm all 8 characters match on both screens before approving.",
+              "**Treat downgrade warnings seriously**: If a previously encrypted computer shows a yellow “Connection paused” warning saying it switched to Standard Protection, inspect **Device Settings › Remote & Encryption** on that machine before resuming.",
+              "**Safeguard your sync passphrase and account sign-in**: We can't recover a forgotten **Sync Encryption (PIN)** passphrase. Use a strong password and protect your sign-in email or single sign-on account.",
+              "**Clean up old devices, collaborators, and external grants**: After replacing a phone, using a temporary browser, or wrapping up a shared project, remove old entries under **Device Settings › Remote & Encryption**, **Device Settings › Sharing**, and **Settings › Authorized Apps**.",
+              "**Review high-impact approvals and public Drive links**: Check destructive commands before approving them, and only create public Cloud Drive download links for files you're comfortable sharing—then revoke links once no longer needed.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "faq",
+        title: "Frequently Asked Questions",
+        keywords: ["faq", "e2ee", "standard protection", "grey lock", "web browser"],
+        blocks: [
+          {
+            type: "faq",
+            items: [
+              {
+                question: "What does End-to-End Encryption protect against—and what doesn't it?",
+                answer:
+                  "**What it protects against**: Even if the cloud server is compromised or inspected, it never obtains your session titles, folder names, conversation contents, files, or terminal output; unapproved clients cannot connect without 8-character code verification; and an unexpected downgrade to Standard Protection pauses the connection with a warning. **What it does not protect against**: malware or unauthorized OS access on your work computer itself, approving an untrusted pairing request, a tampered web page in a browser, or prompts and code sent directly by your local agent to external model providers.",
+                defaultOpen: true,
+              },
+              {
+                question: "Under Standard Protection, what exactly does the cloud keep?",
+                answer:
+                  "The cloud **never stores** your conversation contents or code files. To power cross-device lists, push notifications, and Live Activities, Standard Protection **temporarily keeps** session titles, device names, agent names, and to-do progress. Separately, Model Gateway profiles, Orches records, and Cloud Drive files you explicitly sync or upload are stored according to your settings (and Model Gateway / Orches sync can be locked with **Sync Encryption (PIN)**). If you don't want the server to hold even titles or progress, switch that computer to **End-to-End Encryption**.",
+              },
+              {
+                question: "Why does the web app show a grey lock instead of a green lock?",
+                answer:
+                  "Desktop, iOS, and Android are signed **Verified Apps** (green lock) installed locally, so the server cannot silently replace the client each time you open it. **Web Browser** sessions (grey lock) load fresh frontend scripts from the web server on every visit—so even with End-to-End Encryption turned on, you still rely on the web host serving unmodified code. For your most sensitive computers, prefer a green-lock native app.",
+              },
+            ],
+          },
+          {
+            type: "disclosure",
+            summary: "Technical security details (for security reviewers & engineers)",
+            paragraphs: [
+              "These boundaries are enforced by device End-to-End Encryption tunnels (Noise_IK / X25519 / ChaCha20-Poly1305), 8-character commit-reveal pairing with public key pinning, and client-derived AEAD envelopes for Sync Encryption (PIN).",
+              "For the full protocol breakdown, man-in-the-middle defenses, and downgrade protection details, see [Security, Encryption & Pairing › Technical Security Details](/help/security#external-control).",
             ],
           },
         ],
