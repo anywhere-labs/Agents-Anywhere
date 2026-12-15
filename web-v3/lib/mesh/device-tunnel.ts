@@ -241,6 +241,24 @@ function toWebSocketUrl(url: string): string {
   return url
 }
 
+export function mapGeneratedInstallJob(
+  job: AgentsListResponseAgentInfo["install_job"]
+): import("@/lib/types/v3").AgentInstallJob | undefined {
+  if (!job) return undefined
+  return {
+    method: job.method,
+    state: job.state,
+    ...(job.stage ? { stage: job.stage } : {}),
+    ...(job.progress !== undefined ? { progress: job.progress } : {}),
+    ...(job.detail !== undefined ? { detail: job.detail } : {}),
+    started_at: job.started_at,
+    ...(job.ended_at !== undefined ? { ended_at: job.ended_at } : {}),
+    ...(job.exit_code !== undefined ? { exit_code: job.exit_code } : {}),
+    ...(job.error !== undefined ? { error: job.error } : {}),
+    output: job.output ?? "",
+  }
+}
+
 export function mapGeneratedAgentToEntry(
   info: AgentsListResponseAgentInfo,
   settings?: GeneratedAgentSettings | null
@@ -289,6 +307,7 @@ export function mapGeneratedAgentToEntry(
               available: m.available,
               ...(m.needs ? { needs: m.needs } : {}),
             })),
+            ...(info.install_job ? { job: mapGeneratedInstallJob(info.install_job) } : {}),
           },
         }
       : {}),
