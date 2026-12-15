@@ -24,6 +24,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { BrandWordmark } from "@/components/brand-wordmark"
 import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { TokensConnectDialog } from "@/components/orches/tokens-connect-controls"
@@ -478,7 +479,7 @@ export function AccountProvidersSettings({
               render={
                 <Button
                   type="button"
-                  variant={modelProfiles.length === 0 ? "default" : "outline"}
+                  variant="outline"
                   size="xs"
                   className="gap-1"
                 >
@@ -504,11 +505,11 @@ export function AccountProvidersSettings({
                 >
                   <span className="flex flex-1 items-center justify-between gap-2">
                     <span>{t("providers.addTokensTemplateTitle")}</span>
-                    <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
-                      {tokensProfile
-                        ? t("providers.cardConnected")
-                        : t("providers.addTokensTemplateBadge")}
-                    </Badge>
+                    {tokensProfile && (
+                      <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
+                        {t("providers.cardConnected")}
+                      </Badge>
+                    )}
                   </span>
                 </DropdownMenuItem>
               )}
@@ -632,15 +633,14 @@ export function AccountProvidersSettings({
           {canConnectTokens && (
             <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4">
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="truncate text-sm font-semibold text-foreground">
-                    {t("providers.addTokensTemplateTitle")}
-                  </h4>
-                  <Badge variant="secondary" className="h-5 shrink-0 px-2 text-[11px] font-normal">
-                    {t("providers.addTokensTemplateBadge")}
-                  </Badge>
+                <div className="flex min-h-6 items-center pb-0.5">
+                  <BrandWordmark
+                    name={t("providers.addTokensTemplateTitle")}
+                    size="sm"
+                    className="text-[22px] text-foreground"
+                  />
                 </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
                   {t("providers.addTokensTemplateDesc")}
                 </p>
               </div>
@@ -659,10 +659,12 @@ export function AccountProvidersSettings({
 
           <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4">
             <div className="space-y-2">
-              <h4 className="truncate text-sm font-semibold text-foreground">
-                {t("providers.addCustomTitle")}
-              </h4>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <div className="flex min-h-6 items-center">
+                <h4 className="truncate text-sm font-semibold text-foreground">
+                  {t("providers.addCustomTitle")}
+                </h4>
+              </div>
+              <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
                 {t("providers.addCustomDesc")}
               </p>
             </div>
@@ -744,11 +746,21 @@ export function AccountProvidersSettings({
               >
                 {/* Row 1: Identity on left, Edit + primary Apply on right */}
                 <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-foreground">
-                        {profile.name}
-                      </h4>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {profile.kind === "tokens-anywhere" ? (
+                        <h4 className="flex items-center pb-0.5">
+                          <BrandWordmark
+                            name={profile.name}
+                            size="sm"
+                            className="text-[22px] text-foreground"
+                          />
+                        </h4>
+                      ) : (
+                        <h4 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-foreground">
+                          {profile.name}
+                        </h4>
+                      )}
                       {outdatedCount > 0 ? (
                         <Badge
                           variant="warning"
@@ -757,7 +769,7 @@ export function AccountProvidersSettings({
                           {t("providers.cardNeedsUpdate", { count: outdatedCount })}
                         </Badge>
                       ) : profile.kind === "tokens-anywhere" ? (
-                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="inline-flex shrink-0 translate-y-[1px] items-center gap-1.5 text-xs text-muted-foreground">
                           <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
                           {t("providers.cardConnected")}
                         </span>
