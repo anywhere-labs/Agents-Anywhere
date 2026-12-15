@@ -444,7 +444,7 @@ struct ManualLoginView: View {
             } else {
                 AuthScreen(
                     title: "连接 Anywhere Cloud",
-                    subtitle: "正在向云端控制面申请安全登录会话…",
+                    subtitle: "正在准备安全登录…",
                     onCancel: close
                 ) {
                     VStack(alignment: .leading, spacing: 20) {

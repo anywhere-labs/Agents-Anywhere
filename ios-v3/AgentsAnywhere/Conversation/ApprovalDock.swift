@@ -14,11 +14,11 @@ import UIKit
 
 private enum ApprovalActionLocale {
     static var preferChinese: Bool {
-        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
-            if appLang.hasPrefix("en") { return false }
-            if appLang.hasPrefix("zh") { return true }
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return false }
+            if preferred.hasPrefix("zh") { return true }
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") != true
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") != true
     }
 }
 

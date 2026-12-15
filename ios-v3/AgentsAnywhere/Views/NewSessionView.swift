@@ -784,7 +784,7 @@ struct NewSessionView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("取消", role: .cancel) {}
-                Button("确定") {
+                Button("使用此目录") {
                     let trimmed = customPathText.trimmingCharacters(in: .whitespacesAndNewlines)
                     Task {
                         await controller.selectDirectory(.fromPresetCwd(trimmed))

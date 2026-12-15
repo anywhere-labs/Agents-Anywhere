@@ -54,11 +54,11 @@ extension View {
 /// Bilingual LAN-only Settings copy aligned with `docs/v3/lan-mode-spec.md`.
 private enum LanSettingsCopy {
     private static var isEnglish: Bool {
-        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
-            if appLang.hasPrefix("zh") { return false }
-            if appLang.hasPrefix("en") { return true }
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return true }
+            if preferred.hasPrefix("zh") { return false }
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true
     }
 
     static var deviceSettings: String {
@@ -93,11 +93,11 @@ private enum LanSettingsCopy {
 /// Bilingual Help Center labels aligned with `apple-ux-writing` (shared by Settings & Sign-In).
 enum HelpCenterCopy {
     private static var isEnglish: Bool {
-        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
-            if appLang.hasPrefix("zh") { return false }
-            if appLang.hasPrefix("en") { return true }
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return true }
+            if preferred.hasPrefix("zh") { return false }
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true
     }
 
     static var title: String {
@@ -1087,7 +1087,11 @@ private struct SettingsLanguagePage: View {
     }
 
     static var currentLanguage: String {
-        Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true ? "English" : "简体中文"
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return "English" }
+            if preferred.hasPrefix("zh") { return "简体中文" }
+        }
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true ? "English" : "简体中文"
     }
 }
 
@@ -2145,7 +2149,7 @@ private struct AuthorizedAppsSettingsPage: View {
                     }
                 }
             } footer: {
-                Text("通过 OAuth 授权的工具仅能在所选权限范围内操作未开启端到端加密的设备。")
+                Text("已授权的外部工具仅能在所选权限范围内操作采用标准保护的设备。")
             }
         }
         .settingsPage("授权应用")
@@ -2315,7 +2319,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
 
-            Section("缓存与密钥库") {
+            Section("缓存与设备信任") {
                 Button {
                     Task {
                         await model.clearCache()
@@ -2334,7 +2338,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 Button(role: .destructive) {
                     confirmsResetVault = true
                 } label: {
-                    SettingsRow(title: "重置本机加密密钥库…", symbol: "bolt.horizontal.circle", iconTint: .red)
+                    SettingsRow(title: "重置本端加密身份…", symbol: "bolt.horizontal.circle", iconTint: .red)
                 }
             }
         }
@@ -2360,7 +2364,7 @@ private struct EncryptionAndTrustSettingsPage: View {
         } message: {
             Text("这台手机会立即断开与该电脑的加密连接。电脑上的本地代码与历史对话不受影响；以后重新核对 8 位安全码即可恢复连接。")
         }
-        .alert("重置本机加密密钥库？", isPresented: $confirmsResetVault) {
+        .alert("重置本端加密身份？", isPresented: $confirmsResetVault) {
             Button("取消", role: .cancel) {}
             Button("清空并重置", role: .destructive) {
                 Task {
@@ -2370,7 +2374,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
         } message: {
-            Text("这将重新生成本机加密密钥并移除所有已配对设备的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
+            Text("这将重新生成本端加密身份并移除所有已配对设备的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
         }
     }
 

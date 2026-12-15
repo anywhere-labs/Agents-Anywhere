@@ -6,6 +6,96 @@ import AAClientCore
 import SwiftUI
 import UIKit
 
+private enum LanDeviceCopy {
+    private static var isEnglish: Bool { LanEntryCopy.isEnglish }
+
+    static var nameAndColorSection: String { isEnglish ? "Name & Color" : "名称与标识色" }
+    static var deviceNameField: String { isEnglish ? "Device Name" : "设备名称" }
+    static var save: String { isEnglish ? "Save" : "保存" }
+    static var deviceColor: String { isEnglish ? "Device Color" : "设备标识色" }
+    static var resetDefaultColor: String { isEnglish ? "Reset to Default Color" : "恢复默认颜色" }
+    static var nameUpdatedToast: String { isEnglish ? "Device name updated." : "设备名称已更新。" }
+
+    static var connectionInfoSection: String { isEnglish ? "Connection" : "连接信息" }
+    static var statusLabel: String { isEnglish ? "Status" : "状态" }
+    static var online: String { isEnglish ? "Online" : "在线" }
+    static var offline: String { isEnglish ? "Offline" : "离线" }
+    static var connectionTypeLabel: String { isEnglish ? "Connection Type" : "连接方式" }
+    static var localDirectEncrypted: String { isEnglish ? "Local Direct · End-to-End Encrypted" : "本地直连 · 端到端加密" }
+    static var currentAddressLabel: String { isEnglish ? "Current Address" : "当前地址" }
+    static var platformLabel: String { isEnglish ? "Platform" : "平台" }
+
+    static var disconnect: String { isEnglish ? "Disconnect" : "断开连接" }
+    static var disconnectFooter: String {
+        isEnglish
+            ? "Disconnects this computer's encrypted local connection and returns to the sign-in screen. Projects and conversations on the computer aren't affected."
+            : "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。"
+    }
+    static func disconnectAlertTitle(_ name: String) -> String {
+        isEnglish ? "Disconnect from \"\(name)\"?" : "断开与「\(name)」的连接？"
+    }
+    static var cancel: String { isEnglish ? "Cancel" : "取消" }
+
+    // Relayed device
+    static func relayedViaTitle(_ host: String) -> String {
+        isEnglish ? "Relayed via \"\(host)\"" : "经由「\(host)」中转连接"
+    }
+    static func relayedViaCloudDesc(_ host: String) -> String {
+        isEnglish
+            ? "Connected through \"\(host)\" over your account. Manage its remote access switch in \"\(host)\"'s Local Direct settings."
+            : "此设备由「\(host)」本地直连并提供账号中转访问，其远程访问开关在「\(host)」的本地直连设置中管理。"
+    }
+    static func relayedViaLanDesc(_ host: String) -> String {
+        isEnglish
+            ? "Connected through \"\(host)\" over a local relay, with no extra pairing needed on this phone."
+            : "此设备由「\(host)」本地直连并提供局域网中转，无需在本机二次配对。"
+    }
+    static func openHostLanSettings(_ host: String) -> String {
+        isEnglish ? "Open Local Direct Settings on \"\(host)\"" : "前往「\(host)」的本地直连设置"
+    }
+    static func viaHostSubtitle(_ host: String) -> String {
+        isEnglish ? "Via \(host)" : "经由 \(host) 中转"
+    }
+    static var cloudRelayOneHop: String { isEnglish ? "Account Relay" : "云端账号中转" }
+    static var lanRelayOneHop: String { isEnglish ? "Local Relay" : "局域网中转" }
+    static var relayHostLabel: String { isEnglish ? "Relay Host" : "中转主机" }
+
+    // Relay chain detail view
+    static var relayPathHeader: String { isEnglish ? "Relay Path" : "中转路径" }
+    static var thisDevice: String { isEnglish ? "This Device" : "本机" }
+    static var cloudRelayHealthy: String { isEnglish ? "Account relay is active" : "通过账号中转连接正常" }
+    static var lanRelayHealthy: String { isEnglish ? "Encrypted local relay is active" : "局域网加密中转连接正常" }
+    static var targetOffline: String { isEnglish ? "Target device is offline" : "目标设备当前离线" }
+    static var hostOffline: String { isEnglish ? "Relay host is offline" : "中转主机当前离线" }
+    static func hostOfflineBanner(_ host: String) -> String {
+        isEnglish
+            ? "\"\(host)\" is offline and can't relay traffic to this device. Check the host's network connection and try again."
+            : "中转主机「\(host)」当前离线，无法转发到这台设备。请检查中转主机的网络连接后重试。"
+    }
+    static var linkStatusSection: String { isEnglish ? "Link Status" : "链路状态" }
+    static var relayModeLabel: String { isEnglish ? "Relay Mode" : "中转方式" }
+    static var cloudRelayShort: String { isEnglish ? "Account Relay" : "云端账号中转" }
+    static var lanRelayShort: String { isEnglish ? "Local Relay" : "局域网中转" }
+    static var hostStatusLabel: String { isEnglish ? "Host Status" : "主机状态" }
+    static var targetStatusLabel: String { isEnglish ? "Target Status" : "目标状态" }
+    static var directAddressLabel: String { isEnglish ? "Direct Address" : "直连地址" }
+    static func openRelayHost(_ host: String) -> String {
+        isEnglish ? "Open \"\(host)\"" : "打开中转主机「\(host)」"
+    }
+    static var refreshingLink: String { isEnglish ? "Refreshing link status…" : "正在刷新链路…" }
+    static var refreshLink: String { isEnglish ? "Refresh Host & Link Status" : "刷新中转主机与链路状态" }
+    static var oneHopFooter: String {
+        isEnglish
+            ? "Only local devices directly connected to the relay host with remote access turned on are shown here."
+            : "仅展示中转主机开启远程访问的本地直连设备，避免多层转发带来额外延迟。"
+    }
+    static var relayUnavailable: String {
+        isEnglish
+            ? "Couldn't load relay details. The relay host may be offline or have remote access turned off."
+            : "未能读取这台设备的中转信息，中转主机可能已关闭远程访问或离线。"
+    }
+}
+
 // MARK: - General Section for LAN Devices (`设备设置 › 通用`)
 
 struct LanDeviceGeneralView: View {
@@ -41,9 +131,9 @@ struct LanDeviceGeneralView: View {
         WebAlignedList {
             switch connectionKind {
             case .lanDirect(let record, let status, let isOnline):
-                Section("名称与标识色") {
+                Section(LanDeviceCopy.nameAndColorSection) {
                     HStack(spacing: 10) {
-                        TextField("设备名称", text: $nameDraft)
+                        TextField(LanDeviceCopy.deviceNameField, text: $nameDraft)
                             .submitLabel(.done)
                             .onSubmit { saveDeviceName() }
                         if nameDraft.trimmingCharacters(in: .whitespacesAndNewlines) != deviceName,
@@ -54,7 +144,7 @@ struct LanDeviceGeneralView: View {
                                 if isSavingName {
                                     WebSpinner(size: 14)
                                 } else {
-                                    Text("保存")
+                                    Text(LanDeviceCopy.save)
                                         .font(.subheadline.weight(.semibold))
                                 }
                             }
@@ -65,14 +155,14 @@ struct LanDeviceGeneralView: View {
                     colorPickerRow(canEdit: isOnline)
                 }
 
-                Section("连接信息") {
-                    LabeledContent("状态", value: isOnline ? "在线" : "离线")
-                    LabeledContent("连接方式", value: "本地直连 · 端到端加密")
+                Section(LanDeviceCopy.connectionInfoSection) {
+                    LabeledContent(LanDeviceCopy.statusLabel, value: isOnline ? LanDeviceCopy.online : LanDeviceCopy.offline)
+                    LabeledContent(LanDeviceCopy.connectionTypeLabel, value: LanDeviceCopy.localDirectEncrypted)
                     if let active = status.activeEndpoint ?? record.lastGoodEndpoint {
-                        LabeledContent("当前地址", value: active)
+                        LabeledContent(LanDeviceCopy.currentAddressLabel, value: active)
                     }
                     if !record.platform.isEmpty {
-                        LabeledContent("平台", value: Self.formatPlatform(record.platform))
+                        LabeledContent(LanDeviceCopy.platformLabel, value: Self.formatPlatform(record.platform))
                     }
                 }
 
@@ -86,14 +176,14 @@ struct LanDeviceGeneralView: View {
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(.red)
                                 .frame(width: 22, alignment: .center)
-                            Text("断开连接")
+                            Text(LanDeviceCopy.disconnect)
                                 .font(.body)
                                 .foregroundStyle(.red)
                         }
                         .padding(.vertical, 2)
                     }
                 } footer: {
-                    Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
+                    Text(LanDeviceCopy.disconnectFooter)
                 }
 
             case .lanRelayed(let meta, let isHostOnline):
@@ -116,13 +206,13 @@ struct LanDeviceGeneralView: View {
                             .frame(width: 20, height: 20)
                             .padding(.top, 2)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("经由「\(meta.relayHostName)」中转连接")
+                                Text(LanDeviceCopy.relayedViaTitle(meta.relayHostName))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                 Text(
                                     meta.viaCloud
-                                        ? "此设备由「\(meta.relayHostName)」本地直连并提供账号中转访问，其远程访问开关在「\(meta.relayHostName)」的本地直连设置中管理。"
-                                        : "此设备由「\(meta.relayHostName)」本地直连并提供单跳局域网中转，无需在本机二次配对。"
+                                        ? LanDeviceCopy.relayedViaCloudDesc(meta.relayHostName)
+                                        : LanDeviceCopy.relayedViaLanDesc(meta.relayHostName)
                                 )
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -136,7 +226,7 @@ struct LanDeviceGeneralView: View {
                                 onOpenHostLanSettings(meta.relayHostDeviceID)
                             } label: {
                                 HStack(spacing: 6) {
-                                    Text("前往「\(meta.relayHostName)」的本地直连设置")
+                                    Text(LanDeviceCopy.openHostLanSettings(meta.relayHostName))
                                         .font(.subheadline.weight(.medium))
                                         .multilineTextAlignment(.leading)
                                         .lineLimit(2)
@@ -159,9 +249,9 @@ struct LanDeviceGeneralView: View {
                 Section {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("设备名称")
+                            Text(LanDeviceCopy.deviceNameField)
                                 .font(.body)
-                            Text("经由 \(meta.relayHostName) 中转")
+                            Text(LanDeviceCopy.viaHostSubtitle(meta.relayHostName))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -174,12 +264,15 @@ struct LanDeviceGeneralView: View {
                     .padding(.vertical, 2)
                 }
 
-                Section("连接信息") {
-                    LabeledContent("状态", value: peerOnline ? "在线" : "离线")
-                    LabeledContent("连接方式", value: meta.viaCloud ? "云端账号中转（1 跳）" : "局域网中转（1 跳）")
-                    LabeledContent("中转主机", value: meta.relayHostName)
+                Section(LanDeviceCopy.connectionInfoSection) {
+                    LabeledContent(LanDeviceCopy.statusLabel, value: peerOnline ? LanDeviceCopy.online : LanDeviceCopy.offline)
+                    LabeledContent(
+                        LanDeviceCopy.connectionTypeLabel,
+                        value: meta.viaCloud ? LanDeviceCopy.cloudRelayOneHop : LanDeviceCopy.lanRelayOneHop
+                    )
+                    LabeledContent(LanDeviceCopy.relayHostLabel, value: meta.relayHostName)
                     if !meta.platform.isEmpty && meta.platform != "unknown" {
-                        LabeledContent("平台", value: Self.formatPlatform(meta.platform))
+                        LabeledContent(LanDeviceCopy.platformLabel, value: Self.formatPlatform(meta.platform))
                     }
                 }
 
@@ -190,16 +283,16 @@ struct LanDeviceGeneralView: View {
         .onAppear {
             nameDraft = deviceName
         }
-        .alert("断开与「\(deviceName)」的连接？", isPresented: $confirmsRemove) {
-            Button("取消", role: .cancel) {}
-            Button("断开连接", role: .destructive) {
+        .alert(LanDeviceCopy.disconnectAlertTitle(deviceName), isPresented: $confirmsRemove) {
+            Button(LanDeviceCopy.cancel, role: .cancel) {}
+            Button(LanDeviceCopy.disconnect, role: .destructive) {
                 Task {
                     await model.disconnectLanPrimaryHost()
                     onRemoved()
                 }
             }
         } message: {
-            Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
+            Text(LanDeviceCopy.disconnectFooter)
         }
     }
 
@@ -207,7 +300,7 @@ struct LanDeviceGeneralView: View {
     private func colorPickerRow(canEdit: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("设备标识色")
+                Text(LanDeviceCopy.deviceColor)
                     .font(.body)
                 Spacer(minLength: 8)
                 Text(activeSwatch.label)
@@ -245,7 +338,7 @@ struct LanDeviceGeneralView: View {
             }
 
             if device?.color != nil && canEdit {
-                Button("恢复默认颜色") {
+                Button(LanDeviceCopy.resetDefaultColor) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task { try? await model.setDeviceColor(deviceID: deviceID, color: nil) }
                 }
@@ -265,7 +358,7 @@ struct LanDeviceGeneralView: View {
             defer { isSavingName = false }
             do {
                 try await model.renameDevice(deviceID: deviceID, name: trimmed)
-                model.showToast("设备名称已更新。", tone: "success")
+                model.showToast(LanDeviceCopy.nameUpdatedToast, tone: "success")
             } catch {
                 model.showToast(error.localizedDescription, tone: "error")
             }
@@ -325,12 +418,12 @@ struct LanRelayedConnectionSettingsView: View {
                             }
                             .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("经由「\(meta.relayHostName)」中转连接")
+                                Text(LanDeviceCopy.relayedViaTitle(meta.relayHostName))
                                     .font(.headline)
                                 Text(
                                     peerOnline
-                                        ? (meta.viaCloud ? "通过账号单跳中转连接正常" : "单跳局域网加密连接正常")
-                                        : (hostOnline ? "目标设备当前离线" : "中转主机当前离线")
+                                        ? (meta.viaCloud ? LanDeviceCopy.cloudRelayHealthy : LanDeviceCopy.lanRelayHealthy)
+                                        : (hostOnline ? LanDeviceCopy.targetOffline : LanDeviceCopy.hostOffline)
                                 )
                                 .font(.footnote)
                                 .foregroundStyle(peerOnline ? Color.secondary : Color.orange)
@@ -339,7 +432,7 @@ struct LanRelayedConnectionSettingsView: View {
 
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 5) {
-                                chainNode("本机", active: true)
+                                chainNode(LanDeviceCopy.thisDevice, active: true)
                                 Image(systemName: "arrow.left.arrow.right")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -351,7 +444,7 @@ struct LanRelayedConnectionSettingsView: View {
                             }
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 5) {
-                                    chainNode("本机", active: true)
+                                    chainNode(LanDeviceCopy.thisDevice, active: true)
                                     Image(systemName: "arrow.left.arrow.right")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -370,7 +463,7 @@ struct LanRelayedConnectionSettingsView: View {
                     }
                     .padding(.vertical, 6)
                 } header: {
-                    Text("中转路径")
+                    Text(LanDeviceCopy.relayPathHeader)
                 }
 
                 if !hostOnline {
@@ -379,7 +472,7 @@ struct LanRelayedConnectionSettingsView: View {
                             AppSymbol("exclamationmark.triangle", size: 16)
                                 .foregroundStyle(.orange)
                                 .padding(.top, 1)
-                            Text("中转主机「\(meta.relayHostName)」当前离线，无法转发到这台设备。请检查中转主机的网络连接后重试。")
+                            Text(LanDeviceCopy.hostOfflineBanner(meta.relayHostName))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -388,13 +481,13 @@ struct LanRelayedConnectionSettingsView: View {
                     }
                 }
 
-                Section("链路状态") {
-                    LabeledContent("中转主机", value: meta.relayHostName)
-                    LabeledContent("中转方式", value: meta.viaCloud ? "云端账号中转" : "局域网中转")
-                    LabeledContent("主机状态", value: hostOnline ? "在线" : "离线")
-                    LabeledContent("目标状态", value: peerOnline ? "在线" : "离线")
+                Section(LanDeviceCopy.linkStatusSection) {
+                    LabeledContent(LanDeviceCopy.relayHostLabel, value: meta.relayHostName)
+                    LabeledContent(LanDeviceCopy.relayModeLabel, value: meta.viaCloud ? LanDeviceCopy.cloudRelayShort : LanDeviceCopy.lanRelayShort)
+                    LabeledContent(LanDeviceCopy.hostStatusLabel, value: hostOnline ? LanDeviceCopy.online : LanDeviceCopy.offline)
+                    LabeledContent(LanDeviceCopy.targetStatusLabel, value: peerOnline ? LanDeviceCopy.online : LanDeviceCopy.offline)
                     if let activeEndpoint = meta.activeEndpoint, !activeEndpoint.isEmpty {
-                        LabeledContent("直连地址", value: activeEndpoint)
+                        LabeledContent(LanDeviceCopy.directAddressLabel, value: activeEndpoint)
                     }
                 }
 
@@ -409,7 +502,7 @@ struct LanRelayedConnectionSettingsView: View {
                                     .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 22)
-                                Text("前往「\(meta.relayHostName)」的本地直连设置")
+                                Text(LanDeviceCopy.openHostLanSettings(meta.relayHostName))
                                     .foregroundStyle(.primary)
                             }
                         }
@@ -424,7 +517,7 @@ struct LanRelayedConnectionSettingsView: View {
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .frame(width: 22)
-                            Text("打开中转主机「\(meta.relayHostName)」")
+                            Text(LanDeviceCopy.openRelayHost(meta.relayHostName))
                                 .foregroundStyle(.primary)
                         }
                     }
@@ -442,17 +535,17 @@ struct LanRelayedConnectionSettingsView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 22)
                             }
-                            Text(isRefreshing ? "正在刷新链路…" : "刷新中转主机与链路状态")
+                            Text(isRefreshing ? LanDeviceCopy.refreshingLink : LanDeviceCopy.refreshLink)
                                 .foregroundStyle(.primary)
                         }
                     }
                     .disabled(isRefreshing)
                 } footer: {
-                    Text("为避免回路和过多延迟，本地直连中转严格限制为单跳转发，仅展示中转主机开启远程访问的本地直连设备。")
+                    Text(LanDeviceCopy.oneHopFooter)
                 }
             } else {
                 Section {
-                    Text("未能读取这台设备的中转信息，中转主机可能已关闭远程访问或离线。")
+                    Text(LanDeviceCopy.relayUnavailable)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

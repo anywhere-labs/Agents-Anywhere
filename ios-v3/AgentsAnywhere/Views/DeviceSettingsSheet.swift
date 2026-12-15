@@ -1625,7 +1625,7 @@ private struct SharedDeviceGeneralView: View {
                     LabeledContent("平台", value: Self.formatPlatform(device.platform))
                     LabeledContent("保护级别", value: device.modeHint == "encrypted" ? "端到端加密" : "标准保护")
                     if !device.connectorVersion.isEmpty {
-                        LabeledContent("Connector", value: device.connectorVersion)
+                        LabeledContent("服务版本", value: device.connectorVersion)
                     }
                 }
             }

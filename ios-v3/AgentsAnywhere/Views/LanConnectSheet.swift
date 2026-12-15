@@ -3,23 +3,183 @@
 //     with live list + Anti-Detour greyout, anchored by two bottom actions:
 //       1. Prominent: 「扫码添加设备」 -> native push to QR scan page with computer-side setup guidance
 //       2. Secondary: 「手动添加」 -> native `NavigationStack` push to address/port & clipboard URI page
-//   - Supports both one-time `pair_token` fast pairing and full 8-char safety-code approval.
+//   - QR / deep-link / pasted `aa-lan://v1` links always pass through explicit Consent (`确认连接`)
+//     before consuming the pairing token, then show the connection success screen (`已连接`).
+//   - Manual / Bonjour pairing uses full 8-character security code approval with collapsible fingerprint.
 
 import AAClientCore
 import SwiftUI
 import UIKit
 
 enum LanEntryCopy {
-    private static var isEnglish: Bool {
-        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
-            if appLang.hasPrefix("zh") { return false }
-            if appLang.hasPrefix("en") { return true }
+    static var isEnglish: Bool {
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return true }
+            if preferred.hasPrefix("zh") { return false }
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true
     }
 
     static var useOnLocalNetwork: String {
         isEnglish ? "Use on Local Network" : "在局域网内使用"
+    }
+
+    static var nearbyDevices: String { isEnglish ? "Nearby Devices" : "附近的设备" }
+    static var rescan: String { isEnglish ? "Rescan" : "重新扫描" }
+    static var scanningNearby: String { isEnglish ? "Scanning for nearby devices…" : "正在扫描局域网内的设备…" }
+    static var noNearbyDevices: String { isEnglish ? "No Nearby Devices Found" : "暂未发现附近的设备" }
+    static var discoveryEmptyHint: String {
+        isEnglish
+            ? "Works in offline mode too, as long as both devices are on the same network (such as the same Wi-Fi or Tailscale). Turn on Allow Local Network Connections in Device Settings › Local Direct on your computer, or scan a QR code below."
+            : "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」后会自动出现，也可点下方扫码或手动添加。"
+    }
+    static var scanQRButton: String { isEnglish ? "Scan QR Code" : "扫码添加设备" }
+    static var manualAddButton: String { isEnglish ? "Add Manually" : "手动添加" }
+    static var alreadyInList: String { isEnglish ? "Already Added" : "已在设备列表中" }
+
+    // Scan QR page
+    static var scanPageTitle: String { isEnglish ? "Scan QR Code" : "扫码添加设备" }
+    static var scanPageSubtitle: String {
+        isEnglish
+            ? "Works in offline mode too, as long as both devices are on the same network (such as the same Wi-Fi or Tailscale)."
+            : "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"
+    }
+    static var aimViewfinder: String { isEnglish ? "Point at the QR code on your computer" : "将取景框对准电脑上的二维码" }
+    static var pasteFromClipboard: String { isEnglish ? "Paste Pairing Link" : "从剪贴板粘贴配对链接" }
+    static var howToGetQR: String { isEnglish ? "Where to Find the QR Code" : "如何获取二维码" }
+    static var qrStep1: String {
+        isEnglish ? "Open Agents Anywhere Desktop on your computer" : "在电脑上打开 Agents Anywhere 桌面端"
+    }
+    static var qrStep2: String {
+        isEnglish
+            ? "Go to Device Settings › Local Direct, turn on Allow Local Network Connections, and click Show QR Code"
+            : "前往「设备设置 › 本地直连」，开启「允许局域网连接」并点击「显示配对二维码」"
+    }
+    static var qrStep3Prefix: String {
+        isEnglish ? "Scan the QR code, or run " : "扫描二维码；命令行可运行 "
+    }
+    static var qrStep3Suffix: String {
+        isEnglish ? " in a terminal to copy the link" : " 复制链接"
+    }
+
+    // Manual entry page
+    static var manualIntro: String {
+        isEnglish
+            ? "Enter your computer's local or virtual network address and port. First-time connection requires verifying an 8-character security code on both screens."
+            : "输入电脑的局域网或虚拟内网地址与端口（需在同一网络下）；首次连接需在电脑上核对 8 位安全码。"
+    }
+    static var addressLabel: String { isEnglish ? "Address" : "地址" }
+    static var addressPlaceholder: String { isEnglish ? "192.168.1.20 or 100.64.0.8" : "192.168.1.20 或 100.64.0.8" }
+    static var portLabel: String { isEnglish ? "Port" : "端口" }
+    static var connectAndVerify: String { isEnglish ? "Connect & Verify Code" : "连接并核对安全码" }
+    static var orDivider: String { isEnglish ? "or" : "或" }
+    static var pasteLinkShort: String { isEnglish ? "Paste Pairing Link" : "粘贴配对链接" }
+    static var supportedFormatsTitle: String { isEnglish ? "Supported Formats" : "支持的地址格式" }
+    static var supportedFormatsBody: String {
+        isEnglish
+            ? "• Local network: 192.168.1.42 (default port 17420)\n• Tailscale / ZeroTier / WireGuard: 100.88.1.9 or mac.tail123.ts.net\n• IPv6: [fd00::1] or a full host:port address"
+            : "• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1] 或直接填入完整 地址:端口"
+    }
+
+    // Confirm URI consent page
+    static var confirmTitle: String { isEnglish ? "Confirm Connection" : "确认连接" }
+    static func confirmSubtitle(_ name: String) -> String {
+        isEnglish ? "Connect to \"\(name)\" over your local network?" : "要与「\(name)」建立局域网连接吗？"
+    }
+    static var defaultComputerName: String { isEnglish ? "Local Computer" : "局域网电脑" }
+    static var targetComputerLabel: String { isEnglish ? "Computer" : "目标电脑" }
+    static var addressFieldLabel: String { isEnglish ? "Address" : "连接地址" }
+    static func totalAddressesBadge(_ count: Int) -> String {
+        isEnglish ? "(\(count) addresses)" : "等 \(count) 个地址"
+    }
+    static var protectionLabel: String { isEnglish ? "Protection" : "保护方式" }
+    static var protectionValue: String {
+        isEnglish ? "Local Direct · End-to-End Encrypted" : "局域网直连 · 端到端加密"
+    }
+    static var connectThisComputer: String { isEnglish ? "Connect This Computer" : "连接这台电脑" }
+    static var cancel: String { isEnglish ? "Cancel" : "取消" }
+    static var confirmFootnote: String {
+        isEnglish
+            ? "Works in offline mode too, as long as both devices stay on the same network (such as the same Wi-Fi or Tailscale). You can disconnect anytime in Settings."
+            : "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；之后随时可在设置中断开连接。"
+    }
+
+    // Pairing flow
+    static var pairingNavTitle: String { isEnglish ? "Pair Device" : "配对设备" }
+    static func connectingTitle(_ label: String) -> String {
+        isEnglish ? "Connecting to \"\(label)\"" : "正在连接「\(label)」"
+    }
+    static var connectingSubtitle: String {
+        isEnglish ? "Finding a reachable address and verifying device identity…" : "正在探测可用地址并验证设备身份…"
+    }
+    static func confirmSASTitle(_ name: String) -> String {
+        isEnglish ? "Pair with \"\(name)\"" : "确认与「\(name)」配对"
+    }
+    static var confirmSASSubtitle: String {
+        isEnglish
+            ? "Make sure the 8-character security code matches on both screens, then approve on your computer."
+            : "核对两台屏幕上的 8 位安全码是否一致，并在电脑端批准本次连接。"
+    }
+    static func endpointLine(_ addr: String) -> String {
+        isEnglish ? "Address: \(addr)" : "连接地址：\(addr)"
+    }
+    static var viewSecurityFingerprint: String { isEnglish ? "View Security Fingerprint" : "查看安全指纹" }
+    static var codesMatchAllow: String { isEnglish ? "Codes Match, Allow" : "安全码一致，允许连接" }
+    static var codesDontMatch: String { isEnglish ? "Don't Match" : "不一致，拒绝" }
+    static func waitingApprovalTitle(_ name: String) -> String {
+        isEnglish ? "Waiting for \"\(name)\"" : "等待「\(name)」确认"
+    }
+    static var waitingApprovalSubtitle: String {
+        isEnglish
+            ? "Approve the connection on your computer to finish setting up end-to-end encryption."
+            : "请在电脑上点击批准，确认后将自动建立端到端加密连接。"
+    }
+    static func connectedTitle(_ name: String) -> String {
+        isEnglish ? "Connected to \"\(name)\"" : "已连接「\(name)」"
+    }
+    static var connectedMessage: String {
+        isEnglish
+            ? "Your end-to-end encrypted local connection is ready. Enter the workspace to browse projects, chat with agents, and use terminals."
+            : "已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。"
+    }
+    static var enterWorkspace: String { isEnglish ? "Enter Workspace" : "进入工作台" }
+    static var failedTitle: String { isEnglish ? "Couldn't Connect" : "无法完成连接" }
+    static var backToRetry: String { isEnglish ? "Try Again" : "返回重试" }
+
+    // Errors
+    static var invalidQRCode: String {
+        isEnglish
+            ? "This isn't a valid Local Direct QR code. Open Device Settings › Local Direct on your computer to show one."
+            : "这不是有效的本地直连二维码，请在电脑端「设备设置 › 本地直连」中查看。"
+    }
+    static var emptyClipboard: String {
+        isEnglish
+            ? "Your clipboard is empty. Copy a pairing link from Device Settings › Local Direct on your computer first."
+            : "剪贴板为空，请先在电脑端「设备设置 › 本地直连」复制配对链接。"
+    }
+    static var invalidClipboardLink: String {
+        isEnglish
+            ? "The clipboard doesn't contain a valid pairing link (must start with aa-lan://v1)."
+            : "剪贴板中的内容不是有效的配对链接（需以 aa-lan://v1 开头）。"
+    }
+    static var invalidPairingLink: String {
+        isEnglish
+            ? "Couldn't recognize this pairing link. Copy a fresh link from Device Settings › Local Direct on your computer."
+            : "无法识别该配对链接，请确认是电脑端「本地直连」生成的链接。"
+    }
+    static var emptyAddressError: String {
+        isEnglish ? "Enter your computer's local or virtual network address." : "请输入电脑的局域网或虚拟内网地址。"
+    }
+    static var invalidPortError: String {
+        isEnglish ? "Port must be a number between 1 and 65535 (default 17420)." : "端口号需为 1–65535 之间的数字（默认 17420）。"
+    }
+    static var invalidAddressFormatError: String {
+        isEnglish
+            ? "Couldn't recognize that address. Enter an IP or hostname like 192.168.1.20 or 100.64.0.8."
+            : "地址格式无法识别，请输入类似 192.168.1.20 或 100.64.0.8 的地址。"
+    }
+    static func pairedButConnectFailed(_ detail: String) -> String {
+        isEnglish ? "Paired, but couldn't establish an encrypted connection: \(detail)" : "已完成配对，但建立加密连接失败：\(detail)"
     }
 }
 
@@ -90,7 +250,7 @@ struct LanConnectSheet: View {
                         pairingFlowContent
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
-                            .navigationTitle(isConnectedPhase ? "" : "配对设备")
+                            .navigationTitle(isConnectedPhase ? "" : LanEntryCopy.pairingNavTitle)
                             .navigationBarTitleDisplayMode(.inline)
                             .navigationBarBackButtonHidden(isConnectedPhase)
                             .toolbar {
@@ -160,9 +320,8 @@ struct LanConnectSheet: View {
     private var discoveryRootView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Section header with live scanning indicator + manual refresh
                 HStack(alignment: .center, spacing: 8) {
-                    Text("附近的设备")
+                    Text(LanEntryCopy.nearbyDevices)
                         .font(.headline)
                     if browser.isSearching {
                         WebSpinner(size: 13)
@@ -174,7 +333,7 @@ struct LanConnectSheet: View {
                     } label: {
                         HStack(spacing: 4) {
                             AppSymbol("arrow.clockwise", size: 13)
-                            Text("重新扫描")
+                            Text(LanEntryCopy.rescan)
                                 .font(.footnote.weight(.medium))
                         }
                         .foregroundStyle(.secondary)
@@ -209,10 +368,10 @@ struct LanConnectSheet: View {
                                 .font(.system(size: 26, weight: .light))
                                 .foregroundStyle(.secondary)
                         }
-                        Text(browser.isSearching ? "正在扫描局域网内的设备…" : "暂未发现附近的设备")
+                        Text(browser.isSearching ? LanEntryCopy.scanningNearby : LanEntryCopy.noNearbyDevices)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
-                        Text("在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。")
+                        Text(LanEntryCopy.discoveryEmptyHint)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -240,7 +399,7 @@ struct LanConnectSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 AppGlassButton(
-                    "扫码添加设备",
+                    LanEntryCopy.scanQRButton,
                     systemImage: "qrcode.viewfinder",
                     style: .prominent
                 ) {
@@ -250,7 +409,7 @@ struct LanConnectSheet: View {
                 }
 
                 AppGlassButton(
-                    "手动添加",
+                    LanEntryCopy.manualAddButton,
                     systemImage: "server.rack"
                 ) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -334,7 +493,7 @@ struct LanConnectSheet: View {
                 Spacer(minLength: 8)
 
                 if alreadyAdded {
-                    Text("已在设备列表中")
+                    Text(LanEntryCopy.alreadyInList)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9)
@@ -358,8 +517,8 @@ struct LanConnectSheet: View {
 
     private var scanQRPage: some View {
         AuthScreen(
-            title: "扫码添加设备",
-            subtitle: "在电脑端打开「设备设置 › 本地直连」，开启局域网连接后扫描二维码。",
+            title: LanEntryCopy.scanPageTitle,
+            subtitle: LanEntryCopy.scanPageSubtitle,
             onCancel: closeSheet
         ) {
             VStack(alignment: .leading, spacing: 14) {
@@ -375,10 +534,10 @@ struct LanConnectSheet: View {
                         headerText: nil,
                         resetToken: scannerResetToken
                     )
-                    .frame(height: 276)
+                    .frame(height: 268)
                     .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
 
-                    Text("将取景框对准电脑上的二维码")
+                    Text(LanEntryCopy.aimViewfinder)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
@@ -396,7 +555,7 @@ struct LanConnectSheet: View {
                 }
 
                 AppGlassButton(
-                    "从剪贴板粘贴配对链接",
+                    LanEntryCopy.pasteFromClipboard,
                     systemImage: "link"
                 ) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -407,19 +566,19 @@ struct LanConnectSheet: View {
                     HStack(spacing: 8) {
                         AppSymbol("desktopcomputer", size: 15)
                             .foregroundStyle(.secondary)
-                        Text("如何获取二维码")
+                        Text(LanEntryCopy.howToGetQR)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        qrGuideStep(number: "1", text: Text("在电脑上打开 Agents Anywhere 桌面端"))
-                        qrGuideStep(number: "2", text: Text("进入「设备设置 › 本地直连」，打开局域网连接"))
+                        qrGuideStep(number: "1", text: Text(LanEntryCopy.qrStep1))
+                        qrGuideStep(number: "2", text: Text(LanEntryCopy.qrStep2))
                         qrGuideStep(
                             number: "3",
-                            text: Text("扫描二维码；命令行可运行 ")
+                            text: Text(LanEntryCopy.qrStep3Prefix)
                                 + Text("anywhere-cli lan qr").font(.system(.footnote, design: .monospaced))
-                                + Text(" 复制链接")
+                                + Text(LanEntryCopy.qrStep3Suffix)
                         )
                     }
                 }
@@ -458,18 +617,18 @@ struct LanConnectSheet: View {
     private var manualEntryPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("输入电脑的局域网或虚拟内网地址与端口；首次连接需在电脑上核对 8 位安全码。")
+                Text(LanEntryCopy.manualIntro)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("地址")
+                        Text(LanEntryCopy.addressLabel)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.secondary)
                         UnderlinedTextField(
-                            placeholder: "192.168.1.20 或 100.64.0.8",
+                            placeholder: LanEntryCopy.addressPlaceholder,
                             text: $manualHostInput,
                             keyboardType: .URL,
                             textContentType: .URL,
@@ -480,7 +639,7 @@ struct LanConnectSheet: View {
                     .frame(maxWidth: .infinity)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("端口")
+                        Text(LanEntryCopy.portLabel)
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(.secondary)
                         UnderlinedTextField(
@@ -503,7 +662,7 @@ struct LanConnectSheet: View {
 
                 VStack(spacing: 12) {
                     AppGlassButton(
-                        "连接并核对安全码",
+                        LanEntryCopy.connectAndVerify,
                         systemImage: "arrow.right",
                         style: .prominent,
                         disabled: manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -514,7 +673,7 @@ struct LanConnectSheet: View {
 
                     HStack(spacing: 12) {
                         VStack { Divider() }
-                        Text("或")
+                        Text(LanEntryCopy.orDivider)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         VStack { Divider() }
@@ -522,7 +681,7 @@ struct LanConnectSheet: View {
                     .padding(.vertical, 2)
 
                     AppGlassButton(
-                        "粘贴配对链接",
+                        LanEntryCopy.pasteLinkShort,
                         systemImage: "link"
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -531,10 +690,10 @@ struct LanConnectSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("支持的地址格式")
+                    Text(LanEntryCopy.supportedFormatsTitle)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1] 或直接填入完整 地址:端口")
+                    Text(LanEntryCopy.supportedFormatsBody)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineSpacing(3)
@@ -550,7 +709,7 @@ struct LanConnectSheet: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
-        .navigationTitle("手动添加")
+        .navigationTitle(LanEntryCopy.manualAddButton)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             SheetCloseToolbar { closeSheet() }
@@ -567,7 +726,7 @@ struct LanConnectSheet: View {
             if let name = payload.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                 return name
             }
-            return primaryAddress ?? "局域网电脑"
+            return primaryAddress ?? LanEntryCopy.defaultComputerName
         }()
         let swatchColor = DevicePalette.resolve(
             deviceID: payload.deviceID,
@@ -576,14 +735,14 @@ struct LanConnectSheet: View {
         let extraAddressCount = max(0, payload.endpoints.count - 1)
 
         return AuthScreen(
-            title: "确认连接",
-            subtitle: "要与「\(displayName)」建立局域网连接吗？",
+            title: LanEntryCopy.confirmTitle,
+            subtitle: LanEntryCopy.confirmSubtitle(displayName),
             onCancel: closeSheet
         ) {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("目标电脑")
+                        Text(LanEntryCopy.targetComputerLabel)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
@@ -610,7 +769,7 @@ struct LanConnectSheet: View {
                     if let primaryAddress {
                         Divider()
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("连接地址")
+                            Text(LanEntryCopy.addressFieldLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 6) {
@@ -620,7 +779,7 @@ struct LanConnectSheet: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 if extraAddressCount > 0 {
-                                    Text("等 \(payload.endpoints.count) 个地址")
+                                    Text(LanEntryCopy.totalAddressesBadge(payload.endpoints.count))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -630,10 +789,10 @@ struct LanConnectSheet: View {
 
                     Divider()
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("保护方式")
+                        Text(LanEntryCopy.protectionLabel)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        Text("局域网直连 · 端到端加密")
+                        Text(LanEntryCopy.protectionValue)
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.primaryText(colorScheme))
                     }
@@ -645,7 +804,7 @@ struct LanConnectSheet: View {
 
                 VStack(spacing: 10) {
                     AppGlassButton(
-                        "连接这台电脑",
+                        LanEntryCopy.connectThisComputer,
                         systemImage: "wifi",
                         style: .prominent
                     ) {
@@ -653,7 +812,7 @@ struct LanConnectSheet: View {
                         startPairing(uri: rawURI, manualEndpoints: [], label: displayName)
                     }
 
-                    AppGlassButton("取消") {
+                    AppGlassButton(LanEntryCopy.cancel) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         if openedFromDeepLink {
                             closeSheet()
@@ -663,7 +822,7 @@ struct LanConnectSheet: View {
                     }
                 }
 
-                Text("仅在当前局域网或虚拟内网内直连这台电脑，无需登录云端账号；之后随时可在设置中断开连接。")
+                Text(LanEntryCopy.confirmFootnote)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -697,13 +856,14 @@ struct LanConnectSheet: View {
             Spacer()
             WebSpinner(size: 26)
             VStack(spacing: 6) {
-                Text("正在连接「\(label)」")
+                Text(LanEntryCopy.connectingTitle(label))
                     .font(.headline)
-                Text("正在探测可用地址并验证设备身份…")
+                Text(LanEntryCopy.connectingSubtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-            Button("取消") {
+            Button(LanEntryCopy.cancel) {
                 cancelPairingAndPop()
             }
             .font(.subheadline)
@@ -721,11 +881,11 @@ struct LanConnectSheet: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundStyle(.green)
 
-                    Text("确认与「\(challenge.hello.deviceName)」配对")
+                    Text(LanEntryCopy.confirmSASTitle(challenge.hello.deviceName))
                         .font(.title3.weight(.bold))
                         .multilineTextAlignment(.center)
 
-                    Text("请核对电脑与手机上的 8 位安全码是否完全一致，并在电脑端批准本次连接。")
+                    Text(LanEntryCopy.confirmSASSubtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -740,21 +900,31 @@ struct LanConnectSheet: View {
                     .frame(maxWidth: .infinity)
                     .glassEffect(.regular, in: .rect(cornerRadius: 22))
 
-                VStack(spacing: 4) {
-                    Text("连接地址：\(LanCrypto.formatEndpointHostPort(host: challenge.endpoint.host, port: challenge.endpoint.port))")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(LanEntryCopy.endpointLine(LanCrypto.formatEndpointHostPort(host: challenge.endpoint.host, port: challenge.endpoint.port)))
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                    Text("设备指纹：\(challenge.deviceKeyFingerprint)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+
+                    DisclosureGroup(LanEntryCopy.viewSecurityFingerprint) {
+                        Text(challenge.deviceKeyFingerprint)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .tint(.secondary)
                 }
 
                 VStack(spacing: 10) {
-                    AppGlassButton("安全码一致，确认连接", systemImage: "checkmark.shield", style: .prominent) {
+                    AppGlassButton(LanEntryCopy.codesMatchAllow, systemImage: "checkmark.shield", style: .prominent) {
                         confirmSAS(challenge)
                     }
 
-                    Button("安全码不一致，取消配对") {
+                    Button(LanEntryCopy.codesDontMatch) {
                         cancelPairingAndPop()
                     }
                     .font(.subheadline)
@@ -778,14 +948,14 @@ struct LanConnectSheet: View {
             }
             WebSpinner(size: 24)
             VStack(spacing: 6) {
-                Text("等待「\(deviceName)」确认")
+                Text(LanEntryCopy.waitingApprovalTitle(deviceName))
                     .font(.headline)
-                Text("请在电脑上点击批准，确认后将自动建立端到端加密连接。")
+                Text(LanEntryCopy.waitingApprovalSubtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            Button("取消") {
+            Button(LanEntryCopy.cancel) {
                 cancelPairingAndPop()
             }
             .font(.subheadline)
@@ -797,9 +967,9 @@ struct LanConnectSheet: View {
 
     private func connectedSuccessView(_ record: LanDirectDeviceRecord) -> some View {
         AuthResultView(
-            title: "已连接「\(record.name)」",
-            message: "已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。",
-            buttonTitle: "进入工作台",
+            title: LanEntryCopy.connectedTitle(record.name),
+            message: LanEntryCopy.connectedMessage,
+            buttonTitle: LanEntryCopy.enterWorkspace,
             buttonSystemImage: "arrow.right",
             symbolName: "checkmark.circle.fill",
             symbolColor: .green,
@@ -820,7 +990,7 @@ struct LanConnectSheet: View {
             AppSymbol("exclamationmark.triangle", size: 44)
                 .foregroundStyle(.orange)
             VStack(spacing: 8) {
-                Text("无法完成连接")
+                Text(LanEntryCopy.failedTitle)
                     .font(.title3.weight(.bold))
                 Text(message)
                     .font(.subheadline)
@@ -828,7 +998,7 @@ struct LanConnectSheet: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            AppGlassButton("返回重试", systemImage: "arrow.clockwise", style: .prominent) {
+            AppGlassButton(LanEntryCopy.backToRetry, systemImage: "arrow.clockwise", style: .prominent) {
                 cancelPairingAndPop()
             }
             .frame(maxWidth: 280)
@@ -864,7 +1034,7 @@ struct LanConnectSheet: View {
         guard !trimmed.isEmpty else { return }
         guard LanCrypto.parsePairingURI(trimmed) != nil else {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            scanInlineError = "这不是有效的本地直连二维码，请在电脑端「设备设置 › 本地直连」中查看。"
+            scanInlineError = LanEntryCopy.invalidQRCode
             scannerResumeTask?.cancel()
             scannerResumeTask = Task {
                 try? await Task.sleep(for: .milliseconds(1500))
@@ -881,7 +1051,7 @@ struct LanConnectSheet: View {
     private func pasteAndConnectURI(errorTarget: PasteErrorTarget) {
         let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !raw.isEmpty else {
-            let msg = "剪贴板为空，请先在电脑端「设备设置 › 本地直连」复制配对链接。"
+            let msg = LanEntryCopy.emptyClipboard
             switch errorTarget {
             case .scan:
                 scanInlineError = msg
@@ -891,7 +1061,7 @@ struct LanConnectSheet: View {
             return
         }
         guard LanCrypto.parsePairingURI(raw) != nil else {
-            let msg = "剪贴板中的内容不是有效的配对链接（需以 aa-lan://v1 开头）。"
+            let msg = LanEntryCopy.invalidClipboardLink
             switch errorTarget {
             case .scan:
                 scanInlineError = msg
@@ -909,7 +1079,7 @@ struct LanConnectSheet: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let parsed = LanCrypto.parsePairingURI(trimmed) else {
-            phase = .failed("无法识别该配对链接，请确认是电脑端「本地直连」生成的链接。")
+            phase = .failed(LanEntryCopy.invalidPairingLink)
             if path.last != .pairing { path.append(.pairing) }
             return
         }
@@ -924,7 +1094,7 @@ struct LanConnectSheet: View {
     private func submitManualHostAndPort() {
         let hostTrimmed = manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hostTrimmed.isEmpty else {
-            manualInlineError = "请输入电脑的局域网或虚拟内网地址。"
+            manualInlineError = LanEntryCopy.emptyAddressError
             return
         }
         // If user pasted a full `aa-lan://v1?...` URI into the address field, show confirmation first.
@@ -940,11 +1110,11 @@ struct LanConnectSheet: View {
         } else if let p = Int(portTrimmed), (1...65535).contains(p) {
             parsedPort = p
         } else {
-            manualInlineError = "端口号需为 1–65535 之间的数字（默认 17420）。"
+            manualInlineError = LanEntryCopy.invalidPortError
             return
         }
         guard let spec = LanCrypto.parseEndpointString(hostTrimmed, defaultPort: parsedPort, kind: .custom) else {
-            manualInlineError = "地址格式无法识别，请输入类似 192.168.1.20 或 100.64.0.8 的地址。"
+            manualInlineError = LanEntryCopy.invalidAddressFormatError
             return
         }
         manualInlineError = nil
@@ -1011,7 +1181,7 @@ struct LanConnectSheet: View {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             phase = .connected(record)
         } else if let err = model.lanDirectStatus[record.deviceID]?.lastError, !err.isEmpty {
-            phase = .failed("已完成配对，但建立加密连接失败：\(err)")
+            phase = .failed(LanEntryCopy.pairedButConnectFailed(err))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             phase = .connected(record)

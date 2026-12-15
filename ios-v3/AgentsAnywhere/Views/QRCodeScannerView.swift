@@ -89,8 +89,13 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     }
 
     private func configureScanner() {
+        let isEnglish = LanEntryCopy.isEnglish
         #if targetEnvironment(simulator)
-        installUnavailableFallback(reason: "当前运行在模拟器环境，未检测到实体相机。")
+        installUnavailableFallback(
+            reason: isEnglish
+                ? "Camera unavailable in Simulator."
+                : "当前运行在模拟器环境，未检测到实体相机。"
+        )
         #else
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
@@ -101,34 +106,45 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
                     if granted {
                         self?.setupCaptureSession()
                     } else {
-                        self?.onError?("需要相机权限才能扫描二维码，请在系统设置中开启。")
+                        self?.onError?(
+                            isEnglish
+                                ? "Camera access is required to scan QR codes. Enable it in Settings."
+                                : "需要相机权限才能扫描二维码，请在系统设置中开启。"
+                        )
                     }
                 }
             }
         case .denied, .restricted:
-            onError?("需要相机权限才能扫描二维码，请在系统设置中开启。")
+            onError?(
+                isEnglish
+                    ? "Camera access is required to scan QR codes. Enable it in Settings."
+                    : "需要相机权限才能扫描二维码，请在系统设置中开启。"
+            )
         @unknown default:
-            onError?("当前设备相机不可用。")
+            onError?(isEnglish ? "Camera is unavailable on this device." : "当前设备相机不可用。")
         }
         #endif
     }
 
     private func setupCaptureSession() {
+        let isEnglish = LanEntryCopy.isEnglish
         guard let device = AVCaptureDevice.default(for: .video) else {
-            installUnavailableFallback(reason: "当前设备未检测到可用相机。")
+            installUnavailableFallback(
+                reason: isEnglish ? "No camera found on this device." : "当前设备未检测到可用相机。"
+            )
             return
         }
         do {
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input) else {
-                onError?("无法初始化相机输入。")
+                onError?(isEnglish ? "Unable to initialize camera input." : "无法初始化相机输入。")
                 return
             }
             session.addInput(input)
 
             let output = AVCaptureMetadataOutput()
             guard session.canAddOutput(output) else {
-                onError?("无法初始化二维码识别输出。")
+                onError?(isEnglish ? "Unable to initialize QR code scanner." : "无法初始化二维码识别输出。")
                 return
             }
             session.addOutput(output)

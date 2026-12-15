@@ -169,7 +169,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
             host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(true)])))
         })
-        alert.addAction(UIAlertAction(title: confirmLabel ?? "确定", style: .default) { _ in
+        alert.addAction(UIAlertAction(title: confirmLabel ?? "继续", style: .default) { _ in
             let value = alert.textFields?.first?.text ?? ""
             host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(false), "value": .string(value)])))
         })
