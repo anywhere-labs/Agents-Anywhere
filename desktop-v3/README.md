@@ -9,7 +9,7 @@
   - `app://aa/` 静态协议与反代（[app-protocol.ts](src/main/app-protocol.ts)）：真实静态文件优先于 Next.js 动态 `_` 占位符，反代 `/api/control/*` 与 `/api/remote?url=...`（自动剥离 `Origin`/`Cookie`/`Set-Cookie`），并剥离 WebSocket 升级请求的 `Origin` 头。
   - 在 `web-v3` 静态导出尚未构建前，访问 `app://aa/` 自动展示内建宿主诊断页（[fallback-page.ts](src/main/fallback-page.ts)）。
 - **单实例与 Connector 托管/附着双模式（[connector-supervisor.ts](src/main/connector-supervisor.ts)）**：
-  - 与 `aa-connector` CLI 共享默认数据目录 `~/.agents-anywhere/connector-v3`（支持 `AA_CONNECTOR_DATA_DIR` 覆盖）。
+  - 与 `anywhere-cli` 共享默认数据目录 `~/.agents-anywhere/connector-v3`（支持 `AA_CONNECTOR_DATA_DIR` 覆盖）。
   - 启动先探活 `local-admin.json`（`aa.v3.LocalAdmin/status`）：
     - 无运行中实例 → **托管模式（`managed`）**，以 `ELECTRON_RUN_AS_NODE=1` 拉起 `serve --rpc --shutdown-on-stdin-close`，解析单行 `ready` JSON；退出时关闭子进程 `stdin` 优雅停机。
     - 已有兼容版本外部 Connector → **附着模式（`attached`）**，直接连接其本机 Router，退出时仅断开附着、绝不杀死外部 Connector。
