@@ -305,13 +305,13 @@ function OnboardingFlow({
       }
       if (event.key === "ArrowLeft" && page > 0) {
         event.preventDefault()
-        const backPage = page === 4 ? (enteredIdentityStep && signedIn ? 3 : 2) : page - 1
+        const backPage = page === 4 ? (enteredIdentityStep ? 3 : 2) : page - 1
         void navigate(backPage)
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [enteredIdentityStep, finish, navigate, page, signedIn, transitioning])
+  }, [enteredIdentityStep, finish, navigate, page, transitioning])
 
   // Auto-recheck DSH plugin installation when user returns to window after downloading DSH.
   const dshEntry = deviceAgents.entries?.find((e) => e.id === "dsh") ?? null
@@ -333,7 +333,7 @@ function OnboardingFlow({
     }
   }, [deviceAgents, deviceOnline, dshInstalled, dshOpenedDownload, page])
 
-  // Device identity state (Step 4 — post-login only).
+  // Device identity state (Step 4 — shown whether signed in or continuing offline/LAN).
   const suggestedDeviceName = useMemo(
     () =>
       resolveSuggestedDeviceName({
@@ -567,7 +567,7 @@ function OnboardingFlow({
     </button>
   )
 
-  const completeBackTarget = enteredIdentityStep && signedIn ? 3 : 2
+  const completeBackTarget = enteredIdentityStep ? 3 : 2
 
   return (
     <div
@@ -883,8 +883,8 @@ function OnboardingFlow({
                           variant="ghost"
                           size="lg"
                           onClick={() => {
-                            setEnteredIdentityStep(false)
-                            void navigate(4)
+                            setEnteredIdentityStep(true)
+                            void navigate(3)
                           }}
                         >
                           {t("onboarding.continueOffline")}
@@ -895,7 +895,7 @@ function OnboardingFlow({
                 />
               )}
 
-              {/* Slide 3 — Set Up This Device (post-login only) */}
+              {/* Slide 3 — Set Up This Device (shown both after sign-in and when continuing offline/LAN) */}
               {page === 3 && (
                 <SlideFrame
                   id="identity"

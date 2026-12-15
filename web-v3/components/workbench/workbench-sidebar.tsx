@@ -134,7 +134,7 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import { getDesktopSingleDevice, resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
+import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import {
   computeDropEdge,
@@ -313,7 +313,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   } = useWorkbench()
 
   const desktopMode = isDesktopApp()
-  const isDesktopSingleDevice = Boolean(getDesktopSingleDevice({ desktopMode, devicesLoaded, devices }))
   const localDeviceId = desktopMode
     ? resolveDesktopLocalDeviceId({ desktopState, devices, isLocalDevice })
     : null
@@ -2787,7 +2786,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </SidebarGroupContent>
       </SidebarGroup>
 
-      {!isDesktopSingleDevice && devicesSection(false)}
+      {devicesSection(false)}
 
       {hasPinnedItems && (
         <SidebarGroup>
