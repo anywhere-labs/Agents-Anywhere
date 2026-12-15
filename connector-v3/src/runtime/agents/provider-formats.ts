@@ -19,7 +19,7 @@ export const PROVIDER_API_FORMATS = [
 
 export type ProviderApiFormat = (typeof PROVIDER_API_FORMATS)[number];
 
-export const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
+export const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 

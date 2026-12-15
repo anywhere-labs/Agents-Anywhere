@@ -870,9 +870,90 @@ test("Model Gateway: modelSpecs display names and reasoning effort write nativel
   ]);
   let piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
   assert.equal(piSettingsLive.defaultThinkingLevel, "high");
+
+  // Pi supports native xhigh and max thinking levels
+  store.save(
+    "pi",
+    {
+      name: "Pi Gateway",
+      baseUrl: "https://relay.example.com/v1",
+      apiFormat: "openai-completions",
+      model: "m-reason",
+      models: ["m-reason", "m-fast"],
+      modelSpecs: [
+        { id: "m-reason", name: "Deep Thinker", reasoning: "xhigh" },
+        { id: "m-fast", name: "Fast Model", reasoning: "max" },
+      ],
+    },
+    piP.id,
+  );
+  piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(piSettingsLive.defaultThinkingLevel, "xhigh");
+  store.save(
+    "pi",
+    {
+      name: "Pi Gateway",
+      baseUrl: "https://relay.example.com/v1",
+      apiFormat: "openai-completions",
+      model: "m-fast",
+      models: ["m-reason", "m-fast"],
+      modelSpecs: [
+        { id: "m-reason", name: "Deep Thinker", reasoning: "xhigh" },
+        { id: "m-fast", name: "Fast Model", reasoning: "max" },
+      ],
+    },
+    piP.id,
+  );
+  piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(piSettingsLive.defaultThinkingLevel, "max");
+
+  // Backward compatibility: legacy modelSpecs without `reasoning` still apply cleanly
+  store.save(
+    "pi",
+    {
+      name: "Pi Gateway",
+      baseUrl: "https://relay.example.com/v1",
+      apiFormat: "openai-completions",
+      model: "m-legacy",
+      models: ["m-legacy"],
+      modelSpecs: [{ id: "m-legacy", name: "Legacy Spec" }],
+    },
+    piP.id,
+  );
+  const piLegacyModels = JSON.parse(readFileSync(path.join(piAgentDir, "models.json"), "utf8")) as {
+    providers: { "aa-active": { models: Array<{ id: string; name: string; reasoning?: boolean }> } };
+  };
+  assert.deepEqual(piLegacyModels.providers["aa-active"].models, [{ id: "m-legacy", name: "Legacy Spec" }]);
+
   store.switch("pi", null);
   piSettingsLive = JSON.parse(readFileSync(path.join(piAgentDir, "settings.json"), "utf8")) as Record<string, unknown>;
   assert.equal(piSettingsLive.defaultThinkingLevel, "low", "restores stashed defaultThinkingLevel");
+
+  // Graceful degradation: Claude maps xhigh/max -> high, Codex maps max -> xhigh
+  const claudeMax = store.save("claude", {
+    name: "Claude Max",
+    baseUrl: "https://relay.example.com/anthropic",
+    apiKey: "sk-claude-max",
+    model: "claude-opus-4-6",
+    modelSpecs: [{ id: "claude-opus-4-6", reasoning: "max" }],
+  });
+  store.switch("claude", claudeMax.id);
+  claudeLive = JSON.parse(readFileSync(path.join(claudeDir, "settings.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(claudeLive.effortLevel, "high", "Claude gracefully maps max -> effortLevel=high");
+  store.switch("claude", null);
+
+  const codexMax = store.save("codex", {
+    name: "Codex Max",
+    baseUrl: "https://relay.example.com/v1",
+    apiKey: "sk-codex-max",
+    apiFormat: "openai-responses",
+    model: "gpt-5.4",
+    modelSpecs: [{ id: "gpt-5.4", reasoning: "max" }],
+  });
+  store.switch("codex", codexMax.id);
+  codexToml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  assert.match(codexToml, /model_reasoning_effort = "xhigh"/, "Codex gracefully maps max -> xhigh");
+  store.switch("codex", null);
 
   // 4 & 5. OpenCode and Kilo: models[id].name, reasoning, options.reasoningEffort
   for (const [app, cfgPath] of [

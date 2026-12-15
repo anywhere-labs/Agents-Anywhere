@@ -31,7 +31,8 @@ test("scanAgents probes real install tool availability and missing npx launcher"
     cacheDb,
     platform: "macos",
     probeBinary: async (programs) => {
-      if (programs[0] === "pi") return { path: "/usr/local/bin/pi", version: "1.0.0" };
+      if (programs[0] === "pi") return { path: "/usr/local/bin/pi", version: "1.10.0" };
+      if (programs[0] === "amp") return { path: "/usr/local/bin/amp", version: "1.0.0" };
       if (programs[0] === "claude") return { path: "/usr/local/bin/claude", version: "2.0.0" };
       return { path: undefined, version: null };
     },
@@ -47,7 +48,11 @@ test("scanAgents probes real install tool availability and missing npx launcher"
 
   const pi = entries.find((e) => e.agent_id === "pi")!;
   assert.equal(pi.installed, true);
-  assert.equal(pi.missing, "npx", "installed npm-adapter agent reports missing npx when unavailable");
+  assert.equal(pi.missing, null, "native pi does not require npx");
+
+  const amp = entries.find((e) => e.agent_id === "amp")!;
+  assert.equal(amp.installed, true);
+  assert.equal(amp.missing, "npx", "installed npm-adapter agent reports missing npx when unavailable");
 });
 
 test("CcSwitchStore editing Antigravity provider model updates gateway.models and creates gateway when missing", (t) => {
@@ -687,4 +692,97 @@ test("readAgentAuthStatus inspects CodeBuddy env credentials and ACP auth/status
   assert.equal(acpSignedOut.status, "unauthenticated");
   assert.equal(acpSignedOut.account_label, null);
   assert.equal(acpSignedOut.can_sign_in, true);
+});
+
+test("readAgentAuthStatus inspects Pi auth.json OAuth expiry, models.json providers, and Pi 1.10 subscription env vars", async (t) => {
+  const pi = findCatalogAgent(AGENT_CATALOG, "pi")!;
+  const home = makeTempDir(t, "aa-pi-auth-home-");
+
+  // 1. Empty agent dir + no env vars -> unauthenticated
+  const emptyDir = makeTempDir(t, "aa-pi-empty-");
+  const emptyStatus = await readAgentAuthStatus({
+    agentId: "pi",
+    catalogAgent: pi,
+    installed: true,
+    program: "/usr/local/bin/pi",
+    homeDir: home,
+    env: { PI_CODING_AGENT_DIR: emptyDir },
+  });
+  assert.equal(emptyStatus.status, "unauthenticated");
+  assert.equal(emptyStatus.auth_method, null);
+  assert.equal(emptyStatus.can_sign_in, true);
+
+  // 2. Expired OAuth without refresh token -> unauthenticated with oauth_expired
+  const expiredDir = makeTempDir(t, "aa-pi-expired-");
+  writeFileSync(
+    path.join(expiredDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "oauth", access: "old-tok", expires: Date.now() - 60_000 } }),
+  );
+  const expiredStatus = await readAgentAuthStatus({
+    agentId: "pi",
+    catalogAgent: pi,
+    installed: true,
+    program: "/usr/local/bin/pi",
+    homeDir: home,
+    env: { PI_CODING_AGENT_DIR: expiredDir },
+  });
+  assert.equal(expiredStatus.status, "unauthenticated");
+  assert.equal(expiredStatus.auth_method, "oauth_expired");
+
+  // 3. Expired OAuth WITH refresh token -> still authenticated via auth.json
+  const refreshableDir = makeTempDir(t, "aa-pi-refresh-");
+  writeFileSync(
+    path.join(refreshableDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "oauth", access: "old-tok", refresh: "ref-tok", expires: Date.now() - 60_000 } }),
+  );
+  const refreshStatus = await readAgentAuthStatus({
+    agentId: "pi",
+    catalogAgent: pi,
+    installed: true,
+    program: "/usr/local/bin/pi",
+    homeDir: home,
+    env: { PI_CODING_AGENT_DIR: refreshableDir },
+  });
+  assert.equal(refreshStatus.status, "authenticated");
+  assert.equal(refreshStatus.auth_method, "auth.json");
+  assert.equal(refreshStatus.account_label, "anthropic");
+
+  // 4. Expired OAuth in auth.json + custom provider with Authorization header in models.json -> models.json wins
+  const modelsDir = makeTempDir(t, "aa-pi-models-");
+  writeFileSync(
+    path.join(modelsDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "oauth", access: "old-tok", expires: Date.now() - 60_000 } }),
+  );
+  writeFileSync(
+    path.join(modelsDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "custom-gw": { baseUrl: "https://gw.example/v1", headers: { Authorization: "Bearer gw-tok" } },
+      },
+    }),
+  );
+  const modelsStatus = await readAgentAuthStatus({
+    agentId: "pi",
+    catalogAgent: pi,
+    installed: true,
+    program: "/usr/local/bin/pi",
+    homeDir: home,
+    env: { PI_CODING_AGENT_DIR: modelsDir },
+  });
+  assert.equal(modelsStatus.status, "authenticated");
+  assert.equal(modelsStatus.auth_method, "models.json");
+  assert.equal(modelsStatus.account_label, "custom-gw");
+
+  // 5. Pi 1.10 subscription/provider env vars (e.g. QWEN_TOKEN_PLAN_TEAM_API_KEY)
+  const subEnvStatus = await readAgentAuthStatus({
+    agentId: "pi",
+    catalogAgent: pi,
+    installed: true,
+    program: "/usr/local/bin/pi",
+    homeDir: home,
+    env: { PI_CODING_AGENT_DIR: emptyDir, QWEN_TOKEN_PLAN_TEAM_API_KEY: "qwen-team-key" },
+  });
+  assert.equal(subEnvStatus.status, "authenticated");
+  assert.equal(subEnvStatus.auth_method, "api_key");
+  assert.equal(subEnvStatus.account_label, "API Key");
 });

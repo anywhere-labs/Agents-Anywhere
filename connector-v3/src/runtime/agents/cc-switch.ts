@@ -1691,6 +1691,10 @@ function applyClaudeReasoning(
   } else if (reasoning === "low" || reasoning === "medium" || reasoning === "high") {
     targetConfig.effortLevel = reasoning;
     delete env.MAX_THINKING_TOKENS;
+  } else if (reasoning === "xhigh" || reasoning === "max") {
+    // Claude Code effortLevel caps at `high`; degrade gracefully when sharing a multi-agent profile.
+    targetConfig.effortLevel = "high";
+    delete env.MAX_THINKING_TOKENS;
   } else {
     delete targetConfig.effortLevel;
     if (env.MAX_THINKING_TOKENS === "0") delete env.MAX_THINKING_TOKENS;
@@ -1698,8 +1702,11 @@ function applyClaudeReasoning(
 }
 
 function codexReasoningFor(reasoning: ReasoningEffort | undefined): string | undefined {
-  if (reasoning === "minimal" || reasoning === "low" || reasoning === "medium" || reasoning === "high") {
+  if (reasoning === "minimal" || reasoning === "low" || reasoning === "medium" || reasoning === "high" || reasoning === "xhigh") {
     return reasoning;
+  }
+  if (reasoning === "max") {
+    return "xhigh";
   }
   return undefined;
 }

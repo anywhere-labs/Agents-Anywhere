@@ -29,6 +29,7 @@
     "@anywhere-labs/aap-adapter-agy": "file:../vendor/aap/anywhere-labs-aap-adapter-agy-0.1.0.tgz",
     "@anywhere-labs/aap-adapter-claude": "file:../vendor/aap/anywhere-labs-aap-adapter-claude-0.1.0.tgz",
     "@anywhere-labs/aap-adapter-codex": "file:../vendor/aap/anywhere-labs-aap-adapter-codex-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-pi": "file:../vendor/aap/anywhere-labs-aap-adapter-pi-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "meshcall": "^0.5.1"

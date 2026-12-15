@@ -1778,7 +1778,7 @@ export interface ListProvidersResponseCcSwitchProviderInfo {
 export interface ProviderModelSpec {
   id: string;
   name?: string;
-  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | null;
+  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 }
 
 export interface AppliedBindingSummary {
@@ -1788,7 +1788,7 @@ export interface AppliedBindingSummary {
   format: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
   models: Array<string>;
   model_names?: Record<string, string>;
-  model_reasoning?: Record<string, "off" | "minimal" | "low" | "medium" | "high">;
+  model_reasoning?: Record<string, "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max">;
 }
 
 export interface ProviderAppCapabilities {
@@ -1994,7 +1994,9 @@ export const ListProvidersResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -2056,7 +2058,9 @@ export const ListProvidersResponseSchema: JsonSchema = {
               "minimal",
               "low",
               "medium",
-              "high"
+              "high",
+              "xhigh",
+              "max"
             ]
           }
         }
@@ -2256,7 +2260,9 @@ export const ListProviderBindingsResponseSchema: JsonSchema = {
               "minimal",
               "low",
               "medium",
-              "high"
+              "high",
+              "xhigh",
+              "max"
             ]
           }
         }
@@ -2558,7 +2564,9 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -2620,7 +2628,9 @@ export const CcSwitchProviderInfoSchema: JsonSchema = {
               "minimal",
               "low",
               "medium",
-              "high"
+              "high",
+              "xhigh",
+              "max"
             ]
           }
         }
@@ -2694,7 +2704,7 @@ export interface ListAgentConfigsResponseAgentConfigInspection {
 export interface AgentConfigModelSpec {
   id: string;
   name?: string;
-  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | null;
+  reasoning?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
   format?: "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
 }
 
@@ -2901,7 +2911,9 @@ export const ListAgentConfigsResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -3140,7 +3152,9 @@ export const AgentConfigInspectionSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -3311,7 +3325,9 @@ export const ListLocalProfilesResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -3468,7 +3484,9 @@ export const LocalProfileSummarySchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -3674,7 +3692,9 @@ export const DiffAgentConfigResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -3946,7 +3966,9 @@ export const ApplyAgentConfigResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {
@@ -4231,7 +4253,9 @@ export const RestoreAgentConfigResponseSchema: JsonSchema = {
                 "minimal",
                 "low",
                 "medium",
-                "high"
+                "high",
+                "xhigh",
+                "max"
               ]
             },
             {

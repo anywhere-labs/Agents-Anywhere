@@ -713,6 +713,8 @@ export const enV3 = {
   "assistant.thinkingLow": "Low",
   "assistant.thinkingMedium": "Medium",
   "assistant.thinkingHigh": "High",
+  "assistant.thinkingXhigh": "XHigh",
+  "assistant.thinkingMax": "Max",
   "assistant.mcpServerNamePlaceholder": "Server name",
   "assistant.mcpBearerPlaceholder": "Bearer token (optional)",
   "assistant.scopes": "Scopes",

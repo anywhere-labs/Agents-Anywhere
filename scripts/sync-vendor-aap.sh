@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild, pack, hash-update, verify, and reinstall all 5 vendor/aap/*.tgz tarballs
+# Rebuild, pack, hash-update, verify, and reinstall all 6 vendor/aap/*.tgz tarballs
 # from a single checkout of anywhere-labs/anywhere-agent-protocol.
 #
 # Usage:
@@ -85,6 +85,7 @@ pack_one "adapters/acp" "anywhere-labs-aap-adapter-acp-0.1.0.tgz"
 pack_one "adapters/agy" "anywhere-labs-aap-adapter-agy-0.1.0.tgz"
 pack_one "adapters/claude" "anywhere-labs-aap-adapter-claude-0.1.0.tgz"
 pack_one "adapters/codex" "anywhere-labs-aap-adapter-codex-0.1.0.tgz"
+pack_one "adapters/pi" "anywhere-labs-aap-adapter-pi-0.1.0.tgz"
 
 cp "$work"/*.tgz "$repo_root/vendor/aap/"
 
@@ -101,6 +102,7 @@ const entries = [
   ["anywhere-labs-aap-adapter-agy-0.1.0.tgz", "adapters/agy"],
   ["anywhere-labs-aap-adapter-claude-0.1.0.tgz", "adapters/claude"],
   ["anywhere-labs-aap-adapter-codex-0.1.0.tgz", "adapters/codex"],
+  ["anywhere-labs-aap-adapter-pi-0.1.0.tgz", "adapters/pi"],
 ];
 
 let text = fs.readFileSync(readmePath, "utf8");

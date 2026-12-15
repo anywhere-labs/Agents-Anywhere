@@ -1290,7 +1290,7 @@ class ResetAssistantEncryptionResponse(BaseModel):
     wiped_providers: int = 0
 
 
-ReasoningEffort = Literal["off", "minimal", "low", "medium", "high"]
+ReasoningEffort = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 ProviderModelMode = Literal["manual", "auto"]
 ProviderModelSource = Literal["auto", "manual"]
 

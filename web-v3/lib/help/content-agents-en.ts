@@ -585,7 +585,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "Lightweight coding agent with multi-provider support and quiet startup so startup banners don't clutter chats.",
+                  "First-party native integration over `pi --mode rpc` (no `npx` bridge needed), supporting permission & Plan modes, Project Trust approval, native fork & non-destructive tree rewind, live compaction progress, `!` shell shortcuts, `xhigh` / `max` thinking levels, and multi-provider models.",
               },
               {
                 id: "qwen",

@@ -436,7 +436,12 @@ const claudeDriver: NativeAgentDriver = {
 
     const primarySpec = defaultModel ? plan.models.find((m) => m.id === defaultModel) : plan.models[0];
     if (primarySpec?.reasoning && primarySpec.reasoning !== "off") {
-      const level = primarySpec.reasoning === "minimal" ? "low" : primarySpec.reasoning;
+      const level =
+        primarySpec.reasoning === "minimal"
+          ? "low"
+          : primarySpec.reasoning === "xhigh" || primarySpec.reasoning === "max"
+            ? "high"
+            : primarySpec.reasoning;
       nextLive.effortLevel = level;
       changes.push(`effortLevel = ${level}`);
     }
@@ -663,8 +668,9 @@ const codexDriver: NativeAgentDriver = {
       changes.push(`model = ${defaultModel}`);
     }
     if (primarySpec?.reasoning && primarySpec.reasoning !== "off") {
-      newTopEntries.push(`model_reasoning_effort = ${tomlString(primarySpec.reasoning)}`);
-      changes.push(`model_reasoning_effort = ${primarySpec.reasoning}`);
+      const effort = primarySpec.reasoning === "max" ? "xhigh" : primarySpec.reasoning;
+      newTopEntries.push(`model_reasoning_effort = ${tomlString(effort)}`);
+      changes.push(`model_reasoning_effort = ${effort}`);
     }
 
     let insertAt = nextTop.length;

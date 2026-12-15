@@ -213,7 +213,7 @@ export function detectInstallOrigin(
   if (agentId === "claude" && /\/\.local\/share\/claude\//iu.test(joined)) {
     return "native";
   }
-  if (agentId === "pi" && /\/\.pi\/agent\/install\//iu.test(joined)) {
+  if (agentId === "pi" && /\/\.pi\/agent\/(?:bin|install)\//iu.test(joined)) {
     return "native";
   }
   if (agentId === "qoder" && /\/\.qoder\/(?:bin|entry)\//iu.test(joined)) {
@@ -490,6 +490,16 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   }
 
   // Native self-updaters for non-package-manager installs.
+  if (agent.id === "pi" && program) {
+    const invoke =
+      platform === "windows"
+        ? `& ${shellQuote(program, "windows")} update --self`
+        : `${shellQuote(program, platform)} update --self`;
+    return {
+      method: "native",
+      command: invoke,
+    };
+  }
   if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder" || agent.id === "codebuddy") && program) {
     const invoke =
       platform === "windows"

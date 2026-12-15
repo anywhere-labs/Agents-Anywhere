@@ -41,6 +41,8 @@ export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
   "low",
   "medium",
   "high",
+  "xhigh",
+  "max",
 ]
 
 export const EMPTY_TOKENS_OVERRIDES: TokensModelOverrides = {
