@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.aap.AapAgentRef
+import dev.agentsanywhere.v3.core.aap.AapCapabilityState
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapCommandInvocation
 import dev.agentsanywhere.v3.core.aap.AapContentPart
@@ -10,6 +12,7 @@ import dev.agentsanywhere.v3.core.aap.AapQueuedMessage
 import dev.agentsanywhere.v3.core.aap.AapSelectChoice
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionOption
+import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
@@ -27,6 +30,7 @@ import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.ComposerChipLayoutSolver
 import dev.agentsanywhere.v3.core.composer.ComposerSelectionPartition
+import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
 import dev.agentsanywhere.v3.core.composer.FileMentionMatcher
 import dev.agentsanywhere.v3.core.composer.FormSubmitOutcome
 import dev.agentsanywhere.v3.core.composer.InteractionFormState
@@ -580,5 +584,54 @@ class CoreSprintLogicTest {
         assertNull(encPush.sessionId)
         assertNull(encPush.agentId)
         assertEquals("blue", encPush.deviceColor)
+    }
+
+    @Test
+    fun composerSessionAccessCanInteractAllowsMissingAapInteractCapability() {
+        fun sessionWithCaps(caps: Map<String, AapCapabilityState>) = AapSession(
+            id = "s-approval",
+            agent = AapAgentRef(id = "antigravity", title = "Antigravity"),
+            title = "Approval test",
+            status = "waiting_interaction",
+            createdAt = "2026-12-15T00:00:00Z",
+            updatedAt = "2026-12-15T00:00:00Z",
+            capabilities = caps,
+        )
+
+        // Standard AAP v0.1 session: NO "interact" key in capabilities, and "send" is unavailable due to waiting_interaction.
+        val standardWaiting = sessionWithCaps(
+            mapOf(
+                "send" to AapCapabilityState(supported = true, available = false, reason = "waiting_interaction"),
+                "interrupt" to AapCapabilityState(supported = true, available = true),
+            ),
+        )
+        assertTrue(ComposerSessionAccess.canInteract(standardWaiting, isOffline = false))
+        assertFalse(ComposerSessionAccess.canInteract(standardWaiting, isOffline = true))
+        assertFalse(ComposerSessionAccess.canInteract(standardWaiting, isOffline = false, isDeviceDowngraded = true))
+        assertFalse(ComposerSessionAccess.canInteract(standardWaiting, isOffline = false, isUnpairedEncrypted = true))
+
+        // Locked by another writer disables interaction.
+        val lockedByWriter = sessionWithCaps(
+            mapOf(
+                "send" to AapCapabilityState(supported = true, available = false, reason = "locked_by_other_writer"),
+            ),
+        )
+        assertFalse(ComposerSessionAccess.canInteract(lockedByWriter, isOffline = false))
+
+        // Explicit optional "interact" capability honors unsupported / locked_by_other_writer, while allowing transient reasons.
+        val interactUnsupported = sessionWithCaps(
+            mapOf("interact" to AapCapabilityState(supported = false, available = false)),
+        )
+        assertFalse(ComposerSessionAccess.canInteract(interactUnsupported, isOffline = false))
+
+        val interactLocked = sessionWithCaps(
+            mapOf("interact" to AapCapabilityState(supported = true, available = false, reason = "locked_by_other_writer")),
+        )
+        assertFalse(ComposerSessionAccess.canInteract(interactLocked, isOffline = false))
+
+        val interactTransient = sessionWithCaps(
+            mapOf("interact" to AapCapabilityState(supported = true, available = false, reason = "turn_running")),
+        )
+        assertTrue(ComposerSessionAccess.canInteract(interactTransient, isOffline = false))
     }
 }
