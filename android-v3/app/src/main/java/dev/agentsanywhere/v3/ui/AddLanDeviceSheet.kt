@@ -63,10 +63,12 @@ import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.lan.LanDiscoveredService
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
+import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanPairingBlockedException
 import dev.agentsanywhere.v3.core.lan.LanPairingPollOutcome
 import dev.agentsanywhere.v3.core.lan.LanPairingStartOutcome
+import dev.agentsanywhere.v3.core.lan.LanPairingUriPayload
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
 import dev.agentsanywhere.v3.design.AA
@@ -83,6 +85,7 @@ import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.SheetInlineRootHeader
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.ContinuousCapsule
@@ -100,6 +103,7 @@ private sealed interface LanConnectPage {
     data object NearbyRoot : LanConnectPage
     data object Scanner : LanConnectPage
     data object Manual : LanConnectPage
+    data class ConfirmUri(val rawUri: String, val payload: LanPairingUriPayload) : LanConnectPage
     data object Pairing : LanConnectPage
 }
 
@@ -121,6 +125,7 @@ private sealed interface LanPairingPhase {
         val approvedRecord: LanPeerRecord? = null,
         val confirming: Boolean = false,
     ) : LanPairingPhase
+    data class Connected(val record: LanPeerRecord) : LanPairingPhase
     data class Failed(
         val title: String,
         val message: String,
@@ -146,18 +151,38 @@ fun AddLanDeviceSheet(
     fromSignIn: Boolean = false,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
+    val initialParsedUri = remember(visible, initialUri) {
+        if (!visible) null else initialUri?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            LanCrypto.parseLanPairingUri(raw)?.let { raw to it }
+        }
+    }
+    val stack = remember(visible) {
+        mutableStateListOf<LanConnectPage>(
+            initialParsedUri?.let { (raw, parsed) -> LanConnectPage.ConfirmUri(raw, parsed) }
+                ?: LanConnectPage.NearbyRoot,
+        )
+    }
+    val currentPage = stack.lastOrNull() ?: LanConnectPage.NearbyRoot
+    var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
+    val isConnectedPhase = currentPage == LanConnectPage.Pairing && pairingPhase is LanPairingPhase.Connected
+
+    AASheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        allowsLarge = true,
+        allowsMedium = false,
+        initialLarge = true,
+        dismissible = !isConnectedPhase,
+    ) {
         val c = AA.colors
         val dark = LocalDark.current
         val context = LocalContext.current
         val haptics = LocalHapticFeedback.current
         val scope = rememberCoroutineScope()
 
-        val stack = remember(visible) { mutableStateListOf<LanConnectPage>(LanConnectPage.NearbyRoot) }
-        val currentPage = stack.lastOrNull() ?: LanConnectPage.NearbyRoot
-
-        var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
         var pairingJob by remember(visible) { mutableStateOf<Job?>(null) }
+        var openedFromExternalLink by remember(visible) { mutableStateOf(initialParsedUri != null) }
+        var enteringWorkspace by remember(visible) { mutableStateOf(false) }
 
         var addressInput by remember(visible) { mutableStateOf("") }
         var portInput by remember(visible) { mutableStateOf(LanConstants.DEFAULT_PORT.toString()) }
@@ -232,6 +257,43 @@ fun AddLanDeviceSheet(
             }
         }
 
+        suspend fun finalizePairedRecord(record: LanPeerRecord, endpoint: LanEndpoint, hello: LanHelloPayload) {
+            val tunnelErr = state.completeLanPeerPaired(record, endpoint, hello, activateImmediately = false)
+            if (tunnelErr == null) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                pairingPhase = LanPairingPhase.Connected(record)
+            } else {
+                pairingPhase = LanPairingPhase.Failed(
+                    title = "建立加密连接失败",
+                    message = "已完成配对，但建立加密连接失败：$tunnelErr",
+                )
+            }
+        }
+
+        fun presentUriConfirmation(raw: String, fromExternalLink: Boolean) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return
+            val parsed = LanCrypto.parseLanPairingUri(trimmed)
+            if (parsed == null) {
+                pairingPhase = LanPairingPhase.Failed(
+                    title = "无效的配对链接",
+                    message = "不是有效的内网配对链接（需以 aa-lan://v1? 开头）。",
+                )
+                push(LanConnectPage.Pairing)
+                return
+            }
+            scannerError = null
+            manualError = null
+            openedFromExternalLink = fromExternalLink
+            val page = LanConnectPage.ConfirmUri(rawUri = trimmed, payload = parsed)
+            if (fromExternalLink) {
+                stack.clear()
+                stack.add(page)
+            } else {
+                push(page)
+            }
+        }
+
         fun beginPairing(
             label: String,
             uri: String? = null,
@@ -256,8 +318,7 @@ fun AddLanDeviceSheet(
                     )
                     when (outcome) {
                         is LanPairingStartOutcome.ApprovedImmediately -> {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.completeLanPeerPaired(outcome.record, outcome.endpoint, outcome.hello)
+                            finalizePairedRecord(outcome.record, outcome.endpoint, outcome.hello)
                         }
                         is LanPairingStartOutcome.AwaitingAllow -> {
                             val name = outcome.hello.deviceName.trim().ifEmpty { outcome.hello.deviceId }
@@ -299,18 +360,56 @@ fun AddLanDeviceSheet(
                 onError("剪贴板内容不是有效的 aa-lan://v1 配对链接，请重新复制。")
                 return
             }
-            val targetLabel = parsed.deviceName?.takeIf { it.isNotBlank() }
-                ?: parsed.endpoints.firstOrNull()?.key
-                ?: "内网设备"
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            beginPairing(label = "正在连接「$targetLabel」…", uri = pasted)
+            presentUriConfirmation(pasted, fromExternalLink = false)
         }
 
-        // Auto-start when opened via `aa-lan://v1?...` deep link or scanned from QrCodeLoginSheet.
+        // Deep link or QrCodeLoginSheet handoff (`aa-lan://v1?...`): ALWAYS stop on Consent page first
+        // (never silently consume one-time `pair_token`).
         LaunchedEffect(visible, initialUri) {
             val clean = initialUri?.trim().orEmpty()
-            if (visible && clean.isNotEmpty()) {
-                beginPairing(label = "正在解析配对链接…", uri = clean)
+            if (visible && clean.isNotEmpty() && !isConnectedPhase) {
+                state.pendingLanPairingUri = null
+                presentUriConfirmation(clean, fromExternalLink = true)
+            }
+        }
+
+        // Debug-only preview entry for Consent & Connected screens on emulator.
+        LaunchedEffect(visible, state.debugLanConnectInitialMode) {
+            if (!visible) return@LaunchedEffect
+            when (state.debugLanConnectInitialMode) {
+                "confirm" -> {
+                    val previewPayload = LanPairingUriPayload(
+                        deviceId = "preview-lan-mac",
+                        e2ePublicKey = "preview-pub",
+                        port = 17420,
+                        endpoints = listOf(
+                            LanEndpoint(host = "192.168.8.198", port = 17420, kind = LanEndpointKind.LAN.wire),
+                            LanEndpoint(host = "100.64.0.8", port = 17420, kind = LanEndpointKind.VPN.wire),
+                        ),
+                        deviceName = "Mac Studio · 办公室",
+                        deviceColor = "rose",
+                        pairToken = "preview-token",
+                    )
+                    openedFromExternalLink = true
+                    stack.clear()
+                    stack.add(LanConnectPage.ConfirmUri(rawUri = "aa-lan://v1?id=preview", payload = previewPayload))
+                }
+                "connected" -> {
+                    val previewRecord = LanPeerRecord(
+                        peerDeviceId = "lan-mac-studio",
+                        name = "Mac Studio · 办公室",
+                        deviceColor = "emerald",
+                        platform = "darwin",
+                        e2ePublicKey = "preview-pub",
+                        endpoints = listOf(LanEndpoint(host = "192.168.8.198", port = 17420, kind = LanEndpointKind.LAN.wire)),
+                        lastGoodEndpoint = "192.168.8.198:17420",
+                        addedAt = "2026-12-16T00:00:00Z",
+                    )
+                    pairingPhase = LanPairingPhase.Connected(previewRecord)
+                    stack.clear()
+                    stack.add(LanConnectPage.Pairing)
+                }
             }
         }
 
@@ -363,16 +462,14 @@ fun AddLanDeviceSheet(
                         val cur = pairingPhase
                         if (cur is LanPairingPhase.ConfirmSas) {
                             if (cur.confirming) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                state.completeLanPeerPaired(poll.record, poll.endpoint, poll.hello)
+                                finalizePairedRecord(poll.record, poll.endpoint, poll.hello)
                                 return@LaunchedEffect
                             } else {
                                 pairingPhase = cur.copy(remoteApproved = true, approvedRecord = poll.record)
                                 return@LaunchedEffect
                             }
                         } else {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.completeLanPeerPaired(poll.record, poll.endpoint, poll.hello)
+                            finalizePairedRecord(poll.record, poll.endpoint, poll.hello)
                             return@LaunchedEffect
                         }
                     }
@@ -387,12 +484,13 @@ fun AddLanDeviceSheet(
             }
         }
 
-        BackHandler(enabled = stack.size > 1) { pop() }
+        BackHandler(enabled = stack.size > 1 && !isConnectedPhase) { pop() }
 
         AASheetNavStack(
             currentPage = currentPage,
             depth = stack.size - 1,
             onClose = ::handleDismiss,
+            showCloseButton = !isConnectedPhase,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { page ->
             when (page) {
@@ -442,13 +540,9 @@ fun AddLanDeviceSheet(
                         onRequestCamera = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                         onCodeDetected = { raw ->
                             if (currentPage == LanConnectPage.Scanner) {
-                                val parsed = LanCrypto.parseLanPairingUri(raw)
-                                if (parsed != null) {
-                                    val label = parsed.deviceName?.takeIf { it.isNotBlank() }
-                                        ?: parsed.endpoints.firstOrNull()?.key
-                                        ?: "内网设备"
+                                if (LanCrypto.parseLanPairingUri(raw) != null) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    beginPairing(label = "正在连接「$label」…", uri = raw)
+                                    presentUriConfirmation(raw, fromExternalLink = false)
                                 } else {
                                     scannerError = "这不是有效的内网配对二维码（需以 aa-lan://v1? 开头）。"
                                 }
@@ -480,10 +574,7 @@ fun AddLanDeviceSheet(
                         onSubmitManual = {
                             when (val parsed = LanCrypto.parseManualAddressAndPort(addressInput, portInput)) {
                                 is LanCrypto.ManualAddressParseResult.PairingUri -> {
-                                    val label = parsed.payload.deviceName?.takeIf { it.isNotBlank() }
-                                        ?: parsed.payload.endpoints.firstOrNull()?.key
-                                        ?: "内网设备"
-                                    beginPairing(label = "正在连接「$label」…", uri = parsed.uri)
+                                    presentUriConfirmation(parsed.uri, fromExternalLink = false)
                                 }
                                 is LanCrypto.ManualAddressParseResult.Endpoint -> {
                                     beginPairing(
@@ -502,26 +593,60 @@ fun AddLanDeviceSheet(
                     )
                 }
 
-                LanConnectPage.Pairing -> {
-                    val pairingTitle = when (pairingPhase) {
-                        is LanPairingPhase.Probing -> "正在连接"
-                        is LanPairingPhase.WaitingAllow -> "等待电脑确认"
-                        is LanPairingPhase.ConfirmSas -> "核对安全码"
-                        is LanPairingPhase.Failed -> "添加内网设备"
+                is LanConnectPage.ConfirmUri -> {
+                    if (openedFromExternalLink) {
+                        SheetInlineRootHeader(title = "确认连接")
+                    } else {
+                        SheetSubpageHeader(title = "确认连接", onBack = ::pop)
                     }
-                    SheetSubpageHeader(title = pairingTitle, onBack = ::pop)
+                    LanConfirmUriSubpageContent(
+                        payload = page.payload,
+                        onConfirmConnect = { displayName ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            beginPairing(label = "正在连接「$displayName」…", uri = page.rawUri)
+                        },
+                        onCancel = {
+                            if (openedFromExternalLink) {
+                                handleDismiss()
+                            } else {
+                                pop()
+                            }
+                        },
+                    )
+                }
+
+                LanConnectPage.Pairing -> {
+                    if (!isConnectedPhase) {
+                        val pairingTitle = when (pairingPhase) {
+                            is LanPairingPhase.Probing -> "正在连接"
+                            is LanPairingPhase.WaitingAllow -> "等待电脑确认"
+                            is LanPairingPhase.ConfirmSas -> "核对安全码"
+                            is LanPairingPhase.Connected -> ""
+                            is LanPairingPhase.Failed -> "配对设备"
+                        }
+                        SheetSubpageHeader(title = pairingTitle, onBack = ::pop)
+                    }
                     LanPairingSubpageContent(
                         phase = pairingPhase,
                         showFingerprint = showFingerprint,
+                        enteringWorkspace = enteringWorkspace,
                         onToggleFingerprint = { showFingerprint = !showFingerprint },
                         onConfirmSas = { cur ->
                             val readyRecord = cur.approvedRecord
                             if (cur.remoteApproved && readyRecord != null) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                state.completeLanPeerPaired(readyRecord, cur.endpoint, cur.hello)
+                                pairingPhase = cur.copy(confirming = true)
+                                pairingJob = scope.launch {
+                                    finalizePairedRecord(readyRecord, cur.endpoint, cur.hello)
+                                }
                             } else {
                                 pairingPhase = cur.copy(confirming = true)
                             }
+                        },
+                        onEnterWorkspace = { record ->
+                            if (enteringWorkspace) return@LanPairingSubpageContent
+                            enteringWorkspace = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            state.enterPairedLanWorkspace(record.peerDeviceId)
                         },
                         onCancelWaiting = ::pop,
                         onRetryFailed = { blocked ->
@@ -581,14 +706,30 @@ private fun LanNearbyRootContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(c.groupedFill),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AASymbol("Wifi", size = 16.dp, tint = c.label)
+                    val existingSwatch = semanticDeviceColor(
+                        existingHost.peerDeviceId,
+                        state.resolveDeviceColor(existingHost.peerDeviceId),
+                    )
+                    Box(Modifier.size(34.dp)) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(c.groupedFill),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AASymbol("Wifi", size = 16.dp, tint = c.label)
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(c.sheetCard)
+                                .padding(1.4.dp)
+                                .clip(CircleShape)
+                                .background(existingSwatch),
+                        )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         AAText(
@@ -724,7 +865,19 @@ private fun LanNearbyRootContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                                AASymbol("Wifi", size = 18.dp, tint = if (blocked) c.tertiaryLabel else iconTint)
+                                LanDeviceBadgeIcon(
+                                    swatchColor = iconTint,
+                                    online = !blocked,
+                                    ringColor = c.sheetCard,
+                                    iconTintOverride = if (blocked) c.secondaryLabel.copy(alpha = 0.45f) else c.label,
+                                    dotColorOverride = if (blocked) c.secondaryLabel.copy(alpha = 0.35f) else iconTint,
+                                    boxSize = 22.dp,
+                                    iconSize = 16.dp,
+                                    dotSize = 7.dp,
+                                    ringWidth = 1.2.dp,
+                                    dotOffsetX = 2.dp,
+                                    dotOffsetY = 1.5.dp,
+                                )
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 AAText(
@@ -1079,14 +1232,150 @@ private fun LanManualSubpageContent(
     }
 }
 
-// ── Page 2: Pairing Progress / 8-Char Safety Code Confirmation / Failure Feedback ──
+// ── Page 1C: Explicit Consent Before Pairing via QR / Deep Link / Pasted URI (`aa-lan://v1`) ──
+
+@Composable
+private fun LanConfirmUriSubpageContent(
+    payload: LanPairingUriPayload,
+    onConfirmConnect: (displayName: String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val c = AA.colors
+    val primaryAddress = payload.endpoints.firstOrNull()?.key
+    val displayName = payload.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: primaryAddress
+        ?: "局域网电脑"
+    val swatchColor = semanticDeviceColor(payload.deviceId, payload.deviceColor)
+    val extraAddressCount = (payload.endpoints.size - 1).coerceAtLeast(0)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            AAText(
+                "要与「$displayName」建立局域网连接吗？",
+                font = AAFonts.title3,
+                color = c.secondaryLabel,
+            )
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(24.dp))
+                    .background(c.sheetCard)
+                    .border(0.75.dp, c.separator, continuousRect(24.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AAText("目标电脑", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LanDeviceBadgeIcon(
+                            swatchColor = swatchColor,
+                            online = true,
+                            ringColor = c.sheetCard,
+                            boxSize = 22.dp,
+                            iconSize = 16.dp,
+                            dotSize = 7.dp,
+                            ringWidth = 1.2.dp,
+                            dotOffsetX = 2.dp,
+                            dotOffsetY = 1.5.dp,
+                        )
+                        AAText(
+                            displayName,
+                            font = AAFonts.body,
+                            weight = 600,
+                            color = c.label,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                if (primaryAddress != null) {
+                    AAHairline()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        AAText("连接地址", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AAText(
+                                primaryAddress,
+                                font = AAFonts.subheadline,
+                                color = c.label,
+                                mono = true,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (extraAddressCount > 0) {
+                                AAText(
+                                    "等 ${payload.endpoints.size} 个地址",
+                                    font = AAFonts.caption,
+                                    color = c.secondaryLabel,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AAHairline()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AAText("保护方式", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    AAText("局域网直连 · 端到端加密", font = AAFonts.subheadline, color = c.label)
+                }
+            }
+
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassButton(
+                    title = "连接这台电脑",
+                    symbol = "Wifi",
+                    prominent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onConfirmConnect(displayName) },
+                )
+                GlassButton(
+                    title = "取消",
+                    prominent = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onCancel,
+                )
+            }
+
+            AAText(
+                "仅在当前局域网或虚拟内网内直连这台电脑，无需登录云端账号；之后随时可在设置中断开连接。",
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+// ── Page 2: Pairing Progress / 8-Char Safety Code Confirmation / Connected / Failure Feedback ──
 
 @Composable
 private fun LanPairingSubpageContent(
     phase: LanPairingPhase,
     showFingerprint: Boolean,
+    enteringWorkspace: Boolean,
     onToggleFingerprint: () -> Unit,
     onConfirmSas: (LanPairingPhase.ConfirmSas) -> Unit,
+    onEnterWorkspace: (LanPeerRecord) -> Unit,
     onCancelWaiting: () -> Unit,
     onRetryFailed: (blocked: Boolean) -> Unit,
 ) {
@@ -1252,6 +1541,18 @@ private fun LanPairingSubpageContent(
                         )
                     }
                 }
+            }
+
+            is LanPairingPhase.Connected -> {
+                AuthResultCard(
+                    title = "已连接「${phase.record.name}」",
+                    message = "已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。",
+                    buttonTitle = "进入工作台",
+                    symbol = "CircleCheck",
+                    symbolTint = c.green,
+                    loading = enteringWorkspace,
+                    onAction = { onEnterWorkspace(phase.record) },
+                )
             }
 
             is LanPairingPhase.Failed -> {

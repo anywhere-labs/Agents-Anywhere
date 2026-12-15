@@ -896,6 +896,7 @@ private fun MentionResourceIcon(
                     isPaired = state.isDevicePaired(dev.id),
                     isDowngraded = state.isDeviceDowngraded(dev),
                     resolvedColor = state.resolveDeviceColor(dev.id),
+                    ringColorOverride = c.sheetCard,
                     isLanDevice = state.isLanDevice(dev.id),
                     isCloudRelayed = state.isCloudRelayedLanDevice(dev.id),
                 )

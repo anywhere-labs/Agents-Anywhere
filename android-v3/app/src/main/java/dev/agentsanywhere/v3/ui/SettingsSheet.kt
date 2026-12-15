@@ -566,6 +566,9 @@ private fun SettingsRootPage(
             // Primary host name -> stacked Prominent「设备设置」+ Secondary「断开连接」G2 Liquid Glass buttons -> helper note.
             val primaryHost = state.primaryLanHost
             val primaryHostName = primaryHost?.let { state.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
+            val hostOnline = primaryHost?.let {
+                state.devices.firstOrNull { d -> d.id == it.peerDeviceId }?.presence == "online"
+            } ?: false
             val hostColor = primaryHost?.let {
                 semanticDeviceColor(it.peerDeviceId, state.resolveDeviceColor(it.peerDeviceId))
             } ?: c.label
@@ -585,14 +588,26 @@ private fun SettingsRootPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(c.groupedFill),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AASymbol("Wifi", size = 20.dp, tint = hostColor)
+                        Box(Modifier.size(40.dp)) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(c.groupedFill),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AASymbol("Wifi", size = 18.dp, tint = if (hostOnline) c.label else c.secondaryLabel)
+                            }
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(c.sheetCard)
+                                    .padding(1.8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hostOnline) hostColor else c.secondaryLabel.copy(alpha = 0.45f)),
+                            )
                         }
                         AAText(
                             primaryHostName,

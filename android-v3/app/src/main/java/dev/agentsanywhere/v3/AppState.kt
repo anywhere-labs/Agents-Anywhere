@@ -484,6 +484,7 @@ class AppState(
     var addLanDeviceSheetOpen by mutableStateOf(false)
     var addLanFromSignIn by mutableStateOf(false)
     var pendingLanPairingUri by mutableStateOf<String?>(null)
+    var debugLanConnectInitialMode by mutableStateOf<String?>(null); private set
     var shareAcceptToken by mutableStateOf<String?>(null)
     var pendingShareInviteToken by mutableStateOf<String?>(null)
     var pendingShareServerOrigin by mutableStateOf<String?>(null)
@@ -1372,6 +1373,7 @@ class AppState(
         addLanDeviceSheetOpen = false
         addLanFromSignIn = false
         pendingLanPairingUri = null
+        debugLanConnectInitialMode = null
     }
 
     fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) {
@@ -1422,8 +1424,21 @@ class AppState(
 
     fun exitLanOnlyModeToSignIn() = disconnectLanAndReturnToSignIn()
 
-    fun completeLanPeerPaired(record: LanPeerRecord, endpoint: LanEndpoint, hello: LanHelloPayload) {
-        if (isSignedInCloud) return
+    /**
+     * Persists a newly paired direct LAN computer (single primary host invariant) and verifies its
+     * encrypted tunnel. When [activateImmediately] is `false` (default), keeps SignInScreen +
+     * `AddLanDeviceSheet` mounted so the user sees the「已连接」result page and explicitly taps
+     *「进入工作台」(1:1 iOS `AppModel+LAN.swift`).
+     *
+     * @return `null` on success, or an error message if opening the encrypted tunnel failed.
+     */
+    suspend fun completeLanPeerPaired(
+        record: LanPeerRecord,
+        endpoint: LanEndpoint,
+        hello: LanHelloPayload,
+        activateImmediately: Boolean = false,
+    ): String? {
+        if (isSignedInCloud) return "当前已登录云端账号"
         // Single primary host invariant: clear any previous direct LAN peer before storing the new host.
         val previousHosts = lanPeerStore.all().filter { it.peerDeviceId != record.peerDeviceId }
         if (previousHosts.isNotEmpty()) {
@@ -1448,46 +1463,71 @@ class AppState(
                 lastError = null,
             ),
         )
+        // Populate `lanRouteSnapshot` immediately so `tunnelPool.tunnel(saved.peerDeviceId)` can resolve the route.
+        recomputeUnifiedDevices(notifyWebViews = activateImmediately)
+
+        if (activateImmediately) {
+            if (!lanOnlyMode) {
+                lanOnlyMode = true
+                prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
+                activateLanOnlyWorkspaceScope()
+            }
+            closeAddLanDeviceSheet()
+            showToast("已连接「${saved.name}」", "success")
+            connectLanDirectPeer(saved.peerDeviceId, forceRefresh = true)
+            openDevice(saved.peerDeviceId)
+            return null
+        }
+
+        // Verify the encrypted Noise_IK tunnel while keeping the sheet mounted on the result page.
+        return try {
+            tunnelPool.tunnel(saved.peerDeviceId, forceRefresh = true)
+            lanRuntimeById = mapOf(
+                saved.peerDeviceId to (lanRuntimeById[saved.peerDeviceId] ?: LanPeerRuntimeState()).copy(
+                    status = LanPeerConnectionStatus.ONLINE,
+                    activeEndpoint = endpoint,
+                    lastError = null,
+                ),
+            )
+            recomputeUnifiedDevices(notifyWebViews = false)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法建立端到端加密连接"
+            lanRuntimeById = mapOf(
+                saved.peerDeviceId to (lanRuntimeById[saved.peerDeviceId] ?: LanPeerRuntimeState()).copy(
+                    status = LanPeerConnectionStatus.OFFLINE,
+                    lastError = msg,
+                ),
+            )
+            recomputeUnifiedDevices(notifyWebViews = false)
+            msg
+        }
+    }
+
+    /**
+     * Enters the LAN-only workspace after the user explicitly taps「进入工作台」on the pairing success page
+     * (1:1 iOS `enterLanWorkbench()`).
+     */
+    fun enterPairedLanWorkspace(deviceId: String? = null) {
+        if (isSignedInCloud) return
+        val targetId = deviceId ?: primaryLanHost?.peerDeviceId
+        val alreadyLanOnly = lanOnlyMode && activeAccountScopeKey == LAN_ONLY_CACHE_SCOPE
         if (!lanOnlyMode) {
             lanOnlyMode = true
             prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
-            activateLanOnlyWorkspaceScope()
         }
-        recomputeUnifiedDevices(notifyWebViews = true)
         closeAddLanDeviceSheet()
-        showToast("已连接「${saved.name}」", "success")
-        connectLanDirectPeer(saved.peerDeviceId, forceRefresh = true)
-        openDevice(saved.peerDeviceId)
-    }
-
-    fun pinLanEndpoint(deviceId: String, endpointKey: String?) {
-        val updated = lanPeerStore.updatePinnedEndpoint(deviceId, endpointKey) ?: return
-        lanDirectPeers = lanPeerStore.all()
-        recomputeUnifiedDevices(notifyWebViews = true)
-        if (endpointKey != null) {
-            showToast("已固定连接地址 $endpointKey")
+        if (!alreadyLanOnly) {
+            activateLanOnlyWorkspaceScope()
         } else {
-            showToast("已恢复自动优选地址")
+            recomputeUnifiedDevices(notifyWebViews = true)
+            if (targetId != null) {
+                connectLanDirectPeer(targetId, forceRefresh = false)
+            }
         }
-        connectLanDirectPeer(updated.peerDeviceId, forceRefresh = true)
-    }
-
-    fun addCustomLanEndpoint(deviceId: String, rawInput: String): String? {
-        val parsed = LanCrypto.parseEndpointString(rawInput, kind = LanEndpointKind.CUSTOM)
-            ?: return "地址格式不正确，请输入 IP 或域名（例如 192.168.1.42:17420）。"
-        lanPeerStore.addCustomEndpoint(deviceId, parsed) ?: return "未找到该内网设备。"
-        lanDirectPeers = lanPeerStore.all()
-        recomputeUnifiedDevices(notifyWebViews = true)
-        showToast("已添加地址 ${parsed.key}", "success")
-        connectLanDirectPeer(deviceId, forceRefresh = true)
-        return null
-    }
-
-    fun removeCustomLanEndpoint(deviceId: String, endpointKey: String) {
-        lanPeerStore.removeCustomEndpoint(deviceId, endpointKey) ?: return
-        lanDirectPeers = lanPeerStore.all()
-        recomputeUnifiedDevices(notifyWebViews = true)
-        showToast("已移除地址 $endpointKey")
+        destination = PrimaryDestination.NewSession(targetId)
     }
 
     fun reconnectLanPeer(deviceId: String) {
@@ -1610,6 +1650,7 @@ class AppState(
     }
 
     private fun handleDirectLanFailed(peerDeviceId: String, err: Throwable, revoked: Boolean) {
+        if (debugDemoActive) return
         if (!isLanDirectDevice(peerDeviceId)) return
         val prev = lanRuntimeById[peerDeviceId]
         val nextStatus = if (revoked) LanPeerConnectionStatus.REVOKED else LanPeerConnectionStatus.OFFLINE
@@ -5820,16 +5861,24 @@ class AppState(
 
     fun applyDebugDemoScreen(screen: String?) {
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
-        if (screen in setOf("signin", "qr", "qr_confirm", "manual", "privacy")) {
+        if (screen in setOf("signin", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
             debugDemoActive = true
             lanOnlyMode = false
-            addLanDeviceSheetOpen = false
-            addLanFromSignIn = false
-            pendingLanPairingUri = null
             controlWatchJob?.cancel()
             cancelAllDeviceWatchers()
             cancelAllLanConnectJobs()
             authState = AuthState.SignedOut
+            if (screen == "lan_confirm" || screen == "lan_connected") {
+                pendingLanPairingUri = null
+                addLanFromSignIn = true
+                debugLanConnectInitialMode = if (screen == "lan_confirm") "confirm" else "connected"
+                addLanDeviceSheetOpen = true
+            } else {
+                addLanDeviceSheetOpen = false
+                addLanFromSignIn = false
+                pendingLanPairingUri = null
+                debugLanConnectInitialMode = null
+            }
             return
         }
         debugDemoActive = true
@@ -5839,6 +5888,7 @@ class AppState(
         debugForceScrollToBottom = false
         debugTodoExpanded = false
         debugSettingsInitialAbout = false
+        debugLanConnectInitialMode = null
         activeMenu = null
         drawerOpen = false
         settingsOpen = false
@@ -6165,7 +6215,7 @@ class AppState(
                     }
                 }
             }
-            "lan_only", "lan_add", "lan_empty", "lan_app_settings", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
+            "lan_only", "lan_add", "lan_empty", "lan_new_session", "lan_app_settings", "lan_device_direct", "lan_device_offline", "lan_device_relayed", "lan_settings_direct", "lan_settings_direct_root", "lan_settings_relayed" -> {
                 val demoDirect = LanPeerRecord(
                     peerDeviceId = "lan-mac-studio",
                     name = "Mac Studio · 办公室",
@@ -6226,15 +6276,34 @@ class AppState(
                         recomputeUnifiedDevices(notifyWebViews = false)
                         destination = PrimaryDestination.NewSession()
                     }
+                    "lan_new_session" -> {
+                        splitSidebarOpen = false
+                        destination = PrimaryDestination.NewSession("lan-mac-studio")
+                    }
                     "lan_app_settings" -> {
                         destination = PrimaryDestination.NewSession("lan-mac-studio")
                         settingsOpen = true
                     }
                     "lan_device_direct" -> destination = PrimaryDestination.Device("lan-mac-studio")
+                    "lan_device_offline" -> {
+                        lanRuntimeById = mapOf(
+                            "lan-mac-studio" to LanPeerRuntimeState(
+                                status = LanPeerConnectionStatus.OFFLINE,
+                                activeEndpoint = null,
+                                lastError = "无法连接到 192.168.1.42:17420",
+                            ),
+                        )
+                        recomputeUnifiedDevices(notifyWebViews = false)
+                        destination = PrimaryDestination.Device("lan-mac-studio")
+                    }
                     "lan_device_relayed" -> destination = PrimaryDestination.Device("lan-gpu-server")
                     "lan_settings_direct" -> {
                         destination = PrimaryDestination.Device("lan-mac-studio")
-                        deviceSettingsRequest = DeviceSettingsRequest("lan-mac-studio", DeviceSettingsSection.LAN_CONNECTION)
+                        deviceSettingsRequest = DeviceSettingsRequest("lan-mac-studio", DeviceSettingsSection.GENERAL)
+                    }
+                    "lan_settings_direct_root" -> {
+                        destination = PrimaryDestination.Device("lan-mac-studio")
+                        deviceSettingsRequest = DeviceSettingsRequest("lan-mac-studio", null)
                     }
                     "lan_settings_relayed" -> {
                         destination = PrimaryDestination.Device("lan-gpu-server")

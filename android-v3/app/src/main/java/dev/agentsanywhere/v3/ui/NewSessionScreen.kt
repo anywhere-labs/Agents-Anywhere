@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.SasPairingUiState
+import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.aap.AapAgentAuthInfo
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
@@ -73,12 +74,14 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
+import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.glass
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.SheetHeader
@@ -706,6 +709,7 @@ fun NewSessionScreen(
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                 AAWordmark()
                             }
+                            HomeAccountToolbarButton(state = state)
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -745,6 +749,7 @@ fun NewSessionScreen(
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             AAWordmark()
                         }
+                        HomeAccountToolbarButton(state = state)
                     }
                 }
                 Box(
@@ -860,10 +865,38 @@ private fun WebCapsuleChip(
 }
 
 @Composable
+private fun HomeAccountToolbarButton(state: AppState) {
+    val c = AA.colors
+    val haptics = LocalHapticFeedback.current
+    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+    Box(
+        Modifier
+            .size(AAMetrics.toolbarButtonDiameter)
+            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                state.settingsOpen = true
+            }
+            .glass(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (signedInUser != null) {
+            AccountAvatar(
+                name = signedInUser.label,
+                size = 34.dp,
+                avatarUrl = state.currentUserAvatarUrl,
+            )
+        } else {
+            AASymbol("Settings", size = 20.dp, tint = c.label)
+        }
+    }
+}
+
+@Composable
 private fun DeviceStatusBadge(
     device: ListDevicesResponseDeviceRecord,
     isPaired: Boolean,
     resolvedColor: String? = device.color,
+    ringColorOverride: androidx.compose.ui.graphics.Color? = null,
     isLanDevice: Boolean = false,
     isCloudRelayed: Boolean = false,
 ) {
@@ -873,6 +906,7 @@ private fun DeviceStatusBadge(
         isDowngraded = false,
         compactLeading = true,
         resolvedColor = resolvedColor,
+        ringColorOverride = ringColorOverride,
         isLanDevice = isLanDevice,
         isCloudRelayed = isCloudRelayed,
     )
@@ -963,6 +997,7 @@ private fun DevicePickerRow(
             device = device,
             isPaired = paired,
             resolvedColor = state.resolveDeviceColor(device.id),
+            ringColorOverride = c.sheetCard,
             isLanDevice = isLan,
             isCloudRelayed = isCloudRelayed,
         )

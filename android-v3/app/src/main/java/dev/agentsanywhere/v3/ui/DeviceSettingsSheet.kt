@@ -2,7 +2,6 @@ package dev.agentsanywhere.v3.ui
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicTextField
@@ -48,7 +47,6 @@ import dev.agentsanywhere.v3.core.auth.DeviceShareMemberView
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
-import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
@@ -174,7 +172,7 @@ fun DeviceSettingsSheet(
                 SheetLargeTitleHeader(title = "设备设置", showCloseButton = false)
             } else {
                 val sectionTitle = if (section == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) {
-                    "中转连接"
+                    "中转链路"
                 } else {
                     section.title
                 }
@@ -202,6 +200,7 @@ fun DeviceSettingsSheet(
                                     isDowngraded = state.isDeviceDowngraded(device),
                                     compactLeading = true,
                                     resolvedColor = resolvedColor,
+                                    ringColorOverride = c.sheetBackgroundOpaque,
                                     isLanDevice = isLan,
                                     isCloudRelayed = isCloudRelayed,
                                 )
@@ -272,7 +271,7 @@ fun DeviceSettingsSheet(
                                     sec == DeviceSettingsSection.LAN_CONNECTION && isCloudRelayed -> "Waypoints"
                                     else -> sec.symbol
                                 }
-                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) "中转连接" else sec.title
+                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) "中转链路" else sec.title
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -316,14 +315,6 @@ fun DeviceSettingsSheet(
                     }
                 }
 
-                section == DeviceSettingsSection.LAN_CONNECTION && lanMeta is LanDeviceMeta.Direct -> {
-                    LanDirectConnectionSection(
-                        state = state,
-                        meta = lanMeta,
-                        deviceName = deviceName,
-                    )
-                }
-
                 section == DeviceSettingsSection.LAN_CONNECTION && lanMeta is LanDeviceMeta.Relayed -> {
                     LanRelayedConnectionSection(
                         state = state,
@@ -332,10 +323,10 @@ fun DeviceSettingsSheet(
                     )
                 }
 
-                isLanDirect && section == DeviceSettingsSection.GENERAL -> {
+                lanMeta is LanDeviceMeta.Direct && section == DeviceSettingsSection.GENERAL -> {
                     LanDirectGeneralSection(
                         state = state,
-                        deviceId = pageDeviceId,
+                        meta = lanMeta,
                         device = device,
                         deviceName = deviceName,
                         resolvedColor = resolvedColor,
@@ -455,7 +446,6 @@ private fun deviceSettingsSectionsFor(
     isPaired: Boolean,
 ): List<DeviceSettingsSection> = when {
     isLanDirect -> listOf(
-        DeviceSettingsSection.LAN_CONNECTION,
         DeviceSettingsSection.GENERAL,
         DeviceSettingsSection.HIDDEN,
     )
@@ -1626,7 +1616,7 @@ private fun HiddenDeviceItemsSection(
 }
 
 @Composable
-private fun DeviceInfoKeyValueRow(label: String, value: String) {
+private fun DeviceInfoKeyValueRow(label: String, value: String, mono: Boolean = false) {
     val c = AA.colors
     Row(
         Modifier
@@ -1637,7 +1627,7 @@ private fun DeviceInfoKeyValueRow(label: String, value: String) {
     ) {
         AAText(label, font = AAFonts.body, color = c.label)
         Spacer(Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, maxLines = 1)
     }
 }
 
@@ -1761,352 +1751,6 @@ private fun formatShortDateTime(iso: String): String? = runCatching {
         .format(DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.getDefault()))
 }.getOrNull()
 
-// ── LAN Direct Connection & Multi-Endpoint Management (Spec §4, §7.2) ──
-
-@Composable
-private fun LanDirectConnectionSection(
-    state: AppState,
-    meta: LanDeviceMeta.Direct,
-    deviceName: String,
-) {
-    val c = AA.colors
-    val record = meta.record
-    val runtime = meta.runtime
-    val devColor = semanticDeviceColor(record.peerDeviceId, state.resolveDeviceColor(record.peerDeviceId))
-    var customEndpointInput by remember(record.peerDeviceId) { mutableStateOf("") }
-    var customEndpointError by remember(record.peerDeviceId) { mutableStateOf<String?>(null) }
-    var showFingerprint by remember(record.peerDeviceId) { mutableStateOf(false) }
-    var removeConfirmOpen by remember(record.peerDeviceId) { mutableStateOf(false) }
-
-    val activeKey = runtime.activeEndpoint?.key
-    val pinnedKey = record.pinnedEndpoint
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        // 1. Live connection status card
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                .background(c.sheetCard)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AASymbol(
-                    if (runtime.status == LanPeerConnectionStatus.ONLINE || runtime.status == LanPeerConnectionStatus.CONNECTING) "Wifi" else "WifiOff",
-                    size = 18.dp,
-                    tint = when (runtime.status) {
-                        LanPeerConnectionStatus.ONLINE -> devColor
-                        LanPeerConnectionStatus.REVOKED -> c.orange
-                        else -> c.secondaryLabel
-                    },
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    AAText(
-                        when (runtime.status) {
-                            LanPeerConnectionStatus.ONLINE -> "内网直连 · 端到端加密"
-                            LanPeerConnectionStatus.CONNECTING -> "正在探测内网地址…"
-                            LanPeerConnectionStatus.REVOKED -> "内网配对权限已失效"
-                            LanPeerConnectionStatus.OFFLINE, LanPeerConnectionStatus.ERROR -> "当前离线"
-                        },
-                        font = AAFonts.headline,
-                        color = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.label,
-                    )
-                    val activeText = runtime.activeEndpoint?.displayBadgeLabel()
-                        ?: pinnedKey
-                        ?: record.lastGoodEndpoint
-                    if (activeText != null) {
-                        val suffix = runtime.latencyMs?.let { " · ${it} ms" }.orEmpty()
-                        AAText(
-                            "$activeText$suffix",
-                            font = AAFonts.caption,
-                            color = c.secondaryLabel,
-                            mono = true,
-                        )
-                    }
-                }
-                if (runtime.status == LanPeerConnectionStatus.CONNECTING) {
-                    AASpinner(16.dp)
-                }
-            }
-
-            runtime.lastError?.takeIf { it.isNotBlank() && runtime.status != LanPeerConnectionStatus.ONLINE }?.let { err ->
-                AAText(err, font = AAFonts.footnote, color = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.secondaryLabel)
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (runtime.status == LanPeerConnectionStatus.REVOKED) {
-                    GlassButton(
-                        title = "重新配对",
-                        symbol = "ScanQrCode",
-                        prominent = true,
-                        height = 40.dp,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            state.closeDeviceSettingsSheet()
-                            state.openAddLanDeviceSheet()
-                        },
-                    )
-                } else {
-                    GlassButton(
-                        title = "立即重新探测",
-                        symbol = "RefreshCw",
-                        height = 40.dp,
-                        modifier = Modifier.weight(1f),
-                        onClick = { state.reconnectLanPeer(record.peerDeviceId) },
-                    )
-                }
-            }
-        }
-
-        // 2. Candidate endpoints & pin management (Spec §4)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AAText("可用内网地址", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.weight(1f))
-                if (pinnedKey != null) {
-                    AAText(
-                        "恢复自动优选",
-                        font = AAFonts.footnote,
-                        weight = 500,
-                        color = c.label,
-                        modifier = Modifier.pressable(Press.Dim) { state.pinLanEndpoint(record.peerDeviceId, null) },
-                    )
-                }
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard),
-            ) {
-                if (record.endpoints.isEmpty()) {
-                    AAText(
-                        "暂无候选地址，可在下方手动添加局域网或 VPN 地址。",
-                        font = AAFonts.footnote,
-                        color = c.secondaryLabel,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                } else {
-                    record.endpoints.forEachIndexed { idx, ep ->
-                        if (idx > 0) AAHairline(indent = 16.dp)
-                        val isPinned = pinnedKey != null && ep.key.equals(pinnedKey, ignoreCase = true)
-                        val isActive = activeKey != null && ep.key.equals(activeKey, ignoreCase = true)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .pressable(Press.Dim) {
-                                    state.pinLanEndpoint(record.peerDeviceId, if (isPinned) null else ep.key)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    AAText(ep.key, font = AAFonts.subheadline, weight = 500, color = c.label, mono = true, maxLines = 1)
-                                    if (isPinned) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(c.groupedFill)
-                                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                                        ) {
-                                            AAText("已固定", font = AAFonts.caption2, weight = 600, color = c.label)
-                                        }
-                                    } else if (isActive) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(c.green.copy(alpha = 0.16f))
-                                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                                        ) {
-                                            AAText("当前命中", font = AAFonts.caption2, weight = 600, color = c.green)
-                                        }
-                                    }
-                                }
-                                val sub = ep.label?.takeIf { it.isNotBlank() } ?: ep.endpointKind.labelZh
-                                AAText(sub, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
-                            }
-                            if (ep.endpointKind == LanEndpointKind.CUSTOM) {
-                                Box(
-                                    Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .pressable(Press.Dim, label = "移除自定义地址") {
-                                            state.removeCustomLanEndpoint(record.peerDeviceId, ep.key)
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AASymbol("Trash2", size = 15.dp, tint = c.secondaryLabel)
-                                }
-                            } else {
-                                AASymbol(
-                                    if (isPinned) "Pin" else "Check",
-                                    size = 15.dp,
-                                    tint = if (isPinned || isActive) c.label else c.tertiaryLabel.copy(alpha = 0.35f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            AAText(
-                "轻点任意地址可固定仅通过该地址连接；未固定时会自动在局域网与 Tailscale / ZeroTier 等虚拟内网地址中并发优选。",
-                font = AAFonts.caption,
-                color = c.secondaryLabel,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-
-        // 3. Add custom endpoint (LAN / VPN IP or hostname)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("添加自定义地址", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(12.dp))
-                        .background(c.background.copy(alpha = 0.55f))
-                        .border(0.75.dp, c.separator, continuousRect(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    if (customEndpointInput.isEmpty()) {
-                        AAText("100.88.1.9:17420 或 mac.local", font = AAFonts.subheadline, color = c.tertiaryLabel, mono = true)
-                    }
-                    BasicTextField(
-                        value = customEndpointInput,
-                        onValueChange = {
-                            customEndpointInput = it
-                            customEndpointError = null
-                        },
-                        singleLine = true,
-                        textStyle = AAFonts.subheadline.style(color = c.label, mono = true),
-                        cursorBrush = SolidColor(c.label),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                customEndpointError?.let { err ->
-                    AAText(err, font = AAFonts.caption, color = c.red)
-                }
-                GlassButton(
-                    title = "添加并探测",
-                    symbol = "Plus",
-                    height = 40.dp,
-                    enabled = customEndpointInput.trim().isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        val err = state.addCustomLanEndpoint(record.peerDeviceId, customEndpointInput)
-                        if (err != null) {
-                            customEndpointError = err
-                        } else {
-                            customEndpointInput = ""
-                        }
-                    },
-                )
-            }
-        }
-
-        // 4. Collapsible public key fingerprint
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                .background(c.sheetCard)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .pressable(Press.Dim) { showFingerprint = !showFingerprint },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AASymbol("ShieldCheck", size = 16.dp, tint = c.green)
-                Spacer(Modifier.size(8.dp))
-                AAText("设备安全指纹", font = AAFonts.subheadline, weight = 500, color = c.label, modifier = Modifier.weight(1f))
-                AASymbol(if (showFingerprint) "ChevronUp" else "ChevronDown", size = 14.dp, tint = c.tertiaryLabel)
-            }
-            AnimatedVisibility(visible = showFingerprint) {
-                val fp = remember(record.e2ePublicKey) {
-                    runCatching { SasCrypto.formatKeyFingerprint(record.e2ePublicKey) }.getOrDefault(record.e2ePublicKey)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    AAText(fp, font = AAFonts.caption, color = c.secondaryLabel, mono = true)
-                    AAText("本机始终要求端到端加密并核验设备身份，防止局域网换网后 IP 撞车。", font = AAFonts.caption2, color = c.tertiaryLabel)
-                }
-            }
-        }
-
-        // 5. Remove LAN device
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                .background(c.sheetCard)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AAText(
-                "断开后将清除本机保存的内网连接状态并返回登录页，不会影响电脑上的数据或云端账号。",
-                font = AAFonts.footnote,
-                color = c.secondaryLabel,
-            )
-            GlassButton(
-                title = "断开连接",
-                symbol = "WifiOff",
-                destructive = true,
-                height = 44.dp,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { removeConfirmOpen = true },
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-    }
-
-    if (removeConfirmOpen) {
-        NativeConfirmDialog(
-            title = "断开与「$deviceName」的连接？",
-            message = "断开后将清除本机保存的内网连接状态并返回登录页；若需再次使用，可重新扫码或配对。",
-            confirmLabel = "断开连接",
-            cancelLabel = "取消",
-            destructive = true,
-            busy = false,
-            onDismiss = { removeConfirmOpen = false },
-            onConfirm = {
-                removeConfirmOpen = false
-                state.closeDeviceSettingsSheet()
-                state.removeLanPeer(record.peerDeviceId)
-            },
-        )
-    }
-}
-
 // ── 1-Hop Jump Relayed Device Connection Detail (Spec §1.3 & §7.2) ──
 
 @Composable
@@ -2141,14 +1785,15 @@ private fun LanRelayedConnectionSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AASymbol(
-                    when {
-                        entry.viaCloud -> "Waypoints"
-                        effectiveOnline -> "Wifi"
-                        else -> "WifiOff"
-                    },
-                    size = 20.dp,
-                    tint = if (effectiveOnline) devColor else c.orange,
+                LanDeviceBadgeIcon(
+                    swatchColor = devColor,
+                    online = effectiveOnline,
+                    isCloudRelayed = entry.viaCloud,
+                    ringColor = c.sheetCard,
+                    boxSize = 24.dp,
+                    iconSize = 18.dp,
+                    dotSize = 8.dp,
+                    ringWidth = 1.4.dp,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     AAText(
@@ -2268,12 +1913,12 @@ private fun LanRelayedConnectionSection(
     }
 }
 
-// ── LAN Direct General Settings (Native Rename & Color over LanMesh, zero cloud dependency) ──
+// ── LAN Direct General Settings (Name/Color + Read-Only Connection Status + Disconnect, 1:1 iOS) ──
 
 @Composable
 private fun LanDirectGeneralSection(
     state: AppState,
-    deviceId: String,
+    meta: LanDeviceMeta.Direct,
     device: ListDevicesResponseDeviceRecord?,
     deviceName: String,
     resolvedColor: String?,
@@ -2281,10 +1926,15 @@ private fun LanDirectGeneralSection(
     val c = AA.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
+    val record = meta.record
+    val runtime = meta.runtime
+    val deviceId = record.peerDeviceId
     val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
     var nameInput by remember(deviceId, deviceName) { mutableStateOf(deviceName) }
     var saving by remember { mutableStateOf(false) }
+    var disconnectConfirmOpen by remember(deviceId) { mutableStateOf(false) }
     val online = device?.presence == "online"
+    val activeEndpoint = runtime.activeEndpoint?.key ?: record.lastGoodEndpoint
 
     Column(
         Modifier
@@ -2294,58 +1944,145 @@ private fun LanDirectGeneralSection(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备名称", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            AAText("名称与标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(12.dp))
-                        .background(c.background.copy(alpha = 0.55f))
-                        .border(0.75.dp, c.separator, continuousRect(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    BasicTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        singleLine = true,
-                        enabled = online && !saving,
-                        textStyle = AAFonts.body.style(color = c.label),
-                        cursorBrush = SolidColor(c.label),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(continuousRect(12.dp))
+                            .background(c.background.copy(alpha = 0.55f))
+                            .border(0.75.dp, c.separator, continuousRect(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        BasicTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            singleLine = true,
+                            enabled = online && !saving,
+                            textStyle = AAFonts.body.style(color = c.label),
+                            cursorBrush = SolidColor(c.label),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val canSaveName = online && !saving && nameInput.trim().isNotEmpty() && nameInput.trim() != deviceName
+                    if (canSaveName || saving) {
+                        GlassButton(
+                            title = if (saving) "保存中" else "保存",
+                            prominent = true,
+                            height = 40.dp,
+                            font = AAFonts.subheadline,
+                            enabled = canSaveName,
+                            onClick = {
+                                saving = true
+                                scope.launch {
+                                    try {
+                                        state.updateDeviceAppearance(deviceId, name = nameInput.trim())
+                                        state.showToast("已更新设备名称", "success")
+                                    } catch (err: Throwable) {
+                                        state.showToast(err.message ?: "更新设备名称失败", "danger")
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
-                GlassButton(
-                    title = if (saving) "正在保存…" else "保存名称",
-                    prominent = true,
-                    height = 40.dp,
-                    enabled = online && !saving && nameInput.trim().isNotEmpty() && nameInput.trim() != deviceName,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        saving = true
-                        scope.launch {
-                            try {
-                                state.updateDeviceAppearance(deviceId, name = nameInput.trim())
-                                state.showToast("已更新设备名称", "success")
-                            } catch (err: Throwable) {
-                                state.showToast(err.message ?: "更新设备名称失败", "danger")
-                            } finally {
-                                saving = false
+
+                AAHairline()
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AAText("设备标识色", font = AAFonts.footnote, weight = 500, color = c.secondaryLabel)
+                    val rows = NotificationDeviceColor.paletteOrder.chunked(8)
+                    for (rowColors in rows) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            for (swatch in rowColors) {
+                                val selected = effectiveSwatch == swatch
+                                val fill = Color(swatch.uiArgb(dark))
+                                Box(
+                                    Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (selected) Modifier.border(2.dp, c.label, CircleShape).padding(3.dp)
+                                            else Modifier.padding(3.dp),
+                                        )
+                                        .clip(CircleShape)
+                                        .background(fill)
+                                        .pressable(Press.Dim, enabled = online && !saving, label = swatch.wire) {
+                                            scope.launch {
+                                                runCatching {
+                                                    state.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
+                                                }.onFailure { err ->
+                                                    state.showToast(err.message ?: "更新标识色失败", "danger")
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        AASymbol("Check", size = 12.dp, tint = Color.White)
+                                    }
+                                }
                             }
                         }
-                    },
-                )
+                    }
+                    if (!online) {
+                        AAText("设备当前离线，重新连上局域网后即可修改名称与标识色。", font = AAFonts.caption, color = c.secondaryLabel)
+                    }
+                }
             }
         }
 
+        // Read-only connection status & current endpoint (1:1 iOS `LanDeviceGeneralView`)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            AAText("连接信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .background(c.sheetCard),
+            ) {
+                DeviceInfoKeyValueRow(
+                    "状态",
+                    when (runtime.status) {
+                        LanPeerConnectionStatus.ONLINE -> "在线"
+                        LanPeerConnectionStatus.CONNECTING -> "连接中"
+                        LanPeerConnectionStatus.REVOKED -> "配对已失效"
+                        else -> if (online) "在线" else "离线"
+                    },
+                )
+                AAHairline(indent = 18.dp)
+                DeviceInfoKeyValueRow("连接方式", "本地直连 · 端到端加密")
+                if (!activeEndpoint.isNullOrBlank()) {
+                    AAHairline(indent = 18.dp)
+                    DeviceInfoKeyValueRow("当前地址", activeEndpoint, mono = true)
+                }
+                record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                    AAHairline(indent = 18.dp)
+                    DeviceInfoKeyValueRow("平台", formatDevicePlatform(plat))
+                }
+            }
+        }
+
+        // Disconnect action (1:1 iOS `LanDeviceGeneralView`)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -2354,50 +2091,40 @@ private fun LanDirectGeneralSection(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val rows = NotificationDeviceColor.paletteOrder.chunked(8)
-                for (rowColors in rows) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        for (swatch in rowColors) {
-                            val selected = effectiveSwatch == swatch
-                            val fill = Color(swatch.uiArgb(dark))
-                            Box(
-                                Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .then(
-                                        if (selected) Modifier.border(2.dp, c.label, CircleShape).padding(3.dp)
-                                        else Modifier.padding(3.dp),
-                                    )
-                                    .clip(CircleShape)
-                                    .background(fill)
-                                    .pressable(Press.Dim, enabled = online && !saving, label = swatch.wire) {
-                                        scope.launch {
-                                            runCatching {
-                                                state.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
-                                            }.onFailure { err ->
-                                                state.showToast(err.message ?: "更新标识色失败", "danger")
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (selected) {
-                                    AASymbol("Check", size = 12.dp, tint = Color.White)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!online) {
-                    AAText("设备当前离线，重新连上内网后即可修改名称与标识色。", font = AAFonts.caption, color = c.secondaryLabel)
-                }
+                GlassButton(
+                    title = "断开连接",
+                    symbol = "WifiOff",
+                    destructive = true,
+                    height = 44.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { disconnectConfirmOpen = true },
+                )
             }
+            AAText(
+                "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (disconnectConfirmOpen) {
+        NativeConfirmDialog(
+            title = "断开与「$deviceName」的连接？",
+            message = "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
+            confirmLabel = "断开连接",
+            cancelLabel = "取消",
+            destructive = true,
+            busy = false,
+            onDismiss = { disconnectConfirmOpen = false },
+            onConfirm = {
+                disconnectConfirmOpen = false
+                state.closeDeviceSettingsSheet()
+                state.disconnectLanAndReturnToSignIn()
+            },
+        )
     }
 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -399,23 +400,25 @@ fun Sidebar(state: AppState) {
             MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
         )
         if (isLan) {
-            items.add(
-                MenuItem(
-                    if (isLanRelayed) "中转连接信息" else "本地直连与地址",
-                    if (isCloudRelayed) "Waypoints" else "Wifi",
-                ) {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
-                },
-            )
             if (lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed) {
                 items.add(
-                    MenuItem("中转主机本地直连设置", "Wifi") {
-                        state.openDeviceSettings(
-                            lanMeta.entry.relayHostDeviceId,
-                            dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
-                        )
+                    MenuItem(
+                        "中转链路",
+                        if (isCloudRelayed) "Waypoints" else "Wifi",
+                    ) {
+                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                     },
                 )
+                if (lanMeta.entry.viaCloud) {
+                    items.add(
+                        MenuItem("中转主机本地直连设置", "Wifi") {
+                            state.openDeviceSettings(
+                                lanMeta.entry.relayHostDeviceId,
+                                dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
+                            )
+                        },
+                    )
+                }
             }
             items.add(MenuItem("重新连接", "RefreshCw") { state.reconnectLanPeer(device.id) })
         } else if (!shared) {
@@ -439,8 +442,8 @@ fun Sidebar(state: AppState) {
         )
         if (isLanDirect) {
             items.add(
-                MenuItem("移除内网设备", "Trash2", destructive = true, divider = true) {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                MenuItem("断开连接", "WifiOff", destructive = true, divider = true) {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                 },
             )
         } else if (!isLan) {
@@ -1778,6 +1781,44 @@ private fun SidebarCapsuleRow(
     }
 }
 
+/**
+ * Monochrome `Wifi` / `Waypoints` icon (`c.label` online, `c.secondaryLabel` offline)
+ * with a bottom-right semantic device-color dot badge ringed by [ringColor] (1:1 iOS `DevicePalette.swift`).
+ */
+@Composable
+internal fun LanDeviceBadgeIcon(
+    swatchColor: Color,
+    online: Boolean = true,
+    isCloudRelayed: Boolean = false,
+    ringColor: Color = AA.colors.background,
+    dotColorOverride: Color? = null,
+    iconTintOverride: Color? = null,
+    boxSize: Dp = 16.dp,
+    iconSize: Dp = 14.dp,
+    dotSize: Dp = 7.dp,
+    ringWidth: Dp = 1.2.dp,
+    dotOffsetX: Dp = 2.dp,
+    dotOffsetY: Dp = 2.dp,
+) {
+    val c = AA.colors
+    val symbolTint = iconTintOverride ?: if (online) c.label else c.secondaryLabel
+    val dotTint = dotColorOverride ?: if (online) swatchColor else c.secondaryLabel.copy(alpha = 0.42f)
+    Box(Modifier.size(boxSize), contentAlignment = Alignment.Center) {
+        AASymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = iconSize, tint = symbolTint)
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = dotOffsetX, y = dotOffsetY)
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(ringColor)
+                .padding(ringWidth)
+                .clip(CircleShape)
+                .background(dotTint),
+        )
+    }
+}
+
 /** 1:1 Android counterpart to iOS `DeviceStatusIconView` (`DevicePalette.swift:88-142`). */
 @Composable
 internal fun DeviceStatusDotWithLock(
@@ -1805,13 +1846,19 @@ internal fun DeviceStatusDotWithLock(
     ) {
         when {
             isLanDevice -> {
-                // Spec §7.2: LAN direct shows colored Wi-Fi; cloud-account relayed shows colored Waypoints icon.
-                val lanTint = when {
+                // Monochrome `Wifi` / `Waypoints` foreground + bottom-right semantic color badge dot (1:1 iOS).
+                val dotColor = when {
                     !isPaired -> c.orange
                     online -> swatchColor
-                    else -> swatchColor.copy(alpha = 0.42f)
+                    else -> c.secondaryLabel.copy(alpha = 0.42f)
                 }
-                AASymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = 14.dp, tint = lanTint)
+                LanDeviceBadgeIcon(
+                    swatchColor = swatchColor,
+                    online = online,
+                    isCloudRelayed = isCloudRelayed,
+                    ringColor = ringColor,
+                    dotColorOverride = dotColor,
+                )
             }
             isShared -> {
                 // Dedicated group icon (`Users`) + bottom-right 6dp device-color dot (1:1 `device-status.tsx`).

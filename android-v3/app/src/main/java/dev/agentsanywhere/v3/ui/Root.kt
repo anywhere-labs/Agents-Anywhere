@@ -54,6 +54,7 @@ import dev.agentsanywhere.v3.design.AAModalPortalHost
 import dev.agentsanywhere.v3.design.AAModalPortalState
 import dev.agentsanywhere.v3.design.AASheetPortalHost
 import dev.agentsanywhere.v3.design.AASheetPortalState
+import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AATheme
@@ -284,133 +285,145 @@ fun Root(
                                             }
                                         }
                                     }
-                                    lanMeta is LanDeviceMeta.Relayed -> {
+                                    lanMeta is LanDeviceMeta.Relayed && !lanMeta.entry.effectiveOnline -> {
                                         {
                                             val c = AA.colors
                                             val entry = lanMeta.entry
                                             val hostOnline = entry.relayHostOnline
-                                            val devColor = semanticDeviceColor(dest.deviceId, state.resolveDeviceColor(dest.deviceId))
-                                            val iconSymbol = when {
-                                                entry.viaCloud -> "Waypoints"
-                                                hostOnline -> "Wifi"
-                                                else -> "WifiOff"
-                                            }
                                             Row(
                                                 Modifier
                                                     .claimTouches()
                                                     .glass(ContinuousCapsule)
-                                                    .pressable(Press.Dim) {
-                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
-                                                    }
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                    .padding(horizontal = 14.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 AASymbol(
-                                                    iconSymbol,
+                                                    if (entry.viaCloud) "Waypoints" else "WifiOff",
                                                     size = 15.dp,
-                                                    tint = if (hostOnline) devColor else c.orange,
+                                                    tint = if (hostOnline) c.secondaryLabel else c.orange,
                                                 )
+                                                Column(
+                                                    Modifier.weight(1f, fill = false),
+                                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                ) {
+                                                    AAText(
+                                                        "经由「${entry.relayHostName}」中转连接",
+                                                        font = AAFonts.caption,
+                                                        weight = 600,
+                                                        color = c.label,
+                                                        maxLines = 1,
+                                                    )
+                                                    AAText(
+                                                        if (!hostOnline) "中转主机当前离线" else "目标设备当前离线",
+                                                        font = AAFonts.caption2,
+                                                        color = if (hostOnline) c.secondaryLabel else c.orange,
+                                                        maxLines = 1,
+                                                    )
+                                                }
                                                 AAText(
-                                                    if (hostOnline) {
-                                                        "经由「${entry.relayHostName}」中转连接"
-                                                    } else {
-                                                        "经由「${entry.relayHostName}」中转 · 主机离线"
-                                                    },
-                                                    font = AAFonts.footnote,
-                                                    weight = 500,
-                                                    color = c.label,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.weight(1f, fill = false),
-                                                )
-                                                AAText(
-                                                    if (hostOnline) "本地直连设置" else "重试",
-                                                    font = AAFonts.footnote,
+                                                    if (entry.viaCloud) "本地直连设置" else "链路详情",
+                                                    font = AAFonts.caption,
                                                     weight = 600,
-                                                    color = if (hostOnline) c.secondaryLabel else c.orange,
+                                                    color = c.secondaryLabel,
                                                     maxLines = 1,
                                                     modifier = Modifier.pressable(Press.Dim) {
-                                                        if (hostOnline) {
+                                                        if (entry.viaCloud) {
                                                             state.openDeviceSettings(
                                                                 entry.relayHostDeviceId,
                                                                 DeviceSettingsSection.LAN_CONNECTION,
                                                             )
                                                         } else {
-                                                            state.reconnectLanPeer(dest.deviceId)
+                                                            state.openDeviceSettings(
+                                                                dest.deviceId,
+                                                                DeviceSettingsSection.LAN_CONNECTION,
+                                                            )
                                                         }
                                                     },
                                                 )
                                             }
                                         }
                                     }
-                                    lanMeta is LanDeviceMeta.Direct -> {
+                                    lanMeta is LanDeviceMeta.Direct && lanMeta.runtime.status != LanPeerConnectionStatus.ONLINE -> {
                                         {
                                             val c = AA.colors
                                             val runtime = lanMeta.runtime
-                                            val devColor = semanticDeviceColor(dest.deviceId, state.resolveDeviceColor(dest.deviceId))
-                                            val activeLabel = runtime.activeEndpoint?.displayBadgeLabel()
-                                                ?: lanMeta.record.pinnedEndpoint
-                                                ?: lanMeta.record.lastGoodEndpoint
-                                            val summaryText = when (runtime.status) {
-                                                LanPeerConnectionStatus.ONLINE ->
-                                                    if (activeLabel != null) "内网直连 · $activeLabel" else "内网直连 · 端到端加密"
-                                                LanPeerConnectionStatus.CONNECTING -> "正在探测内网地址…"
-                                                LanPeerConnectionStatus.REVOKED -> "内网配对权限已失效"
-                                                LanPeerConnectionStatus.OFFLINE, LanPeerConnectionStatus.ERROR -> "内网直连 · 当前离线"
-                                            }
-                                            val actionLabel = when (runtime.status) {
-                                                LanPeerConnectionStatus.ONLINE -> "管理地址"
-                                                LanPeerConnectionStatus.CONNECTING -> null
-                                                LanPeerConnectionStatus.REVOKED -> "重新配对"
-                                                LanPeerConnectionStatus.OFFLINE, LanPeerConnectionStatus.ERROR -> "重连"
-                                            }
+                                            val lastEp = runtime.activeEndpoint?.key ?: lanMeta.record.lastGoodEndpoint
                                             Row(
                                                 Modifier
                                                     .claimTouches()
                                                     .glass(ContinuousCapsule)
-                                                    .pressable(Press.Dim) {
-                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
-                                                    }
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                    .padding(horizontal = 14.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                AASymbol(
-                                                    if (runtime.status == LanPeerConnectionStatus.ONLINE || runtime.status == LanPeerConnectionStatus.CONNECTING) "Wifi" else "WifiOff",
-                                                    size = 15.dp,
-                                                    tint = when (runtime.status) {
-                                                        LanPeerConnectionStatus.ONLINE -> devColor
-                                                        LanPeerConnectionStatus.REVOKED -> c.orange
-                                                        else -> c.secondaryLabel
-                                                    },
-                                                )
-                                                AAText(
-                                                    summaryText,
-                                                    font = AAFonts.footnote,
-                                                    weight = 500,
-                                                    color = c.label,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.weight(1f, fill = false),
-                                                )
-                                                if (actionLabel != null) {
+                                                if (runtime.status == LanPeerConnectionStatus.CONNECTING) {
+                                                    AASpinner(14.dp)
+                                                } else {
+                                                    AASymbol(
+                                                        "WifiOff",
+                                                        size = 15.dp,
+                                                        tint = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.secondaryLabel,
+                                                    )
+                                                }
+                                                Column(
+                                                    Modifier.weight(1f, fill = false),
+                                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                ) {
                                                     AAText(
-                                                        actionLabel,
-                                                        font = AAFonts.footnote,
+                                                        when (runtime.status) {
+                                                            LanPeerConnectionStatus.CONNECTING -> "本地直连 · 正在连接…"
+                                                            LanPeerConnectionStatus.REVOKED -> "本地直连 · 配对已失效"
+                                                            else -> "本地直连 · 当前离线"
+                                                        },
+                                                        font = AAFonts.caption,
                                                         weight = 600,
-                                                        color = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.secondaryLabel,
+                                                        color = c.label,
+                                                        maxLines = 1,
+                                                    )
+                                                    if (lastEp != null) {
+                                                        AAText(
+                                                            "上次连接 $lastEp",
+                                                            font = AAFonts.caption2,
+                                                            color = c.secondaryLabel,
+                                                            mono = true,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                                if (runtime.status == LanPeerConnectionStatus.REVOKED) {
+                                                    AAText(
+                                                        "重新配对",
+                                                        font = AAFonts.caption,
+                                                        weight = 600,
+                                                        color = c.orange,
                                                         maxLines = 1,
                                                         modifier = Modifier.pressable(Press.Dim) {
-                                                            when (runtime.status) {
-                                                                LanPeerConnectionStatus.ONLINE ->
-                                                                    state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
-                                                                LanPeerConnectionStatus.REVOKED ->
-                                                                    state.openAddLanDeviceSheet()
-                                                                else ->
-                                                                    state.reconnectLanPeer(dest.deviceId)
-                                                            }
+                                                            state.openAddLanDeviceSheet()
+                                                        },
+                                                    )
+                                                } else if (runtime.status != LanPeerConnectionStatus.CONNECTING) {
+                                                    AAText(
+                                                        "重试",
+                                                        font = AAFonts.caption,
+                                                        weight = 600,
+                                                        color = c.label,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.pressable(Press.Dim) {
+                                                            state.reconnectLanPeer(dest.deviceId)
                                                         },
                                                     )
                                                 }
+                                                AAText(
+                                                    "断开",
+                                                    font = AAFonts.caption,
+                                                    weight = 600,
+                                                    color = c.secondaryLabel,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.pressable(Press.Dim) {
+                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.GENERAL)
+                                                    },
+                                                )
                                             }
                                         }
                                     }
