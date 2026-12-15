@@ -16841,6 +16841,74 @@
           "duplex_reason": null
         },
         {
+          "name": "fs_mkdir",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsMkdirRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "dir_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "recursive": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "dir_path"
+              ]
+            }
+          },
+          "parameters": [
+            "dir_path",
+            "recursive"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsMkdirResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "created": {
+                  "type": "boolean"
+                },
+                "mtime": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "created",
+                "mtime"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Create a new directory on this device.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "git_status",
           "stream": "unary",
           "request": {
