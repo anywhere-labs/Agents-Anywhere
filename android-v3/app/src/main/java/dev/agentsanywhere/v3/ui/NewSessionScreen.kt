@@ -13,16 +13,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,6 +55,7 @@ import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
+import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
@@ -69,6 +68,7 @@ import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -426,8 +426,12 @@ fun NewSessionScreen(
                 .padding(horizontal = 16.dp)
                 .padding(
                     top = if (!useCenteredComposer) (AAMetrics.toolbarHeight + 12.dp) else 0.dp,
-                    bottom = if (useCenteredComposer) 28.dp else 112.dp,
-                ),
+                    bottom = if (useCenteredComposer) 28.dp else 0.dp,
+                )
+                .let { mod ->
+                    if (useCenteredComposer) mod
+                    else mod.imeAwareBottomPadding(restingGap = 88.dp, imeGap = 86.dp)
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -534,134 +538,151 @@ fun NewSessionScreen(
                     )
                 }
 
-                // Status Notices (1:1 `NewSessionView.swift`) — DO NOT apply `animateContentSize()` here because
-                // Compose's `animateContentSize` enforces `clipToBounds()`, which clips `GlassButton` / `Press.Scale`
-                // press swell and outer drop shadows when buttons sit inside the notice block.
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        noDevices -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
-                            AAText(
-                                state.devicesError ?: if (state.isSignedInCloud) {
-                                    "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
-                                } else {
-                                    "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
-                                },
-                                font = AAFonts.footnote,
-                                color = c.secondaryLabel,
-                                align = TextAlign.Center,
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 4.dp),
+                // Status Notices (1:1 `NewSessionView.swift`) — only mount inside `spacedBy(20.dp)`
+                // when a notice is actually active (no phantom 64dp void!), and DO NOT apply
+                // `animateContentSize()` because it enforces `clipToBounds()` which clips `GlassButton`
+                // press swell and outer drop shadows.
+                val needsPairNotice = selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id)
+                val offlineNotice = selectedDevice != null && !isDeviceOnline
+                val inventoryErrorNotice = selectedDevice != null && inventoryErrors[selectedDevice.id] != null
+                val emptyAgentsNotice = selectedDevice != null && selectedDevice.id !in loadingDevices && inventories[selectedDevice.id]?.isEmpty() == true
+                val hasStatusNotice = noDevices ||
+                    (selectedDevice != null && isDeviceNormalDowngraded) ||
+                    needsPairNotice ||
+                    offlineNotice ||
+                    inventoryErrorNotice ||
+                    emptyAgentsNotice
+                if (hasStatusNotice) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            noDevices -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
-                                if (!state.isSignedInCloud) {
+                                AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
+                                AAText(
+                                    state.devicesError ?: if (state.isSignedInCloud) {
+                                        "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
+                                    } else {
+                                        "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
+                                    },
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    if (!state.isSignedInCloud) {
+                                        GlassButton(
+                                            title = "连接局域网电脑",
+                                            symbol = "Wifi",
+                                            prominent = true,
+                                            height = 38.dp,
+                                            font = AAFonts.footnote,
+                                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                                        )
+                                    }
                                     GlassButton(
-                                        title = "连接局域网电脑",
-                                        symbol = "Wifi",
-                                        prominent = true,
+                                        title = "刷新设备",
                                         height = 38.dp,
                                         font = AAFonts.footnote,
-                                        onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                                        onClick = { state.refreshNow() },
                                     )
                                 }
+                            }
+                            selectedDevice != null && isDeviceNormalDowngraded -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                AAText(
+                                    "「${selectedDeviceName ?: selectedDevice.id}」目前使用标准保护，但本机仍要求端到端加密连接。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Row(
+                                    Modifier
+                                        .pressable(Press.Scale) {
+                                            state.requestNormalFallbackConfirm(selectedDevice.id)
+                                        }
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.orange.copy(alpha = 0.7f), ContinuousCapsule)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
+                                    AAText("以标准保护重新连接", font = AAFonts.footnote, weight = 600, color = c.orange)
+                                }
+                            }
+                            needsPairNotice -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                val dev = selectedDevice
+                                AAText(
+                                    "这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
                                 GlassButton(
-                                    title = "刷新设备",
+                                    title = "配对 ${selectedDeviceName ?: dev.id}",
+                                    symbol = "ShieldCheck",
+                                    prominent = true,
                                     height = 38.dp,
                                     font = AAFonts.footnote,
-                                    onClick = { state.refreshNow() },
+                                    onClick = {
+                                        state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
+                                    },
                                 )
                             }
-                        }
-                        selectedDevice != null && isDeviceNormalDowngraded -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        ) {
-                            AAText(
-                                "「${selectedDeviceName ?: selectedDevice.id}」目前使用标准保护，但本机仍要求端到端加密连接。",
-                                font = AAFonts.footnote,
-                                color = c.secondaryLabel,
-                                align = TextAlign.Center,
-                            )
-                            Row(
-                                Modifier
-                                    .pressable(Press.Scale) {
-                                        state.requestNormalFallbackConfirm(selectedDevice.id)
-                                    }
-                                    .clip(ContinuousCapsule)
-                                    .border(1.dp, c.orange.copy(alpha = 0.7f), ContinuousCapsule)
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
-                                AAText("以标准保护重新连接", font = AAFonts.footnote, weight = 600, color = c.orange)
+                            offlineNotice -> {
+                                AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                             }
-                        }
-                        selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id) -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AAText(
-                                "这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。",
-                                font = AAFonts.footnote,
-                                color = c.secondaryLabel,
-                                align = TextAlign.Center,
-                            )
-                            GlassButton(
-                                title = "配对 ${selectedDeviceName ?: selectedDevice.id}",
-                                symbol = "ShieldCheck",
-                                prominent = true,
-                                height = 38.dp,
-                                font = AAFonts.footnote,
-                                onClick = {
-                                    state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDeviceName ?: selectedDevice.id)
-                                },
-                            )
-                        }
-                        selectedDevice != null && !isDeviceOnline -> {
-                            AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
-                        }
-                        selectedDevice != null && inventoryErrors[selectedDevice.id] != null -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            AAText(inventoryErrors[selectedDevice.id]!!, font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
-                            AAText(
-                                "重试",
-                                font = AAFonts.footnote,
-                                weight = 500,
-                                color = c.label,
-                                modifier = Modifier.pressable(Press.Dim) { loadInventoryFor(selectedDevice.id) },
-                            )
-                        }
-                        selectedDevice != null && selectedDevice.id !in loadingDevices && inventories[selectedDevice.id]?.isEmpty() == true -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            AAText(
-                                "这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。",
-                                font = AAFonts.footnote,
-                                color = c.secondaryLabel,
-                                align = TextAlign.Center,
-                            )
-                            Box(
-                                Modifier
-                                    .clip(ContinuousCapsule)
-                                    .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
-                                    .pressable(Press.Dim) { state.openDevice(selectedDevice.id) }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            inventoryErrorNotice -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AAText("前往 ${selectedDeviceName ?: selectedDevice.id} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
+                                val dev = selectedDevice
+                                AAText(inventoryErrors[dev.id]!!, font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                                AAText(
+                                    "重试",
+                                    font = AAFonts.footnote,
+                                    weight = 500,
+                                    color = c.label,
+                                    modifier = Modifier.pressable(Press.Dim) { loadInventoryFor(dev.id) },
+                                )
+                            }
+                            emptyAgentsNotice -> Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                val dev = selectedDevice
+                                AAText(
+                                    "这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。",
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    align = TextAlign.Center,
+                                )
+                                Box(
+                                    Modifier
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
+                                        .pressable(Press.Dim) { state.openDevice(dev.id) }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                ) {
+                                    AAText("前往 ${selectedDeviceName ?: dev.id} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
+                                }
                             }
                         }
                     }
+                }
                 }
 
                 errorMessage?.let {
@@ -669,8 +690,9 @@ fun NewSessionScreen(
                 }
 
                 if (useCenteredComposer) {
-                    Spacer(Modifier.height(4.dp))
-                    renderComposer()
+                    Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                        renderComposer()
+                    }
                 }
             }
         }
@@ -693,25 +715,14 @@ fun NewSessionScreen(
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
-                    Row(
-                        Modifier
+                    NewSessionTopBar(
+                        state = state,
+                        isSplitLayout = isSplitLayout,
+                        onOpenDrawer = onOpenDrawer,
+                        modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
-                    ) {
-                        GlassCircleButton(
-                            symbol = "TextAlignStart",
-                            label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
-                            onClick = onOpenDrawer,
-                        )
-                        if (!isSplitLayout || !state.splitSidebarOpen) {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                AAWordmark()
-                            }
-                            HomeAccountToolbarButton(state = state)
-                        }
-                    }
+                    )
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         renderHeroBody()
                     }
@@ -731,33 +742,21 @@ fun NewSessionScreen(
                 renderHeroBody()
             }
             CompositionLocalProvider(LocalWebBackdrop provides newSessionBackdrop) {
-                Row(
-                    Modifier
+                NewSessionTopBar(
+                    state = state,
+                    isSplitLayout = isSplitLayout,
+                    onOpenDrawer = onOpenDrawer,
+                    modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
-                ) {
-                    GlassCircleButton(
-                        symbol = "TextAlignStart",
-                        label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
-                        onClick = onOpenDrawer,
-                    )
-                    if (!isSplitLayout || !state.splitSidebarOpen) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            AAWordmark()
-                        }
-                        HomeAccountToolbarButton(state = state)
-                    }
-                }
+                )
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        .padding(bottom = 10.dp)
+                        .imeAwareBottomPadding()
                         .claimTouches(),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -835,6 +834,34 @@ fun NewSessionScreen(
                 },
                 onDismiss = { activePicker = null },
             )
+        }
+    }
+}
+
+@Composable
+private fun NewSessionTopBar(
+    state: AppState,
+    isSplitLayout: Boolean,
+    onOpenDrawer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val showHomeIdentity = !isSplitLayout || !state.splitSidebarOpen
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+    ) {
+        GlassCircleButton(
+            symbol = "TextAlignStart",
+            label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+            onClick = onOpenDrawer,
+        )
+        if (showHomeIdentity) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                AAWordmark()
+            }
+            HomeAccountToolbarButton(state = state)
         }
     }
 }

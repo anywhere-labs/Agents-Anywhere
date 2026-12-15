@@ -5,7 +5,9 @@ import dev.agentsanywhere.v3.core.asObj
 import dev.agentsanywhere.v3.core.bool
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.MeshCallRpc
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -115,6 +117,7 @@ class AapSessionsClient(
         }
         return rpc.serverStream(SERVICE_NAME, "watch_sessions", req, opts(options))
             .map { AAJson.decodeFromJsonElement<AapSessionsWatchEvent>(it) }
+            .flowOn(Dispatchers.Default)
     }
 
     suspend fun getSession(sessionId: String, options: CallOptions = CallOptions.DEFAULT): AapSession {
@@ -189,6 +192,7 @@ class AapSessionsClient(
         }
         return rpc.serverStream(SERVICE_NAME, "watch", req, opts(options))
             .map { AapRawWatchEnvelope.fromRaw(it) }
+            .flowOn(Dispatchers.Default)
     }
 
     /** Fetches raw AAP `Snapshot` JSON (also suitable for caching into [LocalCache]). */

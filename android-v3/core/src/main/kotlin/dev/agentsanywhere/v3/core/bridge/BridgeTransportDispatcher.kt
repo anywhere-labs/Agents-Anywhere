@@ -243,18 +243,17 @@ class BridgeTransportDispatcher(
             sendToWeb(NativeToWebMessage.HttpResponse(reqId = msg.reqId, status = 403, error = err.message))
             return
         }
-        val decodedBody = if (msg.bodyBase64 != null) {
-            try {
-                Base64.getDecoder().decode(msg.bodyBase64)
-            } catch (err: IllegalArgumentException) {
-                sendToWeb(NativeToWebMessage.HttpResponse(reqId = msg.reqId, status = 400, error = "Invalid body_base64"))
-                return
-            }
-        } else {
-            null
-        }
-
         scope.launch {
+            val decodedBody = if (msg.bodyBase64 != null) {
+                try {
+                    Base64.getDecoder().decode(msg.bodyBase64)
+                } catch (err: IllegalArgumentException) {
+                    sendToWeb(NativeToWebMessage.HttpResponse(reqId = msg.reqId, status = 400, error = "Invalid body_base64"))
+                    return@launch
+                }
+            } else {
+                null
+            }
             try {
                 val resp = proxyHttp(safeMethod, safePath, msg.headers, decodedBody)
                 val contentType = resp.headers.entries

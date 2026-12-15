@@ -7,7 +7,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,7 +146,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                 },
         )
         // Thumb: placed by its centre so it grows evenly around it (and past the track) while held.
-        val thumbShape = RoundedCornerShape(50)
+        val thumbShape = continuousCapsule
         val thumb = Modifier.layout { measurable, _ ->
             val scale = 1f + (HeldScale - 1f) * held.value
             val w = (ThumbWidth.toPx() * scale).roundToInt()

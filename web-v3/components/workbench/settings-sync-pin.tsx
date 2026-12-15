@@ -6,7 +6,7 @@
 // the bottom cross-layer signpost.
 
 import { useState } from "react"
-import { CheckIcon, LoaderCircleIcon, LockIcon, LockOpenIcon } from "lucide-react"
+import { CheckIcon, InfoIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, ShieldCheckIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { PasswordInput } from "@/components/auth/password-input"
@@ -17,9 +17,10 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
-import { Card, Group } from "@/components/workbench/settings-parts"
+import { Card } from "@/components/workbench/settings-parts"
 import { assessPassphraseStrength } from "@/lib/assistant/crypto"
 import { useAssistant } from "@/lib/state/assistant-context"
+import { cn } from "@/lib/utils"
 
 export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
@@ -46,49 +47,83 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
   )
 
   const statusBadge = !encryptionEnabled ? (
-    <Badge variant="secondary" className="gap-1 font-normal text-muted-foreground">
+    <Badge variant="secondary" className="shrink-0 gap-1.5 font-normal text-muted-foreground">
+      <ShieldCheckIcon className="size-3" aria-hidden="true" />
       {t("syncPin.statusOff")}
     </Badge>
   ) : encryptionUnlocked ? (
-    <Badge variant="secondary" className="gap-1 font-normal text-success">
+    <Badge variant="secondary" className="shrink-0 gap-1.5 font-normal text-success">
       <LockOpenIcon className="size-3" aria-hidden="true" />
       {t("syncPin.statusUnlocked")}
     </Badge>
   ) : (
-    <Badge variant="warning" className="gap-1 font-normal">
+    <Badge variant="warning" className="shrink-0 gap-1.5 font-normal">
       <LockIcon className="size-3" aria-hidden="true" />
       {t("syncPin.statusLocked")}
     </Badge>
   )
 
   return (
-    <div className="space-y-6">
-      <Group
-        title={t("syncPin.title")}
-        description={
-          <>
+    <div className="space-y-5">
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
             {t("syncPin.desc")}
             <HelpLearnMoreLink href="/help/security#sync-pin" onNavigate={onClose} />
-          </>
-        }
-        action={statusBadge}
-      >
-        <Card>
-          <div className="space-y-2 py-3.5">
-            <p className="text-xs font-medium text-muted-foreground">{t("syncPin.protectedTitle")}</p>
-            <ul className="space-y-1.5 text-xs text-foreground">
-              <li className="flex items-center gap-2">
-                <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
-                <span>{t("syncPin.protectedProviders")}</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
-                <span>{t("syncPin.protectedOrches")}</span>
-              </li>
-            </ul>
-            <p className="pt-1 text-xs leading-relaxed text-muted-foreground">
-              {t("syncPin.recoveryNotice")}
-            </p>
+          </p>
+          {statusBadge}
+        </div>
+
+        <Card className="border border-border/70">
+          {/* Mode comparison: stacked cleanly so users immediately see default safety vs PIN benefits & tradeoffs */}
+          <div className="divide-y divide-border/70">
+            <div className="space-y-1 py-3.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("syncPin.modeStandardTitle")}
+                </span>
+                {!encryptionEnabled && (
+                  <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
+                    {t("syncPin.currentBadge")}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("syncPin.modeStandardDesc")}
+              </p>
+            </div>
+
+            <div className="space-y-2 py-3.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("syncPin.modePinTitle")}
+                </span>
+                {encryptionEnabled && (
+                  <Badge
+                    variant={encryptionUnlocked ? "secondary" : "warning"}
+                    className={cn(
+                      "h-4.5 px-1.5 text-[10px] font-normal",
+                      encryptionUnlocked && "text-success"
+                    )}
+                  >
+                    {t("syncPin.currentBadge")}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("syncPin.modePinDesc")}
+              </p>
+              <ul className="space-y-1.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">
+                <li className="flex items-start gap-2">
+                  <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+                  <span>{t("syncPin.protectedScope")}</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>{t("syncPin.tradeoffSummary")}</span>
+                </li>
+              </ul>
+            </div>
           </div>
 
           {!encryptionEnabled ? (
@@ -231,7 +266,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
             </div>
           )}
         </Card>
-      </Group>
+      </section>
 
       <DeviceSettingsSignpost
         targetTab="encryption"

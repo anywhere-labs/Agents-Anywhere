@@ -12,6 +12,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -58,9 +59,35 @@ import kotlinx.coroutines.launch
  *   deceleration never fights Web smooth scrolling.
  * - Strictly isolates external network via `shouldInterceptRequest` (403) + CSP.
  */
+/**
+ * Pure, unit-testable touch-interception policy for [NativeWebViewBridge]:
+ *
+ * - For `SheetWV` (`disallowParentInterceptOnTouch = true`): requests that parent `ViewGroup` /
+ *   Compose `AndroidViewHolder` (`PointerInteropFilter`) NOT intercept touches landing inside the
+ *   embedded WebView (`ACTION_DOWN` and `ACTION_MOVE`), and cleanly releases the disallow flag only
+ *   when the full gesture terminates (`ACTION_UP` / `ACTION_CANCEL` — never on secondary-finger
+ *   `ACTION_POINTER_UP`).
+ * - For `MainWV` (`disallowParentInterceptOnTouch = false`): returns `null` (no-op) so the root
+ *   `SidebarDrawer` edge-swipe gesture continues to work seamlessly over `MainWV`.
+ */
+internal object WebViewTouchInterceptPolicy {
+    fun nextDisallowParentIntercept(
+        disallowParentInterceptOnTouch: Boolean,
+        actionMasked: Int,
+    ): Boolean? {
+        if (!disallowParentInterceptOnTouch) return null
+        return when (actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> false
+            else -> null
+        }
+    }
+}
+
 class NativeWebViewBridge(
     private val app: Application,
     private val hardwareLayerForBackdrop: Boolean = true,
+    private val disallowParentInterceptOnTouch: Boolean = false,
     private val tag: String = "AAv3Bridge",
     val blobStore: BinaryBlobStore = BinaryBlobStore(),
 ) {
@@ -83,10 +110,12 @@ class NativeWebViewBridge(
     var generation by mutableIntStateOf(0); private set
     var host by mutableStateOf<Any?>(null)
     /** Root-window pixel origin of the active [WebViewHost] container so WebView CSS anchors map cleanly to root overlays. */
-    var hostOriginInRootPx by mutableStateOf(0f to 0f)
+    @Volatile var hostOriginInRootPx: Pair<Float, Float> = 0f to 0f
 
     var onMessage: (WebToNativeMessage) -> Unit = {}
     var onReady: () -> Unit = {}
+    /** Passive notification when the user drags the WebView vertically (never consumes touches). */
+    var onUserTouchDrag: (() -> Unit)? = null
     @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
@@ -96,6 +125,34 @@ class NativeWebViewBridge(
     private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var frameScheduled = false
     private var sendFollowTickRunnable: Runnable? = null
+    private val scrollVisibility = ScrollToBottomVisibilityMachine()
+    private var pendingScrollShowRunnable: Runnable? = null
+    private var lastSuppressIntentSentMs: Long = 0L
+
+    private fun cancelPendingScrollShow() {
+        pendingScrollShowRunnable?.let { main.removeCallbacks(it) }
+        pendingScrollShowRunnable = null
+    }
+
+    private fun applyScrollDecision(decision: ScrollToBottomDecision) {
+        if (decision.cancelPendingShow) {
+            cancelPendingScrollShow()
+        }
+        if (atBottom != decision.isAtBottom) {
+            atBottom = decision.isAtBottom
+        }
+        val delayMs = decision.scheduleShowDelayMs
+        if (delayMs != null && delayMs > 0L) {
+            cancelPendingScrollShow()
+            val r = Runnable {
+                pendingScrollShowRunnable = null
+                val next = scrollVisibility.onDebounceTimerFired(SystemClock.uptimeMillis())
+                applyScrollDecision(next)
+            }
+            pendingScrollShowRunnable = r
+            main.postDelayed(r, delayMs)
+        }
+    }
 
     @Volatile private var lastTheme: BridgeTheme = BridgeTheme(scheme = "light", fontScale = BODY_ANCHORED_DEFAULT_SCALE)
     @Volatile private var lastLocale: String = "zh-CN"
@@ -122,6 +179,9 @@ class NativeWebViewBridge(
     fun destroy() {
         main.post {
             cancelSendFollowToBottom()
+            cancelPendingScrollShow()
+            readyTimeoutRunnable?.let { main.removeCallbacks(it) }
+            readyTimeoutRunnable = null
             val view = webView ?: return@post
             webView = null
             host = null
@@ -144,7 +204,40 @@ class NativeWebViewBridge(
             view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
         view.isHorizontalScrollBarEnabled = false
-        view.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        // Disable Android 12+ Stretch EdgeEffect on WebView so hitting top/bottom never vertically
+        // stretches & shrinks the thread or warps pixels behind floating Liquid Glass TopEdge / Composer.
+        view.overScrollMode = View.OVER_SCROLL_NEVER
+        // Passive vertical-drag detector (always returns false) so manual user scrolling while the
+        // keyboard is open immediately clears `appliedLiftPx` (iOS Invariant 3).
+        val touchSlop = ViewConfiguration.get(app).scaledTouchSlop.toFloat()
+        var downY = Float.NaN
+        var dragNotified = false
+        view.setOnTouchListener { v, ev ->
+            WebViewTouchInterceptPolicy.nextDisallowParentIntercept(
+                disallowParentInterceptOnTouch = disallowParentInterceptOnTouch,
+                actionMasked = ev.actionMasked,
+            )?.let { disallow ->
+                v.parent?.requestDisallowInterceptTouchEvent(disallow)
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = ev.y
+                    dragNotified = false
+                    cancelSendFollowToBottom()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragNotified && !downY.isNaN() && kotlin.math.abs(ev.y - downY) > touchSlop) {
+                        dragNotified = true
+                        onUserTouchDrag?.invoke()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    downY = Float.NaN
+                    dragNotified = false
+                }
+            }
+            false
+        }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -187,12 +280,6 @@ class NativeWebViewBridge(
             }
         }
         view.addJavascriptInterface(LegacyJsInterface(), "AndroidAA")
-        view.setOnTouchListener { _, ev ->
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                cancelSendFollowToBottom()
-            }
-            false
-        }
         view.webViewClient = BridgeWebViewClient()
         view.webChromeClient = BridgeWebChromeClient()
 
@@ -210,6 +297,7 @@ class NativeWebViewBridge(
         readyTimeoutRunnable = null
         phase = Phase.Loading
         chromeModalOpen = false
+        applyScrollDecision(scrollVisibility.resetToBottom())
         outbox.reset(dropPending = true)
         view.loadUrl(assets.entryUrl)
         if (view.isAttachedToWindow) {
@@ -294,7 +382,106 @@ class NativeWebViewBridge(
         barActions = emptyList()
         canGoBack = false
         chromeModalOpen = false
+        applyScrollDecision(scrollVisibility.resetToBottom())
         send(NativeToWebMessage.ChromeRoute(route))
+    }
+
+    /** Current live physical vertical scroll offset (`px`) of the underlying Chromium WebView. */
+    fun currentScrollYPx(): Int = webView?.scrollY ?: 0
+
+    /**
+     * Executes a synchronous 120Hz [ImeGlideAction] produced by [WebViewImeGlideEngine]:
+     * - `scrollToYPx` runs directly on the Android UI thread (`webView.scrollTo`) with 0ms JS IPC lag.
+     * - CSS `--aa-inset-bottom` updates run ONLY at animation start (pre-expand) and animation end
+     *   (deferred shrink), never per frame.
+     * - Pure `__aaSuppressScrollIntentUntil` refreshes are throttled to <= 5Hz so 29/30 VSYNC frames
+     *   perform zero `evaluateJavascript` allocations.
+     */
+    fun applyImeGlideAction(action: ImeGlideAction) {
+        val view = webView
+        val scrollTarget = action.scrollToYPx
+        if (scrollTarget != null && view != null && isReady) {
+            view.scrollTo(view.scrollX, scrollTarget.coerceAtLeast(0))
+        }
+
+        val cssBottom = action.setCssBottomDp
+        val nowMs = SystemClock.uptimeMillis()
+        if (cssBottom != null) {
+            val roundedPx = Math.round(cssBottom).coerceAtLeast(0)
+            lastTheme = lastTheme.copy(insets = lastTheme.insets.copy(bottom = roundedPx.toDouble()))
+            if (action.pinToBottom) {
+                applyScrollDecision(scrollVisibility.onScrollState(reportedAtBottom = true, distancePx = 0.0, nowMs = nowMs))
+            }
+            if (view != null && isReady) {
+                val suppressMs = (action.suppressScrollIntentMs ?: 240L).coerceAtLeast(0L)
+                lastSuppressIntentSentMs = nowMs
+                val js = buildString {
+                    append("(function(){var r=document.documentElement;var el=document.scrollingElement||r;")
+                    if (suppressMs > 0L) {
+                        append("window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+")
+                        append(suppressMs)
+                        append(");")
+                    }
+                    append("r.style.setProperty('--aa-inset-bottom','").append(roundedPx).append("px');")
+                    if (action.pinToBottom) {
+                        append("el.scrollTop=el.scrollHeight;")
+                    } else if (scrollTarget != null) {
+                        append("el.scrollTop=Math.max(0,Math.round(").append(scrollTarget.coerceAtLeast(0))
+                            .append("/(window.devicePixelRatio||1)));")
+                    }
+                    append("})();")
+                }
+                view.evaluateJavascript(js, null)
+            }
+            return
+        }
+
+        val suppressMs = action.suppressScrollIntentMs
+        if (suppressMs != null && suppressMs > 0L && view != null && isReady && (nowMs - lastSuppressIntentSentMs) >= 220L) {
+            lastSuppressIntentSentMs = nowMs
+            view.evaluateJavascript(
+                "window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+$suppressMs);",
+                null,
+            )
+        }
+    }
+
+    /**
+     * Atomically updates CSS `--aa-inset-bottom`, `window.__aaSuppressScrollIntentUntil`, and optional
+     * bottom-lift/lower `scrollTop` adjustment inside ONE JS turn before paint — preventing 1-frame
+     * layout flashes, mid-transition shrink clamps, and `[↓ 到底部]` flicker during IME/Composer changes.
+     */
+    fun applyConversationBottomInset(plan: BottomInsetScrollPlan) {
+        val roundedPx = Math.round(plan.nextBottomDp).coerceAtLeast(0)
+        val updated = lastTheme.copy(
+            insets = lastTheme.insets.copy(bottom = roundedPx.toDouble()),
+        )
+        lastTheme = updated
+        if (plan.pinToBottom) {
+            applyScrollDecision(scrollVisibility.onScrollState(reportedAtBottom = true, distancePx = 0.0, nowMs = SystemClock.uptimeMillis()))
+        }
+        main.post {
+            val view = webView ?: return@post
+            if (!isReady) return@post
+            val suppressMs = plan.suppressScrollIntentMs.coerceAtLeast(0L)
+            val deltaRounded = Math.round(plan.scrollDeltaDp)
+            val js = buildString {
+                append("(function(){var r=document.documentElement;var el=document.scrollingElement||r;")
+                if (suppressMs > 0L) {
+                    append("window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+")
+                    append(suppressMs)
+                    append(");")
+                }
+                append("r.style.setProperty('--aa-inset-bottom','").append(roundedPx).append("px');")
+                if (plan.pinToBottom) {
+                    append("el.scrollTop=el.scrollHeight;")
+                } else if (deltaRounded != 0) {
+                    append("el.scrollTop=Math.max(0,el.scrollTop+(").append(deltaRounded).append("));")
+                }
+                append("})();")
+            }
+            view.evaluateJavascript(js, null)
+        }
     }
 
     fun triggerAction(actionId: String) = send(NativeToWebMessage.ChromeActionTrigger(actionId))
@@ -337,6 +524,7 @@ class NativeWebViewBridge(
      */
     fun scrollToBottom() {
         main.post {
+            applyScrollDecision(scrollVisibility.onUserTappedScrollToBottom(SystemClock.uptimeMillis()))
             webView?.let { v ->
                 runCatching { v.flingScroll(0, 0) }
                 runCatching { v.stopNestedScroll() }
@@ -494,8 +682,15 @@ class NativeWebViewBridge(
                 onReady()
             }
             is WebToNativeMessage.ScrollState -> {
-                val suppressed = sendFollow.shouldSuppressScrollToBottomButton(SystemClock.uptimeMillis())
-                atBottom = suppressed || msg.atBottom || msg.distance < 24.0
+                val nowMs = SystemClock.uptimeMillis()
+                val suppressed = sendFollow.shouldSuppressScrollToBottomButton(nowMs)
+                applyScrollDecision(
+                    scrollVisibility.onScrollState(
+                        reportedAtBottom = suppressed || msg.atBottom,
+                        distancePx = if (suppressed) 0.0 else msg.distance,
+                        nowMs = nowMs,
+                    ),
+                )
             }
             is WebToNativeMessage.ChromeModal -> {
                 chromeModalOpen = msg.open

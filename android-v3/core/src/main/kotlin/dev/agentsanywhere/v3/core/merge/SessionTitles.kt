@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.merge
 
+import dev.agentsanywhere.v3.core.composer.ComposerMentions
+
 /**
  * 1:1 Kotlin port of `web-v3/lib/workbench/title.ts` (PR #1074 / `docs/api/v3-session-titles.md`):
  * - Computes a local-only preview title from the user's first message (`titleFromMessage`).
@@ -25,10 +27,12 @@ object SessionTitles {
     /**
      * Takes the first non-empty line, collapses runs of whitespace to single spaces, trims,
      * and truncates at [max] Unicode code points with a trailing `…`. Blank text returns `null`.
+     * Compiled `@` mention prompts are resolved to their clean `@label` display text first.
      */
     fun titleFromMessage(text: String?, max: Int = DEFAULT_MAX_CHARS): String? {
         if (text.isNullOrEmpty() || max <= 0) return null
-        val line = text
+        val normalized = ComposerMentions.parseCompiledComposerPrompt(text)?.displayText ?: text
+        val line = normalized
             .split("\r\n", "\n", "\r")
             .asSequence()
             .map { whitespaceRegex.replace(it, " ").trim() }

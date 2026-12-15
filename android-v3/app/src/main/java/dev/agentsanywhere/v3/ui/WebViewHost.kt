@@ -19,6 +19,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
@@ -42,6 +44,7 @@ fun WebViewHost(
     owner: Any,
     modifier: Modifier = Modifier,
     backdrop: LayerBackdrop? = null,
+    imeAnimationCallback: WindowInsetsAnimationCompat.Callback? = null,
 ) {
     DisposableEffect(bridge, owner) {
         bridge.host = owner
@@ -75,12 +78,20 @@ fun WebViewHost(
                 .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
                 .background(AA.colors.background),
         ) {
+            // Keep `SheetWV` (`backdrop == null`) free of any extra Compose GraphicsLayer once ready so
+            // Chromium's cc compositor draws directly into the window hierarchy with zero extra RenderNodes.
+            val androidViewModifier = if (backdrop != null || !bridge.isReady) {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f }
+            } else {
+                Modifier.fillMaxSize()
+            }
             AndroidView(
                 factory = { context -> FrameLayout(context).apply { clipChildren = true } },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
+                modifier = androidViewModifier,
                 update = { frame ->
+                    ViewCompat.setWindowInsetsAnimationCallback(frame, imeAnimationCallback)
                     val view = bridge.webView
                     @Suppress("UNUSED_VARIABLE") val gen = bridge.generation
                     if (bridge.host == owner && view != null && view.parent !== frame) {

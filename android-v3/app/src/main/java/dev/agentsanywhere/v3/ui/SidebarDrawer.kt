@@ -1,7 +1,5 @@
 package dev.agentsanywhere.v3.ui
 
-import android.os.Build
-import android.view.RoundedCorner
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,7 +36,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,7 +47,6 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,6 +60,7 @@ import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
 import dev.agentsanywhere.v3.design.LocalOverlayCount
 import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.iosSpring
+import dev.agentsanywhere.v3.design.rememberDisplayCornerRadii
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -184,6 +180,7 @@ fun SidebarDrawer(
                 )
             }
             val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
+            val splitBackdropFreeze = remember { BackdropFreezeState() }
             LaunchedEffect(splitSidebarOpen) {
                 splitProgress.animateTo(if (splitSidebarOpen) 1f else 0f, spring)
             }
@@ -192,16 +189,27 @@ fun SidebarDrawer(
             val showSplitSidebar by remember {
                 derivedStateOf { splitSidebarOpen || splitProgress.value > 0.002f }
             }
+            val splitSliding by remember {
+                derivedStateOf { splitProgress.value > 0.002f && splitProgress.value < 0.998f }
+            }
             val spinnersActive by remember(overlayCovering) {
                 derivedStateOf { !overlayCovering && splitProgress.value > 0.98f }
             }
+            LaunchedEffect(splitSliding, overlayCovering) {
+                splitBackdropFreeze.frozen = splitSliding || overlayCovering
+            }
+            LaunchedEffect(showSplitSidebar) {
+                if (showSplitSidebar) splitBackdropFreeze.openEpoch++
+            }
 
+            CompositionLocalProvider(LocalBackdropFreeze provides splitBackdropFreeze) {
             Box(Modifier.fillMaxSize().background(c.background)) {
                 Row(Modifier.fillMaxSize()) {
                     if (showSplitSidebar) {
                         CompositionLocalProvider(
                             LocalSpinnersActive provides spinnersActive,
                             LocalSidebarSurface provides tabletSurface,
+                            LocalIsSidebarBackdropScope provides true,
                         ) {
                             // Measure width dynamically in the layout phase so `splitProgress` NEVER
                             // recomposes `SidebarDrawer`, `sidebar()`, or `content(true)` per frame.
@@ -236,7 +244,9 @@ fun SidebarDrawer(
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight().background(c.background)) {
-                        content(true)
+                        CompositionLocalProvider(LocalSpinnersActive provides (!splitSliding && !overlayCovering)) {
+                            content(true)
+                        }
                     }
                 }
                 // Left-edge swipe right re-opens collapsed tablet sidebar cleanly.
@@ -274,6 +284,7 @@ fun SidebarDrawer(
                     )
                 }
             }
+            }
             return@BoxWithConstraints
         }
 
@@ -298,7 +309,7 @@ fun SidebarDrawer(
         val shadowWidthDp = 34.dp
         val shadowWidthPx = with(density) { shadowWidthDp.toPx() }
         val slop = LocalViewConfiguration.current.touchSlop
-        val screenCornerRadii = rememberScreenCornerRadii()
+        val screenCornerRadii = rememberDisplayCornerRadii()
         val screenCorners = remember(screenCornerRadii) { screenCornerRadii.toShape() }
         val shadowMaxCornerDp = maxOf(screenCornerRadii.topStart, screenCornerRadii.bottomStart)
 
@@ -314,8 +325,8 @@ fun SidebarDrawer(
         val drawerSettledOpen by remember {
             derivedStateOf { !dragging && progress.value > 0.98f }
         }
-        LaunchedEffect(drawerSliding) {
-            backdropFreeze.frozen = drawerSliding
+        LaunchedEffect(drawerSliding, overlayCovering) {
+            backdropFreeze.frozen = drawerSliding || overlayCovering
         }
         LaunchedEffect(drawerVisible) {
             if (drawerVisible) {
@@ -640,50 +651,6 @@ fun SidebarDrawer(
                 )
             }
         }
-        }
-    }
-}
-
-private data class ScreenCornerRadii(
-    val topStart: Dp,
-    val topEnd: Dp,
-    val bottomEnd: Dp,
-    val bottomStart: Dp,
-) {
-    fun toShape(): Shape = RoundedCornerShape(
-        topStart = topStart,
-        topEnd = topEnd,
-        bottomEnd = bottomEnd,
-        bottomStart = bottomStart,
-    )
-}
-
-/**
- * Queries the physical display bezel corner radii (API 31+) with safe clamping so both the sliding
- * card's hardware `RoundedCornerShape` clip and [RoundedEdgeShadowStrip] share bit-for-bit identical
- * corner geometry on every device.
- */
-@Composable
-private fun rememberScreenCornerRadii(): ScreenCornerRadii {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    return remember(view, density) {
-        val fallback = AAMetrics.sidebarCardCornerRadius
-        val insets = view.rootWindowInsets
-        fun corner(position: Int): Dp {
-            if (Build.VERSION.SDK_INT < 31 || insets == null) return fallback
-            val r = insets.getRoundedCorner(position)?.radius ?: return fallback
-            return if (r <= 0) fallback else with(density) { r.toDp() }.coerceIn(16.dp, 60.dp)
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            ScreenCornerRadii(
-                topStart = corner(RoundedCorner.POSITION_TOP_LEFT),
-                topEnd = corner(RoundedCorner.POSITION_TOP_RIGHT),
-                bottomEnd = corner(RoundedCorner.POSITION_BOTTOM_RIGHT),
-                bottomStart = corner(RoundedCorner.POSITION_BOTTOM_LEFT),
-            )
-        } else {
-            ScreenCornerRadii(fallback, fallback, fallback, fallback)
         }
     }
 }

@@ -4,7 +4,7 @@
 export const enDrive = {
   // Page
   "drive.title": "Cloud Drive",
-  "drive.needsAccountTitle": "The drive needs an account.",
+  "drive.needsAccountTitle": "Sign in to use Cloud Drive",
   "drive.needsAccountHint": "There is no cloud drive in offline mode; sign in and your files appear here.",
   "drive.description": "Your files and folders. Each file is kept until it expires.",
   "drive.usage": "{used} of {quota} used",
@@ -85,7 +85,7 @@ export const enDrive = {
   "drive.rootEmptyTitle": "Nothing in your cloud drive yet",
   "drive.rootEmptyDesc": "Upload files or create folders. Large attachments you send to devices are kept here too, in Transfers.",
   "drive.disabledTitle": "Cloud drive is not available",
-  "drive.disabledDesc": "This server has no object storage set up, so it cannot keep files. Ask your administrator to configure it.",
+  "drive.disabledDesc": "Cloud Drive storage isn't configured on this server yet. Contact your administrator.",
   "drive.notFoundTitle": "Folder not found",
   "drive.notFoundDesc": "It may have been moved, renamed or deleted.",
   "drive.backToRoot": "Back to Cloud Drive",

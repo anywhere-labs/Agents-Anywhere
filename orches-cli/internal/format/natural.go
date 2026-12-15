@@ -274,9 +274,18 @@ func Sessions(data any, st Style) string {
 	} else {
 		fmt.Fprintf(&b, "Found %d %s (newest first):\n", len(items), plural(len(items), "session", "sessions"))
 	}
+	var firstHandle string
 	for i, raw := range items {
 		s := asMap(raw)
 		sid := strVal(s, "id")
+		handle := strVal(s, "handle")
+		if firstHandle == "" {
+			if handle != "" {
+				firstHandle = handle
+			} else {
+				firstHandle = ShortSessionID(sid)
+			}
+		}
 		title := Truncate(strVal(s, "title"), 72)
 		if title == "" {
 			title = "(untitled)"
@@ -293,15 +302,25 @@ func Sessions(data any, st Style) string {
 		updated := FormatShortTime(s["updated_at"])
 		cwd := config.TildePath(strVal(s, "cwd"), st.HomeDir)
 
-		fmt.Fprintf(&b, "%d. [%s, %s, %s on %s] \"%s\" — id: %s",
-			int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(sid))
+		shortSID := ShortSessionID(sid)
+		if handle != "" {
+			fmt.Fprintf(&b, "%d. [%s] [%s, %s, %s on %s] \"%s\" (%s)",
+				int(offset)+i+1, st.Cyan(handle), st.Status(state), updated, agent, dev, st.Bold(title), st.Dim(shortSID))
+		} else {
+			fmt.Fprintf(&b, "%d. [%s, %s, %s on %s] \"%s\" (%s)",
+				int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(shortSID))
+		}
 		if cwd != "" {
 			fmt.Fprintf(&b, ", cwd: %s", st.Dim(cwd))
 		}
 		b.WriteString("\n")
 	}
 	var nextHints []string
-	nextHints = append(nextHints, "`orches sessions read <session_id>` to inspect recent turns")
+	if firstHandle != "" {
+		nextHints = append(nextHints, fmt.Sprintf("`orches sessions read %s` (or `1` / title) to inspect recent turns", firstHandle))
+	} else {
+		nextHints = append(nextHints, "`orches sessions read <handle|index|id>` to inspect recent turns")
+	}
 	if boolVal(m, "has_more") {
 		if next, ok := int64Val(m, "next_offset"); ok {
 			nextHints = append(nextHints, fmt.Sprintf("rerun with `--offset %d` for older sessions", next))
@@ -323,9 +342,22 @@ func SessionTranscript(data any, st Style) string {
 	if devID == "" {
 		devID = strVal(m, "device_id")
 	}
+	devName := strVal(sess, "device_name")
+	if devName == "" {
+		devName = strVal(m, "device_name")
+	}
+	handle := strVal(sess, "handle")
+	if handle == "" {
+		handle = strVal(m, "handle")
+	}
+	shortSID := ShortSessionID(sid)
+	cmdRef := shortSID
+	if handle != "" {
+		cmdRef = handle
+	}
 	title := strVal(sess, "title")
 	if title == "" {
-		title = sid
+		title = shortSID
 	}
 	agent := normalizeAgentDisplay(strVal(sess, "agent"), sid)
 	state := strVal(sess, "status")
@@ -344,8 +376,14 @@ func SessionTranscript(data any, st Style) string {
 	cwd := config.TildePath(strVal(sess, "cwd"), st.HomeDir)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(sid))
-	if devID != "" {
+	if handle != "" {
+		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s (%s)", st.Bold(title), st.Status(state), agent, st.Cyan(handle), st.Dim(shortSID))
+	} else {
+		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(shortSID))
+	}
+	if devName != "" {
+		fmt.Fprintf(&b, ", device: %s", devName)
+	} else if devID != "" {
 		fmt.Fprintf(&b, ", device: %s", ShortID(devID))
 	}
 	if cwd != "" {
@@ -483,7 +521,7 @@ func SessionTranscript(data any, st Style) string {
 				fmt.Fprintf(&b, "  Options: %s\n", strings.Join(acts, ", "))
 			}
 			if pid != "" {
-				fmt.Fprintf(&b, "  Respond: `orches sessions approve %s %s --action <option_id>`\n", sid, pid)
+				fmt.Fprintf(&b, "  Respond: `orches sessions approve %s %s --action <option_id>`\n", cmdRef, pid)
 			}
 		}
 	}
@@ -492,23 +530,23 @@ func SessionTranscript(data any, st Style) string {
 	var hints []string
 	if boolVal(m, "has_more") {
 		if before, ok := int64Val(m, "next_before_turn_seq"); ok && before > 0 {
-			hints = append(hints, fmt.Sprintf("`orches sessions read %s --before-turn %d` for older turns", sid, before))
+			hints = append(hints, fmt.Sprintf("`orches sessions read %s --before-turn %d` for older turns", cmdRef, before))
 		}
 	}
 	if boolVal(m, "timed_out") {
 		if len(availableDeliveries) > 0 {
-			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, `orches sessions send %s \"<message>\" --delivery %s`, or `orches sessions stop %s` to interrupt", sid, sid, availableDeliveries[0], sid))
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, `orches sessions send %s \"<message>\" --delivery %s`, or `orches sessions stop %s` to interrupt", cmdRef, cmdRef, availableDeliveries[0], cmdRef))
 		} else {
-			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, or `orches sessions stop %s` to interrupt", sid, sid))
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, or `orches sessions stop %s` to interrupt", cmdRef, cmdRef))
 		}
 	} else if !readOnly && !hasBlocking && state == "idle" {
-		hints = append(hints, fmt.Sprintf("`orches sessions send %s \"<message>\" --wait` to follow up", sid))
+		hints = append(hints, fmt.Sprintf("`orches sessions send %s \"<message>\" --wait` (or omit %s to target this session)", cmdRef, cmdRef))
 	} else if !readOnly && !hasBlocking && state == "running" {
 		if len(availableDeliveries) > 0 {
 			deliveryOpts := strings.Join(availableDeliveries, "|")
-			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions send %s \"<message>\" --delivery %s` while running", sid, sid, deliveryOpts))
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions send %s \"<message>\" --delivery %s` while running", cmdRef, cmdRef, deliveryOpts))
 		} else {
-			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions stop %s` to interrupt", sid, sid))
+			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions stop %s` to interrupt", cmdRef, cmdRef))
 		}
 	}
 	if len(hints) > 0 {

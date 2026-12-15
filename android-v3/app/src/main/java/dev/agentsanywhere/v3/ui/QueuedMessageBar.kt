@@ -208,7 +208,7 @@ fun QueuedMessageBar(
     val selected = menuItem
     AASheet(visible = selected != null, onDismiss = { menuItem = null }, allowsLarge = false) {
         val current = selected ?: return@AASheet
-        val draft = QueuedMessageRecall.extractDraft(current)
+        val copyText = QueuedMessageRecall.copyableText(current)
         SheetHeader(title = "排队消息操作") { menuItem = null }
         Column(
             Modifier
@@ -226,10 +226,10 @@ fun QueuedMessageBar(
                 menuItem = null
                 onEdit(current)
             }
-            if (draft.text.isNotBlank()) {
+            if (copyText.isNotBlank()) {
                 QueueMenuOptionRow("复制内容", "Copy", destructive = false) {
                     menuItem = null
-                    onCopy(draft.text)
+                    onCopy(copyText)
                 }
             }
             QueueMenuOptionRow("移出队列", "Trash2", destructive = true) {

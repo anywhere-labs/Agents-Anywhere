@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,7 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +92,7 @@ import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.BackdropFreezeState
+import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalBackdropFreeze
@@ -108,6 +107,7 @@ import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -198,8 +198,8 @@ fun Sidebar(state: AppState) {
     val homeListState = rememberLazyListState()
     val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val topHeaderHeight = statusTop + 56.dp
+    val navBottom = rememberRestingBottomSafeInset()
+    val topHeaderHeight = statusTop + 60.dp
     val bottomBarHeight = navBottom + 72.dp
     val haptics = LocalHapticFeedback.current
 
@@ -481,8 +481,8 @@ fun Sidebar(state: AppState) {
 
     BoxWithConstraints(Modifier.fillMaxSize().background(surface.background).clipToBounds()) {
         val paneWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        // Record BOTH panes on an opaque `surface.background` canvas so `TopEdge`, `BottomEdge`, and
-        // bottom Liquid Glass controls refract & blur scrolled sidebar rows edge-to-edge without any seam.
+        // Record BOTH panes on an opaque `surface.background` canvas so bottom floating Liquid Glass
+        // controls (`[新对话]` / `[Avatar]`) refract scrolled sidebar rows cleanly edge-to-edge.
         SidebarSpinnerGate(paused = { drillSliding }) {
         Box(
             Modifier
@@ -516,7 +516,7 @@ fun Sidebar(state: AppState) {
                             Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(continuousCapsule)
                                 .background(if (isNewSelected) surface.selectionFill else Color.Transparent)
                                 .border(
                                     1.dp,
@@ -525,7 +525,7 @@ fun Sidebar(state: AppState) {
                                     } else {
                                         c.secondaryControlStroke.copy(alpha = 0.72f)
                                     },
-                                    RoundedCornerShape(50),
+                                    continuousCapsule,
                                 )
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1051,7 +1051,7 @@ fun Sidebar(state: AppState) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(50))
+                                .clip(continuousCapsule)
                                 .background(if (devActive) surface.selectionFill else Color.Transparent)
                                 .pressable(Press.Dim) { state.openDevice(dev.id) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1120,8 +1120,8 @@ fun Sidebar(state: AppState) {
                                     Modifier
                                         .fillMaxWidth()
                                         .height(40.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .border(1.dp, c.orange.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .clip(continuousCapsule)
+                                        .border(1.dp, c.orange.copy(alpha = 0.65f), continuousCapsule)
                                         .pressable(Press.Dim) {
                                             state.requestNormalFallbackConfirm(dev.id)
                                         },
@@ -1153,8 +1153,8 @@ fun Sidebar(state: AppState) {
                                         Modifier
                                             .fillMaxWidth()
                                             .height(40.dp)
-                                            .clip(RoundedCornerShape(50))
-                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                            .clip(continuousCapsule)
+                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
                                             .pressable(Press.Dim) {
                                                 state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
@@ -1186,8 +1186,8 @@ fun Sidebar(state: AppState) {
                                         if (isDowngradedAny) {
                                             Box(
                                                 Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .border(1.dp, c.red.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                                    .clip(continuousCapsule)
+                                                    .border(1.dp, c.red.copy(alpha = 0.55f), continuousCapsule)
                                                     .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1196,8 +1196,8 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             Box(
                                                 Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                                    .clip(continuousCapsule)
+                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
                                                     .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1215,7 +1215,7 @@ fun Sidebar(state: AppState) {
                                     .fillMaxWidth()
                                     .padding(top = 4.dp)
                                     .height(42.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(continuousCapsule)
                                     .background(if (isNewOnDev) surface.selectionFill else Color.Transparent)
                                     .border(
                                         1.dp,
@@ -1224,7 +1224,7 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             c.secondaryControlStroke.copy(alpha = 0.72f)
                                         },
-                                        RoundedCornerShape(50),
+                                        continuousCapsule,
                                     )
                                     .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
@@ -1442,13 +1442,30 @@ fun Sidebar(state: AppState) {
             LocalBackdropFreeze provides sidebarFreeze,
             LocalIsSidebarBackdropScope provides true,
         ) {
-            // Top progressive blur + floating Caveat Wordmark pinned cleanly across BOTH Pane 1 & Pane 2
-            // Exact iOS 27.2 `.soft` height: `H_safe + H_bar + 40dp` with flat `statusTop` plateau.
+            // Top pure-color cosine S-curve fade (NO `.soft` GPU blur, NO hard cut) + floating Caveat Wordmark.
+            // Aligned with iOS `SidebarEdgeFadeMask`: 100% solid through status bar & full wordmark height
+            // (`0 .. statusTop + 48dp`, covering `g`/`y` descenders cleanly with zero ghosting), then a smooth
+            // 16dp cosine S-curve reaching alpha 0 right where unscrolled row 1 (`+ 新对话`) begins.
+            val topSolidEnd = statusTop + 48.dp
+            val topFadeHeight = topHeaderHeight + 4.dp
+            val topSafeFrac = remember(topFadeHeight, topSolidEnd) {
+                if (topFadeHeight > 0.dp) (topSolidEnd / topFadeHeight).coerceIn(0f, 0.88f) else 0f
+            }
+            val topFadeBrush = remember(surface.background, dark, topSafeFrac) {
+                softEdgeScrimBrush(
+                    color = surface.background,
+                    dark = dark,
+                    safeFraction = topSafeFrac,
+                    fromBottom = false,
+                    maxAlphaOverride = 1.0f,
+                )
+            }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(
-                    start = topHeaderHeight + AAMetrics.topEdgeBelowHeader,
-                    safeInset = statusTop,
-                    tintColor = surface.background,
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(topFadeHeight)
+                        .background(topFadeBrush),
                 )
                 Box(
                     Modifier
@@ -1462,22 +1479,37 @@ fun Sidebar(state: AppState) {
                 }
             }
 
-            // Bottom progressive blur + floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`
-            // Exact iOS 27.2 `.soft` height: `H_safe + H_bar + 40dp` with flat `navBottom` plateau.
+            // Bottom pure-color cosine S-curve fade (NO `.soft` GPU blur, NO hard cut) + floating
+            // Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`.
+            // Aligned with iOS `SidebarEdgeFadeMask`: full-bleed rows glide underneath the glass footer
+            // and dissolve smoothly from `bottomBarHeight + 12dp` down to opaque in the bottom 4dp.
+            val bottomFadeHeight = bottomBarHeight + 12.dp
+            val bottomSafeFrac = remember(bottomFadeHeight) {
+                if (bottomFadeHeight > 0.dp) (4.dp / bottomFadeHeight).coerceIn(0f, 0.35f) else 0f
+            }
+            val bottomFadeBrush = remember(surface.background, dark, bottomSafeFrac) {
+                softEdgeScrimBrush(
+                    color = surface.background,
+                    dark = dark,
+                    safeFraction = bottomSafeFrac,
+                    fromBottom = true,
+                    maxAlphaOverride = 1.0f,
+                )
+            }
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                BottomEdge(
-                    height = bottomBarHeight + AAMetrics.topEdgeBelowHeader,
-                    safeInset = navBottom,
-                    tintColor = surface.background,
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(bottomFadeHeight)
+                        .background(bottomFadeBrush),
                 )
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navBottom + 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassButton(
@@ -1763,7 +1795,7 @@ private fun SidebarCapsuleRow(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(continuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .pressable(Press.Dim, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -1940,7 +1972,7 @@ private fun SidebarDeviceRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(RoundedCornerShape(50))
+            .clip(continuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1994,7 +2026,7 @@ private fun SidebarProjectRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(RoundedCornerShape(50))
+            .clip(continuousCapsule)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2061,7 +2093,7 @@ private fun SidebarSessionRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(RoundedCornerShape(50))
+            .clip(continuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -2107,7 +2139,7 @@ private fun SidebarSessionRow(
                     val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(continuousCapsule)
                             .background(pillBg)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
@@ -2149,7 +2181,7 @@ private fun SidebarShowMoreRow(
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(50))
+            .clip(continuousCapsule)
             .pressable(Press.Dim, label = text, onClick = onClick)
             .padding(start = if (indented) 24.dp else 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
         contentAlignment = Alignment.CenterStart,

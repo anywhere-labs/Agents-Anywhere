@@ -674,10 +674,12 @@ private fun FormFieldInputView(
         when (field.input.type) {
             "single_select" -> {
                 val picked = formState.singleValues[field.id].orEmpty()
+                val customSelected = picked == InteractionFormState.CUSTOM_SENTINEL
+                val customText = formState.customInputs[field.id].orEmpty()
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
+                        .heightIn(max = 200.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -700,18 +702,88 @@ private fun FormFieldInputView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AAText(opt.label, font = AAFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                AAText(opt.label, font = AAFonts.subheadline, color = c.label)
+                                opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    AAText(desc, font = AAFonts.caption, color = c.controlSecondaryLabel)
+                                }
+                            }
                             if (selected) AASymbol("Check", size = 15.dp, tint = c.label)
+                        }
+                    }
+                    if (field.input.allowCustom == true) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(continuousRect(14.dp))
+                                .background(if (customSelected) c.primaryControlBackground.copy(alpha = 0.12f) else softFill)
+                                .border(
+                                    if (customSelected) 1.dp else 0.dp,
+                                    if (customSelected) c.label.copy(alpha = 0.4f) else Color.Transparent,
+                                    continuousRect(14.dp),
+                                )
+                                .pressable(Press.Dim, enabled = enabled) {
+                                    onStateChange(
+                                        formState.copy(
+                                            singleValues = formState.singleValues + (field.id to InteractionFormState.CUSTOM_SENTINEL),
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AAText("其他（自定义输入）", font = AAFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
+                                if (customSelected) AASymbol("Check", size = 15.dp, tint = c.label)
+                            }
+                            if (customSelected) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(continuousRect(10.dp))
+                                        .background(softFill)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                ) {
+                                    if (customText.isEmpty()) {
+                                        AAText(
+                                            field.input.placeholder ?: "输入自定义回答…",
+                                            font = AAFonts.subheadline,
+                                            color = c.tertiaryLabel,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = customText,
+                                        onValueChange = {
+                                            onStateChange(
+                                                formState.copy(
+                                                    singleValues = formState.singleValues + (field.id to InteractionFormState.CUSTOM_SENTINEL),
+                                                    customInputs = formState.customInputs + (field.id to it),
+                                                ),
+                                            )
+                                        },
+                                        enabled = enabled,
+                                        textStyle = AAFonts.subheadline.style(color = c.label),
+                                        cursorBrush = SolidColor(c.label),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
             "multi_select" -> {
                 val picked = formState.multiValues[field.id].orEmpty()
+                val customText = formState.customInputs[field.id].orEmpty()
+                val hasCustom = customText.isNotBlank()
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
+                        .heightIn(max = 200.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -731,7 +803,44 @@ private fun FormFieldInputView(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             AASymbol(if (selected) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
-                            AAText(opt.label, font = AAFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                AAText(opt.label, font = AAFonts.subheadline, color = c.label)
+                                opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    AAText(desc, font = AAFonts.caption, color = c.controlSecondaryLabel)
+                                }
+                            }
+                        }
+                    }
+                    if (field.input.allowCustom == true) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(continuousRect(14.dp))
+                                .background(if (hasCustom) c.primaryControlBackground.copy(alpha = 0.12f) else softFill)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AASymbol(if (hasCustom) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
+                            Box(Modifier.weight(1f)) {
+                                if (customText.isEmpty()) {
+                                    AAText(
+                                        field.input.placeholder ?: "补充其他选项…",
+                                        font = AAFonts.subheadline,
+                                        color = c.tertiaryLabel,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = customText,
+                                    onValueChange = {
+                                        onStateChange(formState.copy(customInputs = formState.customInputs + (field.id to it)))
+                                    },
+                                    enabled = enabled,
+                                    textStyle = AAFonts.subheadline.style(color = c.label),
+                                    cursorBrush = SolidColor(c.label),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }

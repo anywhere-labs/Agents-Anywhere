@@ -16,6 +16,7 @@ import { gunzipSync } from "node:zlib";
 
 import { compactEnv } from "../../common/network-proxy.js";
 import { findExecutable } from "../../common/executable.js";
+import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 export const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
 export const NPM_OFFICIAL_REGISTRY = "https://registry.npmjs.org";
@@ -30,6 +31,20 @@ export interface ManagedNpmInstallResult {
   output: string;
   error?: string;
   registry?: string;
+}
+
+export type ManagedNpmProgressStage =
+  | "preparing"
+  | "probing_registry"
+  | "bootstrapping_runtime"
+  | "downloading"
+  | "installing";
+
+export interface ManagedNpmProgressEvent {
+  stage: ManagedNpmProgressStage;
+  progress: number | null;
+  detail?: string | null;
+  output?: string;
 }
 
 export interface ParsedNpmInstallCommand {
@@ -442,10 +457,12 @@ export function syncManagedToolWrappers(
       if (!name.toLowerCase().endsWith(".cmd")) continue;
       const target = path.join(dotBin, name);
       const wrapper = path.join(binDir, name);
+      // Only fall back to the Electron-backed `.runtime-bin\node.cmd` shim when system `node.exe`
+      // is absent from PATH — preferring real console `node.exe` avoids GUI-subsystem console popups.
       const body = [
         "@ECHO OFF",
         "SETLOCAL",
-        `SET "PATH=${runtimeBinDir};%PATH%"`,
+        `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${runtimeBinDir}"`,
         `CALL "${target}" %*`,
         "EXIT /B %ERRORLEVEL%",
         "",
@@ -503,6 +520,7 @@ function spawnNpmProcess(
     timeoutMs: number;
     signal?: AbortSignal;
     platform: NodeJS.Platform;
+    onOutput?: (outputTail: string, chunkCount: number) => void;
   },
 ): Promise<ManagedNpmInstallResult> {
   return new Promise((resolve) => {
@@ -510,16 +528,18 @@ function spawnNpmProcess(
       resolve({ exitCode: null, output: "", error: "install cancelled" });
       return;
     }
-    const useCmd = options.platform === "win32" && /\.(?:cmd|bat)$/iu.test(command);
-    const spawnCmd = useCmd ? "cmd.exe" : command;
-    const spawnArgs = useCmd ? ["/d", "/s", "/c", command, ...args] : [...args];
+    const resolved =
+      options.platform === "win32"
+        ? resolveWindowsSpawnCommand(command, args, { platform: options.platform, env: options.env })
+        : { command, args: [...args] };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(spawnCmd, spawnArgs, {
+      child = spawn(resolved.command, resolved.args, {
         cwd: options.cwd,
         env: compactEnv(options.env),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (err) {
       resolve({ exitCode: null, output: "", error: err instanceof Error ? err.message : String(err) });
@@ -527,8 +547,11 @@ function spawnNpmProcess(
     }
 
     let output = "";
+    let chunks = 0;
     const append = (chunk: Buffer) => {
       output = (output + chunk.toString("utf8")).slice(-KEPT_OUTPUT);
+      chunks += 1;
+      options.onOutput?.(output, chunks);
     };
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
@@ -579,6 +602,16 @@ export interface RunManagedNpmInstallOptions {
   platform?: NodeJS.Platform;
   /** Override candidate registries (defaults to `[npmmirror, npmjs]`). */
   registries?: readonly string[];
+  /** Optional live progress callback for staged UI indicators and log streaming. */
+  onProgress?: (event: ManagedNpmProgressEvent) => void;
+}
+
+function registryHostLabel(registry: string): string {
+  try {
+    return new URL(registry).host;
+  } catch {
+    return registry;
+  }
 }
 
 /**
@@ -590,6 +623,15 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
   const platform = options.platform ?? process.platform;
   const toolsRoot = resolveManagedToolsRoot(options.homeDir);
   const fetchImpl = options.fetchImpl ?? fetch;
+  const emit = (event: ManagedNpmProgressEvent) => {
+    try {
+      options.onProgress?.(event);
+    } catch {
+      // Never let progress listener errors break installation.
+    }
+  };
+
+  emit({ stage: "preparing", progress: 8 });
   ensureToolsPackageJson(toolsRoot);
 
   const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
@@ -599,6 +641,7 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
 
   const childEnv = hasSystemNode ? baseEnv : prependPath(baseEnv, runtimeBinDir, platform);
 
+  emit({ stage: "probing_registry", progress: 18 });
   const { primary, fallbacks } = await selectFastestNpmRegistry({
     ...(options.registries ? { registries: options.registries } : {}),
     fetchImpl,
@@ -616,6 +659,7 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
     if (options.signal?.aborted) {
       return { exitCode: null, output: lastResult.output, error: "install cancelled" };
     }
+    const host = registryHostLabel(registry);
     let spawnCommand: string;
     let spawnPrefixArgs: string[];
     let execEnv = childEnv;
@@ -624,6 +668,7 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       spawnCommand = systemNpm;
       spawnPrefixArgs = [];
     } else {
+      emit({ stage: "bootstrapping_runtime", progress: 30, detail: host });
       let npmCliJs: string;
       try {
         npmCliJs = await ensureBootstrappedNpmCli({
@@ -662,16 +707,23 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       options.packageSpec,
     ];
 
+    emit({ stage: "downloading", progress: 42, detail: host });
     const res = await spawnNpmProcess(spawnCommand, npmArgs, {
       cwd: toolsRoot,
       env: execEnv,
       timeoutMs: options.timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
       platform,
+      onOutput: (outputTail, chunkCount) => {
+        // Advance smoothly across 42..78% as npm emits output chunks.
+        const pct = Math.min(78, 42 + Math.round(36 * (1 - Math.exp(-chunkCount / 10))));
+        emit({ stage: "downloading", progress: pct, detail: host, output: outputTail });
+      },
     });
     lastResult = { ...res, registry };
 
     if (res.exitCode === 0 && res.error === undefined) {
+      emit({ stage: "installing", progress: 84, detail: host, output: res.output });
       syncManagedToolWrappers(toolsRoot, runtimeBinDir, platform);
       return lastResult;
     }

@@ -1,10 +1,28 @@
 package dev.agentsanywhere.v3.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.Density
+import com.kyant.backdrop.Backdrop
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SoftEdgeOpticsTest {
+
+    private class FakeBackdrop : Backdrop {
+        override val isCoordinatesDependent: Boolean = false
+        override fun DrawScope.drawBackdrop(
+            density: Density,
+            coordinates: LayoutCoordinates?,
+            layerBlock: (GraphicsLayerScope.() -> Unit)?,
+        ) = Unit
+    }
 
     @Test
     fun safeAreaHoldsFlatPlateauAndTransitionsSmoothlyAcrossBarPlus40Dp() {
@@ -42,5 +60,68 @@ class SoftEdgeOpticsTest {
         assertEquals(0f, IOSSoftEdge.coreMaskAlpha(1f), 1e-5f)
         assertEquals(0f, IOSSoftEdge.haloMaskAlpha(1f, dark = false), 1e-5f)
         assertEquals(0f, IOSSoftEdge.haloMaskAlpha(1f, dark = true), 1e-5f)
+    }
+
+    @Test
+    fun softEdgeBackdropTracksStructuralChangesWithoutSteadyScrollChurn() {
+        val composite = SoftEdgeBackdrop(FakeBackdrop())
+        assertFalse(composite.isActive)
+        assertEquals(0, composite.currentRevision)
+
+        val scrim1 = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = 0f, endY = 240f)
+        composite.update(
+            coreLayer = null,
+            haloLayer = null,
+            coreScale = IOSSoftEdge.CORE_SCALE,
+            haloScale = IOSSoftEdge.HALO_SCALE,
+            corePadTop = 0f,
+            haloPadTop = 0f,
+            scrim = scrim1,
+            edgeCoords = null,
+            edgePosInRoot = Offset(0f, 0f),
+            edgeWidthPx = 1080f,
+            edgeHeightPx = 240f,
+        )
+        assertTrue(composite.isActive)
+        assertEquals(1, composite.currentRevision)
+
+        // Identical steady-scroll update MUST NOT churn revision (zero extra Draw-phase invalidations).
+        composite.update(
+            coreLayer = null,
+            haloLayer = null,
+            coreScale = IOSSoftEdge.CORE_SCALE,
+            haloScale = IOSSoftEdge.HALO_SCALE,
+            corePadTop = 0f,
+            haloPadTop = 0f,
+            scrim = scrim1,
+            edgeCoords = null,
+            edgePosInRoot = Offset(0f, 0f),
+            edgeWidthPx = 1080f,
+            edgeHeightPx = 240f,
+        )
+        assertEquals(1, composite.currentRevision)
+
+        // Geometry or position change (e.g. split-pane sidebar toggle / resize) invalidates once.
+        composite.update(
+            coreLayer = null,
+            haloLayer = null,
+            coreScale = IOSSoftEdge.CORE_SCALE,
+            haloScale = IOSSoftEdge.HALO_SCALE,
+            corePadTop = 0f,
+            haloPadTop = 0f,
+            scrim = scrim1,
+            edgeCoords = null,
+            edgePosInRoot = Offset(624f, 0f),
+            edgeWidthPx = 1936f,
+            edgeHeightPx = 240f,
+        )
+        assertEquals(2, composite.currentRevision)
+
+        // Turning off soft edge clears cleanly and bumps revision once; redundant clear is a no-op.
+        composite.clear()
+        assertFalse(composite.isActive)
+        assertEquals(3, composite.currentRevision)
+        composite.clear()
+        assertEquals(3, composite.currentRevision)
     }
 }

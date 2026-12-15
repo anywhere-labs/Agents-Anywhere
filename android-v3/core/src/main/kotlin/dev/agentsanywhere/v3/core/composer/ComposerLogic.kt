@@ -99,6 +99,32 @@ object ComposerSessionAccess {
         if (sendCap.reason == "turn_running" || (isRunning && (canQueue || canSteer))) return false
         return true
     }
+
+    /**
+     * 1:1 with iOS `ConversationModel.canInteract`:
+     * Answering an interaction uses `sessions.interact`, never `sessions.send` (which is unavailable
+     * while a blocking interaction is pending). AAP v0.1 `SessionCapabilities` does NOT define a
+     * standard `"interact"` key, so a missing key defaults to interactive unless offline, untrusted,
+     * or locked by another writer.
+     */
+    fun canInteract(
+        session: AapSession?,
+        isOffline: Boolean,
+        isDeviceDowngraded: Boolean = false,
+        isUnpairedEncrypted: Boolean = false,
+    ): Boolean {
+        if (isOffline || isDeviceDowngraded || isUnpairedEncrypted) return false
+        val sendCap = session?.capabilities?.get("send")
+        if (sendCap != null && sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer") {
+            return false
+        }
+        val interactCap = session?.capabilities?.get("interact")
+        if (interactCap != null) {
+            if (!interactCap.supported) return false
+            if (!interactCap.available && interactCap.reason == "locked_by_other_writer") return false
+        }
+        return true
+    }
 }
 
 enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Boolean = false) {
@@ -460,11 +486,30 @@ object QueuedMessageRecall {
     }
 
     fun previewText(queued: AapQueuedMessage): String {
-        val text = queued.parts.firstOrNull { it.type == "text" && !it.text.isNullOrBlank() }?.text?.trim()
-        if (!text.isNullOrEmpty()) return text
+        val raw = queued.parts.firstOrNull { it.type == "text" && !it.text.isNullOrBlank() }?.text?.trim()
+        if (!raw.isNullOrEmpty()) {
+            val readable = ComposerMentions.parseCompiledComposerPrompt(raw)?.displayText ?: raw
+            val singleLine = readable.replace("\r\n", " ").replace("\n", " ").trim()
+            if (singleLine.isNotEmpty()) return singleLine
+        }
         queued.command?.let { return "/${it.name}" }
         val attCount = queued.parts.count { it.type == "attachment" || it.type == "file_ref" }
         return if (attCount > 0) "已附带 $attCount 个附件" else "排队消息"
+    }
+
+    fun copyableText(queued: AapQueuedMessage): String {
+        val chunks = mutableListOf<String>()
+        queued.command?.let { cmd ->
+            val line = if (!cmd.args.isNullOrBlank()) "/${cmd.name} ${cmd.args}" else "/${cmd.name}"
+            chunks.add(line)
+        }
+        for (part in queued.parts) {
+            if (part.type == "text") {
+                val t = part.text?.takeIf { it.isNotEmpty() } ?: continue
+                chunks.add(ComposerMentions.parseCompiledComposerPrompt(t)?.displayText ?: t)
+            }
+        }
+        return chunks.joinToString("\n")
     }
 
     fun attachmentCount(queued: AapQueuedMessage): Int =

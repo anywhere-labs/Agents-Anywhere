@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.design.GlassSettings
+import dev.agentsanywhere.v3.design.IOSLiquidGlass
 import dev.agentsanywhere.v3.design.initUiFonts
 import dev.agentsanywhere.v3.push.NotificationChannels
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,6 +31,8 @@ class App : Application() {
         super.onCreate()
         // Pre-bind single-copy MiSans VF font family from assets/fonts/ before frame 1.
         initUiFonts(this)
+        // Warm AGSL SkSL compiler paths asynchronously before the first glass surface draws.
+        IOSLiquidGlass.prewarmShadersAsync()
         NotificationChannels.ensureCreated(this)
         glass = GlassSettings(this)
         webPool = WebViewPool(this)

@@ -26,6 +26,7 @@ import {
   MonitorIcon,
   MoonIcon,
   QrCodeIcon,
+  RefreshCwIcon,
   SlidersHorizontalIcon,
   SunIcon,
   TerminalIcon,
@@ -92,6 +93,15 @@ import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { formatSize } from "@/lib/workbench/time"
 
 export { MCP_SCOPE_LABELS }
+
+export function filterActiveMcpGrants(
+  grants: readonly McpGrantView[],
+  nowMs: number
+): McpGrantView[] {
+  return grants.filter(
+    (grant) => !grant.revoked_at && grant.expires_at * 1000 > nowMs
+  )
+}
 
 export type SettingsScopeGroup = "app" | "cloud"
 
@@ -445,6 +455,7 @@ function SettingsBody({
       : null
   const [previewsError, setPreviewsError] = useState<string | null>(null)
   const [mcpGrants, setMcpGrants] = useState<McpGrantView[]>([])
+  const [mcpGrantsLoadedAtMs, setMcpGrantsLoadedAtMs] = useState<number>(() => Date.now())
   const [mcpGrantsError, setMcpGrantsError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
@@ -505,6 +516,7 @@ function SettingsBody({
         if (needsApps) {
           if (grantsRes.status === "fulfilled" && grantsRes.value !== undefined) {
             setMcpGrants(grantsRes.value)
+            setMcpGrantsLoadedAtMs(Date.now())
           } else if (grantsRes.status === "rejected") {
             setMcpGrantsError(grantsRes.reason instanceof Error ? grantsRes.reason.message : String(grantsRes.reason))
           }
@@ -533,6 +545,25 @@ function SettingsBody({
   }, [active, loadForSection, section])
 
   const trusts = useMemo(() => Object.values(deviceTrusts), [deviceTrusts])
+  const activeMcpGrants = useMemo(
+    () => filterActiveMcpGrants(mcpGrants, mcpGrantsLoadedAtMs),
+    [mcpGrants, mcpGrantsLoadedAtMs]
+  )
+  const formatGrantTime = useCallback(
+    (ms: number) => {
+      try {
+        return new Date(ms).toLocaleString(locale === "zh-CN" ? "zh-CN" : "en-US", {
+          month: "numeric",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      } catch {
+        return ""
+      }
+    },
+    [locale]
+  )
   useEffect(() => {
     let alive = true
     const keys = [clientIdentity?.publicKey, ...trusts.map((x) => x.device_pub)].filter((k): k is string => Boolean(k))
@@ -1012,9 +1043,25 @@ function SettingsBody({
 
       {section === "apps" && (
         <>
-          <Group description={t("settings.mcpGrantsDesc")}>
+          <section className="space-y-3">
+            <div className="flex items-start justify-between gap-x-4 gap-y-2">
+              <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
+                {t("settings.mcpGrantsDesc")}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="shrink-0"
+                aria-label={t("common.refresh")}
+                disabled={loading}
+                onClick={() => void loadForSection("apps")}
+              >
+                <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+              </Button>
+            </div>
             <Card>
-              {mcpGrantsError && mcpGrants.length === 0 ? (
+              {mcpGrantsError && activeMcpGrants.length === 0 ? (
                 <div role="alert" className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                   <span className="min-w-0 flex-1 text-destructive">
                     {t("settings.mcpGrantsLoadFailed")}
@@ -1023,7 +1070,7 @@ function SettingsBody({
                     {t("wb.retry")}
                   </Button>
                 </div>
-              ) : loading && mcpGrants.length === 0 ? (
+              ) : loading && activeMcpGrants.length === 0 ? (
                 <div role="status" aria-busy="true" className="divide-y divide-border">
                   <span className="sr-only">{t("common.loading")}</span>
                   {[1, 2].map((i) => (
@@ -1036,32 +1083,44 @@ function SettingsBody({
                     </div>
                   ))}
                 </div>
-              ) : mcpGrants.length === 0 ? (
+              ) : activeMcpGrants.length === 0 ? (
                 <Note>{t("settings.mcpGrantsEmpty")}</Note>
               ) : (
-                mcpGrants.map((grant) => (
-                  <div key={grant.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                    <div className="min-w-0 space-y-1.5">
-                      <p className="text-sm text-foreground">{grant.client_name}</p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {grant.scopes.map((scope) => {
-                          const label = MCP_SCOPE_LABELS[scope]
-                          return (
-                            <Badge key={scope} variant="secondary">
-                              {label ? t(label) : scope}
-                            </Badge>
-                          )
-                        })}
+                activeMcpGrants.map((grant) => {
+                  const createdMs = Date.parse(grant.created_at)
+                  const createdLabel = Number.isFinite(createdMs) ? formatGrantTime(createdMs) : ""
+                  const expiresLabel = formatGrantTime(grant.expires_at * 1000)
+                  return (
+                    <div key={grant.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="space-y-0.5">
+                          <p className="truncate text-sm font-medium text-foreground">{grant.client_name}</p>
+                          {createdLabel && expiresLabel && (
+                            <p className="text-xs tabular-nums text-muted-foreground">
+                              {t("settings.mcpGrantMeta", { created: createdLabel, expires: expiresLabel })}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {grant.scopes.map((scope) => {
+                            const label = MCP_SCOPE_LABELS[scope]
+                            return (
+                              <Badge key={scope} variant="secondary" className="font-normal">
+                                {label ? t(label) : scope}
+                              </Badge>
+                            )
+                          })}
+                        </div>
                       </div>
+                      <Button variant="outline" size="sm" className="shrink-0 text-destructive hover:text-destructive" onClick={() => setRevokeTarget(grant)}>
+                        {t("settings.mcpRevoke")}
+                      </Button>
                     </div>
-                    <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setRevokeTarget(grant)}>
-                      {t("settings.mcpRevoke")}
-                    </Button>
-                  </div>
-                ))
+                  )
+                })
               )}
             </Card>
-          </Group>
+          </section>
 
           <DeviceSettingsSignpost
             targetTab="permissions"

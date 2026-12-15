@@ -169,7 +169,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
+        val stack = remember {
             when {
                 state.debugSettingsInitialAbout -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
                 state.debugSettingsInitialPage == "general" -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.General)
@@ -179,6 +179,20 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     SettingsPage.SubagentDetail,
                 )
                 else -> mutableStateListOf<SettingsPage>(SettingsPage.Root)
+            }
+        }
+        LaunchedEffect(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
+            if (visible) {
+                stack.clear()
+                stack.add(SettingsPage.Root)
+                when {
+                    state.debugSettingsInitialAbout -> stack.add(SettingsPage.About)
+                    state.debugSettingsInitialPage == "general" -> stack.add(SettingsPage.General)
+                    state.debugSettingsInitialPage == "subagent_detail" -> {
+                        stack.add(SettingsPage.General)
+                        stack.add(SettingsPage.SubagentDetail)
+                    }
+                }
             }
         }
         val currentPage = stack.lastOrNull() ?: SettingsPage.Root
@@ -282,12 +296,14 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
             return active.kind == "providers" && active.tab == target.first && active.path == target.second
         }
 
+        val isCurrentEditorPage = currentPage is SettingsPage.ProviderNewCustom || currentPage is SettingsPage.ProviderEdit
         val liveEditorActions: List<NativeBarAction> = remember(
             currentPage,
+            isCurrentEditorPage,
             providersBridge?.activeRoute,
             providersBridge?.barActions,
         ) {
-            if (isLiveBridgeRouteFor(currentPage)) providersBridge?.barActions.orEmpty() else emptyList()
+            if (isCurrentEditorPage && isLiveBridgeRouteFor(currentPage)) providersBridge?.barActions.orEmpty() else emptyList()
         }
 
         val editorTrailingContent: (@Composable () -> Unit)? = if (liveEditorActions.isNotEmpty() && providersBridge != null) {

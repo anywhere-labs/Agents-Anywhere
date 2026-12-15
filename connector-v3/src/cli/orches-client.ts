@@ -13,6 +13,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { Mesh, Router } from "meshcall";
@@ -41,6 +42,10 @@ import { assertNotWedged } from "./offline-ops.js";
 
 export const ORCHES_MCP_AUTH_FILE = "orches-mcp-auth.json";
 export const ORCHES_CONFIG_FILE = "orches-config.json";
+export const ORCHES_CACHE_FILE = "orches-cache.json";
+export const ORCHES_SESSION_CACHE_TTL_MS = 30 * 60_000;
+export const ORCHES_LAST_LIST_TTL_MS = 15 * 60_000;
+const MAX_CACHED_SESSIONS = 200;
 export const EXIT_ORCHES_AUTH = 3;
 export const EXIT_ORCHES_FORBIDDEN = 4;
 export const EXIT_ORCHES_TIMEOUT = 124;
@@ -171,6 +176,7 @@ function cacheFilePath(dataDir: string): string {
 export interface OrchesCliConfig {
   v: 1;
   default_device?: string;
+  oauth_clients?: Record<string, string>;
   updated_at?: string;
 }
 
@@ -178,11 +184,20 @@ export function readOrchesConfig(dataDir: string): OrchesCliConfig {
   try {
     const raw = JSON.parse(readFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), "utf8")) as Partial<OrchesCliConfig>;
     if (raw && raw.v === 1) {
+      const oauthClients: Record<string, string> = {};
+      if (raw.oauth_clients && typeof raw.oauth_clients === "object") {
+        for (const [k, v] of Object.entries(raw.oauth_clients)) {
+          if (typeof k === "string" && typeof v === "string" && k.trim() && v.trim()) {
+            oauthClients[k.trim()] = v.trim();
+          }
+        }
+      }
       return {
         v: 1,
         ...(typeof raw.default_device === "string" && raw.default_device.trim()
           ? { default_device: raw.default_device.trim() }
           : {}),
+        ...(Object.keys(oauthClients).length > 0 ? { oauth_clients: oauthClients } : {}),
         ...(typeof raw.updated_at === "string" ? { updated_at: raw.updated_at } : {}),
       };
     }
@@ -192,11 +207,15 @@ export function readOrchesConfig(dataDir: string): OrchesCliConfig {
   return { v: 1 };
 }
 
-export function writeOrchesConfig(dataDir: string, patch: { default_device?: string | null }): OrchesCliConfig {
+export function writeOrchesConfig(
+  dataDir: string,
+  patch: { default_device?: string | null; oauth_client?: { serverUrl: string; clientId: string } },
+): OrchesCliConfig {
   const current = readOrchesConfig(dataDir);
   const next: OrchesCliConfig = {
     v: 1,
     ...(current.default_device ? { default_device: current.default_device } : {}),
+    ...(current.oauth_clients ? { oauth_clients: { ...current.oauth_clients } } : {}),
     updated_at: new Date().toISOString(),
   };
   if (patch.default_device === null || patch.default_device === "") {
@@ -204,8 +223,33 @@ export function writeOrchesConfig(dataDir: string, patch: { default_device?: str
   } else if (typeof patch.default_device === "string") {
     next.default_device = patch.default_device.trim();
   }
+  if (patch.oauth_client) {
+    const base = canonicalizeServerUrl(patch.oauth_client.serverUrl);
+    const cid = patch.oauth_client.clientId.trim();
+    if (base && cid) {
+      next.oauth_clients = { ...(next.oauth_clients ?? {}), [base]: cid };
+    }
+  }
   writeAtomicFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), `${JSON.stringify(next, null, 2)}\n`, 0o600);
   return next;
+}
+
+function getPersistedOAuthClientId(dataDir: string, serverUrl: string): string | null {
+  const base = canonicalizeServerUrl(serverUrl);
+  if (!base) return null;
+  const cfg = readOrchesConfig(dataDir);
+  if (cfg.oauth_clients?.[base]) return cfg.oauth_clients[base]!;
+  const cached = readCachedMcpAuth(dataDir);
+  if (cached && canonicalizeServerUrl(cached.server_url) === base && cached.client_id) {
+    return cached.client_id;
+  }
+  return null;
+}
+
+function buildOrchesClientName(deviceName?: string | null): string {
+  const raw = (deviceName?.trim() || os.hostname() || "").replace(/\.local$/i, "").trim();
+  if (!raw) return "Orches CLI";
+  return `Orches CLI (${raw.slice(0, 48)})`;
 }
 
 export function clearOrchesMcpCache(dataDir: string): boolean {
@@ -215,6 +259,370 @@ export function clearOrchesMcpCache(dataDir: string): boolean {
   } catch {
     return false;
   }
+}
+
+// ── Shared lookup cache (`orches-cache.json`, v1 additive schema shared with Go `orches-cli`) ────────────────────
+
+export interface CachedDeviceEntry {
+  id: string;
+  name: string;
+  presence?: string;
+  platform?: string;
+}
+
+export interface CachedSessionDevice {
+  device_id: string;
+  device_name?: string;
+  title?: string;
+  agent?: string;
+  handle?: string;
+  updated_at_ms: number;
+}
+
+export interface CachedSessionRef {
+  session_id: string;
+  device_id: string;
+  device_name?: string;
+  title?: string;
+  agent?: string;
+  handle?: string;
+  updated_at_ms: number;
+}
+
+export interface CachedListEntry {
+  index: number;
+  session_id: string;
+  device_id: string;
+  device_name?: string;
+  title?: string;
+  agent?: string;
+  handle?: string;
+}
+
+export interface CachedSessionList {
+  updated_at_ms: number;
+  offset: number;
+  items?: CachedListEntry[];
+}
+
+export interface OrchesLookupCache {
+  v: 1;
+  devices_mode?: string;
+  devices_fetched_ms?: number;
+  devices?: CachedDeviceEntry[];
+  next_handle_seq?: number;
+  sessions: Record<string, CachedSessionDevice>;
+  last_session?: CachedSessionRef;
+  last_list?: CachedSessionList;
+}
+
+export interface SessionCacheUpsert {
+  sessionId: string;
+  deviceId: string;
+  deviceName?: string;
+  title?: string;
+  agent?: string;
+}
+
+function lookupCachePath(dataDir: string): string {
+  return path.join(dataDir, ORCHES_CACHE_FILE);
+}
+
+export function readOrchesLookupCache(dataDir: string): OrchesLookupCache {
+  try {
+    const raw = JSON.parse(readFileSync(lookupCachePath(dataDir), "utf8")) as Partial<OrchesLookupCache>;
+    if (raw && raw.v === 1) {
+      return {
+        v: 1,
+        ...(typeof raw.devices_mode === "string" ? { devices_mode: raw.devices_mode } : {}),
+        ...(typeof raw.devices_fetched_ms === "number" ? { devices_fetched_ms: raw.devices_fetched_ms } : {}),
+        ...(Array.isArray(raw.devices) ? { devices: raw.devices } : {}),
+        ...(typeof raw.next_handle_seq === "number" ? { next_handle_seq: raw.next_handle_seq } : {}),
+        sessions:
+          raw.sessions && typeof raw.sessions === "object" && !Array.isArray(raw.sessions)
+            ? (raw.sessions as Record<string, CachedSessionDevice>)
+            : {},
+        ...(raw.last_session && typeof raw.last_session === "object" ? { last_session: raw.last_session } : {}),
+        ...(raw.last_list && typeof raw.last_list === "object" ? { last_list: raw.last_list } : {}),
+      };
+    }
+  } catch {
+    // missing or corrupt cache -> start clean
+  }
+  return { v: 1, sessions: {} };
+}
+
+function writeOrchesLookupCacheQuiet(dataDir: string, cache: OrchesLookupCache): void {
+  try {
+    writeAtomicFileSync(lookupCachePath(dataDir), JSON.stringify(cache), 0o600);
+  } catch {
+    // best-effort local cache
+  }
+}
+
+function parseHandleSeq(handle: string | undefined): number {
+  if (!handle) return 0;
+  const m = /^s([1-9][0-9]*)$/iu.exec(handle.trim());
+  return m ? Number(m[1]) : 0;
+}
+
+function ensureNextHandleSeq(cache: OrchesLookupCache): void {
+  let maxSeq = (cache.next_handle_seq ?? 1) - 1;
+  for (const entry of Object.values(cache.sessions)) {
+    const seq = parseHandleSeq(entry.handle);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  if (cache.last_session) {
+    const seq = parseHandleSeq(cache.last_session.handle);
+    if (seq > maxSeq) maxSeq = seq;
+  }
+  if (maxSeq < 0) maxSeq = 0;
+  cache.next_handle_seq = Math.max(1, maxSeq + 1);
+}
+
+function deviceNameFromCache(cache: OrchesLookupCache, deviceId: string): string {
+  const hit = cache.devices?.find((d) => d.id === deviceId);
+  return hit?.name ?? "";
+}
+
+function upsertSessionIntoCache(
+  cache: OrchesLookupCache,
+  item: SessionCacheUpsert,
+  now: number,
+): CachedSessionDevice {
+  const existing = cache.sessions[item.sessionId];
+  const deviceId = item.deviceId || existing?.device_id || "";
+  const deviceName = item.deviceName || existing?.device_name || (deviceId ? deviceNameFromCache(cache, deviceId) : "");
+  const title = item.title || existing?.title || "";
+  const agent = item.agent || existing?.agent || "";
+  let handle = existing?.handle || "";
+  if (!handle) {
+    ensureNextHandleSeq(cache);
+    handle = `s${cache.next_handle_seq}`;
+    cache.next_handle_seq = (cache.next_handle_seq ?? 1) + 1;
+  }
+  const next: CachedSessionDevice = {
+    device_id: deviceId,
+    ...(deviceName ? { device_name: deviceName } : {}),
+    ...(title ? { title } : {}),
+    ...(agent ? { agent } : {}),
+    handle,
+    updated_at_ms: now,
+  };
+  cache.sessions[item.sessionId] = next;
+  return next;
+}
+
+function pruneSessionsCache(cache: OrchesLookupCache, now: number): void {
+  for (const [sid, entry] of Object.entries(cache.sessions)) {
+    if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) {
+      delete cache.sessions[sid];
+    }
+  }
+  const entries = Object.entries(cache.sessions);
+  if (entries.length > MAX_CACHED_SESSIONS) {
+    entries.sort((a, b) => b[1].updated_at_ms - a[1].updated_at_ms);
+    const trimmed: Record<string, CachedSessionDevice> = {};
+    for (const [sid, entry] of entries.slice(0, MAX_CACHED_SESSIONS)) {
+      trimmed[sid] = entry;
+    }
+    if (cache.last_session && cache.sessions[cache.last_session.session_id]) {
+      trimmed[cache.last_session.session_id] = cache.sessions[cache.last_session.session_id]!;
+    }
+    cache.sessions = trimmed;
+  }
+}
+
+export function saveOrchesDevicesCache(
+  dataDir: string,
+  mode: string,
+  devices: readonly CachedDeviceEntry[],
+): void {
+  const cache = readOrchesLookupCache(dataDir);
+  cache.devices_mode = mode;
+  cache.devices_fetched_ms = Date.now();
+  cache.devices = [...devices];
+  writeOrchesLookupCacheQuiet(dataDir, cache);
+}
+
+export function lookupCachedDeviceName(dataDir: string, deviceId: string): string {
+  if (!deviceId) return "";
+  return deviceNameFromCache(readOrchesLookupCache(dataDir), deviceId);
+}
+
+export function upsertOrchesSessionsCache(dataDir: string, items: readonly SessionCacheUpsert[]): string[] {
+  if (items.length === 0) return [];
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  const handles: string[] = [];
+  for (const item of items) {
+    if (!item.sessionId || !item.deviceId) {
+      handles.push("");
+      continue;
+    }
+    const saved = upsertSessionIntoCache(cache, item, now);
+    handles.push(saved.handle ?? "");
+  }
+  pruneSessionsCache(cache, now);
+  writeOrchesLookupCacheQuiet(dataDir, cache);
+  return handles;
+}
+
+export function recordOrchesSessionList(
+  dataDir: string,
+  offset: number,
+  items: readonly SessionCacheUpsert[],
+): string[] {
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  const handles: string[] = [];
+  const listItems: CachedListEntry[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (!item.sessionId || !item.deviceId) {
+      handles.push("");
+      continue;
+    }
+    const saved = upsertSessionIntoCache(cache, item, now);
+    handles.push(saved.handle ?? "");
+    listItems.push({
+      index: offset + i + 1,
+      session_id: item.sessionId,
+      device_id: saved.device_id,
+      ...(saved.device_name ? { device_name: saved.device_name } : {}),
+      ...(saved.title ? { title: saved.title } : {}),
+      ...(saved.agent ? { agent: saved.agent } : {}),
+      ...(saved.handle ? { handle: saved.handle } : {}),
+    });
+  }
+  cache.last_list = { updated_at_ms: now, offset, items: listItems };
+  pruneSessionsCache(cache, now);
+  writeOrchesLookupCacheQuiet(dataDir, cache);
+  return handles;
+}
+
+export function recordOrchesLastSession(dataDir: string, item: SessionCacheUpsert): CachedSessionRef | null {
+  if (!item.sessionId || !item.deviceId) return null;
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  const saved = upsertSessionIntoCache(cache, item, now);
+  const ref: CachedSessionRef = {
+    session_id: item.sessionId,
+    device_id: saved.device_id,
+    ...(saved.device_name ? { device_name: saved.device_name } : {}),
+    ...(saved.title ? { title: saved.title } : {}),
+    ...(saved.agent ? { agent: saved.agent } : {}),
+    ...(saved.handle ? { handle: saved.handle } : {}),
+    updated_at_ms: now,
+  };
+  cache.last_session = ref;
+  pruneSessionsCache(cache, now);
+  writeOrchesLookupCacheQuiet(dataDir, cache);
+  return ref;
+}
+
+export function lookupCachedSession(dataDir: string, sessionId: string): CachedSessionRef | null {
+  const cache = readOrchesLookupCache(dataDir);
+  const entry = cache.sessions[sessionId];
+  if (!entry || !entry.device_id) return null;
+  if (Date.now() - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) return null;
+  const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
+  return {
+    session_id: sessionId,
+    device_id: entry.device_id,
+    ...(devName ? { device_name: devName } : {}),
+    ...(entry.title ? { title: entry.title } : {}),
+    ...(entry.agent ? { agent: entry.agent } : {}),
+    ...(entry.handle ? { handle: entry.handle } : {}),
+    updated_at_ms: entry.updated_at_ms,
+  };
+}
+
+export function lookupSessionByHandle(dataDir: string, handle: string): CachedSessionRef | null {
+  const want = handle.trim().toLowerCase();
+  if (!want) return null;
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  for (const [sid, entry] of Object.entries(cache.sessions)) {
+    if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
+    if (entry.handle?.toLowerCase() === want && entry.device_id) {
+      const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
+      return {
+        session_id: sid,
+        device_id: entry.device_id,
+        ...(devName ? { device_name: devName } : {}),
+        ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.agent ? { agent: entry.agent } : {}),
+        ...(entry.handle ? { handle: entry.handle } : {}),
+        updated_at_ms: entry.updated_at_ms,
+      };
+    }
+  }
+  return null;
+}
+
+export function lookupSessionByListIndex(dataDir: string, index: number): CachedSessionRef | null {
+  if (!Number.isInteger(index) || index <= 0) return null;
+  const cache = readOrchesLookupCache(dataDir);
+  if (!cache.last_list || Date.now() - cache.last_list.updated_at_ms > ORCHES_LAST_LIST_TTL_MS) return null;
+  const item = cache.last_list.items?.find((it) => it.index === index);
+  if (!item || !item.session_id || !item.device_id) return null;
+  const cached = cache.sessions[item.session_id];
+  const devName = item.device_name || cached?.device_name || deviceNameFromCache(cache, item.device_id);
+  const title = item.title || cached?.title;
+  const agent = item.agent || cached?.agent;
+  const handle = item.handle || cached?.handle;
+  return {
+    session_id: item.session_id,
+    device_id: item.device_id,
+    ...(devName ? { device_name: devName } : {}),
+    ...(title ? { title } : {}),
+    ...(agent ? { agent } : {}),
+    ...(handle ? { handle } : {}),
+    updated_at_ms: cache.last_list.updated_at_ms,
+  };
+}
+
+export function lookupLastSession(dataDir: string): CachedSessionRef | null {
+  const cache = readOrchesLookupCache(dataDir);
+  const last = cache.last_session;
+  if (!last || !last.session_id || !last.device_id) return null;
+  if (Date.now() - last.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) return null;
+  const cached = cache.sessions[last.session_id];
+  const devName = last.device_name || cached?.device_name || deviceNameFromCache(cache, last.device_id);
+  const title = last.title || cached?.title;
+  const agent = last.agent || cached?.agent;
+  const handle = last.handle || cached?.handle;
+  return {
+    session_id: last.session_id,
+    device_id: last.device_id,
+    ...(devName ? { device_name: devName } : {}),
+    ...(title ? { title } : {}),
+    ...(agent ? { agent } : {}),
+    ...(handle ? { handle } : {}),
+    updated_at_ms: last.updated_at_ms,
+  };
+}
+
+export function listFreshCachedSessions(dataDir: string): CachedSessionRef[] {
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  const out: CachedSessionRef[] = [];
+  for (const [sid, entry] of Object.entries(cache.sessions)) {
+    if (!entry.device_id || now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
+    const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
+    out.push({
+      session_id: sid,
+      device_id: entry.device_id,
+      ...(devName ? { device_name: devName } : {}),
+      ...(entry.title ? { title: entry.title } : {}),
+      ...(entry.agent ? { agent: entry.agent } : {}),
+      ...(entry.handle ? { handle: entry.handle } : {}),
+      updated_at_ms: entry.updated_at_ms,
+    });
+  }
+  out.sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+  return out;
 }
 
 function readCachedMcpAuth(dataDir: string): CachedOrchesMcpAuth | null {
@@ -272,23 +680,16 @@ async function fetchWithTimeout(
   }
 }
 
-async function provisionCloudMcpToken(params: {
-  serverUrl: string;
-  userAccessToken: string;
-  scopes: string[];
+async function registerOrchesOAuthClient(params: {
+  base: string;
+  clientName: string;
   fetchImpl: typeof fetch;
-}): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresAtMs: number }> {
-  const base = canonicalizeServerUrl(params.serverUrl);
-  if (!base) {
-    throw new OrchesClientError("invalid_server_url", "Connector profile is missing a valid server_url");
-  }
-
-  // 1. Dynamic client registration
-  const regRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/register`, {
+}): Promise<string> {
+  const regRes = await fetchWithTimeout(params.fetchImpl, `${params.base}/oauth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      client_name: "Orches CLI",
+      client_name: params.clientName,
       redirect_uris: [ORCHES_OAUTH_REDIRECT_URI],
     }),
   });
@@ -300,31 +701,64 @@ async function provisionCloudMcpToken(params: {
       { details: { status: regRes.status, body: regBody } },
     );
   }
+  return regBody.client_id;
+}
+
+async function provisionCloudMcpToken(params: {
+  serverUrl: string;
+  userAccessToken: string;
+  scopes: string[];
+  fetchImpl: typeof fetch;
+  existingClientId?: string | null;
+  deviceName?: string | null;
+}): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresAtMs: number }> {
+  const base = canonicalizeServerUrl(params.serverUrl);
+  if (!base) {
+    throw new OrchesClientError("invalid_server_url", "Connector profile is missing a valid server_url");
+  }
+
+  const clientName = buildOrchesClientName(params.deviceName);
+  let clientId = params.existingClientId?.trim() || "";
+  const reusedClient = Boolean(clientId);
+
+  // 1. Dynamic client registration (only when no persisted client_id exists yet)
+  if (!clientId) {
+    clientId = await registerOrchesOAuthClient({ base, clientName, fetchImpl: params.fetchImpl });
+  }
 
   // 2. PKCE authorization approval using Connector's shared `full` access token
   const verifier = base64Url(randomBytes(32));
   const challenge = sha256Base64Url(verifier);
-  const authRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/authorize`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Authorization: `Bearer ${params.userAccessToken}`,
-    },
-    body: JSON.stringify({
-      client_id: regBody.client_id,
-      redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      scopes: params.scopes,
-      device_ids: [],
-    }),
-  });
-  const authBody = (await authRes.json().catch(() => null)) as {
-    code?: string;
-    detail?: unknown;
-    error?: string;
-  } | null;
+  const authorize = async (cid: string) => {
+    const res = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${params.userAccessToken}`,
+      },
+      body: JSON.stringify({
+        client_id: cid,
+        redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scopes: params.scopes,
+        device_ids: [],
+      }),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      code?: string;
+      detail?: unknown;
+      error?: string;
+    } | null;
+    return { res, body };
+  };
+
+  let { res: authRes, body: authBody } = await authorize(clientId);
+  if (reusedClient && (authRes.status === 400 || authRes.status === 404)) {
+    clientId = await registerOrchesOAuthClient({ base, clientName, fetchImpl: params.fetchImpl });
+    ({ res: authRes, body: authBody } = await authorize(clientId));
+  }
   if (!authRes.ok || !authBody?.code) {
     const code = authRes.status === 401 ? "session_expired" : authRes.status === 403 ? "full_access_required" : "mcp_oauth_authorize_failed";
     const hint =
@@ -345,7 +779,7 @@ async function provisionCloudMcpToken(params: {
   // 3. Exchange authorization code for scoped `aamcp_...` Bearer token
   const form = new URLSearchParams({
     grant_type: "authorization_code",
-    client_id: regBody.client_id,
+    client_id: clientId,
     code: authBody.code,
     redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
     code_verifier: verifier,
@@ -375,7 +809,7 @@ async function provisionCloudMcpToken(params: {
   return {
     accessToken: tokBody.access_token,
     mcpUrl: `${base}/mcp`,
-    clientId: regBody.client_id,
+    clientId,
     expiresAtMs: Date.now() + expiresIn * 1000,
   };
 }
@@ -683,11 +1117,17 @@ export async function resolveOrchesEndpoint(options: OrchesResolveOptions): Prom
           { hint: "Run 'orches login' (or sign in via Agents Anywhere Desktop) to upgrade credentials." },
         );
       }
+      const existingClientId = getPersistedOAuthClientId(options.dataDir, fresh.serverUrl);
       const provisioned = await provisionCloudMcpToken({
         serverUrl: fresh.serverUrl,
         userAccessToken: fresh.accessToken,
         scopes,
         fetchImpl,
+        existingClientId,
+        deviceName: localMcp?.device_name ?? null,
+      });
+      writeOrchesConfig(options.dataDir, {
+        oauth_client: { serverUrl: fresh.serverUrl, clientId: provisioned.clientId },
       });
       writeCachedMcpAuth(options.dataDir, {
         v: 1,

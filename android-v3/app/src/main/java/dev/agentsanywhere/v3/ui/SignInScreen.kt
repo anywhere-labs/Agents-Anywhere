@@ -74,6 +74,11 @@ import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
+import dev.agentsanywhere.v3.design.LocalSheetNotifyDismissing
+import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.SheetInlineRootHeader
@@ -599,6 +604,7 @@ private fun InAppAuthBrowserSheet(
         initialLarge = true,
     ) {
         val initialUrl = url ?: return@AASheet
+        val notifyDismissing = LocalSheetNotifyDismissing.current
         val c = AA.colors
         val dark = LocalDark.current
         val context = LocalContext.current
@@ -627,7 +633,10 @@ private fun InAppAuthBrowserSheet(
                     symbol = "X",
                     label = "关闭浏览器",
                     iconSize = AAMetrics.sheetCloseIcon,
-                    onClick = onDismiss,
+                    onClick = {
+                        notifyDismissing?.invoke()
+                        onDismiss()
+                    },
                 )
                 Row(
                     Modifier.weight(1f),

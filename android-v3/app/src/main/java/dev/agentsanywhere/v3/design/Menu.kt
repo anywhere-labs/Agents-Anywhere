@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +55,93 @@ data class MenuItem(
 /** A menu request: items and the anchor (root coordinates, px) it opens from. */
 class MenuRequest(val items: List<MenuItem>, val anchor: Rect, val alignEnd: Boolean = false)
 
+internal data class MenuPlacement(
+    val xPx: Float,
+    val yPx: Float,
+    val widthPx: Float,
+    val maxHeightPx: Float,
+    val opensUp: Boolean,
+)
+
+/**
+ * Pure, IME- and inset-aware menu placement policy so menus anchored to bottom chrome
+ * (Composer `[+]`, ContextRing, Send long-press) always flip upward above the soft keyboard
+ * instead of rendering behind the IME or throwing on narrow split-screen widths.
+ */
+internal object MenuPlacementPolicy {
+    fun compute(
+        screenWidthPx: Float,
+        screenHeightPx: Float,
+        statusTopPx: Float,
+        bottomInsetPx: Float,
+        anchor: Rect,
+        alignEnd: Boolean,
+        requestedWidthPx: Float,
+        desiredHeightPx: Float,
+        marginPx: Float,
+        gapPx: Float,
+        minRowHeightPx: Float,
+    ): MenuPlacement {
+        val safeW = screenWidthPx.coerceAtLeast(1f)
+        val safeH = screenHeightPx.coerceAtLeast(1f)
+        val clampedMargin = marginPx.coerceIn(0f, safeW * 0.25f)
+        val width = requestedWidthPx.coerceAtMost((safeW - clampedMargin * 2f).coerceAtLeast(1f))
+        val maxX = (safeW - width - clampedMargin).coerceAtLeast(clampedMargin)
+
+        val visibleTop = (statusTopPx.coerceAtLeast(0f) + marginPx).coerceAtMost(safeH)
+        val visibleBottom = (safeH - bottomInsetPx.coerceAtLeast(0f) - marginPx)
+            .coerceAtLeast((visibleTop + minRowHeightPx).coerceAtMost(safeH))
+        val visibleSpan = (visibleBottom - visibleTop).coerceAtLeast(minRowHeightPx.coerceAtMost(safeH))
+
+        val hasValidAnchor = anchor.width > 0f || anchor.height > 0f || anchor.left > 0f || anchor.top > 0f
+        val rawX = if (!hasValidAnchor) {
+            (safeW - width) * 0.5f
+        } else if (alignEnd) {
+            anchor.right - width
+        } else {
+            anchor.left
+        }
+        val x = rawX.coerceIn(clampedMargin, maxX)
+
+        val desiredClamped = desiredHeightPx
+            .coerceAtMost(visibleSpan * 0.85f)
+            .coerceAtLeast(minRowHeightPx.coerceAtMost(visibleSpan))
+
+        if (!hasValidAnchor) {
+            val maxY = (visibleBottom - desiredClamped).coerceAtLeast(visibleTop)
+            return MenuPlacement(
+                xPx = x,
+                yPx = maxY,
+                widthPx = width,
+                maxHeightPx = visibleSpan,
+                opensUp = true,
+            )
+        }
+
+        val belowY = anchor.bottom + gapPx
+        val aboveBottom = anchor.top - gapPx
+        val spaceBelow = (visibleBottom - belowY).coerceAtLeast(0f)
+        val spaceAbove = (aboveBottom - visibleTop).coerceAtLeast(0f)
+        val opensUp = (belowY + desiredClamped > visibleBottom) && (spaceAbove >= desiredClamped || spaceAbove > spaceBelow)
+
+        val availableDirHeight = (if (opensUp) spaceAbove else spaceBelow)
+            .coerceAtLeast(minRowHeightPx.coerceAtMost(visibleSpan))
+        val maxHeight = availableDirHeight.coerceAtMost(visibleSpan)
+        val effectiveHeight = desiredClamped.coerceAtMost(maxHeight)
+        val maxY = (visibleBottom - effectiveHeight).coerceAtLeast(visibleTop)
+        val rawY = if (opensUp) aboveBottom - effectiveHeight else belowY
+        val y = rawY.coerceIn(visibleTop, maxY)
+
+        return MenuPlacement(
+            xPx = x,
+            yPx = y,
+            widthPx = width,
+            maxHeightPx = maxHeight,
+            opensUp = opensUp,
+        )
+    }
+}
+
 /**
  * iOS 27 Liquid Glass context menu / `UIMenu` popover: rounded Liquid Glass card (`22.dp` continuous corners,
  * `266.dp` wide), `44.dp` rows, symbols on the right, group separators, scaling in from the anchor with
@@ -82,16 +173,34 @@ fun AAMenuHost(
         val dark = LocalDark.current
         val screenW = with(density) { maxWidth.toPx() }
         val screenH = with(density) { maxHeight.toPx() }
-        val menuWidthDp = maxOf(AAMetrics.menuWidth, 266.dp)
-        val width = with(density) { menuWidthDp.toPx() }
+        val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val bottomInsetPx = maxOf(
+            WindowInsets.ime.getBottom(density),
+            WindowInsets.navigationBars.getBottom(density),
+        ).toFloat()
+        val requestedMenuWidthPx = with(density) { maxOf(AAMetrics.menuWidth, 266.dp).toPx() }
         val rowH = with(density) { AAMetrics.menuRowHeight.toPx() }
-        val height = (menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 7.dp.toPx() })
-            .coerceAtMost(screenH * 0.72f)
+        val desiredHeightPx = menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 7.dp.toPx() }
         val margin = with(density) { 12.dp.toPx() }
-        val x = (if (menu.alignEnd) menu.anchor.right - width else menu.anchor.left).coerceIn(margin, screenW - width - margin)
-        val below = menu.anchor.bottom + with(density) { 8.dp.toPx() }
-        val opensUp = below + height > screenH - margin * 3
-        val y = if (opensUp) (menu.anchor.top - height - with(density) { 8.dp.toPx() }).coerceAtLeast(margin) else below
+        val gap = with(density) { 8.dp.toPx() }
+        val placement = MenuPlacementPolicy.compute(
+            screenWidthPx = screenW,
+            screenHeightPx = screenH,
+            statusTopPx = statusTopPx,
+            bottomInsetPx = bottomInsetPx,
+            anchor = menu.anchor,
+            alignEnd = menu.alignEnd,
+            requestedWidthPx = requestedMenuWidthPx,
+            desiredHeightPx = desiredHeightPx,
+            marginPx = margin,
+            gapPx = gap,
+            minRowHeightPx = rowH,
+        )
+        val menuWidthDp = with(density) { placement.widthPx.toDp() }
+        val maxMenuHeightDp = with(density) { placement.maxHeightPx.toDp() }
+        val x = placement.xPx
+        val y = placement.yPx
+        val opensUp = placement.opensUp
 
         // Subtle iOS UIMenu dismiss veil so underlying colors & rows remain bright through the Liquid Glass popover.
         val menuScrim = Color.Black.copy(alpha = if (dark) 0.16f else 0.05f)
@@ -112,7 +221,7 @@ fun AAMenuHost(
             Modifier
                 .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
                 .width(menuWidthDp)
-                .heightIn(max = with(density) { (screenH * 0.72f).toDp() })
+                .heightIn(max = maxMenuHeightDp)
                 .graphicsLayer {
                     val p = appear.value
                     alpha = p.coerceIn(0f, 1f)

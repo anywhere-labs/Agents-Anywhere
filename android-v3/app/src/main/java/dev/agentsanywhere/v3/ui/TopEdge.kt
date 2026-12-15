@@ -11,28 +11,38 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import dev.agentsanywhere.v3.design.AA
@@ -122,6 +132,136 @@ internal object IOSSoftEdge {
 }
 
 /**
+ * Zero-overhead composite [Backdrop] that layers the live [TopEdge]/[BottomEdge] soft blur + scrim
+ * directly over [base] inside floating Liquid Glass controls (`TopBar`, `GlassToolbarGroup`, status
+ * banners) so toolbar glass refracts the **already-softened** scroll edge instead of punching through
+ * to raw un-softened WebView content (1:1 iOS `ScrollEdgeEffectView` → `.glassEffect()` compositing).
+ *
+ * Reuses the exact `coreLayer` (`0.50×`) and `haloLayer` (`0.25×`) already recorded by [DualScaleSoftEdgeBox]
+ * with **0 extra FBOs**, **0 extra blur passes**, and **0 nested `layerBackdrop` double-draws**.
+ */
+class SoftEdgeBackdrop(private val base: Backdrop) : Backdrop {
+    override val isCoordinatesDependent: Boolean = true
+
+    private var active: Boolean = false
+    private var coreLayer: GraphicsLayer? = null
+    private var haloLayer: GraphicsLayer? = null
+    private var coreScale: Float = IOSSoftEdge.CORE_SCALE
+    private var haloScale: Float = IOSSoftEdge.HALO_SCALE
+    private var corePadTop: Float = 0f
+    private var haloPadTop: Float = 0f
+    private var scrim: Brush? = null
+    private var edgeCoords: LayoutCoordinates? = null
+    private var edgePosInRoot: Offset = Offset.Unspecified
+    private var edgeWidthPx: Float = 0f
+    private var edgeHeightPx: Float = 0f
+    private var revision by mutableIntStateOf(0)
+
+    internal val isActive: Boolean get() = active
+    internal val currentRevision: Int get() = revision
+
+    internal fun update(
+        coreLayer: GraphicsLayer?,
+        haloLayer: GraphicsLayer?,
+        coreScale: Float,
+        haloScale: Float,
+        corePadTop: Float,
+        haloPadTop: Float,
+        scrim: Brush?,
+        edgeCoords: LayoutCoordinates?,
+        edgePosInRoot: Offset,
+        edgeWidthPx: Float,
+        edgeHeightPx: Float,
+    ) {
+        val structuralChange = !active ||
+            this.coreLayer !== coreLayer ||
+            this.haloLayer !== haloLayer ||
+            this.coreScale != coreScale ||
+            this.haloScale != haloScale ||
+            this.corePadTop != corePadTop ||
+            this.haloPadTop != haloPadTop ||
+            this.scrim !== scrim ||
+            this.edgePosInRoot != edgePosInRoot ||
+            abs(this.edgeWidthPx - edgeWidthPx) >= 0.5f ||
+            abs(this.edgeHeightPx - edgeHeightPx) >= 0.5f
+        this.active = true
+        this.coreLayer = coreLayer
+        this.haloLayer = haloLayer
+        this.coreScale = coreScale
+        this.haloScale = haloScale
+        this.corePadTop = corePadTop
+        this.haloPadTop = haloPadTop
+        this.scrim = scrim
+        this.edgeCoords = edgeCoords
+        this.edgePosInRoot = edgePosInRoot
+        this.edgeWidthPx = edgeWidthPx
+        this.edgeHeightPx = edgeHeightPx
+        if (structuralChange) revision++
+    }
+
+    internal fun clear() {
+        if (!active) return
+        active = false
+        coreLayer = null
+        haloLayer = null
+        scrim = null
+        edgeCoords = null
+        edgePosInRoot = Offset.Unspecified
+        edgeWidthPx = 0f
+        edgeHeightPx = 0f
+        revision++
+    }
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        // Subscribe Draw phase to structural changes (soft-edge toggle, initial mount, resize, theme).
+        @Suppress("UNUSED_VARIABLE") val rev = revision
+        with(base) { drawBackdrop(density = density, coordinates = coordinates, layerBlock = layerBlock) }
+        if (!active || coordinates == null) return
+        val eCoords = edgeCoords ?: return
+        if (!eCoords.isAttached || !coordinates.isAttached) return
+        val w = edgeWidthPx
+        val h = edgeHeightPx
+        if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return
+
+        val offset = runCatching { eCoords.localPositionOf(coordinates, Offset.Zero) }
+            .getOrElse { coordinates.positionInWindow() - eCoords.positionInWindow() }
+        val cLayer = coreLayer
+        val hLayer = haloLayer
+        val sBrush = scrim
+        translate(-offset.x, -offset.y) {
+            clipRect(0f, 0f, w, h) {
+                if (cLayer != null) {
+                    scale(1f / coreScale, 1f / coreScale, pivot = Offset.Zero) {
+                        translate(0f, -corePadTop) {
+                            drawLayer(cLayer)
+                        }
+                    }
+                }
+                if (hLayer != null) {
+                    scale(1f / haloScale, 1f / haloScale, pivot = Offset.Zero) {
+                        translate(0f, -haloPadTop) {
+                            drawLayer(hLayer)
+                        }
+                    }
+                }
+                if (sBrush != null) {
+                    drawRect(brush = sBrush, topLeft = Offset.Zero, size = Size(w, h))
+                }
+            }
+        }
+    }
+}
+
+/** Remembers a [SoftEdgeBackdrop] wrapping [base] (or `null` when [base] is `null`). */
+@Composable
+fun rememberSoftEdgeBackdrop(base: Backdrop?): SoftEdgeBackdrop? =
+    remember(base) { base?.let { SoftEdgeBackdrop(it) } }
+
+/**
  * iOS 27.2-aligned progressive soft top edge (`H_edge = safeInset + H_bar + 40.dp`).
  */
 @Composable
@@ -129,6 +269,7 @@ fun TopEdge(
     start: Dp,
     safeInset: Dp = 0.dp,
     exportTo: LayerBackdrop? = null,
+    compositeBackdrop: SoftEdgeBackdrop? = null,
     tintColor: Color = AA.colors.toolbarEdgeTint,
 ) {
     ProgressiveEdge(
@@ -137,6 +278,7 @@ fun TopEdge(
         fromBottom = false,
         tintColor = tintColor,
         exportTo = exportTo,
+        compositeBackdrop = compositeBackdrop,
     )
 }
 
@@ -146,6 +288,7 @@ fun BottomEdge(
     height: Dp,
     safeInset: Dp = 0.dp,
     exportTo: LayerBackdrop? = null,
+    compositeBackdrop: SoftEdgeBackdrop? = null,
     tintColor: Color = AA.colors.toolbarEdgeTint,
 ) {
     ProgressiveEdge(
@@ -154,6 +297,7 @@ fun BottomEdge(
         fromBottom = true,
         tintColor = tintColor,
         exportTo = exportTo,
+        compositeBackdrop = compositeBackdrop,
     )
 }
 
@@ -164,10 +308,15 @@ private fun ProgressiveEdge(
     fromBottom: Boolean,
     tintColor: Color,
     exportTo: LayerBackdrop?,
+    compositeBackdrop: SoftEdgeBackdrop?,
 ) {
     val softEdge = LocalGlassSoftEdge.current
     val web = LocalWebBackdrop.current
     val dark = LocalDark.current
+    DisposableEffect(compositeBackdrop, softEdge, web) {
+        if (!softEdge || web == null) compositeBackdrop?.clear()
+        onDispose { compositeBackdrop?.clear() }
+    }
     if (!softEdge) {
         if (web != null && exportTo != null) {
             Box(
@@ -220,7 +369,8 @@ private fun ProgressiveEdge(
             dark = dark,
             fromBottom = fromBottom,
             tintColor = tintColor,
-            scrim = scrim,
+            safeFrac = safeFrac,
+            compositeBackdrop = compositeBackdrop,
         )
         return
     }
@@ -282,13 +432,14 @@ private fun ProgressiveEdge(
 @RequiresApi(Build.VERSION_CODES.S)
 @Composable
 private fun DualScaleSoftEdgeBox(
-    web: LayerBackdrop,
+    web: Backdrop,
     height: Dp,
     safeInset: Dp,
     dark: Boolean,
     fromBottom: Boolean,
     tintColor: Color,
-    scrim: Brush,
+    safeFrac: Float,
+    compositeBackdrop: SoftEdgeBackdrop?,
 ) {
     val freeze = LocalBackdropFreeze.current
     val inSidebar = LocalIsSidebarBackdropScope.current
@@ -296,6 +447,7 @@ private fun DualScaleSoftEdgeBox(
     val haloLayer = rememberGraphicsLayer()
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var coordsReady by remember { mutableStateOf(false) }
+    var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
     val cache = remember { DualScaleSoftEdgeCache() }
     val baseFill = remember(tintColor) { tintColor.copy(alpha = 1f) }
     val baseFillArgb = baseFill.toArgb()
@@ -306,10 +458,13 @@ private fun DualScaleSoftEdgeBox(
             .height(height)
             .onGloballyPositioned { coords ->
                 coordsHolder[0] = coords
+                val pos = coords.positionInRoot()
+                if (positionInRoot != pos) positionInRoot = pos
                 if (!coordsReady) coordsReady = true
             }
             .drawBehind {
                 @Suppress("UNUSED_VARIABLE") val ready = coordsReady
+                val currentPos = positionInRoot
                 val w = size.width
                 val h = size.height
                 if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
@@ -384,19 +539,44 @@ private fun DualScaleSoftEdgeBox(
                             PlatformBlendMode.DST_IN,
                         ).asComposeRenderEffect()
 
-                        cache.update(w, h, safePx, density, dark, fromBottom, baseFillArgb)
+                        cache.update(
+                            w = w,
+                            h = h,
+                            safePx = safePx,
+                            density = density,
+                            dark = dark,
+                            fromBottom = fromBottom,
+                            baseFillArgb = baseFillArgb,
+                            exactScrim = softEdgeScrimBrush(
+                                color = tintColor,
+                                dark = dark,
+                                safeFraction = safeFrac,
+                                fromBottom = fromBottom,
+                                endY = h,
+                            ),
+                        )
                         cache.hasRecorded = false
                     }
+
+                    val exactScrim = cache.exactScrim ?: softEdgeScrimBrush(
+                        color = tintColor,
+                        dark = dark,
+                        safeFraction = safeFrac,
+                        fromBottom = fromBottom,
+                        endY = h,
+                    )
 
                     val isFrozen = freeze?.frozen == true
                     val currentEpoch = freeze?.openEpoch ?: 0
                     val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
+                    val needsPosRefresh = currentPos != cache.recordedPos
                     val nowNs = System.nanoTime()
                     val idleSidebarThrottle = inSidebar &&
                         !isFrozen &&
                         freeze?.sidebarScrolling != true &&
                         cache.hasRecorded &&
                         !needsEpochRefresh &&
+                        !needsPosRefresh &&
                         (nowNs - cache.lastRecordNs) < 250_000_000L
 
                     if ((!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh) {
@@ -423,8 +603,23 @@ private fun DualScaleSoftEdgeBox(
                         }
                         cache.hasRecorded = true
                         cache.recordedEpoch = currentEpoch
+                        cache.recordedPos = currentPos
                         cache.lastRecordNs = nowNs
                     }
+
+                    compositeBackdrop?.update(
+                        coreLayer = coreLayer,
+                        haloLayer = haloLayer,
+                        coreScale = coreScale,
+                        haloScale = haloScale,
+                        corePadTop = corePadTop,
+                        haloPadTop = haloPadTop,
+                        scrim = exactScrim,
+                        edgeCoords = coords,
+                        edgePosInRoot = currentPos,
+                        edgeWidthPx = w,
+                        edgeHeightPx = h,
+                    )
 
                     clipRect {
                         // Level 1: 0.50× core softening upsampled 2× over crisp native content
@@ -440,9 +635,9 @@ private fun DualScaleSoftEdgeBox(
                             }
                         }
                     }
+                    // Level 3: Crisp 1.0× sRGB S-curve background-color scrim (45% Light / 56% Dark)
+                    drawRect(exactScrim)
                 }
-                // Level 3: Crisp 1.0× sRGB S-curve background-color scrim (45% Light / 56% Dark)
-                drawRect(scrim)
             },
     )
 }
@@ -457,7 +652,9 @@ private class DualScaleSoftEdgeCache {
     var baseFillArgb: Int = 0
     var hasRecorded: Boolean = false
     var recordedEpoch: Int = -1
+    var recordedPos: Offset = Offset.Unspecified
     var lastRecordNs: Long = 0L
+    var exactScrim: Brush? = null
 
     fun matches(
         w: Float,
@@ -484,6 +681,7 @@ private class DualScaleSoftEdgeCache {
         dark: Boolean,
         fromBottom: Boolean,
         baseFillArgb: Int,
+        exactScrim: Brush,
     ) {
         this.w = w
         this.h = h
@@ -492,6 +690,7 @@ private class DualScaleSoftEdgeCache {
         this.dark = dark
         this.fromBottom = fromBottom
         this.baseFillArgb = baseFillArgb
+        this.exactScrim = exactScrim
     }
 }
 
@@ -536,6 +735,7 @@ internal fun softEdgeScrimBrush(
     safeFraction: Float = 0f,
     fromBottom: Boolean = false,
     maxAlphaOverride: Float? = null,
+    endY: Float = Float.POSITIVE_INFINITY,
 ): Brush {
     val steps = 24
     val basePeak = if (dark) 0.56f else 0.45f
@@ -546,5 +746,5 @@ internal fun softEdgeScrimBrush(
         val a = (IOSSoftEdge.scrimAlpha(u, dark) * peakScale).let { if (it <= 0.002f) 0f else it.coerceIn(0f, 1f) }
         pos to color.copy(alpha = color.alpha * a)
     }
-    return Brush.verticalGradient(*stops.toTypedArray())
+    return Brush.verticalGradient(*stops.toTypedArray(), startY = 0f, endY = endY)
 }

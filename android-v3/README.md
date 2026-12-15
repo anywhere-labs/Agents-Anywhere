@@ -4,6 +4,16 @@ Agents Anywhere v3 Android 原生客户端，与 `ios-v3` 共享 **Liquid Glass 
 
 > 完整架构设计与三端契约见：[docs/v3/android-v3-architecture.md](../docs/v3/android-v3-architecture.md)
 
+<a id="ios-parity"></a>
+
+## 与 iOS 一致的液态玻璃体验
+
+Android 客户端不是网页套壳，也刻意没有照搬千篇一律的默认控件模板——我们以 `ios-v3` 为基准做了像素级 1:1 校准，让手机、平板与折叠屏在双端保持同样顺滑的观感与手感：
+
+- **硬件级 Liquid Glass 光学材质**：基于 Jetpack Compose 与 Kyant Backdrop / Shapes，在 Android 上实现实时底层内容采样、动态模糊半径、vibrancy 饱和度增强、Android 13+ 透镜折射、iOS 实测高光与连续曲率圆角（老版本系统、省电模式或高对比度下自动平滑降级为语义实色面）。
+- **全原生高频交互与跟手手势**：左侧滑卡片抽屉、顶部液态玻璃导航栏、底部输入框 Composer（`@` 引用与排队/插话）、审批 Dock、回到底部胶囊与终端扩展键栏均由原生 Compose 渲染，阻尼曲线、圆角、阴影与双端对齐；同时提供 `tools/compare.sh` 与压测套件与 iOS 逐屏比对。
+- **全形态自适应**：原生支持手机单栏、平板常驻分栏与折叠屏展开态无缝切换，底层与 `ios-v3` 共享同一套 `aa.native/3` 桥接协议与 Commit-Reveal 8 位安全码端到端加密。
+
 ## 模块结构
 
 | 目录 / 模块 | 职责 |

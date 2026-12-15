@@ -14,13 +14,42 @@ import android.util.Log
  *   demand when opening a Panel Sheet or headless Device Settings WebView subpage, and destroyed
  *   immediately on dismiss (unless an active interactive terminal explicitly keeps it open).
  */
+/** Immutable configuration profile separating `MainWV` (live glass backdrop + drawer edge-swipe) from `SheetWV` (pure inner-div scrolling inside `AASheet`). */
+internal data class WebViewBridgeProfile(
+    val hardwareLayerForBackdrop: Boolean,
+    val disallowParentInterceptOnTouch: Boolean,
+    val tag: String,
+)
+
+internal object WebViewBridgeProfiles {
+    val Main = WebViewBridgeProfile(
+        hardwareLayerForBackdrop = true,
+        disallowParentInterceptOnTouch = false,
+        tag = "AAv3MainWV",
+    )
+
+    val Sheet = WebViewBridgeProfile(
+        // Keep SheetWV on default View.LAYER_TYPE_NONE (no offscreen FBO texture layer): sheet panels
+        // scroll inner `div.overflow-y-auto` on Chromium's cc compositor while `WebView.scrollY` stays 0,
+        // so avoiding `LAYER_TYPE_HARDWARE` prevents GPU texture-cache stalls on Adreno / OEM drivers
+        // and saves an extra full-sheet offscreen buffer while floating `[+ ×]` / `TerminalExtraKeysBar`
+        // sample a disjoint static monochrome canvas backdrop.
+        hardwareLayerForBackdrop = false,
+        // Prevent AASheet's outer nestedScroll / AndroidViewHolder from intercepting slow or slightly
+        // diagonal drags inside SheetWV (never enabled on MainWV so SidebarDrawer edge-swipe works).
+        disallowParentInterceptOnTouch = true,
+        tag = "AAv3SheetWV",
+    )
+}
+
 class WebViewPool(private val app: Application) {
     val sharedBlobStore: BinaryBlobStore = BinaryBlobStore()
 
     val main: NativeWebViewBridge = NativeWebViewBridge(
         app = app,
-        hardwareLayerForBackdrop = true,
-        tag = "AAv3MainWV",
+        hardwareLayerForBackdrop = WebViewBridgeProfiles.Main.hardwareLayerForBackdrop,
+        disallowParentInterceptOnTouch = WebViewBridgeProfiles.Main.disallowParentInterceptOnTouch,
+        tag = WebViewBridgeProfiles.Main.tag,
         blobStore = sharedBlobStore,
     )
 
@@ -50,9 +79,9 @@ class WebViewPool(private val app: Application) {
         }
         val created = NativeWebViewBridge(
             app = app,
-            // Hardware layer lets Kyant Liquid Glass ([+ ×] pill & TerminalExtraKeysBar) refract cleanly over the panel WebView.
-            hardwareLayerForBackdrop = true,
-            tag = "AAv3SheetWV",
+            hardwareLayerForBackdrop = WebViewBridgeProfiles.Sheet.hardwareLayerForBackdrop,
+            disallowParentInterceptOnTouch = WebViewBridgeProfiles.Sheet.disallowParentInterceptOnTouch,
+            tag = WebViewBridgeProfiles.Sheet.tag,
             blobStore = sharedBlobStore,
         )
         created.deviceFileReader = deviceFileReader

@@ -323,6 +323,10 @@ class AppState(
     val webPool: WebViewPool,
 ) {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bridgeScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var devicesPersistJob: Job? = null
+    private var cacheHydrationJob: Job? = null
 
     val secureStore = KeystoreSecureStore(app)
     val identityStore = ClientIdentityStore(secureStore)
@@ -744,6 +748,10 @@ class AppState(
                 serverWebOrigin = null
                 backgroundIdleCloseJob?.cancel()
                 backgroundIdleCloseJob = null
+                cacheHydrationJob?.cancel()
+                cacheHydrationJob = null
+                devicesPersistJob?.cancel()
+                devicesPersistJob = null
                 keepAliveGraceStopJob?.cancel()
                 keepAliveGraceStopJob = null
                 keepAliveTimedOut = false
@@ -811,6 +819,10 @@ class AppState(
                 activeAccountScopeKey = accountScope
                 backgroundIdleCloseJob?.cancel()
                 backgroundIdleCloseJob = null
+                cacheHydrationJob?.cancel()
+                cacheHydrationJob = null
+                devicesPersistJob?.cancel()
+                devicesPersistJob = null
                 controlWatchJob?.cancel()
                 stopConversationWatch(clearState = true)
                 sasPollJob?.cancel()
@@ -820,7 +832,7 @@ class AppState(
                 sheetDispatcher?.cancelAllStreams()
                 accountCacheStore = FileCacheStore(app, accountScope)
                 trustStore = TrustStore(secureStore, accountScope)
-                cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
+                cache = LocalCache(accountCacheStore)
                 tunnelPool = createDeviceTunnelPool(trustStore)
                 wireTunnelPoolRevocation()
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
@@ -848,7 +860,6 @@ class AppState(
                 pushPrefSyncedScopeKey = null
                 notifySharedActivity = loadNotifySharedActivity(accountScope)
                 notifySharedActivitySaving = false
-                activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
                 deviceWatchUnsupported.clear()
                 cloudLanListUnsupported.clear()
                 trustStoreRevision += 1
@@ -858,12 +869,31 @@ class AppState(
                 lanRelayedByHost = emptyMap()
                 cloudRelayedByHost = emptyMap()
                 lanRuntimeById = emptyMap()
-                val cachedDevices = cache.devices()
-                cloudDevices = cachedDevices
-                recomputeUnifiedDevices(notifyWebViews = false)
-                if (devices.isNotEmpty()) {
-                    val slices = cache.allSessionSlices(devices.map { it.id })
-                    mergeState = SessionMerge.createState(slices)
+                val targetScopeKey = accountScope
+                val targetCache = cache
+                val targetTrustStore = trustStore
+                cacheHydrationJob = scope.launch {
+                    val (localE2eeIds, cachedDevices, slices) = withContext(Dispatchers.IO) {
+                        targetCache.purgeLegacySnapshots()
+                        targetTrustStore.warmCache()
+                        runCatching { identityStore.getOrCreateKeyPair() }
+                        val e2eeIds = targetTrustStore.localE2eeDeviceIds()
+                        val cached = targetCache.devices()
+                        val cachedSlices = if (cached.isNotEmpty()) {
+                            targetCache.allSessionSlices(cached.map { it.id })
+                        } else {
+                            emptyMap()
+                        }
+                        Triple(e2eeIds, cached, cachedSlices)
+                    }
+                    if (activeAccountScopeKey != targetScopeKey) return@launch
+                    activatedEncryptedDevices.addAll(localE2eeIds)
+                    trustStoreRevision += 1
+                    if (cachedDevices.isNotEmpty() && !devicesLoaded && cloudDevices.isEmpty()) {
+                        cloudDevices = cachedDevices
+                        recomputeUnifiedDevices(notifyWebViews = false)
+                        mergeState = SessionMerge.createState(slices)
+                    }
                 }
 
                 startControlPlaneSync()
@@ -909,7 +939,7 @@ class AppState(
     private fun wireMainBridge() {
         mainDispatcher?.cancelAllStreams()
         val dispatcher = BridgeTransportDispatcher(
-            scope = scope,
+            scope = bridgeScope,
             sendToWeb = { webPool.main.send(it) },
             tunnelPool = tunnelPool,
             authSession = auth,
@@ -922,8 +952,10 @@ class AppState(
                 }
             },
             onActiveTerminalsChanged = { active ->
-                mainHasActiveTerminals = active
-                evaluateBackgroundKeepAlive()
+                scope.launch {
+                    mainHasActiveTerminals = active
+                    evaluateBackgroundKeepAlive()
+                }
             },
         )
         mainHasActiveTerminals = false
@@ -937,7 +969,7 @@ class AppState(
         sheetDispatcher?.cancelAllStreams()
         sheetHasActiveTerminals = false
         val dispatcher = BridgeTransportDispatcher(
-            scope = scope,
+            scope = bridgeScope,
             sendToWeb = { bridge.send(it) },
             tunnelPool = tunnelPool,
             authSession = auth,
@@ -949,8 +981,10 @@ class AppState(
                     ?: (destination as? PrimaryDestination.Device)?.deviceId
             },
             onActiveTerminalsChanged = { active ->
-                sheetHasActiveTerminals = active
-                evaluateBackgroundKeepAlive()
+                scope.launch {
+                    sheetHasActiveTerminals = active
+                    evaluateBackgroundKeepAlive()
+                }
             },
         )
         sheetDispatcher = dispatcher
@@ -2157,8 +2191,8 @@ class AppState(
         }
 
         cloudDevices = nextList
-        cache.saveDevices(nextList)
         recomputeUnifiedDevices(notifyWebViews = false)
+        scheduleDevicesPersist(nextList)
         syncTrustHintsAndAppearance(nextList)
 
         if (prevById.isNotEmpty()) {
@@ -2196,8 +2230,8 @@ class AppState(
             cloudDevices + nextDev
         }
         cloudDevices = nextList
-        cache.saveDevices(nextList)
         recomputeUnifiedDevices(notifyWebViews = false)
+        scheduleDevicesPersist(nextList)
         syncTrustHintsAndAppearance(listOf(nextDev))
 
         val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
@@ -2220,8 +2254,8 @@ class AppState(
         cloudLanListUnsupported.remove(deviceId)
         cleanupRemovedDevice(deviceId)
         cloudDevices = cloudDevices.filterNot { it.id == deviceId }
-        cache.saveDevices(cloudDevices)
         recomputeUnifiedDevices(notifyWebViews = false)
+        scheduleDevicesPersist(cloudDevices)
         val remainingIds = devices.map { it.id }.toSet()
         for (pid in orphanedRelayedIds) {
             if (pid !in remainingIds) {
@@ -2240,8 +2274,11 @@ class AppState(
         tunnelPool.removeDeviceHints(deviceId)
         scope.launch { tunnelPool.invalidate(deviceId) }
         if (trustStore.record(deviceId) != null) {
-            trustStore.remove(deviceId)
-            trustStoreRevision += 1
+            val targetTrust = trustStore
+            scope.launch {
+                withContext(Dispatchers.IO) { targetTrust.remove(deviceId) }
+                if (trustStore === targetTrust) trustStoreRevision += 1
+            }
         }
         if (deviceId in sharedDeviceColors) {
             val nextColors = sharedDeviceColors - deviceId
@@ -2257,7 +2294,7 @@ class AppState(
         activatedEncryptedDevices.remove(deviceId)
         subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
-        cache.removeSessionSlice(deviceId)
+        removeSessionSliceAsync(deviceId)
         if (deviceSettingsRequest?.deviceId == deviceId) {
             deviceSettingsRequest = null
         }
@@ -2271,12 +2308,9 @@ class AppState(
     }
 
     private fun syncTrustHintsAndAppearance(list: List<ListDevicesResponseDeviceRecord>) {
-        var trustChanged = false
         var nextInfoMap = deviceInfoById
         for (dev in list) {
-            if (trustStore.updateNameHint(dev.id, dev.name)) {
-                trustChanged = true
-            }
+            updateTrustNameHintAsync(dev.id, dev.name)
             val currentInfo = nextInfoMap[dev.id]
             if (currentInfo != null) {
                 val patched = currentInfo.patchAppearance(
@@ -2291,9 +2325,6 @@ class AppState(
         }
         if (nextInfoMap !== deviceInfoById) {
             deviceInfoById = nextInfoMap
-        }
-        if (trustChanged) {
-            trustStoreRevision += 1
         }
     }
 
@@ -2345,7 +2376,7 @@ class AppState(
             sortModeByDevice = sortModeByDevice - id
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             mergeState = SessionMerge.removeDevice(mergeState, id)
-            cache.removeSessionSlice(id)
+            removeSessionSliceAsync(id)
             val conv = destination as? PrimaryDestination.Conversation
             if (conv?.deviceId == id) {
                 stopConversationWatch(clearState = true)
@@ -2694,12 +2725,12 @@ class AppState(
                 cloudDevices = cloudDevices.map { d ->
                     if (d.id == deviceId) d.copy(name = resolvedName, color = nextColor) else d
                 }
-                cache.saveDevices(cloudDevices)
                 recomputeUnifiedDevices(notifyWebViews = false)
+                scheduleDevicesPersist(cloudDevices)
             }
         }
-        if (nextName != null && trustStore.updateNameHint(deviceId, nextName)) {
-            trustStoreRevision += 1
+        if (nextName != null) {
+            updateTrustNameHintAsync(deviceId, nextName)
         }
         if (appearanceChanged) {
             pushDevicesToActiveWebViews()
@@ -2831,8 +2862,8 @@ class AppState(
                     color = if (hasColor) normalizedColor else d.color,
                 )
             }
-            cache.saveDevices(cloudDevices)
             recomputeUnifiedDevices(notifyWebViews = false)
+            scheduleDevicesPersist(cloudDevices)
         }
         deviceInfoById[deviceId]?.let { existing ->
             deviceInfoById = deviceInfoById + (
@@ -2843,11 +2874,38 @@ class AppState(
                 )
             )
         }
-        if (trimmedName != null && trustStore.updateNameHint(deviceId, trimmedName)) {
-            trustStoreRevision += 1
+        if (trimmedName != null) {
+            updateTrustNameHintAsync(deviceId, trimmedName)
         }
         pushDevicesToActiveWebViews()
         refreshLiveUpdatesForDeviceChange()
+    }
+
+    private fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
+        val targetCache = cache
+        devicesPersistJob?.cancel()
+        devicesPersistJob = scope.launch {
+            delay(250L)
+            withContext(Dispatchers.IO) { targetCache.saveDevices(snapshot) }
+        }
+    }
+
+    private fun removeSessionSliceAsync(deviceId: String) {
+        val targetCache = cache
+        ioScope.launch { targetCache.removeSessionSlice(deviceId) }
+    }
+
+    private fun updateTrustNameHintAsync(deviceId: String, name: String?) {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val targetTrust = trustStore
+        val existing = targetTrust.record(deviceId) ?: return
+        if (existing.deviceNameHint == trimmed) return
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { targetTrust.updateNameHint(deviceId, trimmed) }
+            if (updated && trustStore === targetTrust) {
+                trustStoreRevision += 1
+            }
+        }
     }
 
     private fun scheduleSlicePersist(deviceId: String) {
@@ -3703,8 +3761,13 @@ class AppState(
                                 if (rawSnapshot != null) {
                                     activeSnapshotRaw = rawSnapshot
                                     lastSnapshotReceivedAtMs = System.currentTimeMillis()
-                                    activeToolItems = InteractionToolContext.indexToolItems(rawSnapshot)
                                     webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
+                                    val indexed = withContext(Dispatchers.Default) {
+                                        InteractionToolContext.indexToolItems(rawSnapshot)
+                                    }
+                                    if (isActive && conversationWatchGeneration == generation) {
+                                        activeToolItems = indexed
+                                    }
                                 }
                                 val loadState = env.snapshotMetadata?.load?.state ?: env.load?.state
                                 if (syncStateMachine.handleSnapshotReceived(loadState = loadState)) {
@@ -4639,7 +4702,8 @@ class AppState(
         deviceWatchUnsupported.remove(deviceId)
         slicePersistJobs.remove(deviceId)?.cancel()
         tunnelPool.invalidate(deviceId)
-        trustStore.remove(deviceId)
+        val targetTrust = trustStore
+        withContext(Dispatchers.IO) { targetTrust.remove(deviceId) }
         trustStoreRevision += 1
         activatedEncryptedDevices.remove(deviceId)
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
@@ -4650,7 +4714,7 @@ class AppState(
         sortModeByDevice = sortModeByDevice - deviceId
         subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
-        cache.removeSessionSlice(deviceId)
+        removeSessionSliceAsync(deviceId)
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
             stopConversationWatch(clearState = true)
@@ -5338,7 +5402,8 @@ class AppState(
     }
 
     fun clearOfflineCache() {
-        cache.clear()
+        val targetCache = cache
+        ioScope.launch { targetCache.clear() }
         showToast("离线缓存已清空")
     }
 

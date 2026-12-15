@@ -97,9 +97,7 @@ fun AppUpdateSheet(
 ) {
     val update = state.appUpdateState
     val onDismiss = {
-        if (update.status != AppUpdateStatus.INSTALLING) {
-            state.updateSheetOpen = false
-        }
+        state.updateSheetOpen = false
     }
 
     AASheet(

@@ -304,6 +304,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     signOutAllAccounts,
     tunnelManager,
     refreshSessions,
+    patchLocalSessionMeta,
     ensureDeviceProject,
     updateDeviceProject,
     reorderDeviceProject,
@@ -695,24 +696,32 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const togglePin = (s: SessionSummary) => {
     const nextPinned = !isPinned(s)
     setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(s), nextPinned) }))
+    patchLocalSessionMeta(s.device_id, s.id, { pinned: nextPinned })
     const dev = devices.find((d) => d.id === s.device_id)
     if (tunnelManager && dev && dev.presence === "online") {
       void tunnelManager
         .setSessionPinned(dev, s.id, nextPinned)
-        .then(() => refreshSessions())
-        .catch(() => undefined)
+        .catch(() => {
+          void refreshSessions(s.device_id)
+        })
     }
   }
 
   const markAllRead = async (targets: readonly SessionSummary[] = unreadSessions) => {
     if (!tunnelManager || targets.length === 0) return
+    const failedDeviceIds = new Set<string>()
     const calls = targets.map((s) => {
+      patchLocalSessionMeta(s.device_id, s.id, { unread: false })
       const dev = devices.find((d) => d.id === s.device_id)
       if (!dev || dev.presence !== "online") return Promise.resolve()
-      return tunnelManager.markSessionRead(dev, s.id).catch(() => undefined)
+      return tunnelManager.markSessionRead(dev, s.id).catch(() => {
+        failedDeviceIds.add(s.device_id)
+      })
     })
     await Promise.all(calls)
-    void refreshSessions()
+    for (const failedDevId of failedDeviceIds) {
+      void refreshSessions(failedDevId)
+    }
   }
 
   const ensureProjectId = async (deviceId: string, project: { id?: string; cwd: string; name: string }): Promise<string> => {
@@ -1046,13 +1055,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const submitRename = async () => {
     if (!renaming || !tunnelManager) return
     const next = renaming.title.trim()
-    const dev = devices.find((d) => d.id === renaming.session.device_id)
+    const target = renaming.session
+    const dev = devices.find((d) => d.id === target.device_id)
     setRenaming(null)
-    if (!next || !dev || next === renaming.session.title) return
+    if (!next || !dev || next === target.title) return
+    patchLocalSessionMeta(target.device_id, target.id, { title: next })
     try {
-      await tunnelManager.renameSession(dev, renaming.session.id, next)
-      void refreshSessions()
+      await tunnelManager.renameSession(dev, target.id, next)
     } catch (err) {
+      patchLocalSessionMeta(target.device_id, target.id, { title: target.title })
       toast.error(err instanceof Error ? err.message : String(err))
     }
   }

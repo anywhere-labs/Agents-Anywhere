@@ -18,10 +18,12 @@ public enum SessionTitles {
     /// Computes a local preview title from a new conversation's first message:
     /// the first non-empty line, internal whitespace collapsed to single spaces, truncated at `max`
     /// characters (grapheme clusters) with a trailing `…`. Returns `nil` when empty.
+    /// Compiled `@` mention prompts are resolved to their clean `@label` display text first.
     public static func titleFromMessage(_ text: String, max: Int = defaultMaxPreviewLength) -> String? {
+        let normalized = ComposerMentions.parseCompiledComposerPrompt(text)?.displayText ?? text
         let limit = Swift.max(1, max)
         var firstNonEmptyLine: String?
-        for rawLine in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+        for rawLine in normalized.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let collapsed = rawLine
                 .split(whereSeparator: \.isWhitespace)
                 .joined(separator: " ")

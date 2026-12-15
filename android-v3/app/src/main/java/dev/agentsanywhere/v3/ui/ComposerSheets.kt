@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1360,11 +1362,16 @@ fun DraftAttachmentPreviewSheet(
         val isImage = att.mimeType?.startsWith("image/") == true
         val viaCloudDrive = att.sizeBytes > 10L * 1024L * 1024L
 
-        val imageBitmap = remember(att.id) {
-            if (isImage && att.bytes != null) {
-                runCatching { BitmapFactory.decodeByteArray(att.bytes, 0, att.bytes.size)?.asImageBitmap() }.getOrNull()
-            } else null
+        val imageBitmapState = produceState<ImageBitmap?>(initialValue = null, att.id, isImage) {
+            value = if (isImage && att.bytes != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching { BitmapFactory.decodeByteArray(att.bytes, 0, att.bytes.size)?.asImageBitmap() }.getOrNull()
+                }
+            } else {
+                null
+            }
         }
+        val imageBitmap = imageBitmapState.value
         val textPreview = remember(att.id) {
             if (!isImage && att.bytes != null && att.bytes.size <= 256 * 1024) {
                 val isTextMime = att.mimeType?.startsWith("text/") == true ||

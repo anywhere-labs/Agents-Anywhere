@@ -27,24 +27,30 @@ class TrustStore(
     private val lock = Any()
     private val storageKey = "aa.v3.trust.${Base64Url.encode(accountScope.toByteArray(Charsets.UTF_8))}"
 
-    fun record(deviceId: String): DeviceTrustRecord? = synchronized(lock) {
-        loadMap()[deviceId]
+    // Immutable write-through in-memory cache so UI reads (`isDevicePaired`, `isDeviceDowngraded`,
+    // `requiresE2ee`) stay O(1) lock-free RAM lookups instead of triggering hardware Keystore Binder IPCs.
+    @Volatile
+    private var cachedMap: Map<String, DeviceTrustRecord>? = null
+
+    /** Pre-loads persisted pins into memory (call from `Dispatchers.IO` on startup/sign-in). */
+    fun warmCache() {
+        currentMap()
     }
 
-    fun all(): List<DeviceTrustRecord> = synchronized(lock) {
-        loadMap().values.sortedBy { it.deviceId }
-    }
+    fun record(deviceId: String): DeviceTrustRecord? = currentMap()[deviceId]
 
-    fun localE2eeDeviceIds(): Set<String> = synchronized(lock) {
-        loadMap().values.filter { it.requireE2ee }.map { it.deviceId }.toSet()
-    }
+    fun all(): List<DeviceTrustRecord> = currentMap().values.sortedBy { it.deviceId }
+
+    fun localE2eeDeviceIds(): Set<String> =
+        currentMap().values.filter { it.requireE2ee }.map { it.deviceId }.toSet()
 
     fun save(record: DeviceTrustRecord) = synchronized(lock) {
         require(record.deviceId.isNotBlank()) { "deviceId must not be blank" }
         Base64Url.decode32(record.devicePub, "device_pub")
-        val next = loadMap().toMutableMap()
+        val next = currentMapLocked().toMutableMap()
         next[record.deviceId] = record
         persistMap(next)
+        cachedMap = next.toMap()
     }
 
     /**
@@ -52,28 +58,49 @@ class TrustStore(
      * Never alters `devicePub`, `requireE2ee`, `trustTier`, or `pairedAt`.
      * Returns `true` if a persisted record was updated.
      */
-    fun updateNameHint(deviceId: String, name: String?): Boolean = synchronized(lock) {
-        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return@synchronized false
-        val current = loadMap()
-        val existing = current[deviceId] ?: return@synchronized false
-        if (existing.deviceNameHint == trimmed) return@synchronized false
-        val next = current.toMutableMap()
-        next[deviceId] = existing.copy(deviceNameHint = trimmed)
-        persistMap(next)
-        true
+    fun updateNameHint(deviceId: String, name: String?): Boolean {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val fastExisting = cachedMap?.get(deviceId)
+        if (cachedMap != null && (fastExisting == null || fastExisting.deviceNameHint == trimmed)) {
+            return false
+        }
+        return synchronized(lock) {
+            val current = currentMapLocked()
+            val existing = current[deviceId] ?: return@synchronized false
+            if (existing.deviceNameHint == trimmed) return@synchronized false
+            val next = current.toMutableMap()
+            next[deviceId] = existing.copy(deviceNameHint = trimmed)
+            persistMap(next)
+            cachedMap = next.toMap()
+            true
+        }
     }
 
     fun remove(deviceId: String): DeviceTrustRecord? = synchronized(lock) {
-        val next = loadMap().toMutableMap()
+        val next = currentMapLocked().toMutableMap()
         val removed = next.remove(deviceId)
         if (removed != null) {
             persistMap(next)
+            cachedMap = next.toMap()
         }
         removed
     }
 
     fun clear() = synchronized(lock) {
         secureStore.remove(storageKey)
+        cachedMap = emptyMap()
+    }
+
+    private fun currentMap(): Map<String, DeviceTrustRecord> {
+        cachedMap?.let { return it }
+        return synchronized(lock) { currentMapLocked() }
+    }
+
+    private fun currentMapLocked(): Map<String, DeviceTrustRecord> {
+        cachedMap?.let { return it }
+        val loaded = loadMap()
+        cachedMap = loaded
+        return loaded
     }
 
     private fun loadMap(): Map<String, DeviceTrustRecord> {
